@@ -68,6 +68,8 @@ const TOOLBAR_ZONE: f32 = 100.0;
 
 #[path = "editor_chrome.rs"]
 mod chrome;
+#[path = "editor_options.rs"]
+mod options;
 
 /// ShareX's transparent-canvas checkerboard: 15 px squares in two greys.
 fn checkerboard(painter: &egui::Painter, rect: ERect, dark: bool) {
@@ -212,6 +214,8 @@ pub struct Editor {
     pub beautify: lx_core::beautify::Beautify,
     /// The toolbars, menus and toast (editor_chrome.rs).
     chrome: chrome::Chrome,
+    /// Each tool's remembered style (ImageEditorOptions).
+    styles: options::ToolStyles,
 }
 
 /// Maps image pixels to interface points.
@@ -440,9 +444,9 @@ fn paint_shape(painter: &egui::Painter, item: &Item, xf: &Xf, effect: Option<(Te
             }
             for poly in &shape.filled {
                 let pts: Vec<Pos2> = poly.iter().map(|p| xf.p(*p)).collect();
+                // Stroke and fill are both the border colour. Only the fill is drawn: a mitred
+                // outline would spike at the Modern arrow's thin tail.
                 fill_fan(painter, &pts, color);
-                // Stroke and fill are both the border colour (the head's outline thickens it).
-                painter.add(EShape::closed_line(pts, Stroke::new(w * 0.5, color)));
             }
             if let Some(v) = shape.open {
                 stroke_path(painter, &v.map(|p| xf.p(p)), false, stroke, annotate::Dash::Solid, st.rounded);
@@ -550,8 +554,8 @@ impl Editor {
             base,
             doc,
             source,
-            tool: Tool::Arrow,
-            style: Style::default(),
+            tool: options::ToolStyles::default().last_tool,
+            style: options::ToolStyles::default().style_for(options::ToolStyles::default().last_tool),
             selected: None,
             drag: None,
             zoom: 1.0,
@@ -571,6 +575,7 @@ impl Editor {
             retired: Vec::new(),
             beautify: lx_core::beautify::Beautify::default(),
             chrome: chrome::Chrome::default(),
+            styles: options::ToolStyles::default(),
         }
     }
 
@@ -729,6 +734,9 @@ impl Editor {
         self.tool = tool;
         if tool != Tool::Select {
             self.selected = None;
+            // The tool's remembered options (ImageEditorOptions).
+            self.style = self.styles.style_for(tool);
+            self.styles.used(tool);
         }
     }
 
@@ -757,10 +765,39 @@ impl Editor {
 
     fn apply_style(&mut self, f: impl Fn(&mut Style)) {
         f(&mut self.style);
+        // The tool whose options these are: the selected shape's, or the current tool's.
+        let mut tool = self.tool;
         if let Some(id) = self.selected {
             self.doc.checkpoint();
             self.doc.edit(id, |i| f(&mut i.style));
+            if let Some(i) = self.doc.get(id) {
+                tool = chrome::tool_of(&i.shape);
+            }
         }
+        let st = self.style;
+        self.styles.store(tool, &st);
+    }
+
+    /// Takes the tools' styles from the task's ImageEditorOptions, and opens on the last tool.
+    pub fn load_options(&mut self, v: &serde_json::Value) {
+        self.styles = options::ToolStyles::load(v);
+        self.tool = self.styles.last_tool;
+        self.style = self.styles.style_for(self.tool);
+    }
+
+    /// A tool's options changed since they were last taken.
+    pub fn options_dirty(&self) -> bool {
+        self.styles.changed
+    }
+
+    /// Writes changed tool styles into ImageEditorOptions; true if anything changed.
+    pub fn take_options(&mut self, v: &mut serde_json::Value) -> bool {
+        if !self.styles.changed {
+            return false;
+        }
+        self.styles.changed = false;
+        self.styles.write(v);
+        true
     }
 
     // ---- interface ----
@@ -1083,12 +1120,7 @@ impl Editor {
                     _ => return,
                 };
                 self.doc.checkpoint();
-                let mut style = self.style;
-                if tool == Tool::Highlight && style.rgb != COLORS[2] && style.rgb != COLORS[3] && style.rgb != COLORS[1] {
-                    // A highlighter in a dark colour would hide the text; default to yellow.
-                    style.rgb = COLORS[2];
-                }
-                let id = self.doc.add(shape, style);
+                let id = self.doc.add(shape, self.style);
                 self.drag = Some(Drag::Create(id));
             }
         }
@@ -1332,6 +1364,8 @@ mod tests {
     #[test]
     fn rotating_flattens_annotations_and_undo_goes_back_past_it() {
         let mut rig = rig!(white());
+        // The editor opens on the last tool used (Rectangle at first, as ShareX).
+        rig.key(Key::A);
         rig.drag(screen(50.0, 150.0), screen(250.0, 150.0));
         assert_eq!(rig.editor.doc.items().len(), 1);
         // What the host does for Request::Transform.
@@ -1371,6 +1405,8 @@ mod tests {
     #[test]
     fn dragging_with_the_arrow_tool_draws_an_arrow() {
         let mut rig = rig!(white());
+        // The editor opens on the last tool used (Rectangle at first, as ShareX).
+        rig.key(Key::A);
         rig.drag(screen(50.0, 150.0), screen(250.0, 150.0));
         let items = rig.editor.doc.items();
         assert_eq!(items.len(), 1);

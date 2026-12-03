@@ -3616,6 +3616,9 @@ impl App {
         let source = if capture.title.is_empty() { capture.app.clone() } else { capture.title.clone() };
         let mut editor = Editor::new(capture.bitmap.clone(), source.clone(), self.dark);
         editor.beautify = self.settings.beautify_options();
+        if let Some(v) = self.settings.task_doc().get("ToolsSettings.ImageEditorOptions") {
+            editor.load_options(v);
+        }
         let (w, h) = editor.preferred_window(m.rect.w as u32, m.rect.h as u32, m.scale);
         let pos = PhysicalPosition::new(m.rect.x + (m.rect.w - w as i32) / 2, m.rect.y + (m.rect.h - h as i32) / 2);
         // ShareX's title: "ShareX - Image Editor - {W}x{H}".
@@ -3663,6 +3666,17 @@ impl App {
     }
 
     fn editor_requests(&mut self, id: WindowId, eid: u64) {
+        // Tool options changed in the editor are kept as ShareX keeps them (ImageEditorOptions).
+        if let Some(e) = self.editors.get_mut(&eid).filter(|e| e.options_dirty()) {
+            let path = "ToolsSettings.ImageEditorOptions";
+            let mut v = self.settings.task_doc().get(path).cloned().unwrap_or_else(|| serde_json::json!({}));
+            if e.take_options(&mut v) {
+                self.settings.task_mut().set(path, v);
+                if let Err(err) = self.settings.save() {
+                    log::error!("could not save settings: {err}");
+                }
+            }
+        }
         let requests = match self.editors.get_mut(&eid) {
             Some(e) if !e.requests.is_empty() => std::mem::take(&mut e.requests),
             _ => return,

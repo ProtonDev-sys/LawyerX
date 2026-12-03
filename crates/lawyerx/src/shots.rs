@@ -751,3 +751,35 @@ fn bench_overlay_draw() {
         eprintln!("overlay draw ({label}): mean {mean:.3} ms, median {:.3} ms, p95 {:.3} ms, max {:.3} ms", times[n / 2], times[n * 95 / 100], times[n - 1]);
     }
 }
+
+/// The editor's shapes in ShareX's styles: filled and dashed boxes, the five arrow heads,
+/// smoothed freehand with a head, outlined text and steps.
+#[test]
+#[ignore]
+fn shots_editor_shapes() {
+    use crate::editor::Editor;
+    use lx_core::annotate::{ArrowHead, Dash, Pt, Shape, Style};
+    let Some(mut rig) = Rig::new(1280.0, 720.0, true) else { return };
+    let mut ed = Editor::new(std::sync::Arc::new(Bitmap::filled(1000, 560, [0xF4, 0xF4, 0xF4, 255])), "test".into(), true);
+    let base = Style::default();
+    let d = &mut ed.doc;
+    d.add(Shape::Rect { a: Pt::new(40.0, 40.0), b: Pt::new(220.0, 160.0) }, Style { fill: [0x30, 0x8C, 0xF2, 0x80], ..base });
+    d.add(Shape::Rect { a: Pt::new(260.0, 40.0), b: Pt::new(440.0, 160.0) }, Style { dash: Dash::Dash, radius: 15.0, ..base });
+    d.add(Shape::Ellipse { a: Pt::new(480.0, 40.0), b: Pt::new(660.0, 160.0) }, Style { dash: Dash::DashDot, width: 6.0, ..base });
+    d.add(Shape::Line { from: Pt::new(700.0, 60.0), to: Pt::new(960.0, 140.0) }, Style { dash: Dash::Dot, width: 6.0, ..base });
+    for (k, head) in ArrowHead::ALL.iter().enumerate() {
+        let y = 220.0 + k as f32 * 50.0;
+        d.add(Shape::Arrow { from: Pt::new(40.0, y), to: Pt::new(300.0, y) }, Style { arrow: *head, ..base });
+    }
+    let wave: Vec<Pt> = (0..60).map(|i| Pt::new(360.0 + i as f32 * 5.0, 260.0 + (i as f32 * 0.25).sin() * 40.0)).collect();
+    d.add(Shape::Pen { points: wave }, Style { freehand_arrow: true, ..base });
+    d.add(Shape::Text { at: Pt::new(360.0, 360.0), text: "Outlined text".into() }, Style { width: 8.0, size: 48.0, ..base });
+    let step = Style { rgb: [0, 0, 0], alpha: 0, size: 30.0, fill: [0xF2, 0x3C, 0x3C, 255], ..base };
+    d.add(Shape::Step { at: Pt::new(760.0, 260.0), number: 1 }, step);
+    d.add(Shape::Step { at: Pt::new(840.0, 260.0), number: 12 }, step);
+    d.add(Shape::Rect { a: Pt::new(720.0, 340.0), b: Pt::new(940.0, 460.0) }, Style { shadow: true, fill: [255, 255, 255, 255], ..base });
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    }
+    rig.save("editor-shapes-sharex.png");
+}

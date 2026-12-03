@@ -1,0 +1,229 @@
+//! The tool options ShareX keeps between sessions (ImageEditorOptions in the task settings):
+//! each tool's colours, thickness, font size and styles, the shared shadow switch, and the last
+//! tool used. Spec: docs/port/image-editor-spec.md 2.22.
+
+use super::*;
+use serde_json::{json, Value};
+
+/// "#AARRGGBB" (ShareX writes transparent as "#00FFFFFF") as RGBA.
+fn parse_hex(s: &str) -> Option<[u8; 4]> {
+    let h = s.trim().trim_start_matches('#');
+    let v = u32::from_str_radix(h, 16).ok()?;
+    match h.len() {
+        8 => Some([(v >> 16) as u8, (v >> 8) as u8, v as u8, (v >> 24) as u8]),
+        6 => Some([(v >> 16) as u8, (v >> 8) as u8, v as u8, 255]),
+        _ => None,
+    }
+}
+
+pub(super) fn hex(c: [u8; 4]) -> String {
+    format!("#{:02X}{:02X}{:02X}{:02X}", c[3], c[0], c[1], c[2])
+}
+
+/// The styles the tools start with, as ImageEditorOptions keeps them.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ToolStyles {
+    /// Rectangle, ellipse, line, arrow and freehand share one border colour, fill, thickness,
+    /// border style and corner radius.
+    pub shape: Style,
+    pub text: Style,
+    pub step: Style,
+    pub highlight: [u8; 3],
+    /// The tool the editor opens with (LastUsedAnnotationTool).
+    pub last_tool: Tool,
+    /// Something changed that should be written back.
+    pub changed: bool,
+}
+
+const TOOL_NAMES: [(Tool, &str); 10] = [
+    (Tool::Rect, "Rectangle"),
+    (Tool::Ellipse, "Ellipse"),
+    (Tool::Line, "Line"),
+    (Tool::Arrow, "Arrow"),
+    (Tool::Pen, "Freehand"),
+    (Tool::Text, "Text"),
+    (Tool::Step, "Step"),
+    (Tool::Highlight, "Highlight"),
+    (Tool::Blur, "Blur"),
+    (Tool::Pixelate, "Pixelate"),
+];
+
+impl Default for ToolStyles {
+    /// ShareX's defaults (ImageEditorOptions).
+    fn default() -> Self {
+        Self::load(&Value::Null)
+    }
+}
+
+impl ToolStyles {
+    /// From TaskSettings.ToolsSettings.ImageEditorOptions; missing fields take ShareX's defaults.
+    pub fn load(v: &Value) -> Self {
+        let colour = |k: &str, d: [u8; 4]| v.get(k).and_then(Value::as_str).and_then(parse_hex).unwrap_or(d);
+        let num = |k: &str, d: f64| v.get(k).and_then(Value::as_f64).unwrap_or(d) as f32;
+        let flag = |k: &str, d: bool| v.get(k).and_then(Value::as_bool).unwrap_or(d);
+        let text = |k: &str, d: &str| v.get(k).and_then(Value::as_str).unwrap_or(d).to_string();
+        let shadow = flag("Shadow", false);
+        let red = [0xF2, 0x3C, 0x3C, 0xFF];
+        let white = [0xFA, 0xFA, 0xFA, 0xFF];
+        let clear = [0xFF, 0xFF, 0xFF, 0x00];
+        let border = colour("BorderColorHex", red);
+        let dash = annotate::Dash::ALL.into_iter().find(|d| d.name() == text("BorderStyle", "Solid")).unwrap_or_default();
+        let arrow = annotate::ArrowHead::ALL.into_iter().find(|a| a.name() == text("ArrowStyle", "Classic")).unwrap_or_default();
+        let shape = Style {
+            rgb: [border[0], border[1], border[2]],
+            alpha: border[3],
+            width: num("Thickness", 4.0),
+            size: 48.0,
+            fill: colour("FillColorHex", clear),
+            text: white,
+            radius: num("CornerRadius", 4.0),
+            dash,
+            arrow,
+            rounded: flag("ArrowRoundedCorners", true),
+            bold: true,
+            italic: false,
+            shadow,
+            freehand_arrow: flag("FreehandArrow", false),
+        };
+        let tb = colour("TextBorderColorHex", red);
+        let text_style = Style {
+            rgb: [tb[0], tb[1], tb[2]],
+            alpha: tb[3],
+            width: num("TextThickness", 8.0),
+            size: num("TextFontSize", 48.0),
+            fill: clear,
+            text: colour("TextTextColorHex", white),
+            radius: 0.0,
+            dash: annotate::Dash::Solid,
+            arrow: annotate::ArrowHead::Classic,
+            rounded: true,
+            bold: flag("TextBold", true),
+            italic: flag("TextItalic", false),
+            shadow,
+            freehand_arrow: false,
+        };
+        let sb = colour("StepBorderColorHex", clear);
+        let step = Style {
+            rgb: [sb[0], sb[1], sb[2]],
+            alpha: sb[3],
+            width: num("StepThickness", 4.0),
+            size: num("StepFontSize", 30.0),
+            fill: colour("StepFillColorHex", red),
+            text: colour("StepTextColorHex", white),
+            radius: 0.0,
+            dash: annotate::Dash::Solid,
+            arrow: annotate::ArrowHead::Classic,
+            rounded: true,
+            bold: flag("StepTextBold", true),
+            italic: false,
+            shadow,
+            freehand_arrow: false,
+        };
+        let hl = colour("HighlightFillColorHex", [0xFF, 0xFF, 0x00, 0xFF]);
+        let last = text("LastUsedAnnotationTool", "Rectangle");
+        let last_tool = TOOL_NAMES.iter().find(|(_, n)| *n == last).map(|(t, _)| *t).unwrap_or(Tool::Rect);
+        Self { shape, text: text_style, step, highlight: [hl[0], hl[1], hl[2]], last_tool, changed: false }
+    }
+
+    /// Writes the fields back into ImageEditorOptions (other fields are kept).
+    pub fn write(&self, v: &mut Value) {
+        if !v.is_object() {
+            *v = json!({});
+        }
+        let o = v.as_object_mut().expect("an object");
+        let s = &self.shape;
+        let border = |st: &Style| hex([st.rgb[0], st.rgb[1], st.rgb[2], st.alpha]);
+        o.insert("BorderColorHex".into(), json!(border(s)));
+        o.insert("FillColorHex".into(), json!(hex(s.fill)));
+        o.insert("Thickness".into(), json!(s.width.round() as i64));
+        o.insert("CornerRadius".into(), json!(s.radius.round() as i64));
+        o.insert("BorderStyle".into(), json!(s.dash.name()));
+        o.insert("ArrowStyle".into(), json!(s.arrow.name()));
+        o.insert("ArrowRoundedCorners".into(), json!(s.rounded));
+        o.insert("FreehandArrow".into(), json!(s.freehand_arrow));
+        o.insert("Shadow".into(), json!(s.shadow));
+        let t = &self.text;
+        o.insert("TextBorderColorHex".into(), json!(border(t)));
+        o.insert("TextTextColorHex".into(), json!(hex(t.text)));
+        o.insert("TextThickness".into(), json!(t.width.round() as i64));
+        o.insert("TextFontSize".into(), json!(t.size as f64));
+        o.insert("TextBold".into(), json!(t.bold));
+        let st = &self.step;
+        o.insert("StepBorderColorHex".into(), json!(border(st)));
+        o.insert("StepFillColorHex".into(), json!(hex(st.fill)));
+        o.insert("StepTextColorHex".into(), json!(hex(st.text)));
+        o.insert("StepThickness".into(), json!(st.width.round() as i64));
+        o.insert("StepFontSize".into(), json!(st.size as f64));
+        o.insert("StepTextBold".into(), json!(st.bold));
+        let h = self.highlight;
+        o.insert("HighlightFillColorHex".into(), json!(hex([h[0], h[1], h[2], 255])));
+        if let Some((_, n)) = TOOL_NAMES.iter().find(|(t, _)| *t == self.last_tool) {
+            o.insert("LastUsedAnnotationTool".into(), json!(n));
+        }
+    }
+
+    /// The style a new shape of this tool gets.
+    pub fn style_for(&self, tool: Tool) -> Style {
+        match tool {
+            Tool::Text => self.text,
+            Tool::Step => self.step,
+            Tool::Highlight => Style { rgb: self.highlight, ..self.shape },
+            _ => self.shape,
+        }
+    }
+
+    /// Keeps `st` as this tool's style.
+    pub fn store(&mut self, tool: Tool, st: &Style) {
+        let before = self.clone();
+        match tool {
+            Tool::Text => self.text = *st,
+            Tool::Step => self.step = *st,
+            Tool::Highlight => self.highlight = st.rgb,
+            Tool::Rect | Tool::Ellipse | Tool::Line | Tool::Arrow | Tool::Pen => self.shape = *st,
+            _ => {}
+        }
+        // The shadow switch is one for all tools.
+        for s in [&mut self.shape, &mut self.text, &mut self.step] {
+            s.shadow = st.shadow;
+        }
+        if *self != before {
+            self.changed = true;
+        }
+    }
+
+    /// Remembers the tool for next time, if it is one ShareX remembers.
+    pub fn used(&mut self, tool: Tool) {
+        if TOOL_NAMES.iter().any(|(t, _)| *t == tool) && self.last_tool != tool {
+            self.last_tool = tool;
+            self.changed = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn options_round_trip_in_sharex_form() {
+        let d = ToolStyles::default();
+        assert_eq!(d.shape.rgb, [0xF2, 0x3C, 0x3C]);
+        assert_eq!((d.text.width, d.text.size, d.step.size), (8.0, 48.0, 30.0));
+        assert_eq!(d.step.alpha, 0, "steps have no border by default");
+        assert_eq!(d.last_tool, Tool::Rect);
+        let mut t = d.clone();
+        t.store(Tool::Arrow, &Style { width: 6.0, arrow: annotate::ArrowHead::Modern, shadow: true, ..d.shape });
+        t.used(Tool::Text);
+        let mut v = json!({ "RememberWindowState": true });
+        t.write(&mut v);
+        assert_eq!(v["Thickness"], json!(6));
+        assert_eq!(v["ArrowStyle"], json!("Modern"));
+        assert_eq!(v["BorderColorHex"], json!("#FFF23C3C"));
+        assert_eq!(v["StepBorderColorHex"], json!("#00FFFFFF"));
+        assert_eq!(v["RememberWindowState"], json!(true), "other fields are kept");
+        let back = ToolStyles::load(&v);
+        assert_eq!(back.shape.width, 6.0);
+        assert!(back.text.shadow, "the shadow switch is shared");
+        assert_eq!(back.last_tool, Tool::Text);
+    }
+}

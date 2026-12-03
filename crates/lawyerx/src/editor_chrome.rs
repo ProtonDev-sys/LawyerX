@@ -180,21 +180,29 @@ impl Opt {
 }
 
 /// The tool options row for a tool (MainViewModel.ToolOptions), each with whether LawyerX
-/// carries it out yet: the one colour and the thickness or text size are live.
+/// carries it out yet.
 fn options_of(tool: Tool) -> Vec<(Opt, bool)> {
     use Opt::*;
     match tool {
-        Tool::Rect => vec![(BorderColor, true), (FillColor, false), (Thickness, true), (BorderStyle, false), (CornerRadius, false), (Shadow, false)],
-        Tool::Ellipse => vec![(BorderColor, true), (FillColor, false), (Thickness, true), (BorderStyle, false), (Shadow, false)],
-        Tool::Line => vec![(BorderColor, true), (Thickness, true), (BorderStyle, false), (Shadow, false)],
-        Tool::Arrow => vec![(BorderColor, true), (Thickness, true), (ArrowStyle, false), (Rounded, false), (Shadow, false)],
-        Tool::Pen => vec![(BorderColor, true), (Thickness, true), (BorderStyle, false), (FreehandArrow, false), (Shadow, false)],
-        Tool::Text => vec![(BorderColor, false), (TextColor, true), (Thickness, false), (Font, false), (Align, false), (FontSize, true), (Bold, false), (Italic, false), (Shadow, false)],
-        Tool::Step => vec![(BorderColor, false), (FillColor, true), (TextColor, false), (Thickness, false), (FontSize, true), (Bold, false), (StepType, false), (StartNumber, false), (Tail, false), (Shadow, false)],
+        Tool::Rect => vec![(BorderColor, true), (FillColor, true), (Thickness, true), (BorderStyle, true), (CornerRadius, true), (Shadow, true)],
+        Tool::Ellipse => vec![(BorderColor, true), (FillColor, true), (Thickness, true), (BorderStyle, true), (Shadow, true)],
+        Tool::Line => vec![(BorderColor, true), (Thickness, true), (BorderStyle, true), (Shadow, true)],
+        Tool::Arrow => vec![(BorderColor, true), (Thickness, true), (ArrowStyle, true), (Rounded, true), (Shadow, true)],
+        Tool::Pen => vec![(BorderColor, true), (Thickness, true), (BorderStyle, true), (FreehandArrow, true), (Shadow, true)],
+        Tool::Text => vec![(BorderColor, true), (TextColor, true), (Thickness, true), (Font, false), (Align, false), (FontSize, true), (Bold, true), (Italic, false), (Shadow, true)],
+        Tool::Step => vec![(BorderColor, true), (FillColor, true), (TextColor, true), (Thickness, true), (FontSize, true), (Bold, true), (StepType, false), (StartNumber, false), (Tail, false), (Shadow, true)],
         Tool::Highlight => vec![(FillColor, true)],
         Tool::Blur | Tool::Pixelate => vec![(Strength, false)],
         Tool::Select | Tool::Crop | Tool::Redact => Vec::new(),
     }
+}
+
+const RADII: [f32; 10] = [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 15.0, 20.0, 25.0, 30.0];
+
+/// A 36 x 14 preview of an arrow style.
+fn arrow_preview(p: &egui::Painter, r: ERect, style: annotate::ArrowHead, ink: Color32) {
+    let item = annotate::Item { id: 0, shape: Shape::Arrow { from: annotate::Pt::new(r.min.x, r.center().y), to: annotate::Pt::new(r.max.x, r.center().y) }, style: Style { width: 1.5, arrow: style, rgb: [ink.r(), ink.g(), ink.b()], alpha: ink.a(), ..Style::default() } };
+    paint_item(p, &item, &Xf { origin: pos2(0.0, 0.0), scale: 1.0 }, None);
 }
 
 const THICKNESSES: [f32; 10] = [2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0];
@@ -454,15 +462,24 @@ impl Editor {
             let open = self.chrome.option_popup.is_some_and(|(p, _)| p == *o);
             painter.rect_filled(r, CornerRadius::same(4), if hover || open { sx.control_hover } else { sx.control });
             painter.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
-            let ink = if *on { sx.text } else { dim(sx.text) };
-            let colour = rgb(self.style.rgb);
+            let toggled = match o {
+                Opt::Bold => self.style.bold,
+                Opt::Rounded => self.style.rounded,
+                Opt::FreehandArrow => self.style.freehand_arrow,
+                Opt::Shadow => self.style.shadow,
+                _ => false,
+            } && *on;
+            if toggled {
+                accent_fill(&painter, sx, r, 4);
+            }
+            let ink = if toggled { sx.on_accent } else if *on { sx.text } else { dim(sx.text) };
             let content = ERect::from_min_max(r.min + vec2(8.0, 0.0), r.max - vec2(22.0, 0.0));
             let dropdown = matches!(o, Opt::BorderColor | Opt::FillColor | Opt::TextColor | Opt::Thickness | Opt::CornerRadius | Opt::FontSize | Opt::BorderStyle | Opt::ArrowStyle | Opt::StepType | Opt::Font | Opt::Align | Opt::StartNumber);
             match o {
                 Opt::BorderColor | Opt::FillColor | Opt::TextColor => {
                     let sw = ERect::from_min_size(pos2(content.min.x, r.center().y - 12.0), vec2(24.0, 24.0));
                     checkerboard(&painter.with_clip_rect(sw), sw, self.dark);
-                    let c = if *on { colour } else { dim(sx.text_secondary) };
+                    let c = if *on { rgba(self.colour_of(*o)) } else { dim(sx.text_secondary) };
                     if *o == Opt::BorderColor {
                         // A "hole": a 5 px ring of the colour around the checker.
                         painter.rect_stroke(sw, CornerRadius::same(4), Stroke::new(5.0, c), StrokeKind::Inside);
@@ -470,7 +487,8 @@ impl Editor {
                         painter.rect_filled(sw, CornerRadius::same(4), c);
                     }
                     if *o == Opt::TextColor {
-                        let a = if luminance(self.style.rgb) > 0.6 { Color32::BLACK } else { Color32::WHITE };
+                        let t = self.style.text;
+                        let a = if luminance([t[0], t[1], t[2]]) > 0.6 { Color32::BLACK } else { Color32::WHITE };
                         painter.text(sw.center(), Align2::CENTER_CENTER, "A", theme::semibold(14.0), if *on { a } else { dim(a) });
                     }
                 }
@@ -493,9 +511,11 @@ impl Editor {
                 Opt::FreehandArrow => crate::icons::modern(&painter, "image-editor.arrow", r, 20.0, ink),
                 Opt::Tail => crate::icons::modern(&painter, "message-check", r, 20.0, ink),
                 Opt::Shadow => crate::icons::modern(&painter, "theme", r, 20.0, ink),
-                Opt::BorderStyle | Opt::ArrowStyle => {
-                    painter.line_segment([pos2(content.min.x, r.center().y), pos2(content.min.x + 36.0, r.center().y)], Stroke::new(2.0, ink));
+                Opt::BorderStyle => {
+                    let a = pos2(content.min.x, r.center().y);
+                    stroke_path(&painter, &[a, a + vec2(40.0, 0.0)], false, Stroke::new(2.0, ink), self.style.dash, false);
                 }
+                Opt::ArrowStyle => arrow_preview(&painter, ERect::from_min_size(pos2(content.min.x, r.center().y - 7.0), vec2(40.0, 14.0)), self.style.arrow, ink),
                 Opt::StepType => {
                     painter.text(pos2(content.min.x, r.center().y), Align2::LEFT_CENTER, "1, 2, 3 ...", theme::ui(13.0), ink);
                 }
@@ -506,7 +526,8 @@ impl Editor {
                     painter.text(pos2(content.min.x, r.center().y), Align2::LEFT_CENTER, "Segoe UI", theme::ui(13.0), ink);
                 }
                 Opt::CornerRadius => {
-                    painter.text(pos2(content.min.x, r.center().y), Align2::LEFT_CENTER, "0", theme::ui(13.0), ink);
+                    let v = if *on { format!("{:.0}", self.style.radius) } else { "0".into() };
+                    painter.text(pos2(content.min.x, r.center().y), Align2::LEFT_CENTER, v, theme::ui(13.0), ink);
                 }
             }
             if dropdown {
@@ -515,9 +536,50 @@ impl Editor {
             let clicked = resp.clicked();
             resp.on_hover_text(if *on { o.tooltip().to_string() } else { format!("{}\n{NOT_YET}", o.tooltip()) });
             if clicked {
-                self.chrome.option_popup = if open { None } else { Some((*o, r)) };
+                match o {
+                    // Toggles act at once.
+                    Opt::Bold => self.apply_style(|s| s.bold = !s.bold),
+                    Opt::Rounded => self.apply_style(|s| s.rounded = !s.rounded),
+                    Opt::FreehandArrow => self.apply_style(|s| s.freehand_arrow = !s.freehand_arrow),
+                    Opt::Shadow => self.apply_style(|s| s.shadow = !s.shadow),
+                    _ => self.chrome.option_popup = if open { None } else { Some((*o, r)) },
+                }
             }
         }
+    }
+
+    /// The colour an option edits: the border, the fill (a highlight's colour), or the text.
+    fn colour_of(&self, o: Opt) -> [u8; 4] {
+        let st = &self.style;
+        match o {
+            Opt::FillColor if self.current_tool() == Tool::Highlight => [st.rgb[0], st.rgb[1], st.rgb[2], 255],
+            Opt::FillColor => st.fill,
+            Opt::TextColor => st.text,
+            _ => [st.rgb[0], st.rgb[1], st.rgb[2], st.alpha],
+        }
+    }
+
+    fn set_colour(&mut self, o: Opt, c: [u8; 4]) {
+        let highlight = self.current_tool() == Tool::Highlight;
+        match o {
+            Opt::FillColor if highlight => self.apply_style(|s| s.rgb = [c[0], c[1], c[2]]),
+            Opt::FillColor => self.apply_style(|s| s.fill = c),
+            Opt::TextColor => self.apply_style(|s| s.text = c),
+            _ => self.apply_style(|s| {
+                s.rgb = [c[0], c[1], c[2]];
+                s.alpha = c[3];
+            }),
+        }
+    }
+
+    /// The tool whose options the row shows: the selected shape's with Select.
+    fn current_tool(&self) -> Tool {
+        if self.tool == Tool::Select {
+            if let Some(i) = self.selected.and_then(|id| self.doc.get(id)) {
+                return tool_of(&i.shape);
+            }
+        }
+        self.tool
     }
 
     /// The open tool option popup: colours, thickness or font size (popup-border, below, 4 apart).
@@ -525,11 +587,20 @@ impl Editor {
         let Some((opt, anchor)) = self.chrome.option_popup else { return };
         let (cols, cell, n) = match opt {
             Opt::Thickness => (5, 32.0, THICKNESSES.len()),
+            Opt::CornerRadius => (5, 36.0, RADII.len()),
             Opt::FontSize => (1, 32.0, FONT_SIZES.len()),
-            _ => (6, 28.0, COLORS.len()),
+            Opt::BorderStyle => (1, 32.0, annotate::Dash::ALL.len()),
+            Opt::ArrowStyle => (1, 32.0, annotate::ArrowHead::ALL.len()),
+            // The palette, then transparent.
+            _ => (6, 28.0, COLORS.len() + 1),
         };
         let rows = n.div_ceil(cols);
-        let w = if opt == Opt::FontSize { 90.0 } else { cols as f32 * (cell + 4.0) + 12.0 };
+        let list = matches!(opt, Opt::FontSize | Opt::BorderStyle | Opt::ArrowStyle);
+        let w = match opt {
+            Opt::FontSize => 90.0,
+            Opt::BorderStyle | Opt::ArrowStyle => 168.0,
+            _ => cols as f32 * (cell + 4.0) + 12.0,
+        };
         let h = rows as f32 * (cell + 4.0) + 12.0;
         let panel = ERect::from_min_size(pos2(anchor.min.x, anchor.max.y + 4.0), vec2(w, h));
         let mut chosen = None;
@@ -542,7 +613,7 @@ impl Editor {
             ui.allocate_rect(panel, Sense::click());
             for k in 0..n {
                 let (c, rw) = (k % cols, k / cols);
-                let cw = if opt == Opt::FontSize { w - 12.0 } else { cell };
+                let cw = if list { w - 12.0 } else { cell };
                 let r = ERect::from_min_size(pos2(panel.min.x + 6.0 + c as f32 * (cell + 4.0), panel.min.y + 6.0 + rw as f32 * (cell + 4.0)), vec2(cw, cell));
                 let resp = ui.interact(r, ui.scope_id().with(("opt-cell", k)), Sense::click());
                 if resp.hovered() {
@@ -565,14 +636,45 @@ impl Editor {
                             chosen = Some(k);
                         }
                     }
-                    _ => {
-                        let sw = r.shrink(2.0);
-                        painter.rect_filled(sw, CornerRadius::same(4), rgb(COLORS[k]));
-                        painter.rect_stroke(sw, CornerRadius::same(4), Stroke::new(if self.style.rgb == COLORS[k] { 2.0 } else { 1.0 }, if self.style.rgb == COLORS[k] { sx.text } else { sx.border }), StrokeKind::Outside);
+                    Opt::CornerRadius => {
+                        painter.text(r.center(), Align2::CENTER_CENTER, format!("{:.0}", RADII[k]), theme::ui(13.0), sx.text);
+                        if (self.style.radius - RADII[k]).abs() < 0.5 {
+                            painter.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, sx.accent), StrokeKind::Inside);
+                        }
                         if resp.clicked() {
                             chosen = Some(k);
                         }
-                        resp.on_hover_text(format!("#{:02X}{:02X}{:02X}", COLORS[k][0], COLORS[k][1], COLORS[k][2]));
+                    }
+                    Opt::BorderStyle => {
+                        let d = annotate::Dash::ALL[k];
+                        let a = pos2(r.min.x + 8.0, r.center().y);
+                        stroke_path(&painter, &[a, a + vec2(36.0, 0.0)], false, Stroke::new(2.0, sx.text), d, false);
+                        let name = match d { annotate::Dash::DashDot => "Dash Dot", annotate::Dash::DashDotDot => "Dash Dot Dot", other => other.name() };
+                        painter.text(pos2(r.min.x + 54.0, r.center().y), Align2::LEFT_CENTER, name, theme::ui(13.0), sx.text);
+                        if resp.clicked() {
+                            chosen = Some(k);
+                        }
+                    }
+                    Opt::ArrowStyle => {
+                        let style = annotate::ArrowHead::ALL[k];
+                        arrow_preview(&painter, ERect::from_min_size(pos2(r.min.x + 8.0, r.center().y - 7.0), vec2(36.0, 14.0)), style, sx.text);
+                        painter.text(pos2(r.min.x + 54.0, r.center().y), Align2::LEFT_CENTER, style.name(), theme::ui(13.0), sx.text);
+                        if resp.clicked() {
+                            chosen = Some(k);
+                        }
+                    }
+                    _ => {
+                        let sw = r.shrink(2.0);
+                        let current = self.colour_of(opt);
+                        let c = if k < COLORS.len() { [COLORS[k][0], COLORS[k][1], COLORS[k][2], 255] } else { [0xFF, 0xFF, 0xFF, 0] };
+                        checkerboard(&painter.with_clip_rect(sw), sw, self.dark);
+                        painter.rect_filled(sw, CornerRadius::same(4), rgba(c));
+                        let on = current == c || (c[3] == 0 && current[3] == 0);
+                        painter.rect_stroke(sw, CornerRadius::same(4), Stroke::new(if on { 2.0 } else { 1.0 }, if on { sx.text } else { sx.border }), StrokeKind::Outside);
+                        if resp.clicked() {
+                            chosen = Some(k);
+                        }
+                        resp.on_hover_text(if c[3] == 0 { "Transparent".to_string() } else { format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]) });
                     }
                 }
             }
@@ -581,7 +683,13 @@ impl Editor {
             match opt {
                 Opt::Thickness => self.apply_style(|s| s.width = THICKNESSES[k]),
                 Opt::FontSize => self.apply_style(|s| s.size = FONT_SIZES[k]),
-                _ => self.apply_style(|s| s.rgb = COLORS[k]),
+                Opt::CornerRadius => self.apply_style(|s| s.radius = RADII[k]),
+                Opt::BorderStyle => self.apply_style(|s| s.dash = annotate::Dash::ALL[k]),
+                Opt::ArrowStyle => self.apply_style(|s| s.arrow = annotate::ArrowHead::ALL[k]),
+                _ => {
+                    let c = if k < COLORS.len() { [COLORS[k][0], COLORS[k][1], COLORS[k][2], 255] } else { [0xFF, 0xFF, 0xFF, 0] };
+                    self.set_colour(opt, c);
+                }
             }
             self.chrome.option_popup = None;
         }
@@ -982,7 +1090,7 @@ impl Editor {
 }
 
 /// The tool that draws a shape (for the options row of a selected shape).
-fn tool_of(shape: &Shape) -> Tool {
+pub(super) fn tool_of(shape: &Shape) -> Tool {
     match shape {
         Shape::Arrow { .. } => Tool::Arrow,
         Shape::Line { .. } => Tool::Line,
