@@ -270,6 +270,7 @@ pub const HONOURED: &[&str] = &[
     "CaptureSettings.ScreenRecordVideoBitrate",
     "CaptureSettings.ScreenRecordShowTimer",
     "CaptureSettings.ScreenRecordShowButtonLabels",
+    "CaptureSettings.ScreenRecordAskConfirmationOnAbort",
     "UploadSettings.NameFormatPattern",
     "UploadSettings.NameFormatPatternActiveWindow",
 ];
@@ -322,6 +323,10 @@ pub struct TaskView {
     pub fixed_duration: Option<f32>,
     pub bitrate_kbps: u32,
     pub show_timer: bool,
+    /// The recording window's buttons show their labels (86 wide) rather than icons only.
+    pub button_labels: bool,
+    /// Abort asks "Abort this recording?" first.
+    pub ask_abort: bool,
     /// The toast's look and behaviour (ShareX's ToastWindow* settings).
     pub toast: crate::toast::ToastConfig,
     pub jpeg: bool,
@@ -388,6 +393,8 @@ impl TaskView {
             fixed_duration: doc.bool("CaptureSettings.ScreenRecordFixedDuration").then(|| doc.num("CaptureSettings.ScreenRecordDuration").min(86400.0) as f32).filter(|d| *d > 0.0),
             bitrate_kbps: doc.num("CaptureSettings.ScreenRecordVideoBitrate").clamp(100.0, 200000.0) as u32,
             show_timer: doc.bool("CaptureSettings.ScreenRecordShowTimer"),
+            button_labels: doc.bool("CaptureSettings.ScreenRecordShowButtonLabels"),
+            ask_abort: doc.bool("CaptureSettings.ScreenRecordAskConfirmationOnAbort"),
             jpeg: format.eq_ignore_ascii_case("JPEG"),
             auto_jpeg: format.eq_ignore_ascii_case("PNG") && doc.bool("ImageSettings.ImageAutoUseJPEG"),
             jpeg_quality: doc.num("ImageSettings.ImageJPEGQuality").clamp(1.0, 100.0) as u8,

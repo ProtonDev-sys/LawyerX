@@ -265,9 +265,6 @@ pub struct App {
     /// The setup bar was just confirmed: the next start records at once.
     setup_passed: bool,
     /// A recording waiting out its start delay.
-    pending_record_at: Option<recording::PendingRecord>,
-    /// The pending start delay just ran out: the next start records at once.
-    delay_passed: bool,
     /// What the setup bar asked for, carried out on the next turn of the event loop.
     pending_setup_action: Option<crate::recsetup::SetupAction>,
     /// The settings a recording started from a hotkey with its own settings uses.
@@ -517,8 +514,6 @@ impl App {
             rec_setup: None,
             record_row: None,
             setup_passed: false,
-            pending_record_at: None,
-            delay_passed: false,
             pending_setup_action: None,
             window_capture: false,
             record_view: None,
@@ -1834,7 +1829,7 @@ impl App {
             Some(crate::jobs::Run::Capture(k)) => k,
             Some(crate::jobs::Run::Action(a)) => {
                 // A recording hotkey with its own capture settings records with them.
-                if matches!(a, Action::Record | Action::RecordGif) && w.custom() && !self.recording_active() && self.rec_setup.is_none() && self.pending_record_at.is_none() && self.overlay.is_none() {
+                if matches!(a, Action::Record | Action::RecordGif) && w.custom() && !self.recording_active() && self.rec_setup.is_none() && self.overlay.is_none() {
                     self.record_view = Some(self.settings.view_for(Some(&w)));
                     self.record_row = Some(i);
                 }
@@ -1882,9 +1877,6 @@ impl App {
         self.active_workflow = None;
         // Row numbers changed: what was saved for a row must not land in another.
         self.record_row = None;
-        if let Some(p) = self.pending_record_at.as_mut() {
-            p.row = None;
-        }
         self.forget_setup_row();
     }
 
@@ -2125,7 +2117,7 @@ impl App {
             }
             Cmd::RecordFrom(from, gif) => self.record_from(el, from, gif),
             Cmd::StopRecording => self.stop_recording(),
-            Cmd::PauseRecording => self.recbar_action(crate::recbar::Action::TogglePause),
+            Cmd::PauseRecording => self.recbar_action(crate::recbar::Action::PauseResume),
             Cmd::AbortRecording => self.abort_recording(),
             Cmd::PinClipboard => match os::clipboard::get_image().or_else(|| {
                 // ShareX's TryGetImage also takes the first image file copied in Explorer.
@@ -2370,6 +2362,7 @@ impl App {
         let mut pin_action = None;
         let kind = win.kind.clone();
         let recbar_view = if kind == WinKind::RecBar { self.recbar_view() } else { None };
+        let frame_info = if kind == WinKind::RecFrame { self.record_frame_info(id) } else { None };
         let Some(win) = self.wins.get_mut(&id) else { return };
         let t_frame = Instant::now();
         let mut output = match &kind {
@@ -2453,7 +2446,11 @@ impl App {
                     palette.ui(ui, &mut gpu, settings, dark);
                 })
             }
-            WinKind::RecFrame => win.egui.run_ui(raw, |_| {}),
+            WinKind::RecFrame => win.egui.run_ui(raw, |ui| {
+                if let Some((strip, origin, accent)) = frame_info {
+                    recbar::paint_frame(ui, strip, origin, accent);
+                }
+            }),
             WinKind::RecSetup => {
                 let dark = self.dark;
                 let mut state = self.rec_setup.as_mut();
@@ -2534,7 +2531,8 @@ impl App {
         // The card's timer is its deadline; a redraw must not cancel it.
         win.repaint_at = match kind {
             // The recording clock ticks; a quarter second keeps it current at no real cost.
-            WinKind::RecBar => Some(Instant::now() + Duration::from_millis(250)),
+            // The timer shows hundredths (ShareX refreshes it every 50 ms).
+            WinKind::RecBar => Some(Instant::now() + Duration::from_millis(50)),
             _ => None,
         };
 
@@ -4361,9 +4359,6 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(a) = self.pending_setup_action.take() {
                     self.setup_action(el, a);
                 }
-                if self.overlay.is_none() && self.pending_record_at.as_ref().is_some_and(|p| Instant::now() >= p.at) {
-                    self.fire_pending_record(el);
-                }
                 if let Some(command) = self.pending_command.take() {
                     self.run_palette_command(el, command);
                 }
@@ -4500,9 +4495,6 @@ impl ApplicationHandler<UserEvent> for App {
         if self.toast_next.is_some_and(|at| at <= now) {
             self.toast_tick();
         }
-        if self.pending_record_at.as_ref().is_some_and(|p| p.at <= now) {
-            let _ = self.proxy.send_event(UserEvent::Wake);
-        }
         // Recording a shortcut gives up after 20 s without a key; wake for that.
         if let Some(t) = self.keyrec_since {
             next = Some(t + Duration::from_secs(20) + Duration::from_millis(50));
@@ -4587,7 +4579,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         // The toast's timers and a delayed recording start (merged last, so nothing above
         // replaces them).
-        for at in [self.toast_next, self.pending_record_at.as_ref().map(|p| p.at).filter(|at| *at > now)].into_iter().flatten() {
+        if let Some(at) = self.toast_next {
             next = Some(next.map_or(at, |n: Instant| n.min(at)));
         }
         el.set_control_flow(match next {

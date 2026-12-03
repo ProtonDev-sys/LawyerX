@@ -13,12 +13,14 @@
 use super::*;
 use crate::overlay::Purpose;
 use crate::recbar;
+use egui::Color32;
+use lx_core::Point;
 use std::path::PathBuf;
 
 /// The screen recorder setup bar while it is open (ShareX's ScreenRecorderBar).
 pub(super) struct SetupBar {
     win: WindowId,
-    frame: Vec<WindowId>,
+    frame: Vec<(WindowId, Rect)>,
     capture: Capture,
     gif: bool,
     row: Option<usize>,
@@ -29,15 +31,6 @@ pub(super) struct SetupBar {
     size: (u32, u32),
     placed: bool,
     pub(super) ui: crate::recsetup::RecSetup,
-}
-
-/// A recording waiting out its start delay, with the settings it records with.
-pub(super) struct PendingRecord {
-    capture: Capture,
-    gif: bool,
-    pub(super) at: Instant,
-    view: crate::tasksettings::TaskView,
-    pub(super) row: Option<usize>,
 }
 
 /// A finished recording, as reported back to the event loop.
@@ -59,10 +52,19 @@ pub(super) struct ActiveRecording {
     capture: Capture,
     path: PathBuf,
     bar: Option<WindowId>,
-    frame: Vec<WindowId>,
+    /// The frame's four sides: window and its strip in desktop pixels.
+    frame: Vec<(WindowId, Rect)>,
     shown_at: Instant,
     /// The task settings it records with (the hotkey's own, or the defaults).
     view: crate::tasksettings::TaskView,
+    /// Counting down the start delay (ShareX's Waiting): recording starts then.
+    starts_at: Option<Instant>,
+    monitor: MonitorInfo,
+    area: Rect,
+    /// The "Abort this recording?" strip is showing.
+    confirm_abort: bool,
+    /// The frame colour last drawn, so the sides redraw when it changes.
+    accent: Option<Color32>,
 }
 
 impl App {
@@ -70,26 +72,21 @@ impl App {
         self.recording.is_some()
     }
 
-    /// The record shortcut: start choosing an area, or stop the running recording.
+    /// The record shortcut: start choosing an area, or Start/Stop on the recording window.
     pub(super) fn toggle_recording(&mut self, el: &ActiveEventLoop, gif: bool) {
         // While the setup bar is open the record shortcut means Record.
         if self.rec_setup.is_some() {
             self.setup_action(el, crate::recsetup::SetupAction::Record);
             return;
         }
-        // During the start delay the shortcut skips the wait (ScreenRecordWindow).
-        if self.pending_record_at.is_some() {
-            self.fire_pending_record(el);
-            return;
-        }
         if self.recording.is_some() {
-            self.stop_recording();
+            self.recbar_action(recbar::Action::StartStop);
         } else if self.overlay.is_none() {
             self.begin_region(el, if gif { Purpose::RecordGif } else { Purpose::Record });
         }
     }
 
-    /// Starts recording an area known without the overlay, or stops the running recording
+    /// Starts recording an area known without the overlay, or Start/Stop on the running one
     /// (ShareX's Start/Stop screen recording using active window / pre configured / last region).
     pub(super) fn record_from(&mut self, el: &ActiveEventLoop, from: crate::commands::RecordArea, gif: bool) {
         use crate::commands::RecordArea;
@@ -97,12 +94,8 @@ impl App {
             self.setup_action(el, crate::recsetup::SetupAction::Record);
             return;
         }
-        if self.pending_record_at.is_some() {
-            self.fire_pending_record(el);
-            return;
-        }
         if self.recording.is_some() {
-            self.stop_recording();
+            self.recbar_action(recbar::Action::StartStop);
             return;
         }
         if self.overlay.is_some() || self.pending_recording.is_some() {
@@ -127,16 +120,13 @@ impl App {
 
     /// Stops recording and deletes what was recorded (ShareX's Abort screen recording).
     pub(super) fn abort_recording(&mut self) {
-        // The abort shortcut cancels the setup bar or a pending delayed start.
+        // The abort shortcut cancels the setup bar.
         if self.rec_setup.is_some() {
             self.setup_cancel();
             return;
         }
-        if self.pending_record_at.take().is_some() {
-            return;
-        }
         let Some(mut active) = self.recording.take() else { return };
-        for id in active.bar.take().into_iter().chain(active.frame.drain(..)) {
+        for id in active.bar.take().into_iter().chain(active.frame.drain(..).map(|f| f.0)) {
             self.close_window(id);
         }
         #[cfg(feature = "record")]
@@ -153,11 +143,25 @@ impl App {
         log::info!("recording aborted");
     }
 
+    /// Where the next recording is written (a GIF goes through a temporary MP4).
+    fn record_path(&self, gif: bool) -> Option<PathBuf> {
+        let now = chrono::Local::now();
+        let stem = pipeline::file_name(now).trim_end_matches(".png").to_string();
+        if gif {
+            return Some(std::env::temp_dir().join(format!("{stem} {} {}.mp4", std::process::id(), self.capture_seq)));
+        }
+        let dir = self.settings.video_dir().join(now.format("%Y-%m").to_string());
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            log::error!("could not create {}: {e}", dir.display());
+            return None;
+        }
+        Some(pipeline::unique_path(&dir, &format!("{stem}.mp4")))
+    }
+
     /// Called with the area picked in the overlay.
     pub(super) fn start_recording(&mut self, el: &ActiveEventLoop, capture: Capture, gif: bool) {
         // Taken first, so no early return leaves them for the next recording.
         let passed = std::mem::take(&mut self.setup_passed);
-        let delayed = std::mem::take(&mut self.delay_passed);
         let row = self.record_row.take();
         let view = self.record_view.take().unwrap_or_else(|| self.settings.task().clone());
         if self.recording.is_some() {
@@ -176,65 +180,65 @@ impl App {
             self.open_record_setup(el, Capture { rect: area, ..capture }, gif, row, &monitor);
             return;
         }
-        // Then the start delay (ScreenRecordManager.cs:305-312), with or without the bar.
-        if let Some(d) = view.start_delay.filter(|_| !delayed) {
-            self.pending_record_at = Some(PendingRecord { capture: Capture { rect: area, ..capture }, gif, at: Instant::now() + Duration::from_secs_f32(d), view, row });
-            return;
-        }
-        let now = chrono::Local::now();
-        let stem = pipeline::file_name(now).trim_end_matches(".png").to_string();
-        let path = if gif {
-            // The MP4 is only an intermediate step for a GIF.
-            std::env::temp_dir().join(format!("{stem} {}.mp4", std::process::id()))
-        } else {
-            let dir = self.settings.video_dir().join(now.format("%Y-%m").to_string());
-            if let Err(e) = std::fs::create_dir_all(&dir) {
-                log::error!("could not create {}: {e}", dir.display());
-                return;
-            }
-            pipeline::unique_path(&dir, &format!("{stem}.mp4"))
-        };
-        #[cfg(feature = "record")]
-        let recorder = {
-            use os::record::{Options, Recorder, Target};
-            let target = if area == monitor.rect { Target::Monitor(monitor.id.clone()) } else { Target::Region(area) };
-            let t = &view;
-            let options = Options { fps: if gif { t.gif_fps.max(10) * 2 } else { t.fps }, bitrate_kbps: (!gif).then_some(t.bitrate_kbps), cursor: t.record_cursor, system_audio: t.system_audio && !gif, path: path.clone() };
-            match Recorder::start(target, options) {
-                Ok(r) => Some(r),
-                Err(e) => {
-                    log::error!("recording could not start: {e}");
-                    self.recording_failed(capture, format!("Could not record: {e}"));
-                    return;
-                }
-            }
-        };
         #[cfg(not(feature = "record"))]
         {
-            let _ = (el, area, monitor, path, gif);
+            let _ = (el, area, monitor, gif, view);
             self.recording_failed(capture, "This build cannot record".into());
-            return;
         }
         #[cfg(feature = "record")]
         {
-            log::info!("recording {}x{} at ({}, {}) to {}", area.w, area.h, area.x, area.y, path.display());
+            let Some(path) = self.record_path(gif) else { return };
             if self.settings.last_record_region != Some(area) {
                 self.settings.last_record_region = Some(area);
                 if let Err(e) = self.settings.save() {
                     log::error!("could not save settings: {e}");
                 }
             }
-            let device = gfx.device_index_for_monitor(&monitor.id);
+            let device = self.gfx.as_ref().map(|g| g.device_index_for_monitor(&monitor.id)).unwrap_or(0);
+            // The start delay counts down in the window (ScreenRecordManager.cs:305-313).
+            let starts_at = view.start_delay.map(|d| Instant::now() + Duration::from_secs_f32(d));
+            self.recording = Some(ActiveRecording { recorder: None, gif, capture: Capture { rect: area, ..capture }, path, bar: None, frame: Vec::new(), shown_at: Instant::now(), view, starts_at, monitor: monitor.clone(), area, confirm_abort: false, accent: None });
             let frame = self.create_record_frame(el, area, &monitor, device);
             let bar = self.create_record_bar(el, area, &monitor, device);
-            self.recording = Some(ActiveRecording { recorder, gif, capture: Capture { rect: area, ..capture }, path, bar, frame, shown_at: Instant::now(), view });
+            if let Some(r) = self.recording.as_mut() {
+                r.frame = frame;
+                r.bar = bar;
+            }
+            if starts_at.is_none() {
+                self.launch_recorder();
+            }
+        }
+    }
+
+    /// Starts the recorder for the recording window (after the countdown, at once, or again
+    /// after Restart).
+    #[cfg(feature = "record")]
+    fn launch_recorder(&mut self) {
+        use os::record::{Options, Recorder, Target};
+        let Some(r) = self.recording.as_mut() else { return };
+        r.starts_at = None;
+        let target = if r.area == r.monitor.rect { Target::Monitor(r.monitor.id.clone()) } else { Target::Region(r.area) };
+        let t = &r.view;
+        let gif = r.gif;
+        let options = Options { fps: if gif { t.gif_fps.max(10) * 2 } else { t.fps }, bitrate_kbps: (!gif).then_some(t.bitrate_kbps), cursor: t.record_cursor, system_audio: t.system_audio && !gif, path: r.path.clone() };
+        log::info!("recording {}x{} at ({}, {}) to {}", r.area.w, r.area.h, r.area.x, r.area.y, r.path.display());
+        match Recorder::start(target, options) {
+            Ok(rec) => r.recorder = Some(rec),
+            Err(e) => {
+                log::error!("recording could not start: {e}");
+                let Some(mut active) = self.recording.take() else { return };
+                for id in active.bar.take().into_iter().chain(active.frame.drain(..).map(|f| f.0)) {
+                    self.close_window(id);
+                }
+                self.recording_failed(active.capture, format!("Could not record: {e}"));
+            }
         }
     }
 
     /// A small always-on-top window that is invisible to capture and never takes focus.
     fn floating_window(&mut self, el: &ActiveEventLoop, kind: WinKind, pos: PhysicalPosition<i32>, size: PhysicalSize<u32>, device: usize, monitor: &MonitorInfo, rounded: bool) -> Option<WindowId> {
         let attrs = Window::default_attributes()
-            .with_title("LawyerX recording")
+            .with_title("LawyerX - Screen recording")
             .with_decorations(false)
             .with_resizable(false)
             .with_visible(false)
@@ -260,79 +264,211 @@ impl App {
         Some(id)
     }
 
-    /// Four thin strips just outside the recorded area, so it is clear what is recorded.
-    fn create_record_frame(&mut self, el: &ActiveEventLoop, area: Rect, monitor: &MonitorInfo, device: usize) -> Vec<WindowId> {
-        let t = (2.0 * monitor.scale).round().max(2.0) as i32;
+    /// The frame 1 px outside the recorded area (RecordingRegionBorder), as four 1 px sides.
+    fn create_record_frame(&mut self, el: &ActiveEventLoop, area: Rect, monitor: &MonitorInfo, device: usize) -> Vec<(WindowId, Rect)> {
         let strips = [
-            Rect::new(area.x - t, area.y - t, area.w + 2 * t, t),
-            Rect::new(area.x - t, area.bottom(), area.w + 2 * t, t),
-            Rect::new(area.x - t, area.y, t, area.h),
-            Rect::new(area.right(), area.y, t, area.h),
+            Rect::new(area.x - 1, area.y - 1, area.w + 2, 1),
+            Rect::new(area.x - 1, area.bottom(), area.w + 2, 1),
+            Rect::new(area.x - 1, area.y, 1, area.h),
+            Rect::new(area.right(), area.y, 1, area.h),
         ];
         strips
             .iter()
             // A whole-screen recording has no outside; its frame would be off screen.
             .filter_map(|s| s.intersect(&monitor.rect))
-            .filter_map(|s| self.floating_window(el, WinKind::RecFrame, PhysicalPosition::new(s.x, s.y), PhysicalSize::new(s.w as u32, s.h as u32), device, monitor, false))
+            .filter_map(|s| self.floating_window(el, WinKind::RecFrame, PhysicalPosition::new(s.x, s.y), PhysicalSize::new(s.w as u32, s.h as u32), device, monitor, false).map(|id| (id, s)))
             .collect()
     }
 
-    fn create_record_bar(&mut self, el: &ActiveEventLoop, area: Rect, monitor: &MonitorInfo, device: usize) -> Option<WindowId> {
-        let (w, h) = ((recbar::WIDTH * monitor.scale).round() as i32, (recbar::HEIGHT * monitor.scale).round() as i32);
-        let gap = (10.0 * monitor.scale) as i32;
-        let work = wins::work_area_at(monitor.rect.center()).and_then(|r| r.intersect(&monitor.rect)).unwrap_or(monitor.rect);
-        let x = (area.center().x - w / 2).clamp(work.x + gap, work.right() - w - gap);
-        // Below the area if there is room, else above, else inside its bottom edge
-        // (the bar is invisible to capture, so it never appears in the recording).
-        let y = if area.bottom() + gap + h <= work.bottom() {
-            area.bottom() + gap
-        } else if area.y - gap - h >= work.y {
-            area.y - gap - h
-        } else {
-            area.bottom() - gap - h
-        };
-        self.floating_window(el, WinKind::RecBar, PhysicalPosition::new(x, y), PhysicalSize::new(w as u32, h as u32), device, monitor, true)
+    /// The toolbar's size and place (SRW.cs:604-711): centred on the area, below it when it
+    /// fits, else above when that fits, else below.
+    fn record_bar_geometry(&self) -> Option<(PhysicalPosition<i32>, PhysicalSize<u32>)> {
+        let r = self.recording.as_ref()?;
+        let s = r.monitor.scale.max(0.5);
+        let w = (recbar::width(r.view.show_timer, r.view.button_labels, r.confirm_abort) * s).ceil() as i32;
+        let h = (recbar::HEIGHT * s).ceil() as i32;
+        let work = wins::work_area_at(Point::new(r.area.x, r.area.y)).unwrap_or(r.monitor.rect);
+        let frame_top = r.area.y - 1;
+        let frame_h = r.area.h + 2;
+        let fits_below = frame_top + frame_h + 3 + h <= work.bottom();
+        let fits_above = frame_top - 3 - h >= work.y;
+        let y = if !fits_below && fits_above { frame_top - 3 - h } else { frame_top + frame_h + 3 };
+        let x = r.area.x + r.area.w / 2 - w / 2;
+        Some((PhysicalPosition::new(x, y), PhysicalSize::new(w as u32, h as u32)))
+    }
+
+    fn create_record_bar(&mut self, el: &ActiveEventLoop, _area: Rect, monitor: &MonitorInfo, device: usize) -> Option<WindowId> {
+        let (pos, size) = self.record_bar_geometry()?;
+        self.floating_window(el, WinKind::RecBar, pos, size, device, monitor, true)
+    }
+
+    /// The toolbar widens for the abort question and back.
+    fn place_record_bar(&mut self) {
+        let Some((pos, size)) = self.record_bar_geometry() else { return };
+        if let Some(w) = self.recording.as_ref().and_then(|r| r.bar).and_then(|id| self.wins.get(&id)) {
+            w.window.set_outer_position(pos);
+            let _ = w.window.request_inner_size(size);
+            w.window.request_redraw();
+        }
+    }
+
+    /// The recording's state as the window shows it.
+    fn record_status(&self) -> Option<(recbar::Status, Duration)> {
+        let r = self.recording.as_ref()?;
+        if let Some(at) = r.starts_at {
+            return Some((recbar::Status::Waiting, at.saturating_duration_since(Instant::now())));
+        }
+        #[cfg(feature = "record")]
+        {
+            let Some(rec) = r.recorder.as_ref() else { return Some((recbar::Status::Waiting, Duration::ZERO)) };
+            let elapsed = rec.elapsed();
+            // A fixed duration counts down.
+            let shown = match r.view.fixed_duration {
+                Some(d) => Duration::from_secs_f32(d).saturating_sub(elapsed),
+                None => elapsed,
+            };
+            Some(match rec.status() {
+                os::record::Status::Starting => (recbar::Status::Working, Duration::ZERO),
+                _ if rec.is_paused() => (recbar::Status::Paused, shown),
+                _ => (recbar::Status::Recording, shown),
+            })
+        }
+        #[cfg(not(feature = "record"))]
+        Some((recbar::Status::Working, Duration::ZERO))
     }
 
     pub(super) fn recbar_view(&self) -> Option<recbar::View> {
         let r = self.recording.as_ref()?;
-        #[cfg(feature = "record")]
-        {
-            let rec = r.recorder.as_ref()?;
-            let starting = matches!(rec.status(), os::record::Status::Starting);
-            Some(recbar::View { elapsed: rec.elapsed(), paused: rec.is_paused(), starting, gif: r.gif, clock: r.shown_at.elapsed().as_secs_f64(), show_timer: r.view.show_timer })
-        }
-        #[cfg(not(feature = "record"))]
-        Some(recbar::View { elapsed: Duration::ZERO, paused: false, starting: true, gif: r.gif, clock: r.shown_at.elapsed().as_secs_f64(), show_timer: r.view.show_timer })
+        let (status, timer) = self.record_status()?;
+        Some(recbar::View { status, timer, show_timer: r.view.show_timer, labels: r.view.button_labels, confirm: r.confirm_abort, dark: self.dark })
     }
 
-    /// Checked on every bar redraw: a recorder that failed on its own is stopped, so the
-    /// user sees what went wrong instead of a clock that never moves.
+    /// A frame side's strip, frame corner and colour, for drawing it.
+    pub(super) fn record_frame_info(&self, id: WindowId) -> Option<(Rect, Point, Color32)> {
+        // The setup bar's outline (ShareX draws it the same way, in Goldenrod).
+        if let Some(s) = self.rec_setup.as_ref() {
+            if let Some(f) = s.frame.iter().find(|f| f.0 == id) {
+                return Some((f.1, Point::new(s.area.x - 1, s.area.y - 1), recbar::GOLDENROD));
+            }
+        }
+        let r = self.recording.as_ref()?;
+        let strip = r.frame.iter().find(|f| f.0 == id)?.1;
+        let accent = self.recbar_view().map(|v| v.accent()).unwrap_or(recbar::GOLDENROD);
+        Some((strip, Point::new(r.area.x - 1, r.area.y - 1), accent))
+    }
+
+    /// Checked on every toolbar redraw (50 ms): the countdown ends, a recorder that failed on
+    /// its own is stopped, a fixed duration ends, and the frame follows the state's colour.
     pub(super) fn recording_health(&mut self) {
         #[cfg(feature = "record")]
         {
+            if self.recording.as_ref().and_then(|r| r.starts_at).is_some_and(|at| Instant::now() >= at) {
+                self.launch_recorder();
+            }
             let failed = self.recording.as_ref().and_then(|r| r.recorder.as_ref()).map(|rec| matches!(rec.status(), os::record::Status::Failed(_))).unwrap_or(false);
             // "Use fixed duration": stop once the recording is that long.
             let done = self.recording.as_ref().is_some_and(|r| r.view.fixed_duration.zip(r.recorder.as_ref()).is_some_and(|(d, rec)| rec.elapsed().as_secs_f32() >= d));
             if failed || done {
                 self.stop_recording();
+                return;
+            }
+        }
+        let accent = self.recbar_view().map(|v| v.accent());
+        if let Some(r) = self.recording.as_mut() {
+            if r.accent != accent {
+                r.accent = accent;
+                for (id, _) in &r.frame {
+                    if let Some(w) = self.wins.get(id) {
+                        w.window.request_redraw();
+                    }
+                }
             }
         }
     }
 
+    /// The toolbar's buttons and the recording hotkeys (SRW.cs:251-333, 579-589).
     pub(super) fn recbar_action(&mut self, action: recbar::Action) {
+        use recbar::{Action as A, Status as S};
+        let Some((status, _)) = self.record_status() else { return };
         match action {
-            recbar::Action::Stop => self.stop_recording(),
-            recbar::Action::TogglePause => {
-                #[cfg(feature = "record")]
-                if let Some(rec) = self.recording.as_ref().and_then(|r| r.recorder.as_ref()) {
-                    if rec.is_paused() {
-                        rec.resume();
-                    } else {
-                        rec.pause();
+            A::StartStop => match status {
+                // Start now: the countdown is cut short.
+                S::Waiting => {
+                    #[cfg(feature = "record")]
+                    self.launch_recorder();
+                }
+                // As ShareX: Start/Stop while the recorder is starting aborts.
+                S::Working => self.abort_recording(),
+                S::Recording | S::Paused => self.stop_recording(),
+            },
+            A::PauseResume => match status {
+                S::Waiting => {
+                    #[cfg(feature = "record")]
+                    self.launch_recorder();
+                }
+                S::Working => {}
+                S::Recording | S::Paused => {
+                    #[cfg(feature = "record")]
+                    if let Some(rec) = self.recording.as_ref().and_then(|r| r.recorder.as_ref()) {
+                        if rec.is_paused() {
+                            rec.resume();
+                        } else {
+                            rec.pause();
+                        }
                     }
                 }
+            },
+            A::Restart if matches!(status, S::Recording | S::Paused) => {
+                // The partial file goes; recording starts over at once.
+                #[cfg(feature = "record")]
+                {
+                    let gif = self.recording.as_ref().is_some_and(|r| r.gif);
+                    let Some(path) = self.record_path(gif) else { return };
+                    if let Some(r) = self.recording.as_mut() {
+                        let old = r.recorder.take();
+                        let old_path = std::mem::replace(&mut r.path, path);
+                        r.shown_at = Instant::now();
+                        if let Some(old) = old {
+                            self.finishing.retain(|t| !t.is_finished());
+                            if let Ok(t) = std::thread::Builder::new().name("lx-record-restart".into()).spawn(move || {
+                                let _ = old.stop();
+                                let _ = std::fs::remove_file(&old_path);
+                            }) {
+                                self.finishing.push(t);
+                            }
+                        }
+                    }
+                    self.launch_recorder();
+                }
             }
+            A::Restart => {}
+            A::RequestAbort => {
+                if self.recording.as_ref().is_some_and(|r| r.view.ask_abort) {
+                    if let Some(r) = self.recording.as_mut() {
+                        r.confirm_abort = true;
+                    }
+                    self.place_record_bar();
+                } else {
+                    self.abort_recording();
+                }
+            }
+            A::CancelAbort => {
+                if let Some(r) = self.recording.as_mut() {
+                    r.confirm_abort = false;
+                }
+                self.place_record_bar();
+            }
+            A::ConfirmAbort => self.abort_recording(),
+        }
+        // Every state change hides the question.
+        if !matches!(action, A::RequestAbort) {
+            if let Some(r) = self.recording.as_mut().filter(|r| r.confirm_abort) {
+                r.confirm_abort = false;
+                self.place_record_bar();
+            }
+        }
+        if let Some(w) = self.recording.as_ref().and_then(|r| r.bar).and_then(|id| self.wins.get(&id)) {
+            w.window.request_redraw();
         }
     }
 
@@ -343,12 +479,13 @@ impl App {
             self.setup_cancel();
             return;
         }
-        // Stop during the start delay calls the recording off.
-        if self.pending_record_at.take().is_some() {
+        // Stop during the countdown calls the recording off.
+        if self.recording.as_ref().is_some_and(|r| r.starts_at.is_some()) {
+            self.abort_recording();
             return;
         }
         let Some(mut active) = self.recording.take() else { return };
-        for id in active.bar.take().into_iter().chain(active.frame.drain(..)) {
+        for id in active.bar.take().into_iter().chain(active.frame.drain(..).map(|f| f.0)) {
             self.close_window(id);
         }
         let proxy = self.proxy.clone();
@@ -598,7 +735,7 @@ impl App {
                 log::error!("could not save settings: {e}");
             }
         }
-        for id in std::iter::once(s.win).chain(s.frame.iter().copied()) {
+        for id in std::iter::once(s.win).chain(s.frame.iter().map(|f| f.0)) {
             self.close_window(id);
         }
         Some(s)
@@ -614,16 +751,6 @@ impl App {
         if let Some(s) = self.rec_setup.as_mut() {
             s.row = None;
         }
-    }
-
-    /// Starts the delayed recording now (its delay ran out, or the shortcut skipped it).
-    pub(super) fn fire_pending_record(&mut self, el: &ActiveEventLoop) {
-        let Some(p) = self.pending_record_at.take() else { return };
-        self.record_view = Some(p.view);
-        self.record_row = p.row;
-        self.setup_passed = true;
-        self.delay_passed = true;
-        self.start_recording(el, p.capture, p.gif);
     }
 
     pub(super) fn setup_action(&mut self, el: &ActiveEventLoop, action: crate::recsetup::SetupAction) {

@@ -1000,3 +1000,29 @@ fn shots_record_setup_bar() {
     shoot("record-bar-delay.png", false, None, true);
 }
 
+/// ShareX's screen recording window: the toolbar recording, paused with labels, waiting
+/// without the timer, the abort question, and a frame side.
+#[test]
+#[ignore]
+fn shots_recording_window() {
+    use crate::recbar::{self, Status, View};
+    let shoot = |name: &str, v: View| {
+        let w = recbar::width(v.show_timer, v.labels, v.confirm);
+        let Some(mut rig) = Rig::new(w, recbar::HEIGHT, true) else { return };
+        for _ in 0..2 {
+            rig.frame(vec![], |ui, _| {
+                recbar::ui(ui, &v);
+            });
+        }
+        rig.save(name);
+    };
+    let base = View { status: Status::Recording, timer: std::time::Duration::from_millis(75_430), show_timer: true, labels: false, confirm: false, dark: true };
+    shoot("recording-bar.png", View { ..base });
+    shoot("recording-bar-paused-labels.png", View { status: Status::Paused, labels: true, ..base });
+    shoot("recording-bar-waiting.png", View { status: Status::Waiting, timer: std::time::Duration::from_millis(2_400), ..base });
+    shoot("recording-bar-confirm.png", View { confirm: true, ..base });
+    let Some(mut rig) = Rig::new(200.0, 4.0, true) else { return };
+    rig.frame(vec![], |ui, _| recbar::paint_frame(ui, lx_core::Rect::new(0, 0, 200, 4), lx_core::Point::new(0, 0), recbar::RED));
+    rig.save("recording-frame.png");
+}
+

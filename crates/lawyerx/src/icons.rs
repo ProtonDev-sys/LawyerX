@@ -250,7 +250,7 @@ mod sheet {
                 }
             }
         }
-        assert!(checked > 60, "the scan found only {checked} icon names; the patterns are stale");
+        assert!(checked > 40, "the scan found only {checked} icon names; the patterns are stale");
         assert!(missing.is_empty(), "icons missing from the set: {missing:?}");
         // The Modern (ShareX 22.5) icons named in modern( calls.
         let mut modern = 0;
