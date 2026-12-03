@@ -3615,7 +3615,9 @@ impl App {
         editor.beautify = self.settings.beautify_options();
         let (w, h) = editor.preferred_window(m.rect.w as u32, m.rect.h as u32, m.scale);
         let pos = PhysicalPosition::new(m.rect.x + (m.rect.w - w as i32) / 2, m.rect.y + (m.rect.h - h as i32) / 2);
-        let title = if source.is_empty() { "LawyerX".to_string() } else { format!("{source} — LawyerX") };
+        // ShareX's title: "ShareX - Image Editor - {W}x{H}".
+        let _ = &source;
+        let title = format!("LawyerX - Image Editor - {}x{}", capture.bitmap.width(), capture.bitmap.height());
         let icon = winit::window::Icon::from_rgba(crate::logo::rgba(48), 48, 48).ok();
         let attrs = Window::default_attributes()
             .with_title(title)

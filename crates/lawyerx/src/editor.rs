@@ -62,49 +62,12 @@ pub enum Tool {
     Crop,
 }
 
-struct ToolInfo {
-    tool: Tool,
-    /// A ShareX icon (the white variants are drawn for the dark toolbar).
-    icon: &'static str,
-    name: &'static str,
-    key: Key,
-    letter: &'static str,
-}
+/// Height kept free at the top for the toolbar and its options row, and at the bottom for
+/// the bottom toolbar, when the image is fitted.
+const TOOLBAR_ZONE: f32 = 100.0;
 
-/// In ShareX's order, with Redact (an addition) after the other two hiding tools.
-const TOOLS: &[ToolInfo] = &[
-    ToolInfo { tool: Tool::Select, icon: "select", name: "Select and move", key: Key::V, letter: "V" },
-    ToolInfo { tool: Tool::Rect, icon: "rectangle", name: "Rectangle", key: Key::R, letter: "R" },
-    ToolInfo { tool: Tool::Ellipse, icon: "ellipse", name: "Ellipse", key: Key::E, letter: "E" },
-    ToolInfo { tool: Tool::Pen, icon: "freehand", name: "Freehand", key: Key::P, letter: "P" },
-    ToolInfo { tool: Tool::Line, icon: "line-white", name: "Line", key: Key::L, letter: "L" },
-    ToolInfo { tool: Tool::Arrow, icon: "arrow-white", name: "Arrow", key: Key::A, letter: "A" },
-    ToolInfo { tool: Tool::Text, icon: "text-white", name: "Text", key: Key::T, letter: "T" },
-    ToolInfo { tool: Tool::Step, icon: "step", name: "Step", key: Key::N, letter: "N" },
-    ToolInfo { tool: Tool::Blur, icon: "blur-white", name: "Blur", key: Key::B, letter: "B" },
-    ToolInfo { tool: Tool::Pixelate, icon: "pixelate", name: "Pixelate", key: Key::X, letter: "X" },
-    ToolInfo { tool: Tool::Redact, icon: "smart-eraser", name: "Redact (solid, cannot be undone by a viewer)", key: Key::D, letter: "D" },
-    ToolInfo { tool: Tool::Highlight, icon: "highlight", name: "Highlight", key: Key::H, letter: "H" },
-    ToolInfo { tool: Tool::Crop, icon: "crop", name: "Crop", key: Key::C, letter: "C" },
-];
-
-/// ShareX draws white icon variants on its dark toolbar; the light toolbar uses the normal ones.
-fn themed(icon: &'static str, dark: bool) -> &'static str {
-    if dark {
-        return icon;
-    }
-    match icon {
-        "line-white" => "line",
-        "arrow-white" => "arrow",
-        "text-white" => "text",
-        "blur-white" => "blur",
-        "text-recognition-white" => "text-recognition",
-        other => other,
-    }
-}
-
-/// Height kept free at the top for the floating toolbar.
-const TOOLBAR_ZONE: f32 = 52.0;
+#[path = "editor_chrome.rs"]
+mod chrome;
 
 /// ShareX's transparent-canvas checkerboard: 15 px squares in two greys.
 fn checkerboard(painter: &egui::Painter, rect: ERect, dark: bool) {
@@ -138,7 +101,6 @@ pub const COLORS: &[[u8; 3]] = &[
     [0xFF, 0xFF, 0xFF],
 ];
 
-const WIDTHS: &[f32] = &[2.0, 4.0, 8.0];
 
 /// Whole-image rotations and flips (ShareX's Image menu).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,10 +202,6 @@ pub struct Editor {
     /// Text ready for the host to copy.
     pub text_to_copy: Option<String>,
     notice: Option<String>,
-    /// The colour and thickness dropdown is open.
-    style_open: bool,
-    /// The Image menu, while open.
-    image_menu: Option<crate::menus::Popup>,
     /// The image and annotations before each rotate or flip, so undo can go back past it.
     before_transform: Vec<(Arc<Bitmap>, Document)>,
     /// Transforms undone, so redo can bring them back.
@@ -252,6 +210,8 @@ pub struct Editor {
     retired: Vec<TextureId>,
     /// What Image > Beautify does (from Task settings).
     pub beautify: lx_core::beautify::Beautify,
+    /// The toolbars, menus and toast (editor_chrome.rs).
+    chrome: chrome::Chrome,
 }
 
 /// Maps image pixels to interface points.
@@ -409,12 +369,11 @@ impl Editor {
             findings: Vec::new(),
             text_to_copy: None,
             notice: None,
-            style_open: false,
-            image_menu: None,
             before_transform: Vec::new(),
             after_transform: Vec::new(),
             retired: Vec::new(),
             beautify: lx_core::beautify::Beautify::default(),
+            chrome: chrome::Chrome::default(),
         }
     }
 
@@ -613,400 +572,23 @@ impl Editor {
         let p = Palette::of(self.dark);
         self.sync_textures(gpu);
         let full = ui.max_rect();
-        checkerboard(ui.painter(), full, self.dark);
+        self.chrome.now = ui.input(|i| i.time);
+        ui.painter().rect_filled(full, 0.0, crate::sx::Sx::of(self.dark).bg_main);
         self.keys(ui);
-        // The image sits below the floating toolbar, as in ShareX.
-        let canvas = ERect::from_min_max(pos2(full.min.x, full.min.y + TOOLBAR_ZONE), full.max);
+        // The canvas fills the window less an 8 px margin; the toolbars float over it, and the
+        // image fits between them.
+        let canvas = full.shrink(8.0);
         self.canvas(ui, canvas, &p);
-        let bar = self.toolbar(ui, full, &p);
-        self.style_popup(ui, bar, &p);
-        self.info(ui, full);
+        self.chrome_ui(ui, full);
         // Effect textures may have changed during this frame's input handling.
         self.sync_textures(gpu);
     }
 
-    fn keys(&mut self, ui: &mut egui::Ui) {
-        if self.text.is_some() {
-            let (esc, commit) = ui.input(|i| (i.key_pressed(Key::Escape), i.key_pressed(Key::Enter) && i.modifiers.command));
-            if esc {
-                // Escape leaves the text box, keeping what was typed.
-                self.commit_text();
-            } else if commit {
-                self.commit_text();
-            }
-            return;
-        }
-        let mut tool = None;
-        let mut requests = Vec::new();
-        let mut text_purpose = None;
-        let (undo, redo, delete, nudge, width_step, color_pick, escape) = ui.input(|i| {
-            let cmd = i.modifiers.command;
-            for t in TOOLS {
-                if !cmd && !i.modifiers.alt && i.key_pressed(t.key) {
-                    tool = Some(t.tool);
-                }
-            }
-            if cmd && i.key_pressed(Key::C) {
-                requests.push(Request::Copy { close: false });
-            }
-            if cmd && i.key_pressed(Key::U) {
-                requests.push(Request::Upload);
-            }
-            if cmd && i.key_pressed(Key::S) {
-                requests.push(Request::Save);
-            }
-            if cmd && i.key_pressed(Key::T) {
-                text_purpose = Some(TextPurpose::Copy);
-            }
-            if cmd && i.key_pressed(Key::R) {
-                text_purpose = Some(TextPurpose::FindSensitive);
-            }
-            if !cmd && i.key_pressed(Key::Enter) {
-                requests.push(Request::Copy { close: true });
-            }
-            let mut nudge = (0.0, 0.0);
-            let step = if i.modifiers.shift { 10.0 } else { 1.0 };
-            for (k, dx, dy) in [(Key::ArrowLeft, -1.0, 0.0), (Key::ArrowRight, 1.0, 0.0), (Key::ArrowUp, 0.0, -1.0), (Key::ArrowDown, 0.0, 1.0)] {
-                if i.key_pressed(k) {
-                    nudge = (nudge.0 + dx * step, nudge.1 + dy * step);
-                }
-            }
-            let mut color = None;
-            for (n, k) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8].iter().enumerate() {
-                if !cmd && i.key_pressed(*k) {
-                    color = Some(n);
-                }
-            }
-            (
-                cmd && !i.modifiers.shift && i.key_pressed(Key::Z),
-                (cmd && i.key_pressed(Key::Y)) || (cmd && i.modifiers.shift && i.key_pressed(Key::Z)),
-                i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),
-                nudge,
-                i.key_pressed(Key::CloseBracket) as i32 - i.key_pressed(Key::OpenBracket) as i32,
-                color,
-                i.key_pressed(Key::Escape),
-            )
-        });
-        self.requests.extend(requests);
-        if let Some(purpose) = text_purpose {
-            self.ask_text(purpose);
-        }
-        if let Some(t) = tool {
-            self.set_tool(t);
-        }
-        if undo {
-            self.undo();
-        }
-        if redo {
-            self.redo();
-        }
-        if delete {
-            if let Some(id) = self.selected.take() {
-                self.doc.checkpoint();
-                self.doc.remove(id);
-            }
-        }
-        if nudge != (0.0, 0.0) {
-            if let Some(id) = self.selected {
-                self.doc.checkpoint();
-                self.doc.edit(id, |i| i.shape.translate(nudge.0, nudge.1));
-            }
-        }
-        if width_step != 0 {
-            self.apply_style(|s| s.width = (s.width + width_step as f32 * if s.width >= 8.0 { 2.0 } else { 1.0 }).clamp(1.0, 40.0));
-        }
-        if let Some(n) = color_pick {
-            self.apply_style(|s| s.rgb = COLORS[n]);
-        }
-        if escape {
-            if self.drag.is_some() {
-                self.drag = None;
-            } else if self.selected.is_some() {
-                self.selected = None;
-            } else {
-                self.requests.push(Request::Close);
-            }
-        }
-    }
-
-    /// One 26 px toolbar button with a ShareX icon; the current tool gets a lit frame.
-    fn icon_button(&self, ui: &mut egui::Ui, rect: ERect, icon: &'static str, tip: &str, active: bool, enabled: bool, p: &Palette) -> bool {
-        let resp = ui.interact(rect, ui.scope_id().with(("ib", rect.min.x as i32, rect.min.y as i32)), if enabled { Sense::click() } else { Sense::hover() });
-        if active {
-            ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::ACCENT.gamma_multiply(0.30));
-            ui.painter().rect_stroke(rect, CornerRadius::same(theme::RADIUS), Stroke::new(1.0, theme::ACCENT), StrokeKind::Inside);
-        } else if resp.hovered() && enabled {
-            ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), p.bg3);
-            ui.painter().rect_stroke(rect, CornerRadius::same(theme::RADIUS), Stroke::new(1.0, p.line_strong), StrokeKind::Inside);
-        }
-        crate::icons::paint(ui.painter(), themed(icon, p.dark), rect, 16.0, !enabled);
-        let clicked = resp.clicked();
-        resp.on_hover_text(tip);
-        clicked
-    }
-
-    /// ShareX's image editor toolbar: one rounded strip centred at the top of the window
-    /// with the tasks, the tools, the colour and size of the current tool, and the edits.
-    fn toolbar(&mut self, ui: &mut egui::Ui, full: ERect, p: &Palette) -> ERect {
-        enum B {
-            Act(&'static str, &'static str, Act),
-            Tool(usize),
-            Style,
-            Sep,
-        }
-        #[derive(Clone, Copy)]
-        enum Act {
-            Save,
-            Copy,
-            Upload,
-            Pin,
-            Undo,
-            Redo,
-            Delete,
-            Ocr,
-            Sensitive,
-            Done,
-            ImageMenu,
-        }
-        let mut items = vec![
-            B::Act("save", "Save image   Ctrl+S", Act::Save),
-            B::Act("clipboard-copy", "Copy image to clipboard   Ctrl+C", Act::Copy),
-            B::Act("upload", "Upload image   Ctrl+U", Act::Upload),
-            B::Act("pin", "Pin to screen", Act::Pin),
-            B::Sep,
-        ];
-        items.extend((0..TOOLS.len()).map(B::Tool));
-        items.extend([
-            B::Sep,
-            B::Style,
-            B::Sep,
-            B::Act("undo", "Undo   Ctrl+Z", Act::Undo),
-            B::Act("redo", "Redo   Ctrl+Y", Act::Redo),
-            B::Act("trash", "Delete   Delete", Act::Delete),
-            B::Act("rotate-right", "Image: rotate and flip", Act::ImageMenu),
-            B::Sep,
-            B::Act("text-recognition-white", "Copy the text in this image (OCR)   Ctrl+T", Act::Ocr),
-            B::Act("shield", "Find sensitive information   Ctrl+R", Act::Sensitive),
-            B::Sep,
-            B::Act("circle-check", "Copy and close   Enter", Act::Done),
-        ]);
-        let btn = 26.0;
-        let style_w = 50.0;
-        let width_of = |b: &B| match b {
-            B::Sep => 9.0,
-            B::Style => style_w + 1.0,
-            _ => btn + 1.0,
-        };
-        let total: f32 = items.iter().map(width_of).sum::<f32>() + 8.0;
-        // Narrow windows: keep it on screen; it starts at the left edge instead of centred.
-        let x0 = (full.center().x - total / 2.0).max(full.min.x + 4.0);
-        let bar = ERect::from_min_size(pos2(x0, full.min.y + 8.0), vec2(total, btn + 8.0));
-        ui.painter().rect_filled(bar.translate(vec2(0.0, 2.0)).expand(1.0), CornerRadius::same(theme::RADIUS_LG + 1), Color32::from_black_alpha(70));
-        ui.painter().rect_filled(bar, CornerRadius::same(theme::RADIUS_LG), p.bg1);
-        ui.painter().rect_stroke(bar, CornerRadius::same(theme::RADIUS_LG), Stroke::new(1.0, p.line_strong), StrokeKind::Inside);
-        // The bar swallows clicks so they never reach the canvas underneath.
-        let _ = ui.interact(bar, ui.scope_id().with("toolbar-bg"), Sense::click());
-
-        let mut x = bar.min.x + 4.0;
-        let y = bar.min.y + 4.0;
-        let mut pick = None;
-        let mut act = None;
-        let mut image_anchor = bar.left_bottom();
-        for b in &items {
-            match b {
-                B::Sep => {
-                    ui.painter().vline(x + 4.0, (bar.min.y + 8.0)..=(bar.max.y - 8.0), Stroke::new(1.0, p.line_strong));
-                }
-                B::Tool(i) => {
-                    let t = &TOOLS[*i];
-                    let r = ERect::from_min_size(pos2(x + 1.0, y), vec2(btn, btn));
-                    if self.icon_button(ui, r, t.icon, &format!("{}   {}", t.name, t.letter), self.tool == t.tool, true, p) {
-                        pick = Some(t.tool);
-                    }
-                }
-                B::Act(icon, tip, a) => {
-                    let enabled = match a {
-                        Act::Undo => self.can_undo(),
-                        Act::Redo => self.can_redo(),
-                        Act::Delete => self.selected.is_some(),
-                        _ => true,
-                    };
-                    let r = ERect::from_min_size(pos2(x + 1.0, y), vec2(btn, btn));
-                    let lit = (matches!(a, Act::Sensitive) && !self.findings.is_empty()) || (matches!(a, Act::ImageMenu) && self.image_menu.is_some());
-                    if self.icon_button(ui, r, icon, tip, lit, enabled, p) {
-                        act = Some(*a);
-                        if matches!(a, Act::ImageMenu) {
-                            image_anchor = pos2(r.min.x, r.max.y + 6.0);
-                        }
-                    }
-                }
-                B::Style => {
-                    // Colour swatch and thickness of the current tool, as ShareX's border colour and size.
-                    let r = ERect::from_min_size(pos2(x + 1.0, y), vec2(style_w, btn));
-                    let resp = ui.interact(r, ui.scope_id().with("style"), Sense::click());
-                    if resp.hovered() || self.style_open {
-                        ui.painter().rect_filled(r, CornerRadius::same(theme::RADIUS), p.bg3);
-                        ui.painter().rect_stroke(r, CornerRadius::same(theme::RADIUS), Stroke::new(1.0, p.line_strong), StrokeKind::Inside);
-                    }
-                    let sw = ERect::from_center_size(pos2(r.min.x + 13.0, r.center().y), vec2(16.0, 16.0));
-                    ui.painter().rect_filled(sw, 0.0, rgb(self.style.rgb));
-                    ui.painter().rect_stroke(sw, 0.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Outside);
-                    ui.painter().rect_stroke(sw.expand(1.0), 0.0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Outside);
-                    ui.painter().text(pos2(r.min.x + 26.0, r.center().y), Align2::LEFT_CENTER, format!("{:.0}", self.style.width), theme::ui(12.0), p.text);
-                    let c = pos2(r.max.x - 7.0, r.center().y + 1.0);
-                    ui.painter().add(EShape::convex_polygon(vec![c + vec2(-3.0, -2.0), c + vec2(3.0, -2.0), c + vec2(0.0, 2.0)], p.text, Stroke::NONE));
-                    if resp.clicked() {
-                        self.style_open = !self.style_open;
-                    }
-                    resp.on_hover_text("Colour (1-8) and thickness ([ and ])");
-                }
-            }
-            x += width_of(b);
-        }
-        if let Some(t) = pick {
-            self.set_tool(t);
-        }
-        match act {
-            Some(Act::Save) => self.requests.push(Request::Save),
-            Some(Act::Copy) => self.requests.push(Request::Copy { close: false }),
-            Some(Act::Upload) => self.requests.push(Request::Upload),
-            Some(Act::Pin) => self.requests.push(Request::Pin),
-            Some(Act::Undo) => self.undo(),
-            Some(Act::Redo) => self.redo(),
-            Some(Act::Delete) => {
-                if let Some(id) = self.selected.take() {
-                    self.doc.checkpoint();
-                    self.doc.remove(id);
-                }
-            }
-            Some(Act::Ocr) => self.ask_text(TextPurpose::Copy),
-            Some(Act::Sensitive) => self.ask_text(TextPurpose::FindSensitive),
-            Some(Act::Done) => self.requests.push(Request::Copy { close: true }),
-            Some(Act::ImageMenu) => {
-                self.image_menu = match self.image_menu.take() {
-                    Some(_) => None,
-                    None => {
-                        use crate::menus::Entry;
-                        let entries = vec![
-                            Entry::item("rotate-right", "Rotate 90° clockwise", 0),
-                            Entry::item("rotate-left", "Rotate 90° anticlockwise", 1),
-                            Entry::item("rotate-view", "Rotate 180°", 2),
-                            Entry::Sep,
-                            Entry::item("flip-horizontal", "Flip horizontally", 3),
-                            Entry::item("flip-vertical", "Flip vertically", 4),
-                            Entry::Sep,
-                            Entry::item("image-beautifier", "Beautify", 5),
-                        ];
-                        Some(crate::menus::Popup::new(ui.scope_id().with("image-menu"), image_anchor, entries))
-                    }
-                };
-            }
-            None => {}
-        }
-        if let Some(menu) = self.image_menu.as_mut() {
-            match crate::menus::show(ui.ctx(), menu, p.dark) {
-                crate::menus::Outcome::Open => {}
-                crate::menus::Outcome::Dismissed => self.image_menu = None,
-                crate::menus::Outcome::Chose(a) => {
-                    self.image_menu = None;
-                    let t = [Transform::RotateCw, Transform::RotateCcw, Transform::Rotate180, Transform::FlipHorizontal, Transform::FlipVertical, Transform::Beautify(self.beautify)][a as usize % 6];
-                    self.commit_text();
-                    self.requests.push(Request::Transform(t));
-                }
-            }
-        }
-        bar
-    }
-
-    /// The colour and thickness dropdown under the toolbar.
-    fn style_popup(&mut self, ui: &mut egui::Ui, bar: ERect, p: &Palette) {
-        if !self.style_open {
-            return;
-        }
-        let cell = 22.0;
-        let w = COLORS.len() as f32 * (cell + 4.0) + 12.0;
-        let h = cell + 8.0 + 30.0 + 14.0;
-        // Under the style button, which is the 4 actions + separator + tools + separator in.
-        let at_x = bar.min.x + 4.0 + 4.0 * 27.0 + 9.0 + TOOLS.len() as f32 * 27.0 + 9.0;
-        let panel = ERect::from_min_size(pos2(at_x, bar.max.y + 4.0), vec2(w, h));
-        let mut close = false;
-        let mut color = None;
-        let mut width = None;
-        egui::Area::new(ui.scope_id().with("style-popup")).order(egui::Order::Foreground).fixed_pos(panel.min).fade_in(false).show(ui.ctx(), |ui| {
-            let painter = ui.painter().clone();
-            painter.rect_filled(panel, 0.0, p.bg0);
-            painter.rect_stroke(panel, 0.0, Stroke::new(1.0, p.line_strong), StrokeKind::Inside);
-            let bg = ui.allocate_rect(panel, Sense::click());
-            let _ = bg;
-            for (n, c) in COLORS.iter().enumerate() {
-                let r = ERect::from_min_size(pos2(panel.min.x + 8.0 + n as f32 * (cell + 4.0), panel.min.y + 8.0), vec2(cell, cell));
-                let resp = ui.interact(r, ui.scope_id().with(("col", n)), Sense::click());
-                painter.rect_filled(r, 0.0, rgb(*c));
-                let on = self.style.rgb == *c;
-                painter.rect_stroke(r, 0.0, Stroke::new(if on { 2.0 } else { 1.0 }, if on { theme::ACCENT } else { p.line_strong }), StrokeKind::Outside);
-                if resp.clicked() {
-                    color = Some(*c);
-                }
-                resp.on_hover_text(format!("Colour   {}", n + 1));
-            }
-            for (n, wd) in WIDTHS.iter().enumerate() {
-                let r = ERect::from_min_size(pos2(panel.min.x + 8.0 + n as f32 * 60.0, panel.min.y + cell + 16.0), vec2(56.0, 26.0));
-                let resp = ui.interact(r, ui.scope_id().with(("wd", n)), Sense::click());
-                let on = (self.style.width - wd).abs() < 0.5;
-                if on || resp.hovered() {
-                    painter.rect_filled(r, 0.0, p.bg2);
-                    painter.rect_stroke(r, 0.0, Stroke::new(1.0, if on { theme::ACCENT } else { p.line_strong }), StrokeKind::Inside);
-                }
-                painter.line_segment([pos2(r.min.x + 8.0, r.center().y), pos2(r.min.x + 30.0, r.center().y)], Stroke::new(*wd, p.text));
-                painter.text(pos2(r.max.x - 6.0, r.center().y), Align2::RIGHT_CENTER, format!("{wd:.0}"), theme::ui(12.0), p.text);
-                if resp.clicked() {
-                    width = Some(*wd);
-                }
-            }
-        });
-        if let Some(c) = color {
-            self.apply_style(|s| s.rgb = c);
-            close = true;
-        }
-        if let Some(w) = width {
-            self.apply_style(|s| {
-                s.width = w;
-                s.size = 14.0 + w * 2.0;
-            });
-            close = true;
-        }
-        let (escape, pressed_outside) = ui.input(|i| (i.key_pressed(Key::Escape), i.pointer.any_pressed() && i.pointer.interact_pos().map(|p| !panel.contains(p) && !bar.contains(p)).unwrap_or(false)));
-        if close || escape || pressed_outside {
-            self.style_open = false;
-        }
-    }
-
-    /// Image size and zoom in the corner, and any notice in the middle, as small labels.
-    fn info(&mut self, ui: &mut egui::Ui, full: ERect) {
-        let out = self.doc.output_rect();
-        let text = format!("{} x {}   {:.0}%", out.w, out.h, self.zoom * 100.0);
-        let ink = Color32::from_gray(225);
-        let g = ui.painter().layout_no_wrap(text, theme::ui(12.0), ink);
-        let r = ERect::from_min_size(pos2(full.max.x - g.size().x - 20.0, full.max.y - g.size().y - 14.0), g.size() + vec2(12.0, 6.0));
-        ui.painter().rect_filled(r, CornerRadius::same(theme::RADIUS), Color32::from_black_alpha(160));
-        ui.painter().galley(r.min + vec2(6.0, 3.0), g, ink);
-        let notice = match &self.notice {
-            Some(n) => Some(n.clone()),
-            None if self.text.is_some() => Some("Type, then click away or press Esc".to_string()),
-            None => None,
-        };
-        if let Some(n) = notice {
-            let g = ui.painter().layout_no_wrap(n, theme::ui(12.5), Color32::WHITE);
-            let r = ERect::from_center_size(pos2(full.center().x, full.max.y - 26.0), g.size() + vec2(20.0, 10.0));
-            ui.painter().rect_filled(r, CornerRadius::same(theme::RADIUS_LG), Color32::from_black_alpha(190));
-            ui.painter().galley(r.min + vec2(10.0, 5.0), g, Color32::WHITE);
-        }
-    }
-
-    fn canvas(&mut self, ui: &mut egui::Ui, canvas: ERect, p: &Palette) {
+    fn canvas(&mut self, ui: &mut egui::Ui, canvas: ERect, _p: &Palette) {
         let ppp = ui.ctx().pixels_per_point();
         let (iw, ih) = (self.base.width() as f32, self.base.height() as f32);
-        let margin = 24.0;
+        // ShareX's Zoom to Fit: the viewport less 24, never above 100% when opening.
+        let margin = 12.0;
         let fit_zoom = (((canvas.width() - margin * 2.0) * ppp / iw).min((canvas.height() - margin * 2.0) * ppp / ih)).clamp(0.02, 1.0);
         if self.fit {
             self.zoom = fit_zoom;
@@ -1015,6 +597,16 @@ impl Editor {
 
         let resp = ui.interact(canvas, ui.scope_id().with("canvas"), Sense::click_and_drag());
         let hover = resp.hover_pos();
+        if resp.secondary_clicked() {
+            if let Some(at) = resp.interact_pointer_pos() {
+                if self.drag.is_some() {
+                    // A right press while drawing cancels the shape.
+                    self.drag = None;
+                } else {
+                    self.open_canvas_menu(ui, at);
+                }
+            }
+        }
 
         // Zoom about the pointer; scroll pans.
         let (zoom_delta, scroll, cmd, fit_key, full_key, space, middle) = ui.input(|i| {
@@ -1062,7 +654,9 @@ impl Editor {
         let image_rect = ERect::from_min_size(origin, size);
 
         // ---- paint ----
-        painter.rect_filled(image_rect.expand(1.0), 0.0, p.line_strong);
+        // The checkered board shows through transparent pixels, with a 1 px border.
+        checkerboard(&painter.with_clip_rect(image_rect.intersect(canvas)), image_rect, self.dark);
+        painter.rect_stroke(image_rect.expand(1.0), 0.0, Stroke::new(1.0, crate::sx::Sx::of(self.dark).border), StrokeKind::Inside);
         if let Some([linear, nearest]) = self.base_tex {
             // Nearest sampling when magnified shows true pixels; linear when reduced avoids shimmer.
             let tex = if self.zoom >= 1.0 { nearest } else { linear };
@@ -1447,7 +1041,8 @@ mod tests {
     /// Image point to screen point for a 400x300 image in an 800x600 window at scale 1:
     /// the canvas is everything below the toolbar's zone.
     fn screen(x: f32, y: f32) -> Pos2 {
-        pos2(200.0 + x, TOOLBAR_ZONE + (600.0 - TOOLBAR_ZONE - 300.0) / 2.0 + y)
+        // The 400 x 300 image is centred in the 800 x 600 window (the toolbars float over it).
+        pos2(200.0 + x, 150.0 + y)
     }
 
     impl Rig {
@@ -1569,18 +1164,6 @@ mod tests {
     }
 
     #[test]
-    fn every_tool_icon_exists_and_keys_are_unique() {
-        for t in TOOLS {
-            assert!(crate::icons::exists(t.icon), "missing icon {}", t.icon);
-            assert!(crate::icons::exists(themed(t.icon, false)), "missing light icon for {}", t.icon);
-        }
-        let mut keys: Vec<_> = TOOLS.iter().map(|t| t.letter).collect();
-        keys.sort();
-        keys.dedup();
-        assert_eq!(keys.len(), TOOLS.len());
-    }
-
-    #[test]
     fn unmodified_export_is_the_original_pixels() {
         let mut base = white();
         base.set_pixel(7, 9, [1, 2, 3, 255]);
@@ -1614,7 +1197,8 @@ mod tests {
         let mut rig = rig!(white());
         rig.key(Key::R);
         rig.drag(screen(40.0, 40.0), screen(140.0, 100.0));
-        rig.key(Key::D);
+        // Redact is LawyerX's own tool, without a key.
+        rig.editor.set_tool(Tool::Redact);
         rig.drag(screen(200.0, 40.0), screen(300.0, 80.0));
         rig.key(Key::H);
         rig.drag(screen(40.0, 150.0), screen(200.0, 180.0));

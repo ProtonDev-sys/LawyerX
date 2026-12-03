@@ -299,24 +299,28 @@ fn shots_toast() {
 #[ignore]
 fn shots_editor() {
     use crate::editor::Editor;
-    let Some(mut rig) = Rig::new(1000.0, 640.0, true) else { return };
+    let Some(mut rig) = Rig::new(1280.0, 720.0, true) else { return };
     let mut ed = Editor::new(std::sync::Arc::new(fake_window(800, 480, [0x30, 0x8C, 0xF2, 255])), "test".into(), true);
     rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
     rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
     rig.save("editor.png");
-    // The colour and thickness dropdown.
-    let style_x = (1000.0 - 724.0) / 2.0 + 4.0 + 4.0 * 27.0 + 9.0 + 13.0 * 27.0 + 9.0 + 20.0;
-    for events in click(pos2(style_x, 25.0)) {
+    // The File menu (the File button follows the drag handle).
+    let bar_x = (1280.0 - 1153.0) / 2.0;
+    for events in click(pos2(bar_x + 4.0 + 14.0 + 4.0 + 27.0, 24.0)) {
+        rig.frame(events, |ui, gpu| ed.ui(ui, gpu));
+    }
+    rig.save("editor-file-menu.png");
+    // The border colour popup of the Arrow tool's options row.
+    for events in click(pos2(640.0, 400.0)).into_iter().chain(click(pos2(640.0 - 40.0, 70.0))) {
         rig.frame(events, |ui, gpu| ed.ui(ui, gpu));
     }
     rig.save("editor-style.png");
-    // The Image menu: the button after Delete.
-    let total = 4.0 * 27.0 + 9.0 + 13.0 * 27.0 + 9.0 + 51.0 + 9.0 + 4.0 * 27.0 + 9.0 + 2.0 * 27.0 + 9.0 + 27.0 + 8.0;
-    let image_x = (1000.0 - total) / 2.0 + 4.0 + 4.0 * 27.0 + 9.0 + 13.0 * 27.0 + 9.0 + 51.0 + 9.0 + 3.0 * 27.0 + 13.0;
-    for events in click(pos2(500.0, 400.0)).into_iter().chain(click(pos2(image_x, 25.0))).chain(hover(pos2(image_x + 20.0, 75.0))) {
+    // The canvas menu.
+    let right = |down| egui::Event::PointerButton { pos: pos2(700.0, 420.0), button: egui::PointerButton::Secondary, pressed: down, modifiers: egui::Modifiers::NONE };
+    for events in [vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE }], vec![egui::Event::PointerMoved(pos2(700.0, 420.0))], vec![right(true)], vec![right(false)], vec![], vec![]] {
         rig.frame(events, |ui, gpu| ed.ui(ui, gpu));
     }
-    rig.save("editor-image-menu.png");
+    rig.save("editor-canvas-menu.png");
 }
 
 #[test]

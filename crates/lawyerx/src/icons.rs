@@ -245,7 +245,34 @@ mod sheet {
                 }
             }
         }
-        assert!(checked > 80, "the scan found only {checked} icon names; the patterns are stale");
+        assert!(checked > 60, "the scan found only {checked} icon names; the patterns are stale");
         assert!(missing.is_empty(), "icons missing from the set: {missing:?}");
+        // The Modern (ShareX 22.5) icons named in modern( calls.
+        let mut modern = 0;
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for line in text.lines() {
+                let mut rest = line;
+                while let Some(at) = rest.find("icons::modern(") {
+                    rest = &rest[at + "icons::modern(".len()..];
+                    let Some(open) = rest.find('"') else { break };
+                    let after = &rest[open + 1..];
+                    let Some(close) = after.find('"') else { break };
+                    let name = &after[..close];
+                    if open < 40 && !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.') {
+                        modern += 1;
+                        if !super::modern_exists(name) {
+                            missing.push(format!("{}: {name}", path.file_name().unwrap().to_string_lossy()));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(modern > 20, "the scan found only {modern} Modern icon names");
+        assert!(missing.is_empty(), "Modern icons missing from the set: {missing:?}");
     }
 }
