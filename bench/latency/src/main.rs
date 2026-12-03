@@ -39,7 +39,6 @@ mod win {
     use windows::Win32::Foundation::*;
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
     use windows::Win32::Graphics::Direct3D11::*;
-    use windows::Win32::Graphics::Dxgi::Common::*;
     use windows::Win32::Graphics::Dxgi::*;
     use windows::Win32::System::DataExchange::{AddClipboardFormatListener, GetClipboardSequenceNumber};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -260,16 +259,47 @@ mod win {
         }
     }
 
+    /// How a test starts a capture: a hotkey, or launching a program (`--exe P --arg A ...`),
+    /// which is how both LawyerX (`lawyerx region`) and ShareX (`-RectangleRegion`) can be
+    /// driven identically.
+    enum Trigger {
+        Keys(Vec<VIRTUAL_KEY>),
+        Launch { exe: String, args: Vec<String> },
+    }
+
+    impl Trigger {
+        fn parse(args: &[String]) -> Res<(Trigger, String)> {
+            if let Some(exe) = arg_value(args, "--exe") {
+                let extra: Vec<String> = args.iter().enumerate().filter(|(i, a)| *a == "--arg" && *i + 1 < args.len()).map(|(i, _)| args[i + 1].clone()).collect();
+                let label = format!("{} {}", std::path::Path::new(&exe).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), extra.join(" "));
+                return Ok((Trigger::Launch { exe, args: extra }, label));
+            }
+            let combo = args.first().ok_or("give a hotkey or --exe PATH [--arg A]...")?;
+            Ok((Trigger::Keys(parse_combo(combo)?), combo.clone()))
+        }
+
+        /// Fires the trigger; returns the QPC time just before it took effect.
+        fn fire(&self) -> Res<i64> {
+            match self {
+                Trigger::Keys(k) => Ok(press(k)),
+                Trigger::Launch { exe, args } => {
+                    let t = qpc();
+                    std::process::Command::new(exe).args(args).spawn().map_err(|e| format!("{exe}: {e}"))?;
+                    Ok(t)
+                }
+            }
+        }
+    }
+
     fn arg_value(args: &[String], name: &str) -> Option<String> {
         args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
     }
 
     fn cmd_overlay(args: &[String]) -> Res<()> {
-        let combo = args.first().ok_or("usage: latency overlay <hotkey>")?;
-        let keys = parse_combo(combo)?;
+        let (trigger, default_label) = Trigger::parse(args)?;
         let runs: usize = arg_value(args, "--runs").and_then(|v| v.parse().ok()).unwrap_or(15);
         let dismiss = parse_combo(&arg_value(args, "--dismiss").unwrap_or_else(|| "Escape".into()))?;
-        let label = arg_value(args, "--label").unwrap_or_else(|| combo.clone());
+        let label = arg_value(args, "--label").unwrap_or(default_label);
         let ws = watches()?;
         let freq = qpf();
         let mut first = Stats(Vec::new());
@@ -279,7 +309,7 @@ mod win {
         for run in 0..runs + 1 {
             wait_quiet(&ws, Duration::from_millis(250), Duration::from_secs(3));
             ws.iter().for_each(|w| w.drain());
-            let t0 = press(&keys);
+            let t0 = trigger.fire()?;
             let mut seen: Vec<Option<i64>> = vec![None; ws.len()];
             let deadline = Instant::now() + Duration::from_millis(4000);
             while seen.iter().any(|s| s.is_none()) && Instant::now() < deadline {
@@ -327,10 +357,9 @@ mod win {
     }
 
     fn cmd_clipboard(args: &[String]) -> Res<()> {
-        let combo = args.first().ok_or("usage: latency clipboard <hotkey>")?;
-        let keys = parse_combo(combo)?;
+        let (trigger, default_label) = Trigger::parse(args)?;
         let runs: usize = arg_value(args, "--runs").and_then(|v| v.parse().ok()).unwrap_or(10);
-        let label = arg_value(args, "--label").unwrap_or_else(|| combo.clone());
+        let label = arg_value(args, "--label").unwrap_or(default_label);
         let ws = watches()?;
         let freq = qpf();
         let hwnd = unsafe {
@@ -354,7 +383,7 @@ mod win {
             wait_quiet(&ws, Duration::from_millis(250), Duration::from_secs(3));
             ws.iter().for_each(|w| w.drain());
             mouse(MOUSEEVENTF_MOVE, ax, ay);
-            let t0 = press(&keys);
+            let t0 = trigger.fire()?;
             // Wait for the overlay before interacting with it.
             let deadline = Instant::now() + Duration::from_millis(4000);
             let mut up = false;
@@ -470,6 +499,26 @@ mod win {
         Ok(())
     }
 
+    /// Memory and CPU of a running process by name: `latency proc NAME [--idle SECONDS]`.
+    fn cmd_proc(args: &[String]) -> Res<()> {
+        let name = args.first().ok_or("usage: latency proc NAME [--idle SECONDS]")?.to_lowercase();
+        let idle: u64 = arg_value(args, "--idle").and_then(|v| v.parse().ok()).unwrap_or(10);
+        let sample = || -> Res<(u64, u64, f64)> {
+            let out = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &format!("$p = Get-Process -Name '{}' -ErrorAction Stop | Sort-Object WorkingSet64 -Descending | Select-Object -First 1; \"$($p.WorkingSet64) $($p.PrivateMemorySize64) $($p.TotalProcessorTime.TotalMilliseconds)\"", name.trim_end_matches(".exe"))]).output().map_err(|e| e.to_string())?;
+            let s = String::from_utf8_lossy(&out.stdout);
+            let v: Vec<f64> = s.split_whitespace().filter_map(|x| x.replace(',', ".").parse().ok()).collect();
+            if v.len() != 3 {
+                return Err(format!("process {name} not found"));
+            }
+            Ok((v[0] as u64, v[1] as u64, v[2]))
+        };
+        let (_, _, cpu0) = sample()?;
+        std::thread::sleep(Duration::from_secs(idle));
+        let (ws, private, cpu1) = sample()?;
+        println!("{name}: working set {:.1} MB, private {:.1} MB, CPU used in {idle} s idle: {:.0} ms", ws as f64 / 1048576.0, private as f64 / 1048576.0, cpu1 - cpu0);
+        Ok(())
+    }
+
     pub fn run() -> Res<()> {
         unsafe {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -494,13 +543,14 @@ mod win {
                 mouse(MOUSEEVENTF_LEFTUP, x, y);
                 Ok(())
             }
+            Some("proc") => cmd_proc(rest),
             Some("move") => {
                 let x: i32 = rest.first().and_then(|v| v.parse().ok()).ok_or("usage: latency move <x> <y>")?;
                 let y: i32 = rest.get(1).and_then(|v| v.parse().ok()).ok_or("usage: latency move <x> <y>")?;
                 mouse(MOUSEEVENTF_MOVE, x, y);
                 Ok(())
             }
-            _ => Err("commands: overlay, clipboard, snap, key, click, move".into()),
+            _ => Err("commands: overlay, clipboard, snap, proc, key, click, move".into()),
         }
     }
 }

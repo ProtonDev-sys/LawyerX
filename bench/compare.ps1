@@ -1,0 +1,174 @@
+<#
+.SYNOPSIS
+  Head-to-head benchmark: LawyerX against ShareX on this machine.
+
+.DESCRIPTION
+  Without -Run, only checks prerequisites and prints the plan. Nothing is started
+  and no setting is changed.
+
+  With -Run, it takes over every screen, the mouse and the keyboard for about four
+  minutes. Run it only when nothing else is using the computer. It:
+
+    1. Builds LawyerX and the timing harness in release mode, if needed.
+    2. Times LawyerX: cold start, idle memory and CPU, command-to-overlay latency,
+       hotkey-to-overlay latency, and selection-to-clipboard latency.
+    3. Times ShareX the same way, triggered the same way (its own command line).
+    4. Writes bench/results/compare-<date>.md and prints it.
+
+  Both apps are timed by Windows, not by themselves. The harness takes "overlay
+  visible" from the compositor's present timestamp, and "on clipboard" from the
+  clipboard sequence number.
+
+  Safety:
+  - ShareX runs with -sandbox (default settings, nothing saved to its configuration),
+    so your ShareX settings, hotkeys and history are not read or changed.
+  - Uploads are blocked for the whole run: HKCU\SOFTWARE\ShareX\DisableUpload is set
+    to 1 and put back to its previous state afterwards, even if the script fails.
+  - Screenshot files ShareX saves during the run are deleted afterwards.
+  - LawyerX runs with its own temporary settings folder.
+  - The clipboard is used (that is what is measured). It ends up holding a test capture.
+
+.PARAMETER Run
+  Actually run the benchmark.
+
+.PARAMETER Runs
+  Repetitions per measurement (default 15).
+
+.PARAMETER ShareX
+  Path to ShareX.exe (default: C:\Program Files\ShareX\ShareX.exe).
+#>
+param(
+    [switch]$Run,
+    [int]$Runs = 15,
+    [string]$ShareX = 'C:\Program Files\ShareX\ShareX.exe'
+)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot -Parent
+$lawyerx = Join-Path $root 'target\release\lawyerx.exe'
+$latency = Join-Path $root 'target\release\latency.exe'
+$hotkey = 'ctrl+shift+alt+F9'
+
+function Section($t) { Write-Host ''; Write-Host "== $t ==" -ForegroundColor Yellow }
+
+# ---------------------------------------------------------------- prerequisites
+Section 'Checks'
+$problems = @()
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { $problems += 'cargo is not on PATH' }
+if (-not (Test-Path $ShareX)) { $problems += "ShareX not found at $ShareX (pass -ShareX <path>)" } else { "ShareX: " + (Get-Item $ShareX).VersionInfo.ProductVersion }
+if (Get-Process ShareX -ErrorAction SilentlyContinue) { $problems += 'ShareX is running. Quit it first, so the benchmark controls its settings' }
+if (Get-Process lawyerx -ErrorAction SilentlyContinue) { $problems += 'LawyerX is running. Quit it first' }
+# Ask LawyerX's own tool: PowerShell is not DPI-aware and would report scaled sizes.
+$lx = Join-Path $root 'target\release\lx.exe'
+$screens = if (Test-Path $lx) { @(& $lx monitors) } else { @() }
+"Monitors: {0}" -f $screens.Count; $screens | ForEach-Object { "  $_" }
+$cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim(); $gpu = (Get-CimInstance Win32_VideoController | Where-Object { $_.CurrentHorizontalResolution } | Select-Object -First 1).Name
+"Machine: $cpu, $gpu"
+if ($problems) { $problems | ForEach-Object { Write-Host "  ! $_" -ForegroundColor Red } } else { '  all good' }
+
+Section 'Plan'
+@"
+  LawyerX  cold start x10, idle 10 s, command->overlay x$Runs, hotkey->overlay x$Runs, release->clipboard x$Runs
+  ShareX   cold start->overlay x1, idle 10 s, command->overlay x$Runs, release->clipboard x$Runs
+  Uploads blocked via HKCU\SOFTWARE\ShareX\DisableUpload during the run, restored after.
+"@
+if (-not $Run) {
+    Write-Host ''
+    Write-Host 'Dry run only. Re-run with -Run when nothing else is using the screens.' -ForegroundColor Cyan
+    exit 0
+}
+if ($problems) { throw 'Fix the problems above first.' }
+
+# ---------------------------------------------------------------- build
+Section 'Build'
+Push-Location $root
+try { cargo build --release -p lawyerx -p latency 2>&1 | Select-String -Pattern 'Finished|error' | ForEach-Object { "  $_" } } finally { Pop-Location }
+
+$report = [System.Collections.Generic.List[string]]::new()
+$report.Add("# LawyerX vs ShareX, $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
+$report.Add('')
+$report.Add("Machine: $cpu, $gpu, $($screens.Count) monitors ($(($screens -join '; '))). ShareX $((Get-Item $ShareX).VersionInfo.ProductVersion), LawyerX $((Get-Item $lawyerx).VersionInfo.ProductVersion).")
+$report.Add('')
+function Add-Block($title, $lines) { $report.Add("## $title"); $report.Add(''); $report.Add('```'); $lines | ForEach-Object { $report.Add("$_") }; $report.Add('```'); $report.Add('') }
+
+# ---------------------------------------------------------------- safety
+$regPath = 'HKCU:\SOFTWARE\ShareX'
+$hadKey = Test-Path $regPath
+$oldDisable = if ($hadKey) { (Get-ItemProperty $regPath -Name DisableUpload -ErrorAction SilentlyContinue).DisableUpload } else { $null }
+$shotsDir = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'ShareX\Screenshots'
+$before = if (Test-Path $shotsDir) { Get-ChildItem $shotsDir -Recurse -File | ForEach-Object FullName } else { @() }
+$benchHome = Join-Path ([IO.Path]::GetTempPath()) "lawyerx-bench-$PID"
+New-Item -ItemType Directory -Force $benchHome | Out-Null
+
+try {
+    if (-not $hadKey) { New-Item -Path $regPath -Force | Out-Null }
+    New-ItemProperty -Path $regPath -Name DisableUpload -Value 1 -PropertyType DWord -Force | Out-Null
+
+    # ------------------------------------------------------------ LawyerX
+    Section 'LawyerX'
+    @"
+{ "hotkeys": { "region": "$hotkey", "fullscreen": "", "window": "", "palette": "", "record": "", "record_gif": "", "last_region": "" },
+  "copy_to_clipboard": true, "save_to_disk": false, "history": false, "show_card": false, "welcomed": true }
+"@ | Set-Content (Join-Path $benchHome 'settings.json')
+    $env:LAWYERX_HOME = $benchHome
+    $log = Join-Path $benchHome 'logs\lawyerx.log'
+    $starts = @()
+    for ($i = 0; $i -lt 10; $i++) {
+        if (Test-Path $log) { Remove-Item $log -Force }
+        $t0 = [DateTime]::UtcNow; $p = Start-Process $lawyerx -PassThru
+        while (-not ((Test-Path $log) -and (Select-String -Path $log -Pattern 'ready in' -Quiet))) { Start-Sleep -Milliseconds 2 }
+        $starts += [math]::Round(((Get-Item $log).LastWriteTimeUtc - $t0).TotalMilliseconds, 1)
+        if ($i -lt 9) { & $lawyerx quit; $p.WaitForExit(5000) | Out-Null }
+    }
+    $sorted = $starts | Sort-Object
+    $lxStart = "launch to ready (external): first $($starts[0]) ms, then median $($sorted[5]) ms (min $($sorted[0]), max $($sorted[-1]))"
+    $lxStart
+    $lxIdle = & $latency proc lawyerx --idle 10
+    $lxIdle
+    $lxCmd = & $latency overlay --exe $lawyerx --arg region --runs $Runs --label 'lawyerx region'
+    $lxCmd
+    $lxKey = & $latency overlay $hotkey --runs $Runs --label "LawyerX hotkey $hotkey"
+    $lxKey
+    $lxClip = & $latency clipboard $hotkey --runs $Runs --label 'LawyerX'
+    $lxClip
+    $lxAfter = & $latency proc lawyerx --idle 5
+    & $lawyerx quit; Start-Sleep -Milliseconds 500
+    Add-Block 'LawyerX' (@($lxStart, $lxIdle) + $lxCmd + $lxKey + $lxClip + @("after the run: $lxAfter"))
+
+    # ------------------------------------------------------------ ShareX
+    Section 'ShareX'
+    # Cold: nothing running, one command that starts ShareX and asks for a region capture.
+    $cold = & $latency overlay --exe $ShareX --arg -sandbox --arg -RectangleRegion --runs 1 --label 'ShareX cold start + region'
+    $cold
+    Start-Sleep -Seconds 3
+    $sxIdle = & $latency proc sharex --idle 10
+    $sxIdle
+    $sxCmd = & $latency overlay --exe $ShareX --arg -RectangleRegion --runs $Runs --label 'ShareX -RectangleRegion'
+    $sxCmd
+    $sxClip = & $latency clipboard --exe $ShareX --arg -RectangleRegion --runs $Runs --label 'ShareX'
+    $sxClip
+    $sxAfter = & $latency proc sharex --idle 5
+    Get-Process ShareX -ErrorAction SilentlyContinue | Stop-Process -Force
+    Add-Block 'ShareX' (@($sxIdle) + $cold + $sxCmd + $sxClip + @("after the run: $sxAfter"))
+
+    $report.Add('## Notes')
+    $report.Add('')
+    $report.Add('- "command to overlay" launches each app''s own command (`lawyerx region`, `ShareX -RectangleRegion`), so both include starting a process and handing the request to the running instance.')
+    $report.Add('- LawyerX''s hotkey row is the everyday path. ShareX''s hotkeys were left alone, since -sandbox uses its defaults and they may clash with Windows.')
+    $report.Add("- The first press after idle is printed separately by the harness and left out of the statistics.")
+}
+finally {
+    Get-Process ShareX, lawyerx -ErrorAction SilentlyContinue | Stop-Process -Force
+    if ($null -eq $oldDisable) { Remove-ItemProperty -Path $regPath -Name DisableUpload -ErrorAction SilentlyContinue } else { Set-ItemProperty -Path $regPath -Name DisableUpload -Value $oldDisable }
+    if (-not $hadKey) { Remove-Item -Path $regPath -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $shotsDir) { Get-ChildItem $shotsDir -Recurse -File | Where-Object { $before -notcontains $_.FullName } | Remove-Item -Force }
+    Remove-Item Env:LAWYERX_HOME -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $benchHome -ErrorAction SilentlyContinue
+    Write-Host '  restored ShareX upload setting and removed test files'
+}
+
+$out = Join-Path $root "bench\results\compare-$(Get-Date -Format 'yyyy-MM-dd-HHmm').md"
+New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
+$report | Set-Content $out
+Section 'Report'
+Get-Content $out
+"`nSaved to $out"
