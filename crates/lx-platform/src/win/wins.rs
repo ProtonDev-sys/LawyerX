@@ -321,6 +321,20 @@ pub fn cursor_pos() -> lx_core::Point {
     lx_core::Point::new(p.x, p.y)
 }
 
+/// Puts the active window above all others, or back among them (ShareX's
+/// MakeActiveWindowTopMost).
+pub fn toggle_topmost_foreground() {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_invalid() {
+            return;
+        }
+        let on = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+        let after = if on { HWND_NOTOPMOST } else { HWND_TOPMOST };
+        let _ = SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
 /// Keeps the pointer inside `rect` (None lets it go again).
 pub fn clip_cursor(rect: Option<Rect>) {
     let r = rect.map(|r| RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() });

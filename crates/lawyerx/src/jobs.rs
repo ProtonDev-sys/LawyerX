@@ -3,7 +3,7 @@
 //! additions are at the end. Stored in settings by ShareX's names, so its hotkeys import as is.
 
 use crate::app::Action;
-use crate::commands::{Cmd, Dialog};
+use crate::commands::{Cmd, Dialog, RecordArea};
 use crate::settings::CaptureKind;
 use serde::{Deserialize, Serialize};
 
@@ -157,6 +157,20 @@ impl Job {
             Job::QRCode => Cmd::QrFromClipboard,
             Job::PinToScreenFromFile => Cmd::PinFile,
             Job::AutoCapture => Cmd::ToggleAutoCapture,
+            Job::StartAutoCapture => Cmd::SetAutoCapture(true),
+            Job::StopAutoCapture => Cmd::SetAutoCapture(false),
+            Job::ScreenRecorderActiveWindow => Cmd::RecordFrom(RecordArea::ActiveWindow, false),
+            Job::ScreenRecorderCustomRegion => Cmd::RecordFrom(RecordArea::CustomRegion, false),
+            Job::StartScreenRecorder => Cmd::RecordFrom(RecordArea::LastRegion, false),
+            Job::ScreenRecorderGIFActiveWindow => Cmd::RecordFrom(RecordArea::ActiveWindow, true),
+            Job::ScreenRecorderGIFCustomRegion => Cmd::RecordFrom(RecordArea::CustomRegion, true),
+            Job::StartScreenRecorderGIF => Cmd::RecordFrom(RecordArea::LastRegion, true),
+            Job::StopScreenRecording => Cmd::StopRecording,
+            Job::PauseScreenRecording => Cmd::PauseRecording,
+            Job::AbortScreenRecording => Cmd::AbortRecording,
+            Job::PinToScreenFromClipboard => Cmd::PinClipboard,
+            Job::PinToScreenCloseAll => Cmd::PinCloseAll,
+            Job::ActiveWindowTopMost => Cmd::ToggleTopMost,
             Job::DisableHotkeys => Cmd::ToggleHotkeys,
             Job::OpenMainWindow => Cmd::OpenMain,
             Job::OpenScreenshotsFolder => Cmd::ScreenshotsFolder,

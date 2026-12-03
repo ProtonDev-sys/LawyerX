@@ -54,6 +54,56 @@ impl App {
         }
     }
 
+    /// Starts recording an area known without the overlay, or stops the running recording
+    /// (ShareX's Start/Stop screen recording using active window / pre configured / last region).
+    pub(super) fn record_from(&mut self, el: &ActiveEventLoop, from: crate::commands::RecordArea, gif: bool) {
+        use crate::commands::RecordArea;
+        if self.recording.is_some() {
+            self.stop_recording();
+            return;
+        }
+        if self.overlay.is_some() {
+            return;
+        }
+        let area = match from {
+            RecordArea::ActiveWindow => wins::foreground_window().map(|w| w.rect),
+            RecordArea::CustomRegion => Some(self.capture_view().custom_region).filter(|r| r.w > 0 && r.h > 0),
+            RecordArea::LastRegion => match self.last_record_region {
+                Some(r) => Some(r),
+                None => {
+                    self.toggle_recording(el, gif);
+                    return;
+                }
+            },
+        };
+        let desktop = self.gfx.as_ref().map(|g| g.virtual_desktop());
+        let Some(area) = area.zip(desktop).and_then(|(a, d)| a.intersect(&d)) else {
+            log::warn!("nothing to record: no {from:?} area");
+            return;
+        };
+        let Some(Ok(bitmap)) = self.grab(area) else { return };
+        self.record_view = Some(self.capture_view());
+        let capture = Capture { bitmap: Arc::new(bitmap), rect: area, app: String::new(), title: String::new() };
+        self.start_recording(el, capture, gif);
+    }
+
+    /// Stops recording and deletes what was recorded (ShareX's Abort screen recording).
+    pub(super) fn abort_recording(&mut self) {
+        let Some(mut active) = self.recording.take() else { return };
+        for id in active.bar.take().into_iter().chain(active.frame.drain(..)) {
+            self.close_window(id);
+        }
+        #[cfg(feature = "record")]
+        if let Some(recorder) = active.recorder.take() {
+            let mp4 = active.path.clone();
+            let _ = std::thread::Builder::new().name("lx-record-abort".into()).spawn(move || {
+                let _ = recorder.stop();
+                let _ = std::fs::remove_file(&mp4);
+            });
+        }
+        log::info!("recording aborted");
+    }
+
     /// Called with the area picked in the overlay.
     pub(super) fn start_recording(&mut self, el: &ActiveEventLoop, capture: Capture, gif: bool) {
         let Some(gfx) = self.gfx.as_ref() else { return };
@@ -100,6 +150,7 @@ impl App {
         #[cfg(feature = "record")]
         {
             log::info!("recording {}x{} at ({}, {}) to {}", area.w, area.h, area.x, area.y, path.display());
+            self.last_record_region = Some(area);
             let device = gfx.device_index_for_monitor(&monitor.id);
             let frame = self.create_record_frame(el, area, &monitor, device);
             let bar = self.create_record_bar(el, area, &monitor, device);

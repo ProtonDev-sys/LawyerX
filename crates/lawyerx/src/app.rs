@@ -301,6 +301,8 @@ pub struct App {
     pending_scroll: Option<Rect>,
     /// Area of the last region screenshot, for "capture last region again".
     last_region: Option<Rect>,
+    /// The last recording's area (Start/Stop screen recording using last region).
+    last_record_region: Option<Rect>,
     /// Each area of the last region capture (several in multi-region mode).
     last_regions: Vec<Rect>,
     /// Where a picked pre-configured region goes: a hotkey row, or the defaults (None).
@@ -522,6 +524,7 @@ impl App {
             pending_text_notice: None,
             last_region: None,
             last_regions: Vec::new(),
+            last_record_region: None,
             custom_region_for: None,
             direct_mask: Vec::new(),
             last_capture_rect: None,
@@ -1999,6 +2002,30 @@ impl App {
                 self.settings_changed();
                 self.register_hotkeys();
             }
+            Cmd::SetAutoCapture(on) => {
+                if on != self.settings.auto_capture_running {
+                    self.run_cmd(el, Cmd::ToggleAutoCapture);
+                }
+            }
+            Cmd::RecordFrom(from, gif) => self.record_from(el, from, gif),
+            Cmd::StopRecording => self.stop_recording(),
+            Cmd::PauseRecording => self.recbar_action(crate::recbar::Action::TogglePause),
+            Cmd::AbortRecording => self.abort_recording(),
+            Cmd::PinClipboard => match os::clipboard::get_image() {
+                Some(bitmap) => {
+                    // Not from the screen, so it opens under the pointer.
+                    let rect = Rect::new(i32::MIN / 2, i32::MIN / 2, bitmap.width() as i32, bitmap.height() as i32);
+                    self.open_pin(el, Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: "Clipboard".into() });
+                }
+                None => self.show_notice(el, "The clipboard does not contain an image.".into()),
+            },
+            Cmd::PinCloseAll => {
+                let pins: Vec<(WindowId, u64)> = self.wins.iter().filter_map(|(id, w)| if let WinKind::Pin(pid) = w.kind { Some((*id, pid)) } else { None }).collect();
+                for (id, pid) in pins {
+                    self.pin_action(id, pid, pin::Action::Close);
+                }
+            }
+            Cmd::ToggleTopMost => wins::toggle_topmost_foreground(),
             Cmd::ToggleAutoCapture => {
                 let on = !self.settings.auto_capture_running;
                 self.settings.auto_capture_running = on;

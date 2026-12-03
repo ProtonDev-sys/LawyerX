@@ -30,6 +30,16 @@ pub enum TaskFlag {
     ShowCursor,
 }
 
+/// Where a recording started without the overlay takes its area from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordArea {
+    ActiveWindow,
+    /// The task settings' pre-configured region.
+    CustomRegion,
+    /// The last recording's area (a region pick when there is none yet).
+    LastRegion,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
     Capture(Action),
@@ -51,6 +61,19 @@ pub enum Cmd {
     Ruler,
     ScrollingCapture,
     ToggleAutoCapture,
+    /// Start (true) or stop auto capture.
+    SetAutoCapture(bool),
+    /// Start or stop recording this area (GIF if true).
+    RecordFrom(RecordArea, bool),
+    StopRecording,
+    PauseRecording,
+    /// Stop recording and throw the recording away.
+    AbortRecording,
+    /// Pin the clipboard's image.
+    PinClipboard,
+    PinCloseAll,
+    /// Keep the active window above the others, or stop.
+    ToggleTopMost,
     UploadFile,
     UploadClipboard,
     OpenImageEditor,
