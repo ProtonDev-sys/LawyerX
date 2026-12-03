@@ -6,6 +6,7 @@
 //! ShareX shows these modally and waits; LawyerX's event loop cannot wait, so the follow-up is
 //! data instead of code after the call. Spec: docs/port/common-dialogs-spec.md section 0.4.
 
+use crate::colorpicker::{ColorPicker, PickerOut, Rgba};
 use crate::editor::Gpu;
 use crate::errorwin::{ErrorAction, ErrorWin};
 use crate::imageviewer::ImageViewer;
@@ -43,6 +44,7 @@ pub enum Kind {
     Output(OutputBox),
     Error(ErrorWin),
     Viewer(ImageViewer),
+    Color(ColorPicker),
 }
 
 /// A common dialog a menu entry or hotkey task opens.
@@ -50,6 +52,8 @@ pub enum Kind {
 pub enum Common {
     /// TaskHelpers.OpenImageViewer: choose an image, then view it with its folder.
     ImageViewer,
+    /// TaskHelpers.ShowColorPickerDialog.
+    ColorPicker,
 }
 
 /// What to do with the answer.
@@ -78,6 +82,14 @@ pub enum Out {
     CopyText(String),
     OpenPath(String),
     Quit,
+    /// The colour picker's recent colours changed (saved, and shared by every picker).
+    RecentColors(Vec<Rgba>),
+    /// ColorPickerOptions.RecentColorsSelected changed.
+    RecentColorsSelected(bool),
+    /// This colour picker wants a colour from the screen.
+    PickScreenColor(u64),
+    /// This colour picker wants the clipboard's text.
+    ReadClipboard(u64),
 }
 
 /// How a dialog's window is made.
@@ -108,6 +120,8 @@ pub struct Boxes {
     /// Waiting for a window.
     pub to_open: Vec<u64>,
     pub out: Vec<Out>,
+    /// The colour picker waiting for a colour from the screen, and when to start picking.
+    pub picking: Option<(u64, Option<std::time::Instant>)>,
 }
 
 impl Boxes {
@@ -150,6 +164,7 @@ impl Boxes {
             Kind::Output(b) => s(b.window_title(), crate::outputbox::SIZE, crate::outputbox::MIN, None, true, false, true),
             Kind::Error(_) => s("LawyerX - Error".into(), crate::errorwin::SIZE, crate::errorwin::MIN, None, true, true, true),
             Kind::Viewer(_) => Spec { fullscreen: true, ..s("LawyerX - Image viewer".into(), (1200.0, 760.0), (200.0, 200.0), None, false, true, true) },
+            Kind::Color(c) => s("LawyerX - Color picker".into(), (790.0, c.height()), (760.0, c.height()), None, false, false, true),
         })
     }
 
@@ -157,6 +172,7 @@ impl Boxes {
     pub fn fit_height(&self, id: u64, ctx: &egui::Context) -> Option<f32> {
         match &self.open.get(&id)?.kind {
             Kind::Message(m) => Some(m.height(ctx)),
+            Kind::Color(c) => Some(c.height()),
             _ => None,
         }
     }
@@ -182,6 +198,30 @@ impl Boxes {
                 }
             }
             Kind::Viewer(v) => v.ui(ui, gpu, dark),
+            Kind::Color(c) => {
+                c.ui(ui, gpu, dark);
+                for o in c.out.drain(..) {
+                    self.out.push(match o {
+                        PickerOut::CopyText(t) => Out::CopyText(t),
+                        PickerOut::Recent(list) => Out::RecentColors(list),
+                        PickerOut::RecentSelected(on) => Out::RecentColorsSelected(on),
+                        PickerOut::PickScreen => Out::PickScreenColor(id),
+                        PickerOut::ReadClipboard => Out::ReadClipboard(id),
+                    });
+                }
+            }
+        }
+    }
+
+    /// The colour pickers open now.
+    pub fn pickers(&mut self) -> impl Iterator<Item = &mut ColorPicker> {
+        self.open.values_mut().filter_map(|e| if let Kind::Color(c) = &mut e.kind { Some(c) } else { None })
+    }
+
+    pub fn picker(&mut self, id: u64) -> Option<&mut ColorPicker> {
+        match self.open.get_mut(&id).map(|e| &mut e.kind) {
+            Some(Kind::Color(c)) => Some(c),
+            _ => None,
         }
     }
 
@@ -200,6 +240,7 @@ impl Boxes {
             Kind::Output(b) => b.closed,
             Kind::Error(w) => w.closed,
             Kind::Viewer(v) => v.closed,
+            Kind::Color(c) => c.closed,
         })
     }
 
@@ -207,6 +248,11 @@ impl Boxes {
     pub fn close_requested(&mut self, id: u64) -> bool {
         match self.open.get_mut(&id).map(|e| &mut e.kind) {
             Some(Kind::Message(m)) => m.try_close(),
+            Some(Kind::Color(c)) => {
+                c.close();
+                self.out.extend(c.out.drain(..).filter_map(|o| if let PickerOut::Recent(l) = o { Some(Out::RecentColors(l)) } else { None }));
+                true
+            }
             _ => true,
         }
     }
@@ -224,7 +270,7 @@ impl Boxes {
                 }
             }
             Kind::Input(b) => Answer::Text(b.result.flatten()),
-            Kind::Output(_) | Kind::Error(_) | Kind::Viewer(_) => Answer::Closed,
+            Kind::Output(_) | Kind::Error(_) | Kind::Viewer(_) | Kind::Color(_) => Answer::Closed,
         };
         self.out.push(Out::Answered(e.then, answer));
     }

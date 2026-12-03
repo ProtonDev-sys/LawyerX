@@ -180,6 +180,7 @@ impl Job {
             Job::ExitShareX => Cmd::Exit,
             Job::ToggleTrayMenu => Cmd::ShowTrayMenu,
             Job::ImageViewer => Cmd::Common(crate::boxes::Common::ImageViewer),
+            Job::ColorPicker => Cmd::Common(crate::boxes::Common::ColorPicker),
             _ => return None,
         })
     }

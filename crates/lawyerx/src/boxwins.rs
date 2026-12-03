@@ -7,6 +7,7 @@ use crate::boxes::{Answer, Out, Then};
 impl App {
     /// Makes windows for the dialogs queued since the last turn.
     pub(super) fn open_boxes(&mut self, el: &ActiveEventLoop) {
+        self.pick_screen_color(el);
         for bid in std::mem::take(&mut self.boxes.to_open) {
             let Some(spec) = self.boxes.spec(bid) else { continue };
             let Some(id) = self.open_app_window(el, WinKind::Box(bid), &spec.title, spec.size, spec.min) else {
@@ -48,7 +49,48 @@ impl App {
                     self.boxes.ask(crate::boxes::Ask::ViewImage(path), Then::Nothing);
                 }
             }
+            // TaskHelpers.cs:976-982: with the default task's options, and the recent colours.
+            crate::boxes::Common::ColorPicker => {
+                let recent = self.settings.app_doc().strings("RecentColors").iter().filter_map(|s| crate::colorpicker::color_from_setting(s)).collect();
+                let selected = self.settings.task_doc().bool("ToolsSettings.ColorPickerOptions.RecentColorsSelected");
+                let clip = os::clipboard::get_text();
+                let p = crate::colorpicker::ColorPicker::new(recent, selected, clip.as_deref());
+                self.boxes.show(crate::boxes::Kind::Color(p), Then::Nothing);
+            }
         }
+    }
+
+    /// The colour picker's "Pick color from screen..." (CPW.cs:214-275): its window hides, and
+    /// after 250 ms the screen colour picker starts; its colour goes back to the window.
+    fn pick_screen_color(&mut self, el: &ActiveEventLoop) {
+        let Some((bid, Some(at))) = self.boxes.picking else { return };
+        if Instant::now() < at {
+            return;
+        }
+        self.boxes.picking = Some((bid, None));
+        self.begin_region(el, Purpose::ColorPicker);
+        match self.overlay.as_mut() {
+            Some(ov) => {
+                // The colour comes back as text this window reads, whatever the task's format.
+                ov.session.picker.format = "$r255, $g255, $b255".into();
+                ov.session.picker.format_ctrl = "$r255, $g255, $b255".into();
+            }
+            None => self.screen_color_picked(None),
+        }
+    }
+
+    /// The screen colour picker ended: its colour (as "r, g, b") goes to the waiting picker.
+    pub(super) fn screen_color_picked(&mut self, text: Option<String>) {
+        let Some((bid, _)) = self.boxes.picking.take() else { return };
+        if let (Some(c), Some(p)) = (text.as_deref().and_then(crate::colorpicker::parse_color), self.boxes.picker(bid)) {
+            p.picked(c);
+        }
+        if let Some(w) = self.wins.values().find(|w| w.kind == WinKind::Box(bid)) {
+            w.window.set_visible(true);
+            focus(&w.window);
+            w.window.request_redraw();
+        }
+        self.box_outputs();
     }
 
     /// After a dialog's frame: close it if answered, keep a message box as tall as its text.
@@ -77,6 +119,36 @@ impl App {
                 Out::OpenPath(p) => wins::shell_open(std::path::Path::new(&p)),
                 Out::Quit => self.pending_cmds.push(Cmd::Exit),
                 Out::Answered(then, answer) => self.box_answered(then, answer),
+                Out::RecentColors(list) => {
+                    let saved: Vec<String> = list.iter().map(|c| crate::colorpicker::color_to_setting(*c)).collect();
+                    self.settings.app_mut().set("RecentColors", saved);
+                    self.settings_changed();
+                    for p in self.boxes.pickers() {
+                        p.recent = list.clone();
+                    }
+                }
+                Out::RecentColorsSelected(on) => {
+                    self.settings.task_mut().set("ToolsSettings.ColorPickerOptions.RecentColorsSelected", on);
+                    self.settings_changed();
+                }
+                Out::ReadClipboard(bid) => {
+                    if let (Some(t), Some(p)) = (os::clipboard::get_text(), self.boxes.picker(bid)) {
+                        p.paste(&t);
+                    }
+                }
+                Out::PickScreenColor(bid) => {
+                    if self.overlay.is_none() && self.boxes.picking.is_none() {
+                        if let Some(w) = self.wins.values().find(|w| w.kind == WinKind::Box(bid)) {
+                            w.window.set_visible(false);
+                        }
+                        self.boxes.picking = Some((bid, Some(Instant::now() + Duration::from_millis(250))));
+                        let proxy = self.proxy.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(260));
+                            let _ = proxy.send_event(UserEvent::Wake);
+                        });
+                    }
+                }
             }
         }
     }

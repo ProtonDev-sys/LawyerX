@@ -189,3 +189,48 @@ Used for (ShareX -> LawyerX):
 LawyerX: `crates/lawyerx/src/imageviewer.rs`. Differences: images are drawn one image pixel per screen pixel
 (ShareX draws them at 96 dpi, so they are enlarged and blurred above 100 % scaling); the file is chosen before the
 window opens; GIFs show their first frame.
+
+## 6. ColorPicker (`CPW`, `ACP`)
+
+Window (`CPW.axaml:1-12`): title "ShareX - Color picker", Width 790, MinWidth 760, `SizeToContent="Height"`, not
+resizable, cannot maximise, centred on the screen. Opened from Tools > "Color picker..." and the Color picker
+hotkey task (`TaskHelpers.cs:976-982`, `CPWI.Show`): a new window each time, in the taskbar, not topmost. (The
+selection mode with OK / Cancel, `CPWI.PickColor`, serves ShareX's editors; LawyerX's editor has its own colours,
+so it is not used.)
+
+Layout, margin 16, rows 12 apart:
+1. Columns 370,* 12 apart.
+   - Left `tool-panel`: the picker control 342 x 300, centred; 10 below, "Color mode" and a ComboBox (Hue,
+     Saturation, Brightness, Red, Green, Blue; 10 apart). Panel height 1 + 12 + 300 + 10 + 40 + 12 + 1 = 376.
+   - Right `tool-panel`, rows 9 apart; every label centred above its box (4 apart), boxes 40 high with centred
+     text, columns 8 apart: [Color name (read-only) | Hex | Decimal], [Red | Green | Blue | Alpha],
+     [Cyan % | Magenta % | Yellow % | Key %], [Hue ° | Saturation % | Brightness %], [Current | Previous | Copy].
+     Current / Previous: 40 high on `Checkered.Small` (8 px tiles), 1 px border, 4 px corners. Copy: a 40 px button,
+     `Copy` icon, "Copy", 11 px `ChevronDown`, 8 apart; its flyout (below, right aligned): Copy all details, Copy RGB,
+     Copy hexadecimal, Copy HSB, Copy CMYK, Copy decimal.
+2. Left `tool-panel`, 370 wide: radio buttons "Recent colors" / "Standard colors" (8 apart), 10 below a wrap
+   panel of 21 px cells (19 px swatches, 3 px corners, 1 px padding), at most 32. Right, bottom aligned, 8 apart:
+   38 px buttons "Pick color from screen..." (`ScreenColorPicker` icon) and "Pick color from clipboard"
+   (`ClipboardPaste`).
+
+Picker control (`ACP`): the box is the width minus a 30 px slider and a 12 px gap; both drawn pixel by pixel from
+the colour and mode (`ACP.cs:225-256`, its own HSV), framed in #5F5F5F; a ring (r 6, black 3 px under white 1.5 px)
+in the box and a bar (slider width + 6, 10 high, black 3 / white 1) on the slider. Press and drag in either picks
+(`ACP.cs:88-144`), keeping the alpha.
+
+Behaviour (`CPW.cs`):
+- Starts red; on open, a colour on the clipboard (`ColorHelpers.ParseColor`: `#RRGGBB`, `0xRRGGBB`, `RRGGBB`,
+  `r, g, b`, `rgb(r g b)`, at most 20 characters) becomes current with red as previous.
+- Every field follows the colour (`CPW.cs:114-140`): hex `#RRGGBB`, decimal RGB, HSB and CMYK rounded half to even.
+- Typing: Hex (8 digits read as RGBA), Decimal (0..16777215, opaque), R/G/B/A (0..255), C/M/Y/K (0..100, keeps
+  alpha), H (0..360) / S / B (0..100, keeps alpha). An emptied box counts as 0.
+- Palette colours, Pick from clipboard and the screen colour picker make the old colour the previous one; clicking
+  Previous swaps them. The screen pick hides the window, waits 250 ms, and adds the colour to the recent colours.
+- Copy texts: all details (`MyColor.ToString`), "r, g, b", "#RRGGBB", "h°, s%, b%" and "c%, m%, y%, k%" with one
+  decimal, decimal. Copying adds the colour to the recent colours. Closing (non-selection mode) does too.
+- Recent colours: most recent first, no repeats, 32 at most; saved in the application settings (`RecentColors`).
+  The radio choice is `ToolsSettings.ColorPickerOptions.RecentColorsSelected` (default task settings).
+- Escape closes.
+
+LawyerX: `crates/lawyerx/src/colorpicker.rs`. The screen pick uses LawyerX's screen colour picker; the colour comes
+back to the window whatever the task's copy format is, and is not copied.

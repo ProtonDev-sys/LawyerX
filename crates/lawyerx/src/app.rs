@@ -1649,6 +1649,14 @@ impl App {
     }
     fn finish_overlay(&mut self, outcome: Outcome) {
         let Some(mut ov) = self.overlay.take() else { return };
+        // A colour for the colour picker window goes there, not to the clipboard.
+        let outcome = match outcome {
+            o if ov.session.purpose == Purpose::ColorPicker && self.boxes.picking.is_some() => {
+                self.screen_color_picked(if let Outcome::Color(t) = &o { Some(t.clone()) } else { None });
+                if matches!(o, Outcome::Color(_)) { Outcome::Color(String::new()) } else { o }
+            }
+            o => o,
+        };
         if ov.session.opts.active_monitor {
             wins::clip_cursor(None);
         }

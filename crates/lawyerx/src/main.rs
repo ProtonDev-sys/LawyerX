@@ -16,6 +16,7 @@ mod appsettings;
 mod appwin;
 mod bind;
 mod boxes;
+mod colorpicker;
 mod colors;
 mod commands;
 mod debuglog;

@@ -1168,3 +1168,30 @@ fn shots_image_viewer() {
     rig.save("image-viewer-zoom-light.png");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// ShareX's colour picker: a colour from the clipboard with red as previous and some recent
+/// colours; then the standard colours in Saturation mode, light, with the Copy menu open.
+#[test]
+#[ignore]
+fn shots_color_picker() {
+    use crate::colorpicker::ColorPicker;
+    let recent: Vec<[u8; 4]> = (0..20u8).map(|i| [i.wrapping_mul(53), 255 - i * 9, i.wrapping_mul(97), 255]).collect();
+    let mut p = ColorPicker::new(recent, true, Some("#2D8CF0"));
+    let Some(mut rig) = Rig::new(790.0, p.height(), true) else { return };
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, gpu| p.ui(ui, gpu, true));
+    }
+    rig.save("color-picker.png");
+    let mut p = ColorPicker::new(vec![], false, None);
+    p.mode = crate::colorpicker::Mode::Saturation;
+    p.set([0xE5, 0x53, 0x35, 200]);
+    let Some(mut rig) = Rig::new(790.0, p.height(), false) else { return };
+    rig.frame(vec![], |ui, gpu| p.ui(ui, gpu, false));
+    // The Copy button: the third cell of the fifth row on the right.
+    let at = pos2(790.0 - 16.0 - 13.0 - 40.0, 16.0 + 13.0 + 4.0 * (17.0 + 4.0 + 40.0 + 9.0) + 17.0 + 4.0 + 20.0);
+    for events in click(at) {
+        rig.frame(events, |ui, gpu| p.ui(ui, gpu, false));
+    }
+    rig.frame(vec![], |ui, gpu| p.ui(ui, gpu, false));
+    rig.save("color-picker-light-copy.png");
+}

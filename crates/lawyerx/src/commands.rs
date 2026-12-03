@@ -227,7 +227,7 @@ impl Builder {
     pub fn tool_categories(&mut self) -> Vec<(&'static str, Vec<Entry>)> {
         vec![
             ("Screen & color", vec![
-                Self::soon("palette", "Color picker..."),
+                self.item("palette", "Color picker...", Cmd::Common(crate::boxes::Common::ColorPicker)),
                 self.item("measure", "Measure...", Cmd::Ruler),
                 Self::soon("mouse-highlighter", "Mouse highlighter..."),
                 self.item("pin", "Pin to screen...", Cmd::PinRegion),
