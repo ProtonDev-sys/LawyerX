@@ -246,6 +246,107 @@ pub fn provide_png(generation: u64, png: Arc<Vec<u8>>) {
     }
 }
 
+/// Parses a packed DIB (BITMAPINFOHEADER, optional masks or palette, pixels) into a bitmap.
+/// Handles 24- and 32-bit, bottom-up and top-down, BI_RGB and BI_BITFIELDS with the usual
+/// BGRA masks. Alpha is kept only if the image says it has some; most apps leave it zero.
+pub fn parse_dib(bytes: &[u8]) -> Option<Bitmap> {
+    let rd32 = |o: usize| bytes.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    let rd16 = |o: usize| bytes.get(o..o + 2).map(|b| u16::from_le_bytes(b.try_into().unwrap()));
+    let header = rd32(0)? as usize;
+    let width = rd32(4)? as i32;
+    let height = rd32(8)? as i32;
+    let bits = rd16(14)?;
+    let compression = rd32(16)?;
+    let colors_used = rd32(32).unwrap_or(0) as usize;
+    if header < 40 || width <= 0 || height == 0 || width > 32768 || height.unsigned_abs() > 32768 {
+        return None;
+    }
+    let (w, h) = (width as usize, height.unsigned_abs() as usize);
+    // BI_BITFIELDS with the 40-byte header puts three masks after it.
+    let masks = if compression == 3 && header == 40 { 12 } else { 0 };
+    let palette = if bits <= 8 { (if colors_used == 0 { 1 << bits } else { colors_used }) * 4 } else { colors_used * 4 };
+    let start = header + masks + palette;
+    let (bpp, ok) = match (bits, compression) {
+        (32, 0) | (32, 3) => (4, true),
+        (24, 0) => (3, true),
+        _ => (0, false),
+    };
+    if !ok {
+        return None;
+    }
+    let stride = (w * bpp).div_ceil(4) * 4;
+    let pixels = bytes.get(start..start + stride * h)?;
+    let mut out = vec![0u8; w * h * 4];
+    let mut any_alpha = false;
+    for y in 0..h {
+        let src_y = if height > 0 { h - 1 - y } else { y };
+        let src = &pixels[src_y * stride..src_y * stride + w * bpp];
+        let dst = &mut out[y * w * 4..(y + 1) * w * 4];
+        if bpp == 4 {
+            dst.copy_from_slice(src);
+            any_alpha |= src.chunks_exact(4).any(|p| p[3] != 0);
+        } else {
+            for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(3)) {
+                d[..3].copy_from_slice(s);
+            }
+        }
+    }
+    let mut b = Bitmap::from_bgra(w as u32, h as u32, out)?;
+    if !any_alpha {
+        b.make_opaque();
+    }
+    Some(b)
+}
+
+/// The clipboard's image, if it holds one (as a DIB, which Windows provides for any
+/// bitmap on the clipboard).
+pub fn get_image() -> Option<Bitmap> {
+    let owner = owner()?;
+    if !open(owner) {
+        return None;
+    }
+    unsafe {
+        let image = GetClipboardData(CF_DIB).ok().and_then(|h| {
+            let h = HGLOBAL(h.0);
+            let p = GlobalLock(h) as *const u8;
+            if p.is_null() {
+                return None;
+            }
+            let size = windows::Win32::System::Memory::GlobalSize(h);
+            let b = parse_dib(std::slice::from_raw_parts(p, size));
+            let _ = GlobalUnlock(h);
+            b
+        });
+        let _ = CloseClipboard();
+        image
+    }
+}
+
+/// Files copied in Explorer (CF_HDROP), if any.
+pub fn get_files() -> Vec<std::path::PathBuf> {
+    use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+    const CF_HDROP: u32 = 15;
+    let Some(owner) = owner() else { return Vec::new() };
+    if !open(owner) {
+        return Vec::new();
+    }
+    let mut files = Vec::new();
+    unsafe {
+        if let Ok(h) = GetClipboardData(CF_HDROP) {
+            let drop = HDROP(h.0);
+            let n = DragQueryFileW(drop, u32::MAX, None);
+            for i in 0..n {
+                let len = DragQueryFileW(drop, i, None) as usize;
+                let mut buf = vec![0u16; len + 1];
+                DragQueryFileW(drop, i, Some(&mut buf));
+                files.push(std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len])));
+            }
+        }
+        let _ = CloseClipboard();
+    }
+    files
+}
+
 /// The clipboard's text, if it holds any.
 pub fn get_text() -> Option<String> {
     let owner = owner()?;
@@ -358,5 +459,49 @@ pub fn set_files(paths: &[std::path::PathBuf]) -> bool {
         };
         let _ = CloseClipboard();
         ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dibs_parse_in_every_layout_apps_use() {
+        let mut src = Bitmap::new(3, 2);
+        for (i, px) in [[1, 2, 3, 0], [4, 5, 6, 0], [7, 8, 9, 0], [10, 11, 12, 0], [13, 14, 15, 0], [16, 17, 18, 0]].iter().enumerate() {
+            src.set_pixel(i as u32 % 3, i as u32 / 3, *px);
+        }
+        // Ours: 32-bit bottom-up BI_RGB.
+        let h = build_dib(&src).unwrap();
+        let bytes = unsafe {
+            let p = GlobalLock(h) as *const u8;
+            let v = std::slice::from_raw_parts(p, windows::Win32::System::Memory::GlobalSize(h)).to_vec();
+            let _ = GlobalUnlock(h);
+            let _ = GlobalFree(Some(h));
+            v
+        };
+        let back = parse_dib(&bytes).unwrap();
+        let mut opaque = src.clone();
+        opaque.make_opaque();
+        assert_eq!(back, opaque, "zero alpha means opaque");
+        // 24-bit top-down, rows padded to 4 bytes.
+        let mut d24 = vec![0u8; 40];
+        d24[0..4].copy_from_slice(&40u32.to_le_bytes());
+        d24[4..8].copy_from_slice(&3i32.to_le_bytes());
+        d24[8..12].copy_from_slice(&(-2i32).to_le_bytes());
+        d24[12..14].copy_from_slice(&1u16.to_le_bytes());
+        d24[14..16].copy_from_slice(&24u16.to_le_bytes());
+        for y in 0..2u32 {
+            for x in 0..3u32 {
+                let p = src.pixel(x, y);
+                d24.extend_from_slice(&p[..3]);
+            }
+            d24.extend_from_slice(&[0, 0, 0]); // 9 bytes -> 12
+        }
+        assert_eq!(parse_dib(&d24).unwrap(), opaque);
+        // Garbage is refused, not trusted.
+        assert!(parse_dib(&d24[..30]).is_none());
+        assert!(parse_dib(&[0u8; 8]).is_none());
     }
 }

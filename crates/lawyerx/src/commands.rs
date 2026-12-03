@@ -52,6 +52,7 @@ pub enum Cmd {
     /// Measure on screen.
     Ruler,
     UploadFile,
+    UploadClipboard,
     OpenImageEditor,
     PinFile,
     Workflow(usize),
@@ -132,7 +133,7 @@ impl Builder {
     }
 
     pub fn upload(&mut self) -> Vec<Entry> {
-        vec![self.item("file-upload", "Upload file...", Cmd::UploadFile)]
+        vec![self.item("file-upload", "Upload file...", Cmd::UploadFile), self.item("upload-clipboard", "Upload from clipboard", Cmd::UploadClipboard)]
     }
 
     pub fn workflows(&mut self, s: &Settings) -> Vec<Entry> {

@@ -1195,6 +1195,7 @@ impl App {
                 self.settings_changed();
             }
             Cmd::UploadFile => self.upload_file(el),
+            Cmd::UploadClipboard => self.upload_clipboard(el),
             Cmd::QrFromClipboard => {
                 let text = os::clipboard::get_text().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
                 let code = text.as_deref().and_then(|t| lx_core::qr::encode(t, 8));
@@ -1307,6 +1308,11 @@ impl App {
             return;
         };
         let Some(path) = wins::pick_file(self.owner_hwnd(), "Upload file", "Images and videos", "*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp;*.tif;*.tiff;*.mp4;*.webm") else { return };
+        self.upload_path(dest, path);
+    }
+
+    /// Uploads a file from disk as its own bytes, with the toast and a history entry.
+    fn upload_path(&mut self, dest: lx_core::upload::Destination, path: std::path::PathBuf) {
         // The file goes up as it is (a JPEG stays a JPEG); it is only decoded for the toast.
         let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         let picture = os::image::load(&path).ok();
@@ -1322,6 +1328,35 @@ impl App {
         let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
         self.pending_toast = Some((Capture { bitmap, rect, app: String::new(), title }, false));
         let _ = self.proxy.send_event(UserEvent::Wake);    }
+
+    /// "Upload from clipboard": files copied in Explorer go up as they are; an image is
+    /// uploaded as PNG.
+    fn upload_clipboard(&mut self, el: &ActiveEventLoop) {
+        let Some(dest) = self.settings.upload_destination().cloned() else {
+            self.open_dialog(el, Dialog::CustomUploaders);
+            return;
+        };
+        if let Some(path) = os::clipboard::get_files().into_iter().find(|p| p.is_file()) {
+            self.upload_path(dest, path);
+            return;
+        }
+        match os::clipboard::get_image() {
+            Some(bitmap) => {
+                let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
+                let capture = Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: "Clipboard".into() };
+                self.capture_seq += 1;
+                let save_dir = self.settings.save_to_disk.then(|| self.settings.save_dir());
+                self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir, clipboard_generation: None, remember: self.settings.history, index_text: self.settings.index_text, upload: Some(dest) });
+                self.pending_upload = true;
+                self.pending_toast = Some((capture, false));
+                let _ = self.proxy.send_event(UserEvent::Wake);
+            }
+            None => {
+                let blank = Capture { bitmap: Arc::new(lx_core::Bitmap::filled(180, 100, [32, 32, 32, 255])), rect: Rect::new(0, 0, 180, 100), app: String::new(), title: String::new() };
+                self.show_text_toast(el, blank, Err("The clipboard has no image or file to upload".into()));
+            }
+        }
+    }
 
     /// "Image editor..." and "Pin image file to screen...".
     fn open_image_file(&mut self, el: &ActiveEventLoop, pin: bool) {
