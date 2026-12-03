@@ -1,0 +1,377 @@
+//! Task settings in ShareX's own shape (ShareX/TaskSettings.cs, as Json.NET writes it in
+//! ApplicationConfig.json "DefaultTaskSettings" and in each hotkey of HotkeysConfig.json), so
+//! ShareX's settings import as they are and every option of its Task settings window has a
+//! place, whether or not LawyerX acts on it yet.
+//!
+//! The document is the stored truth. LawyerX reads it through `TaskView`, a typed snapshot made
+//! when settings change, so capturing never walks JSON. `HONOURED` lists the fields the view
+//! reads: the settings window shows every other field greyed out ("Not in LawyerX yet").
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::sync::OnceLock;
+
+/// ShareX 22.5's defaults for a new TaskSettings.
+pub fn sharex_defaults() -> &'static Value {
+    static D: OnceLock<Value> = OnceLock::new();
+    D.get_or_init(|| serde_json::from_str(include_str!("../res/sharex-task-defaults.json")).expect("sharex-task-defaults.json is valid JSON"))
+}
+
+fn lookup<'v>(v: &'v Value, path: &str) -> Option<&'v Value> {
+    path.split('.').try_fold(v, |v, k| v.get(k)).filter(|v| !v.is_null())
+}
+
+/// One TaskSettings document. Missing fields read as ShareX's defaults.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct TaskDoc(pub Value);
+
+impl Default for TaskDoc {
+    fn default() -> Self {
+        TaskDoc(Value::Object(Map::new()))
+    }
+}
+
+impl TaskDoc {
+    /// A full copy of ShareX's defaults.
+    pub fn sharex() -> Self {
+        TaskDoc(sharex_defaults().clone())
+    }
+
+    /// The value at a dotted path ("CaptureSettings.ShowCursor"), else ShareX's default.
+    pub fn get(&self, path: &str) -> Option<&Value> {
+        lookup(&self.0, path).or_else(|| lookup(sharex_defaults(), path))
+    }
+
+    pub fn bool(&self, path: &str) -> bool {
+        self.get(path).and_then(Value::as_bool).unwrap_or(false)
+    }
+
+    pub fn num(&self, path: &str) -> f64 {
+        self.get(path).and_then(Value::as_f64).unwrap_or(0.0)
+    }
+
+    pub fn str(&self, path: &str) -> &str {
+        self.get(path).and_then(Value::as_str).unwrap_or("")
+    }
+
+    /// Sets a value, making the objects on the way.
+    pub fn set(&mut self, path: &str, value: impl Into<Value>) {
+        if !self.0.is_object() {
+            self.0 = Value::Object(Map::new());
+        }
+        let mut keys = path.split('.').peekable();
+        let mut at = &mut self.0;
+        let mut prefix = String::new();
+        while let Some(k) = keys.next() {
+            if !prefix.is_empty() {
+                prefix.push('.');
+            }
+            prefix.push_str(k);
+            let obj = at.as_object_mut().expect("objects on the way");
+            if keys.peek().is_none() {
+                obj.insert(k.to_string(), value.into());
+                return;
+            }
+            let next = obj.entry(k.to_string()).or_insert_with(|| Value::Object(Map::new()));
+            if !next.is_object() {
+                // A section left null by ShareX's Cleanup: start it from the defaults.
+                *next = lookup(sharex_defaults(), &prefix).cloned().filter(Value::is_object).unwrap_or_else(|| Value::Object(Map::new()));
+            }
+            at = next;
+        }
+    }
+
+    /// A [Flags] enum ("CopyImageToClipboard, SaveImageToFile") as its names.
+    pub fn flags(&self, path: &str) -> Vec<&str> {
+        self.str(path).split(',').map(str::trim).filter(|f| !f.is_empty() && *f != "None").collect()
+    }
+
+    pub fn has_flag(&self, path: &str, flag: &str) -> bool {
+        self.flags(path).contains(&flag)
+    }
+
+    /// Turns one flag on or off, keeping the enum's order (`order`) as Json.NET writes it.
+    pub fn set_flag(&mut self, path: &str, order: &[&str], flag: &str, on: bool) {
+        let mut set: Vec<String> = self.flags(path).into_iter().map(str::to_string).collect();
+        set.retain(|f| f != flag);
+        if on {
+            set.push(flag.to_string());
+        }
+        let mut ordered: Vec<&str> = order.iter().copied().filter(|f| set.iter().any(|s| s == f)).collect();
+        // Names this build does not know stay, at the end.
+        let unknown: Vec<String> = set.iter().filter(|s| !order.contains(&s.as_str())).cloned().collect();
+        ordered.extend(unknown.iter().map(String::as_str));
+        let text = if ordered.is_empty() { "None".to_string() } else { ordered.join(", ") };
+        self.set(path, text);
+    }
+}
+
+/// The sections a hotkey's task can take from the default task settings instead of its own
+/// (TaskSettings.SetDefaultSettings): the UseDefault flag and the fields it covers.
+pub const SECTIONS: &[(&str, &[&str])] = &[
+    ("UseDefaultAfterCaptureJob", &["AfterCaptureJob"]),
+    ("UseDefaultAfterUploadJob", &["AfterUploadJob"]),
+    ("UseDefaultDestinations", &["ImageDestination", "ImageFileDestination", "TextDestination", "TextFileDestination", "FileDestination", "URLShortenerDestination", "URLSharingServiceDestination"]),
+    ("UseDefaultGeneralSettings", &["GeneralSettings"]),
+    ("UseDefaultImageSettings", &["ImageSettings"]),
+    ("UseDefaultCaptureSettings", &["CaptureSettings"]),
+    ("UseDefaultUploadSettings", &["UploadSettings"]),
+    ("UseDefaultActions", &["ExternalPrograms"]),
+    ("UseDefaultToolsSettings", &["ToolsSettings"]),
+    ("UseDefaultAdvancedSettings", &["AdvancedSettings"]),
+];
+
+/// A hotkey's own task settings with every section it takes from the defaults filled in from
+/// `defaults` (TaskSettings.GetSafeTaskSettings).
+pub fn effective(own: &TaskDoc, defaults: &TaskDoc) -> TaskDoc {
+    if using_defaults(own) {
+        return defaults.clone();
+    }
+    let mut out = own.clone();
+    for (flag, keys) in SECTIONS {
+        if own.get(flag).and_then(Value::as_bool).unwrap_or(true) {
+            for k in *keys {
+                match defaults.0.get(*k) {
+                    Some(v) => out.set(k, v.clone()),
+                    None => {
+                        if let Some(o) = out.0.as_object_mut() {
+                            o.remove(*k);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The hotkey uses the default task settings for everything (TaskSettings.IsUsingDefaultSettings).
+pub fn using_defaults(own: &TaskDoc) -> bool {
+    let yes = |k: &str| own.get(k).and_then(Value::as_bool).unwrap_or(true);
+    let no = |k: &str| !own.get(k).and_then(Value::as_bool).unwrap_or(false);
+    SECTIONS.iter().all(|(f, _)| yes(f)) && no("OverrideFTP") && no("OverrideCustomUploader") && no("OverrideScreenshotsFolder") && no("WatchFolderEnabled")
+}
+
+/// A hotkey's own document as ShareX stores it (TaskSettings.Cleanup): sections taken from the
+/// defaults are left out.
+pub fn cleaned(own: &TaskDoc) -> TaskDoc {
+    let mut out = own.clone();
+    for (flag, keys) in SECTIONS {
+        if own.get(flag).and_then(Value::as_bool).unwrap_or(true) {
+            if let Some(o) = out.0.as_object_mut() {
+                for k in *keys {
+                    o.remove(*k);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// ShareX's after capture tasks, in enum order (AfterCaptureTasks).
+pub const AFTER_CAPTURE: &[&str] = &[
+    "ShowQuickTaskMenu", "ShowAfterCaptureWindow", "BeautifyImage", "AddImageEffects", "AnnotateImage", "OpenInPhotoEditor", "CopyImageToClipboard", "PinToScreen", "SendImageToPrinter", "SaveImageToFile", "SaveImageToFileWithDialog",
+    "SaveThumbnailImageToFile", "PerformActions", "CopyFileToClipboard", "CopyFilePathToClipboard", "CopyFolderPathToClipboard", "ShowInExplorer", "AnalyzeImage", "ScanQRCode", "DoOCR", "ShowBeforeUploadWindow", "UploadImageToHost", "DeleteFile",
+];
+
+/// ShareX's after upload tasks, in enum order (AfterUploadTasks).
+pub const AFTER_UPLOAD: &[&str] = &["ShowAfterUploadWindow", "UseURLShortener", "ShareURL", "CopyURLToClipboard", "OpenURL", "ShowQRCode"];
+
+/// ShareX's words and Modern icon for each after capture task (Strings.resx, TaskHelpers).
+pub const AFTER_CAPTURE_INFO: &[(&str, &str, &str)] = &[
+    ("ShowQuickTaskMenu", "Show quick task menu", "menu"),
+    ("ShowAfterCaptureWindow", "Show \"After capture\" window", "window"),
+    ("BeautifyImage", "Beautify image", "image-beautifier"),
+    ("AddImageEffects", "Add image effects", "magic-wand"),
+    ("AnnotateImage", "Open in image editor", "image-editor"),
+    ("OpenInPhotoEditor", "Open in photo editor", "layers"),
+    ("CopyImageToClipboard", "Copy image to clipboard", "clipboard-image"),
+    ("PinToScreen", "Pin to screen", "pin"),
+    ("SendImageToPrinter", "Print image", "printer"),
+    ("SaveImageToFile", "Save image to file", "save"),
+    ("SaveImageToFileWithDialog", "Save image to file as...", "save-as"),
+    ("SaveThumbnailImageToFile", "Save thumbnail image to file", "image-download"),
+    ("PerformActions", "Perform actions", "terminal"),
+    ("CopyFileToClipboard", "Copy file to clipboard", "clipboard-copy"),
+    ("CopyFilePathToClipboard", "Copy file path to clipboard", "clipboard-list"),
+    ("CopyFolderPathToClipboard", "Copy folder path to clipboard", "folder-bookmark"),
+    ("ShowInExplorer", "Show file in explorer", "folder-open"),
+    ("AnalyzeImage", "Analyze image", "robot"),
+    ("ScanQRCode", "Scan QR code", "qr-code"),
+    ("DoOCR", "Recognize text (OCR)", "text-recognition"),
+    ("ShowBeforeUploadWindow", "Show \"Before upload\" window", "window"),
+    ("UploadImageToHost", "Upload image to host", "cloud-upload"),
+    ("DeleteFile", "Delete file locally", "trash"),
+];
+
+pub const AFTER_UPLOAD_INFO: &[(&str, &str, &str)] = &[
+    ("ShowAfterUploadWindow", "Show \"After upload\" window", "window"),
+    ("UseURLShortener", "Shorten URL", "short-link"),
+    ("ShareURL", "Share URL", "share"),
+    ("CopyURLToClipboard", "Copy URL to clipboard", "clipboard-link"),
+    ("OpenURL", "Open URL", "external-link"),
+    ("ShowQRCode", "Show QR code window", "qr-code"),
+];
+
+/// The after capture tasks LawyerX carries out; the others are listed greyed out.
+pub const AFTER_CAPTURE_DONE: &[&str] = &["BeautifyImage", "AnnotateImage", "CopyImageToClipboard", "PinToScreen", "SaveImageToFile", "CopyFileToClipboard", "CopyFilePathToClipboard", "ShowInExplorer", "DoOCR", "UploadImageToHost"];
+pub const AFTER_UPLOAD_DONE: &[&str] = &["CopyURLToClipboard", "OpenURL"];
+
+/// Every field `TaskView` reads. The settings window greys out the rest.
+pub const HONOURED: &[&str] = &[
+    "AfterCaptureJob",
+    "AfterUploadJob",
+    "GeneralSettings.ShowToastNotificationAfterTaskCompleted",
+    "GeneralSettings.ToastWindowDuration",
+    "ImageSettings.ImageFormat",
+    "ImageSettings.ImageJPEGQuality",
+    "ImageSettings.ImageAutoUseJPEG",
+    "ImageSettings.ImageAutoUseJPEGSize",
+    "CaptureSettings.ShowCursor",
+    "CaptureSettings.ScreenshotDelay",
+    "CaptureSettings.ScreenRecordFPS",
+    "CaptureSettings.GIFFPS",
+    "CaptureSettings.ScreenRecordShowCursor",
+    "CaptureSettings.ScreenRecordSystemAudio",
+    "UploadSettings.NameFormatPattern",
+];
+
+pub fn honoured(path: &str) -> bool {
+    HONOURED.contains(&path)
+}
+
+/// What LawyerX does with one task's settings, read once from its document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskView {
+    pub copy_image: bool,
+    pub save: bool,
+    pub upload: bool,
+    pub open_editor: bool,
+    pub pin: bool,
+    pub copy_text: bool,
+    pub copy_file: bool,
+    pub copy_path: bool,
+    pub show_in_folder: bool,
+    pub beautify: bool,
+    pub copy_link: bool,
+    pub open_link: bool,
+    /// The card shown after a capture (ShareX's toast notification).
+    pub show_card: bool,
+    pub card_seconds: f32,
+    pub jpeg: bool,
+    pub auto_jpeg: bool,
+    pub jpeg_quality: u8,
+    pub auto_jpeg_kb: u32,
+    pub show_cursor: bool,
+    pub delay_s: f32,
+    pub fps: u32,
+    pub gif_fps: u32,
+    pub record_cursor: bool,
+    pub system_audio: bool,
+    pub name_pattern: String,
+}
+
+impl TaskView {
+    pub fn of(doc: &TaskDoc) -> Self {
+        let ac = doc.flags("AfterCaptureJob");
+        let au = doc.flags("AfterUploadJob");
+        let has = |f: &str| ac.contains(&f);
+        let format = doc.str("ImageSettings.ImageFormat");
+        Self {
+            copy_image: has("CopyImageToClipboard"),
+            save: has("SaveImageToFile"),
+            upload: has("UploadImageToHost"),
+            open_editor: has("AnnotateImage"),
+            pin: has("PinToScreen"),
+            copy_text: has("DoOCR"),
+            copy_file: has("CopyFileToClipboard"),
+            copy_path: has("CopyFilePathToClipboard"),
+            show_in_folder: has("ShowInExplorer"),
+            beautify: has("BeautifyImage"),
+            copy_link: au.contains(&"CopyURLToClipboard"),
+            open_link: au.contains(&"OpenURL"),
+            show_card: doc.bool("GeneralSettings.ShowToastNotificationAfterTaskCompleted"),
+            card_seconds: doc.num("GeneralSettings.ToastWindowDuration").clamp(0.0, 60.0) as f32,
+            jpeg: format.eq_ignore_ascii_case("JPEG"),
+            auto_jpeg: format.eq_ignore_ascii_case("PNG") && doc.bool("ImageSettings.ImageAutoUseJPEG"),
+            jpeg_quality: doc.num("ImageSettings.ImageJPEGQuality").clamp(1.0, 100.0) as u8,
+            auto_jpeg_kb: doc.num("ImageSettings.ImageAutoUseJPEGSize").clamp(1.0, u32::MAX as f64) as u32,
+            show_cursor: doc.bool("CaptureSettings.ShowCursor"),
+            delay_s: doc.num("CaptureSettings.ScreenshotDelay").clamp(0.0, 60.0) as f32,
+            fps: (doc.num("CaptureSettings.ScreenRecordFPS") as u32).clamp(1, 240),
+            gif_fps: (doc.num("CaptureSettings.GIFFPS") as u32).clamp(1, 60),
+            record_cursor: doc.bool("CaptureSettings.ScreenRecordShowCursor"),
+            system_audio: doc.bool("CaptureSettings.ScreenRecordSystemAudio"),
+            name_pattern: doc.str("UploadSettings.NameFormatPattern").to_string(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all_paths(v: &Value, prefix: &str, out: &mut Vec<String>) {
+        if let Some(o) = v.as_object() {
+            for (k, x) in o {
+                let p = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+                out.push(p.clone());
+                all_paths(x, &p, out);
+            }
+        }
+    }
+
+    #[test]
+    fn every_honoured_field_exists_in_sharex_defaults() {
+        let mut paths = Vec::new();
+        all_paths(sharex_defaults(), "", &mut paths);
+        for p in HONOURED {
+            assert!(paths.iter().any(|x| x == p), "{p} is not a ShareX TaskSettings field");
+        }
+    }
+
+    #[test]
+    fn defaults_read_as_sharex_sets_them() {
+        let v = TaskView::of(&TaskDoc::default());
+        assert!(v.copy_image && v.save && !v.upload && v.copy_link && v.show_cursor && v.show_card);
+        assert_eq!((v.jpeg_quality, v.fps, v.gif_fps), (90, 30, 15));
+    }
+
+    #[test]
+    fn flags_keep_enum_order() {
+        let mut d = TaskDoc::default();
+        d.set_flag("AfterCaptureJob", AFTER_CAPTURE, "PinToScreen", true);
+        assert_eq!(d.str("AfterCaptureJob"), "CopyImageToClipboard, PinToScreen, SaveImageToFile");
+        d.set_flag("AfterCaptureJob", AFTER_CAPTURE, "CopyImageToClipboard", false);
+        d.set_flag("AfterCaptureJob", AFTER_CAPTURE, "PinToScreen", false);
+        d.set_flag("AfterCaptureJob", AFTER_CAPTURE, "SaveImageToFile", false);
+        assert_eq!(d.str("AfterCaptureJob"), "None");
+    }
+
+    #[test]
+    fn a_hotkey_takes_only_the_sections_it_does_not_override() {
+        let mut defaults = TaskDoc::default();
+        defaults.set("CaptureSettings.ShowCursor", false);
+        defaults.set("AfterCaptureJob", "PinToScreen");
+        let mut own = TaskDoc::default();
+        own.set("UseDefaultAfterCaptureJob", false);
+        own.set("AfterCaptureJob", "DoOCR");
+        own.set("CaptureSettings.ShowCursor", true);
+        let e = effective(&own, &defaults);
+        assert_eq!(e.str("AfterCaptureJob"), "DoOCR", "its own after capture tasks");
+        assert!(!e.bool("CaptureSettings.ShowCursor"), "capture settings from the defaults");
+        assert!(!using_defaults(&own) && using_defaults(&TaskDoc::default()));
+        // Stored as ShareX stores it: inherited sections left out.
+        let c = cleaned(&own);
+        assert!(c.0.get("CaptureSettings").is_none() && c.0.get("AfterCaptureJob").is_some());
+    }
+
+    #[test]
+    fn setting_inside_a_null_section_starts_from_defaults() {
+        let mut d = TaskDoc(serde_json::json!({ "CaptureSettings": null }));
+        d.set("CaptureSettings.ShowCursor", false);
+        assert!(!d.bool("CaptureSettings.ShowCursor"));
+        assert_eq!(d.num("CaptureSettings.GIFFPS"), 15.0, "the rest of the section keeps ShareX's defaults");
+    }
+}

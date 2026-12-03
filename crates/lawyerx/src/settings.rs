@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 use crate::jobs::Job;
+use crate::tasksettings::{self, TaskDoc, TaskView};
 
 /// ShareX's default hotkey list (HotkeyManager.GetDefaultHotkeyList), then LawyerX's palette.
 pub fn default_hotkeys() -> Vec<Workflow> {
@@ -25,9 +26,117 @@ pub fn default_hotkeys() -> Vec<Workflow> {
     .collect()
 }
 
+/// Brings a settings file of any earlier layout up to date, in place: first the hotkey list,
+/// then the task settings.
+fn migrate(v: &mut serde_json::Value) {
+    migrate_hotkeys(v);
+    migrate_tasks(v);
+}
+
+/// Settings files written before task settings moved into ShareX's shape kept the after
+/// capture tasks, image, capture and recording settings as separate fields, and a workflow's
+/// own steps as `custom`, `delay_s` and `tasks`. Moves them into the task documents, in place.
+fn migrate_tasks(v: &mut serde_json::Value) {
+    use serde_json::Value;
+    let Some(obj) = v.as_object_mut() else { return };
+    let flat = ["copy_to_clipboard", "save_to_disk", "show_card", "card_seconds", "copy_link", "capture_delay_s", "after_open_editor", "after_pin", "after_copy_file", "after_copy_path", "after_show_in_folder", "after_ocr", "open_link", "name_pattern", "image_format", "jpeg_quality", "auto_jpeg_kb", "after_beautify", "show_cursor"];
+    let old_recording = obj.get("recording").and_then(|r| r.as_object()).is_some_and(|r| r.contains_key("fps") || r.contains_key("gif_fps"));
+    if !obj.contains_key("default_task") && (flat.iter().any(|k| obj.contains_key(*k)) || old_recording) {
+        let b = |k: &str, d: bool| obj.get(k).and_then(Value::as_bool).unwrap_or(d);
+        let n = |k: &str, d: f64| obj.get(k).and_then(Value::as_f64).unwrap_or(d);
+        let mut doc = TaskDoc::default();
+        // LawyerX's defaults of that time, where a field was never saved.
+        let uploading = obj.get("upload_to").is_some_and(|u| u.is_string());
+        let steps = [
+            ("BeautifyImage", b("after_beautify", false)),
+            ("AnnotateImage", b("after_open_editor", false)),
+            ("CopyImageToClipboard", b("copy_to_clipboard", true)),
+            ("PinToScreen", b("after_pin", false)),
+            ("SaveImageToFile", b("save_to_disk", true)),
+            ("CopyFileToClipboard", b("after_copy_file", false)),
+            ("CopyFilePathToClipboard", b("after_copy_path", false)),
+            ("ShowInExplorer", b("after_show_in_folder", false)),
+            ("DoOCR", b("after_ocr", false)),
+            ("UploadImageToHost", uploading),
+        ];
+        for (flag, on) in steps {
+            doc.set_flag("AfterCaptureJob", tasksettings::AFTER_CAPTURE, flag, on);
+        }
+        doc.set_flag("AfterUploadJob", tasksettings::AFTER_UPLOAD, "CopyURLToClipboard", b("copy_link", true));
+        doc.set_flag("AfterUploadJob", tasksettings::AFTER_UPLOAD, "OpenURL", b("open_link", false));
+        doc.set("GeneralSettings.ShowToastNotificationAfterTaskCompleted", b("show_card", true));
+        doc.set("GeneralSettings.ToastWindowDuration", n("card_seconds", 5.0));
+        let format = obj.get("image_format").and_then(Value::as_str).unwrap_or("png").to_string();
+        doc.set("ImageSettings.ImageFormat", if format == "jpeg" { "JPEG" } else { "PNG" });
+        doc.set("ImageSettings.ImageAutoUseJPEG", format == "auto");
+        doc.set("ImageSettings.ImageJPEGQuality", n("jpeg_quality", 90.0));
+        doc.set("ImageSettings.ImageAutoUseJPEGSize", n("auto_jpeg_kb", 2048.0));
+        doc.set("CaptureSettings.ShowCursor", b("show_cursor", false));
+        doc.set("CaptureSettings.ScreenshotDelay", n("capture_delay_s", 0.0));
+        let rec = obj.get("recording").cloned().unwrap_or(Value::Null);
+        doc.set("CaptureSettings.ScreenRecordFPS", rec.get("fps").and_then(Value::as_f64).unwrap_or(30.0));
+        doc.set("CaptureSettings.GIFFPS", rec.get("gif_fps").and_then(Value::as_f64).unwrap_or(15.0));
+        doc.set("CaptureSettings.ScreenRecordShowCursor", rec.get("cursor").and_then(Value::as_bool).unwrap_or(true));
+        doc.set("CaptureSettings.ScreenRecordSystemAudio", rec.get("system_audio").and_then(Value::as_bool).unwrap_or(false));
+        let pattern = obj.get("name_pattern").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| crate::pipeline::DEFAULT_PATTERN.to_string());
+        doc.set("UploadSettings.NameFormatPattern", pattern);
+        for k in flat {
+            obj.remove(k);
+        }
+        if let Some(r) = obj.get_mut("recording").and_then(|r| r.as_object_mut()) {
+            for k in ["fps", "gif_fps", "cursor", "system_audio"] {
+                r.remove(k);
+            }
+        }
+        obj.insert("default_task".into(), doc.0);
+    }
+    // A workflow's own steps become its own after capture tasks; its delay, its own capture
+    // settings.
+    // A row's own capture settings start from the default ones.
+    let base_capture = obj.get("default_task").and_then(|d| d.get("CaptureSettings")).filter(|c| c.is_object()).cloned().unwrap_or_else(|| tasksettings::sharex_defaults()["CaptureSettings"].clone());
+    let Some(rows) = obj.get_mut("workflows").and_then(|w| w.as_array_mut()) else { return };
+    for row in rows {
+        let Some(r) = row.as_object_mut() else { continue };
+        if r.contains_key("task") || !(r.contains_key("custom") || r.contains_key("tasks") || r.contains_key("delay_s")) {
+            continue;
+        }
+        let custom = r.remove("custom").and_then(|c| c.as_bool()).unwrap_or(false);
+        let steps = r.remove("tasks").unwrap_or(Value::Null);
+        let delay = r.remove("delay_s").and_then(|d| d.as_f64()).unwrap_or(0.0);
+        let mut doc = TaskDoc::default();
+        if custom {
+            let b = |k: &str, d: bool| steps.get(k).and_then(Value::as_bool).unwrap_or(d);
+            doc.set("UseDefaultAfterCaptureJob", false);
+            for (flag, on) in [
+                ("BeautifyImage", b("beautify", false)),
+                ("AnnotateImage", b("open_editor", false)),
+                ("CopyImageToClipboard", b("copy_image", true)),
+                ("PinToScreen", b("pin", false)),
+                ("SaveImageToFile", b("save", true)),
+                ("CopyFileToClipboard", b("copy_file", false)),
+                ("CopyFilePathToClipboard", b("copy_path", false)),
+                ("ShowInExplorer", b("show_in_folder", false)),
+                ("DoOCR", b("copy_text", false)),
+                ("UploadImageToHost", steps.get("upload").is_some_and(Value::is_string)),
+            ] {
+                doc.set_flag("AfterCaptureJob", tasksettings::AFTER_CAPTURE, flag, on);
+            }
+            if delay > 0.0 {
+                doc.set("UseDefaultCaptureSettings", false);
+                let mut capture = base_capture.clone();
+                if let Some(c) = capture.as_object_mut() {
+                    c.insert("ScreenshotDelay".into(), delay.into());
+                }
+                doc.set("CaptureSettings", capture);
+            }
+        }
+        r.insert("task".into(), doc.0);
+    }
+}
+
 /// Settings files written before the hotkey list had a fixed set of shortcuts (`hotkeys`, an
 /// object) and workflows with a `capture` kind. Turns them into rows of the list, in place.
-fn migrate(v: &mut serde_json::Value) {
+fn migrate_hotkeys(v: &mut serde_json::Value) {
     let Some(obj) = v.as_object_mut() else { return };
     let Some(old) = obj.get("hotkeys").and_then(|h| h.as_object()).cloned() else { return };
     let mut rows = Vec::new();
@@ -87,14 +196,14 @@ pub enum ThemePref {
 #[serde(default)]
 pub struct Settings {
     pub theme: ThemePref,
+    /// The default task settings (ShareX's DefaultTaskSettings, in its own shape): after
+    /// capture and after upload tasks, image, capture, recording and naming settings. Read it
+    /// with `task()`, change it with `task_mut()`.
+    default_task: TaskDoc,
+    #[serde(skip)]
+    view: ViewCache,
     /// Where captures are saved. `None` means Pictures/LawyerX.
     pub save_dir: Option<PathBuf>,
-    pub copy_to_clipboard: bool,
-    pub save_to_disk: bool,
-    /// Show the thumbnail card after a capture.
-    pub show_card: bool,
-    /// How long the card stays, in seconds.
-    pub card_seconds: f32,
     /// Keep a local, searchable list of captures.
     pub history: bool,
     /// Read the text in captures (on this machine) so history can be searched by it.
@@ -102,49 +211,25 @@ pub struct Settings {
     /// Upload destinations the user has added. Nothing is uploaded unless one is
     /// chosen in `upload_to`.
     pub destinations: Vec<lx_core::upload::Destination>,
-    /// Name of the destination every capture is uploaded to, if any.
+    /// The custom uploader captures go to when "Upload image to host" is on.
     pub upload_to: Option<String>,
-    /// After an upload, put the link on the clipboard (replacing the image).
-    pub copy_link: bool,
     pub recording: RecordingSettings,
     /// The first-run welcome has been dismissed.
     pub welcomed: bool,
     /// The hotkey list (ShareX's HotkeysConfig.Hotkeys): each row is a task with its keys and,
     /// when `custom`, its own after-capture steps. Also listed in the Workflows menu.
     pub workflows: Vec<Workflow>,
-    /// Seconds to wait before a capture starts (ShareX's "Screenshot delay").
-    pub capture_delay_s: u32,
-    /// After capture tasks beyond copy and save.
-    pub after_open_editor: bool,
-    pub after_pin: bool,
-    pub after_copy_file: bool,
-    pub after_copy_path: bool,
-    pub after_show_in_folder: bool,
-    pub after_ocr: bool,
-    /// After upload: open the link in the browser.
-    pub open_link: bool,
     /// Global hotkeys are switched on (`Disable hotkeys` in the tray turns them off).
     pub hotkeys_enabled: bool,
     /// What a left click on the tray icon does (ShareX: capture region).
     pub tray_left_click: TrayClick,
     /// Show the tray icon (hotkeys, the palette and the command line work without it).
     pub show_tray: bool,
-    /// File name pattern for saved captures (ShareX tokens, see `pipeline::name_from_pattern`).
-    pub name_pattern: String,
-    pub image_format: ImageFormat,
-    pub jpeg_quality: u8,
-    /// With `ImageFormat::Auto`: PNG, unless the PNG would be larger than this many KB.
-    pub auto_jpeg_kb: u32,
-    /// After capture: put the image on a background with padding, rounded corners and a shadow.
-    pub after_beautify: bool,
     pub beautify_padding: u32,
     pub beautify_radius: u32,
     pub beautify_shadow: bool,
     /// Index into `lx_core::beautify::BACKGROUNDS`.
     pub beautify_background: usize,
-    /// Draw the pointer into screenshots, where it was when the capture started (ShareX's
-    /// `Show cursor`).
-    pub show_cursor: bool,
     /// Auto capture: what and how often. Auto captures are only saved (no clipboard, no toast).
     pub auto_capture_area: CaptureKind,
     pub auto_capture_interval_s: u32,
@@ -223,11 +308,45 @@ pub struct Tasks {
     pub show_in_folder: bool,
     /// Put the image on a background first (see `Settings::beautify_options`).
     pub beautify: bool,
+    /// After upload: put the link on the clipboard, open it.
+    pub copy_link: bool,
+    pub open_link: bool,
+}
+
+impl Tasks {
+    /// The steps a task's settings ask for; uploads go to `upload_to`.
+    pub fn of(v: &TaskView, upload_to: Option<&str>) -> Self {
+        Self {
+            copy_image: v.copy_image,
+            save: v.save,
+            upload: upload_to.filter(|_| v.upload).map(str::to_string),
+            open_editor: v.open_editor,
+            pin: v.pin,
+            copy_text: v.copy_text,
+            show_card: v.show_card,
+            copy_file: v.copy_file,
+            copy_path: v.copy_path,
+            show_in_folder: v.show_in_folder,
+            beautify: v.beautify,
+            copy_link: v.copy_link,
+            open_link: v.open_link,
+        }
+    }
 }
 
 impl Default for Tasks {
     fn default() -> Self {
-        Self { copy_image: true, save: true, upload: None, open_editor: false, pin: false, copy_text: false, show_card: true, copy_file: false, copy_path: false, show_in_folder: false, beautify: false }
+        Self { copy_image: true, save: true, upload: None, open_editor: false, pin: false, copy_text: false, show_card: true, copy_file: false, copy_path: false, show_in_folder: false, beautify: false, copy_link: true, open_link: false }
+    }
+}
+
+/// The default task settings' view, made on first use after a change.
+#[derive(Clone, Debug, Default)]
+pub struct ViewCache(std::cell::OnceCell<TaskView>);
+
+impl PartialEq for ViewCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
     }
 }
 
@@ -239,21 +358,23 @@ pub struct Workflow {
     pub hotkey: String,
     /// What the hotkey runs (ShareX's HotkeyType).
     pub job: Job,
-    /// Uses its own task settings (`delay_s`, `tasks`) instead of the defaults (ShareX's
-    /// `UseDefaultSettings` turned off).
-    pub custom: bool,
-    /// Seconds to wait before capturing, for menus and hover states.
-    pub delay_s: u32,
-    pub tasks: Tasks,
+    /// Its task settings (ShareX's HotkeySettings.TaskSettings), stored as ShareX does: the
+    /// sections it takes from the default task settings are left out.
+    pub task: TaskDoc,
 }
 
 impl Default for Workflow {
     fn default() -> Self {
-        Self { name: String::new(), hotkey: String::new(), job: Job::None, custom: false, delay_s: 0, tasks: Tasks::default() }
+        Self { name: String::new(), hotkey: String::new(), job: Job::None, task: TaskDoc::default() }
     }
 }
 
 impl Workflow {
+    /// It has task settings of its own (ShareX: not IsUsingDefaultSettings).
+    pub fn custom(&self) -> bool {
+        !tasksettings::using_defaults(&self.task)
+    }
+
     /// The name shown for the row: its description, or the task's name.
     pub fn title(&self) -> String {
         if self.name.trim().is_empty() { self.job.name().to_string() } else { self.name.clone() }
@@ -262,11 +383,21 @@ impl Workflow {
     /// Sample workflows for tests.
     #[cfg(test)]
     pub fn templates() -> Vec<Workflow> {
+        let own = |flags: &str, delay: f64| {
+            let mut t = TaskDoc::default();
+            t.set("UseDefaultAfterCaptureJob", false);
+            t.set("AfterCaptureJob", flags);
+            if delay > 0.0 {
+                t.set("UseDefaultCaptureSettings", false);
+                t.set("CaptureSettings.ScreenshotDelay", delay);
+            }
+            t
+        };
         vec![
-            Workflow { name: "Annotate".into(), job: Job::RectangleRegion, custom: true, tasks: Tasks { copy_image: false, open_editor: true, show_card: false, ..Tasks::default() }, ..Default::default() },
-            Workflow { name: "Reference pin".into(), custom: true, tasks: Tasks { copy_image: false, save: false, pin: true, show_card: false, ..Tasks::default() }, ..Default::default() },
-            Workflow { name: "Grab text".into(), custom: true, tasks: Tasks { copy_image: false, save: false, copy_text: true, show_card: false, ..Tasks::default() }, ..Default::default() },
-            Workflow { name: "Menu in 3 seconds".into(), custom: true, delay_s: 3, ..Default::default() },
+            Workflow { name: "Annotate".into(), job: Job::RectangleRegion, task: own("AnnotateImage, SaveImageToFile", 0.0), ..Default::default() },
+            Workflow { name: "Reference pin".into(), task: own("PinToScreen", 0.0), ..Default::default() },
+            Workflow { name: "Grab text".into(), task: own("DoOCR", 0.0), ..Default::default() },
+            Workflow { name: "Menu in 3 seconds".into(), task: own("CopyImageToClipboard, SaveImageToFile", 3.0), ..Default::default() },
         ]
     }
 }
@@ -274,25 +405,21 @@ impl Workflow {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct RecordingSettings {
-    pub fps: u32,
-    pub gif_fps: u32,
     /// GIFs wider than this are scaled down; GIF files grow fast with size.
     pub gif_max_width: u32,
-    pub cursor: bool,
-    pub system_audio: bool,
     /// Where recordings are saved. `None` means Videos/LawyerX.
     pub dir: Option<PathBuf>,
 }
 
 impl Default for RecordingSettings {
     fn default() -> Self {
-        Self { fps: 30, gif_fps: 15, gif_max_width: 960, cursor: true, system_audio: false, dir: None }
+        Self { gif_max_width: 960, dir: None }
     }
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: ThemePref::System, save_dir: None, copy_to_clipboard: true, save_to_disk: true, show_card: true, card_seconds: 5.0, history: true, index_text: true, destinations: Vec::new(), upload_to: None, copy_link: true, recording: RecordingSettings::default(), welcomed: false, workflows: default_hotkeys(), capture_delay_s: 0, after_open_editor: false, after_pin: false, after_copy_file: false, after_copy_path: false, after_show_in_folder: false, after_ocr: false, open_link: false, hotkeys_enabled: true, tray_left_click: TrayClick::Region, show_tray: true, name_pattern: crate::pipeline::DEFAULT_PATTERN.into(), image_format: ImageFormat::Png, jpeg_quality: 90, auto_jpeg_kb: 2048, after_beautify: false, beautify_padding: 64, beautify_radius: 12, beautify_shadow: true, beautify_background: 0, show_cursor: false, auto_capture_area: CaptureKind::Fullscreen, auto_capture_interval_s: 60, hidden_tools: Vec::new(), auto_capture_running: false }
+        Self { theme: ThemePref::System, default_task: TaskDoc::default(), view: ViewCache::default(), save_dir: None, history: true, index_text: true, destinations: Vec::new(), upload_to: None, recording: RecordingSettings::default(), welcomed: false, workflows: default_hotkeys(), hotkeys_enabled: true, tray_left_click: TrayClick::Region, show_tray: true, beautify_padding: 64, beautify_radius: 12, beautify_shadow: true, beautify_background: 0, auto_capture_area: CaptureKind::Fullscreen, auto_capture_interval_s: 60, hidden_tools: Vec::new(), auto_capture_running: false }
     }
 }
 
@@ -351,24 +478,39 @@ impl Settings {
         std::fs::rename(tmp, path)
     }
 
-    /// The steps that follow a capture: the workflow's own, or the After capture defaults.
-    pub fn tasks_for(&self, workflow: Option<&Workflow>) -> Tasks {
+    /// The default task settings, as LawyerX acts on them.
+    pub fn task(&self) -> &TaskView {
+        self.view.0.get_or_init(|| TaskView::of(&self.default_task))
+    }
+
+    /// The default task settings document.
+    pub fn task_doc(&self) -> &TaskDoc {
+        &self.default_task
+    }
+
+    /// Changes the default task settings.
+    pub fn task_mut(&mut self) -> &mut TaskDoc {
+        self.view = ViewCache::default();
+        &mut self.default_task
+    }
+
+    /// A hotkey row's settings, with what it takes from the defaults filled in.
+    pub fn row_doc(&self, w: &Workflow) -> TaskDoc {
+        tasksettings::effective(&w.task, &self.default_task)
+    }
+
+    /// The settings a capture runs with: the hotkey row's (with its inherited sections), or
+    /// the defaults.
+    pub fn view_for(&self, workflow: Option<&Workflow>) -> TaskView {
         match workflow {
-            Some(w) if w.custom => w.tasks.clone(),
-            _ => Tasks {
-                copy_image: self.copy_to_clipboard,
-                save: self.save_to_disk,
-                upload: self.upload_to.clone(),
-                open_editor: self.after_open_editor,
-                pin: self.after_pin,
-                copy_text: self.after_ocr,
-                show_card: self.show_card,
-                copy_file: self.after_copy_file,
-                copy_path: self.after_copy_path,
-                show_in_folder: self.after_show_in_folder,
-                beautify: self.after_beautify,
-            },
+            Some(w) if w.custom() => TaskView::of(&self.row_doc(w)),
+            _ => self.task().clone(),
         }
+    }
+
+    /// The steps that follow a capture.
+    pub fn tasks_for(&self, workflow: Option<&Workflow>) -> Tasks {
+        Tasks::of(&self.view_for(workflow), self.upload_to.as_deref())
     }
 
     pub fn beautify_options(&self) -> lx_core::beautify::Beautify {
@@ -378,7 +520,12 @@ impl Settings {
 
     /// How saved and uploaded captures are named and encoded.
     pub fn save_format(&self) -> crate::services::SaveFormat {
-        crate::services::SaveFormat { pattern: self.name_pattern.clone(), format: self.image_format, jpeg_quality: self.jpeg_quality.clamp(1, 100), auto_jpeg_kb: self.auto_jpeg_kb.max(1) }
+        Self::format_of(self.task())
+    }
+
+    pub fn format_of(v: &TaskView) -> crate::services::SaveFormat {
+        let format = if v.jpeg { ImageFormat::Jpeg } else if v.auto_jpeg { ImageFormat::Auto } else { ImageFormat::Png };
+        crate::services::SaveFormat { pattern: v.name_pattern.clone(), format, jpeg_quality: v.jpeg_quality.clamp(1, 100), auto_jpeg_kb: v.auto_jpeg_kb.max(1) }
     }
 
     /// The destination captures are uploaded to, when uploading is switched on.
@@ -402,9 +549,10 @@ mod tests {
 
     #[test]
     fn unknown_and_missing_fields_are_tolerated() {
-        let s = Settings::parse(r#"{ "future_field": 1, "copy_link": false }"#).unwrap();
-        assert!(s.copy_to_clipboard && !s.copy_link);
+        let s = Settings::parse(r#"{ "future_field": 1, "theme": "dark" }"#).unwrap();
+        assert_eq!(s.theme, ThemePref::Dark);
         assert_eq!(s.workflows, default_hotkeys(), "a file without a hotkey list gets ShareX's defaults");
+        assert!(s.task().copy_image && s.task().save, "and ShareX's default task settings");
     }
 
     #[test]
@@ -414,7 +562,7 @@ mod tests {
                  "workflows": [ { "name": "Text", "hotkey": "ctrl+alt+KeyT", "capture": "ocr", "tasks": { "pin": true } } ] }"#,
         )
         .unwrap();
-        let rows: Vec<(Job, &str, bool)> = s.workflows.iter().map(|w| (w.job, w.hotkey.as_str(), w.custom)).collect();
+        let rows: Vec<(Job, &str, bool)> = s.workflows.iter().map(|w| (w.job, w.hotkey.as_str(), w.custom())).collect();
         assert_eq!(
             rows,
             [
@@ -430,9 +578,37 @@ mod tests {
         );
         let text = s.workflows.last().unwrap();
         assert_eq!(text.title(), "Text");
-        assert!(text.tasks.pin && text.tasks.copy_image, "missing steps keep their defaults");
+        let t = s.tasks_for(Some(text));
+        assert!(t.pin && t.copy_image, "missing steps keep their defaults");
         assert_eq!(s.workflows[0].title(), "Capture region");
         // Saved again, it reads back the same and is not migrated twice.
+        assert_eq!(Settings::parse(&serde_json::to_string(&s).unwrap()).unwrap(), s);
+    }
+
+    /// The layout the user's own settings.json had when task settings moved into ShareX's
+    /// shape: the oldest hotkeys block, flat after capture fields, recording rates.
+    #[test]
+    fn the_oldest_layout_keeps_every_choice() {
+        let s = Settings::parse(
+            r#"{ "hotkeys": { "region": "shift+super+KeyD", "fullscreen": "PrintScreen", "window": "alt+PrintScreen", "palette": "alt+shift+Space", "record": "shift+PrintScreen", "record_gif": "ctrl+shift+PrintScreen", "last_region": "" },
+                 "theme": "dark", "copy_to_clipboard": true, "save_to_disk": false, "show_card": true, "card_seconds": 4.0,
+                 "upload_to": null, "copy_link": false, "open_link": true, "workflows": [], "capture_delay_s": 2,
+                 "after_open_editor": true, "after_pin": false, "after_ocr": true, "after_beautify": true,
+                 "name_pattern": "%y-%mo-%d", "image_format": "auto", "jpeg_quality": 80, "auto_jpeg_kb": 1000, "show_cursor": true,
+                 "recording": { "fps": 60, "gif_fps": 20, "gif_max_width": 800, "cursor": false, "system_audio": true } }"#,
+        )
+        .unwrap();
+        let t = s.task();
+        assert!(t.copy_image && !t.save && t.open_editor && t.copy_text && t.beautify && !t.pin && !t.upload);
+        assert!(!t.copy_link && t.open_link && t.show_card && t.show_cursor);
+        assert_eq!((t.card_seconds, t.delay_s), (4.0, 2.0));
+        assert_eq!(t.name_pattern, "%y-%mo-%d");
+        assert!(!t.jpeg && t.auto_jpeg);
+        assert_eq!((t.jpeg_quality, t.auto_jpeg_kb), (80, 1000));
+        assert_eq!((t.fps, t.gif_fps, t.record_cursor, t.system_audio), (60, 20, false, true));
+        assert_eq!(s.recording.gif_max_width, 800);
+        assert_eq!(s.workflows.len(), 6);
+        assert_eq!(s.task_doc().str("AfterCaptureJob"), "BeautifyImage, AnnotateImage, CopyImageToClipboard, DoOCR");
         assert_eq!(Settings::parse(&serde_json::to_string(&s).unwrap()).unwrap(), s);
     }
 
@@ -457,20 +633,63 @@ mod tests {
 
     #[test]
     fn workflow_steps_replace_the_defaults_only_for_that_workflow() {
-        let s = Settings { copy_to_clipboard: false, upload_to: Some("x".into()), ..Default::default() };
+        let mut s = Settings { upload_to: Some("x".into()), ..Default::default() };
+        s.task_mut().set_flag("AfterCaptureJob", tasksettings::AFTER_CAPTURE, "CopyImageToClipboard", false);
+        s.task_mut().set_flag("AfterCaptureJob", tasksettings::AFTER_CAPTURE, "UploadImageToHost", true);
         let defaults = s.tasks_for(None);
         assert!(!defaults.copy_image && defaults.save && defaults.upload.as_deref() == Some("x") && !defaults.pin);
-        let pin = Workflow::templates().into_iter().find(|w| w.tasks.pin).unwrap();
+        let pin = Workflow::templates().into_iter().find(|w| w.name == "Reference pin").unwrap();
         let t = s.tasks_for(Some(&pin));
-        assert!(t.pin && !t.save && !t.copy_image && t.upload.is_none(), "a workflow does not inherit the global upload");
-        let plain = Workflow { custom: false, ..pin };
+        assert!(t.pin && !t.save && !t.copy_image && t.upload.is_none(), "a workflow's own steps replace the defaults");
+        let plain = Workflow { task: TaskDoc::default(), ..pin };
         assert_eq!(s.tasks_for(Some(&plain)), defaults, "a row without its own settings uses the defaults");
     }
 
     #[test]
+    fn the_view_follows_changes() {
+        let mut s = Settings::default();
+        assert!(s.task().save);
+        s.task_mut().set_flag("AfterCaptureJob", tasksettings::AFTER_CAPTURE, "SaveImageToFile", false);
+        assert!(!s.task().save, "task_mut() drops the cached view");
+    }
+
+    #[test]
     fn round_trips() {
-        let s = Settings { theme: ThemePref::Light, save_to_disk: false, ..Default::default() };
+        let mut s = Settings { theme: ThemePref::Light, ..Default::default() };
+        s.task_mut().set("CaptureSettings.ShowCursor", false);
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(s, back);
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+
+    /// What a capture pays to learn its steps: the cached defaults, and a hotkey row with its
+    /// own settings (merged with the defaults each time).
+    #[test]
+    #[ignore]
+    fn steps_for_a_capture() {
+        let mut s = Settings::default();
+        s.workflows = Workflow::templates();
+        let row = s.workflows[0].clone();
+        let n = 2000;
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            std::hint::black_box(s.tasks_for(None));
+        }
+        let defaults = t.elapsed() / n;
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            std::hint::black_box(s.tasks_for(Some(&row)));
+        }
+        let own = t.elapsed() / n;
+        let t = std::time::Instant::now();
+        let text = serde_json::to_string(&s).unwrap();
+        let parsed = Settings::parse(&text).unwrap();
+        let load = t.elapsed();
+        std::hint::black_box(parsed);
+        println!("steps for a capture: defaults {defaults:?}, own settings {own:?}; settings.json {} KB parsed in {load:?}", text.len() / 1024);
     }
 }

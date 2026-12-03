@@ -269,7 +269,7 @@ pub struct PageUi<'a> {
 }
 
 impl<'a> PageUi<'a> {
-    fn collect(sx: &Sx) -> PageUi<'static> {
+    pub(crate) fn collect(sx: &Sx) -> PageUi<'static> {
         PageUi { mode: Mode::Collect, sx: *sx, texts: Vec::new(), query: String::new(), page_title: String::new(), enabled: true, chosen: None, opened: None, ui: None }
     }
 
@@ -508,6 +508,39 @@ impl<'a> PageUi<'a> {
         changed
     }
 
+    /// A menu button (TaskMenu, TaskFlagsMenu, DestinationMenu): an accent icon, its text and a
+    /// chevron; a click opens `entries` below it. Returns the action of the entry chosen.
+    #[allow(clippy::too_many_arguments)]
+    pub fn menu_button(&mut self, id: impl std::hash::Hash + std::fmt::Debug, icon: &'static str, text: &str, min_w: f32, stretch: bool, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<u32> {
+        self.word(text);
+        if !self.drawing() {
+            return None;
+        }
+        let sx = self.sx;
+        let en = self.enabled;
+        let id = Id::NULL.with(("settings-menu-button", id));
+        let chosen = self.chosen.filter(|(c, _)| *c == id).map(|(_, a)| a as u32);
+        let ui = self.ui();
+        let font = theme::ui(sx::FONT);
+        let tw = ui.painter().layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x;
+        let natural = 8.0 + 16.0 + 7.0 + tw + 7.0 + 14.0 + 8.0;
+        let w = if stretch { ui.available_width().max(min_w) } else { natural.max(min_w).min(ui.available_width().max(min_w)) };
+        let (r, resp) = ui.allocate_exact_size(vec2(w, d::CONTROL_H), if en { Sense::click() } else { Sense::hover() });
+        let p = ui.painter();
+        p.rect_filled(r, CornerRadius::same(4), if en && resp.hovered() { sx.control_hover } else { sx.control });
+        p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, sx.control_border), StrokeKind::Inside);
+        let ink = if en { sx.text } else { dim(sx.text) };
+        if !icon.is_empty() {
+            icons::modern(p, icon, Rect::from_min_size(pos2(r.min.x + 8.0, r.min.y), vec2(16.0, r.height())), 16.0, if en { sx.accent_icon } else { dim(sx.accent_icon) });
+        }
+        p.text(pos2(r.min.x + 8.0 + 16.0 + 7.0, r.center().y), Align2::LEFT_CENTER, truncate(p, text, font.clone(), r.width() - 8.0 - 16.0 - 7.0 - 7.0 - 14.0 - 8.0), font, ink);
+        icons::modern(p, "chevron-down", Rect::from_min_size(pos2(r.max.x - 8.0 - 14.0, r.min.y), vec2(14.0, r.height())), 14.0, ink);
+        if resp.clicked() {
+            self.opened = Some((Popup::new(id.with("popup"), r.left_bottom(), entries()), id));
+        }
+        chosen
+    }
+
     /// A button (Button.compact: 32 px high, 10 px padding). Returns true when clicked.
     pub fn button(&mut self, text: &str) -> bool {
         self.word(text);
@@ -643,6 +676,14 @@ fn number_box(ui: &mut egui::Ui, sx: &Sx, value: &mut f64, min: f64, max: f64, s
     }
     child.visuals_mut().widgets.hovered.fg_stroke = Stroke::new(1.0, sx.text);
     child.visuals_mut().widgets.active.fg_stroke = Stroke::new(1.0, sx.text);
+    if !enabled {
+        // Greyed like the other controls (egui's own fading is too light on these colours).
+        let ink = Stroke::new(1.0, dim(sx.text));
+        let wv = &mut child.visuals_mut().widgets;
+        wv.noninteractive.fg_stroke = ink;
+        wv.inactive.fg_stroke = ink;
+        child.visuals_mut().override_text_color = Some(dim(sx.text));
+    }
     child.add_enabled(enabled, egui::DragValue::new(value).range(min..=max).speed(step).max_decimals(decimals).min_decimals(0));
     let up = Rect::from_min_max(pos2(r.max.x - spin_w, r.min.y + 1.0), pos2(r.max.x - 1.0, r.center().y));
     let down = Rect::from_min_max(pos2(r.max.x - spin_w, r.center().y), pos2(r.max.x - 1.0, r.max.y - 1.0));

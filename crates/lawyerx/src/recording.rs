@@ -77,8 +77,8 @@ impl App {
         let recorder = {
             use os::record::{Options, Recorder, Target};
             let target = if area == monitor.rect { Target::Monitor(monitor.id.clone()) } else { Target::Region(area) };
-            let rs = &self.settings.recording;
-            let options = Options { fps: if gif { rs.gif_fps.max(10) * 2 } else { rs.fps }, bitrate_kbps: None, cursor: rs.cursor, system_audio: rs.system_audio && !gif, path: path.clone() };
+            let t = self.settings.task();
+            let options = Options { fps: if gif { t.gif_fps.max(10) * 2 } else { t.fps }, bitrate_kbps: None, cursor: t.record_cursor, system_audio: t.system_audio && !gif, path: path.clone() };
             match Recorder::start(target, options) {
                 Ok(r) => Some(r),
                 Err(e) => {
@@ -218,6 +218,7 @@ impl App {
         let gif = active.gif;
         let capture = active.capture.clone();
         let settings = self.settings.recording.clone();
+        let gif_fps = self.settings.task().gif_fps;
         let gif_dir = self.settings.video_dir();
         #[cfg(feature = "record")]
         {
@@ -225,7 +226,7 @@ impl App {
             let mp4 = active.path.clone();
             self.finishing.retain(|t| !t.is_finished());
             if let Ok(t) = std::thread::Builder::new().name("lx-record-finish".into()).spawn(move || {
-                let result = finish(recorder, mp4, gif, &settings, &gif_dir);
+                let result = finish(recorder, mp4, gif, &settings, gif_fps, &gif_dir);
                 let _ = proxy.send_event(UserEvent::Recorded(Box::new(capture), result));
             }) {
                 self.finishing.push(t);
@@ -248,7 +249,7 @@ impl App {
             Ok(rec) => {
                 log::info!("recording saved: {} ({:.1} s, {} KB)", rec.path.display(), rec.duration.as_secs_f64(), rec.bytes / 1024);
                 // As a file on the clipboard it pastes as an attachment in chat and mail.
-                let copied = self.settings.copy_to_clipboard && os::clipboard::set_files(std::slice::from_ref(&rec.path));
+                let copied = self.settings.task().copy_image && os::clipboard::set_files(std::slice::from_ref(&rec.path));
                 let upload = self.settings.upload_destination().cloned();
                 self.pending_upload = upload.is_some();
                 if let Some(services) = &self.services {
@@ -286,7 +287,7 @@ impl App {
 
 /// Stops the recorder and, for a GIF, converts the intermediate MP4.
 #[cfg(feature = "record")]
-fn finish(recorder: os::record::Recorder, mp4: PathBuf, gif: bool, settings: &crate::settings::RecordingSettings, gif_dir: &std::path::Path) -> Result<Recorded, String> {
+fn finish(recorder: os::record::Recorder, mp4: PathBuf, gif: bool, settings: &crate::settings::RecordingSettings, gif_fps: u32, gif_dir: &std::path::Path) -> Result<Recorded, String> {
     let t = Instant::now();
     let done = match recorder.stop() {
         Ok(d) => d,
@@ -302,13 +303,13 @@ fn finish(recorder: os::record::Recorder, mp4: PathBuf, gif: bool, settings: &cr
     if !gif {
         return Ok(Recorded { path: done.path, duration, width: done.width, height: done.height, bytes: done.bytes, gif: false });
     }
-    let result = to_gif(&done, settings, gif_dir, duration);
+    let result = to_gif(&done, settings, gif_fps, gif_dir, duration);
     let _ = std::fs::remove_file(&mp4);
     result
 }
 
 #[cfg(feature = "record")]
-fn to_gif(done: &os::record::Finished, settings: &crate::settings::RecordingSettings, dir: &std::path::Path, duration: Duration) -> Result<Recorded, String> {
+fn to_gif(done: &os::record::Finished, settings: &crate::settings::RecordingSettings, gif_fps: u32, dir: &std::path::Path, duration: Duration) -> Result<Recorded, String> {
     use lx_core::gifenc::{GifEncoder, GifOptions};
     let t = Instant::now();
     let now = chrono::Local::now();
@@ -317,7 +318,7 @@ fn to_gif(done: &os::record::Finished, settings: &crate::settings::RecordingSett
     let name = pipeline::file_name(now).replace(".png", ".gif");
     let path = pipeline::unique_path(&dir, &name);
     let file = std::io::BufWriter::new(std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?);
-    let fps = settings.gif_fps.clamp(5, 50);
+    let fps = gif_fps.clamp(5, 50);
     let options = GifOptions { fps, max_width: Some(settings.gif_max_width.max(160)), repeat: true };
     // Any failure from here on must not leave a half-written GIF behind.
     let result = (|| -> Result<(u64, (u32, u32)), String> {

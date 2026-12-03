@@ -28,6 +28,8 @@ mod recbar;
 mod services;
 mod settings;
 mod settingsui;
+mod tasksettings;
+mod taskwin;
 mod sharex;
 mod sx;
 #[cfg(test)]

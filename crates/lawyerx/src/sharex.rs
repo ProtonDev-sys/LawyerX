@@ -4,7 +4,8 @@
 //! is offered on its own, so any part can be left out.
 
 use crate::jobs::Job;
-use crate::settings::{ImageFormat, Settings, Tasks, TrayClick, Workflow};
+use crate::settings::{Settings, TrayClick, Workflow};
+use crate::tasksettings::TaskDoc;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -86,49 +87,26 @@ fn job_named(name: &str) -> Option<Job> {
     serde_json::from_value(Value::String(name.to_string())).ok()
 }
 
-/// ShareX's after-capture steps ("CopyImageToClipboard, SaveImageToFile") as tasks.
-fn tasks_from(after_capture: &str) -> Tasks {
-    let has = |flag: &str| after_capture.split(',').any(|f| f.trim() == flag);
-    Tasks {
-        copy_image: has("CopyImageToClipboard"),
-        save: has("SaveImageToFile") || has("SaveImageToFileWithDialog"),
-        upload: None,
-        open_editor: has("AnnotateImage"),
-        pin: has("PinToScreen"),
-        copy_text: has("DoOCR"),
-        show_card: true,
-        copy_file: has("CopyFileToClipboard"),
-        copy_path: has("CopyFilePathToClipboard"),
-        show_in_folder: has("ShowInExplorer"),
-        beautify: false,
-    }
+/// ShareX's after capture tasks in its words ("Copy image to clipboard, Save image to file").
+fn describe_steps(after_capture: &str) -> String {
+    let set: Vec<&str> = after_capture.split(',').map(str::trim).collect();
+    let names: Vec<&str> = crate::tasksettings::AFTER_CAPTURE_INFO.iter().filter(|(f, _, _)| set.contains(f)).map(|(_, l, _)| *l).collect();
+    if names.is_empty() { "None".into() } else { names.join(", ") }
 }
 
-/// Friendly names for ShareX's after-capture steps, for showing what will be imported.
-fn describe_steps(after_capture: &str) -> String {
-    let names: Vec<&str> = after_capture
-        .split(',')
-        .filter_map(|f| match f.trim() {
-            "CopyImageToClipboard" => Some("copy image"),
-            "SaveImageToFile" | "SaveImageToFileWithDialog" => Some("save to file"),
-            "AnnotateImage" => Some("open in editor"),
-            "PinToScreen" => Some("pin to screen"),
-            "DoOCR" => Some("copy text (OCR)"),
-            "CopyFileToClipboard" => Some("copy file"),
-            "CopyFilePathToClipboard" => Some("copy file path"),
-            "ShowInExplorer" => Some("show in Explorer"),
-            _ => None,
-        })
-        .collect();
-    if names.is_empty() { "nothing".into() } else { names.join(", ") }
+/// A TaskSettings object from ShareX's files as LawyerX's task document: the same fields,
+/// without the task and description (LawyerX keeps those on the hotkey row).
+fn task_doc(task: &Value) -> TaskDoc {
+    let mut t = task.clone();
+    if let Some(o) = t.as_object_mut() {
+        o.remove("Job");
+        o.remove("Description");
+    }
+    TaskDoc(t)
 }
 
 fn str_of<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
     path.iter().try_fold(v, |v, k| v.get(*k))?.as_str()
-}
-
-fn num_of(v: &Value, path: &[&str]) -> Option<f64> {
-    path.iter().try_fold(v, |v, k| v.get(*k))?.as_f64()
 }
 
 fn bool_of(v: &Value, path: &[&str]) -> Option<bool> {
@@ -156,13 +134,8 @@ pub fn load(dir: &Path) -> Found {
             } else {
                 job.map(|j| j.name().to_string()).unwrap_or_else(|| format!("{job_name} (ShareX)"))
             };
-            let row = job.map(|job| {
-                let own_steps = !bool_of(&task, &["UseDefaultAfterCaptureJob"]).unwrap_or(true);
-                let own_capture = !bool_of(&task, &["UseDefaultCaptureSettings"]).unwrap_or(true);
-                let steps = if own_steps { str_of(&task, &["AfterCaptureJob"]).unwrap_or(&default_steps) } else { &default_steps };
-                let delay = if own_capture { num_of(&task, &["CaptureSettings", "ScreenshotDelay"]).unwrap_or(0.0) } else { 0.0 };
-                Workflow { name: description.clone(), hotkey: keys.clone(), job, custom: own_steps || own_capture, delay_s: delay.round().max(0.0) as u32, tasks: tasks_from(steps) }
-            });
+            // Its task settings come over as they are: ShareX's and LawyerX's are the same.
+            let row = job.map(|job| Workflow { name: description.clone(), hotkey: keys.clone(), job, task: crate::tasksettings::cleaned(&task_doc(&task)) });
             let mut found = FoundHotkey { label, keys, row, selected: false };
             found.selected = found.row.is_some();
             hotkeys.push(found);
@@ -172,81 +145,13 @@ pub fn load(dir: &Path) -> Found {
     // Settings.
     let mut settings: Vec<FoundSetting> = Vec::new();
     if app.is_some() {
-        let steps = default_steps.clone();
-        settings.push(FoundSetting {
-            label: "After capture",
-            value: describe_steps(&steps),
-            selected: true,
-            apply: Box::new(move |s: &mut Settings| {
-                let t = tasks_from(&steps);
-                s.copy_to_clipboard = t.copy_image;
-                s.save_to_disk = t.save;
-                s.after_open_editor = t.open_editor;
-                s.after_pin = t.pin;
-                s.after_ocr = t.copy_text;
-                s.after_copy_file = t.copy_file;
-                s.after_copy_path = t.copy_path;
-                s.after_show_in_folder = t.show_in_folder;
-            }),
-        });
-        if let Some(after_upload) = str_of(&defaults, &["AfterUploadJob"]).map(str::to_string) {
-            let copy = after_upload.split(',').any(|f| f.trim() == "CopyURLToClipboard");
-            let open = after_upload.split(',').any(|f| f.trim() == "OpenURL");
-            let value = match (copy, open) {
-                (true, true) => "copy link, open link",
-                (true, false) => "copy link",
-                (false, true) => "open link",
-                _ => "nothing",
-            };
-            settings.push(FoundSetting {
-                label: "After upload",
-                value: value.into(),
-                selected: true,
-                apply: Box::new(move |s: &mut Settings| {
-                    s.copy_link = copy;
-                    s.open_link = open;
-                }),
-            });
-        }
-        if let Some(pattern) = str_of(&defaults, &["UploadSettings", "NameFormatPattern"]).filter(|p| !p.trim().is_empty()).map(str::to_string) {
-            settings.push(FoundSetting { label: "File name pattern", value: pattern.clone(), selected: true, apply: Box::new(move |s: &mut Settings| s.name_pattern = pattern.clone()) });
-        }
-        let format = str_of(&defaults, &["ImageSettings", "ImageFormat"]).unwrap_or("PNG").to_ascii_uppercase();
-        let auto = bool_of(&defaults, &["ImageSettings", "ImageAutoUseJPEG"]).unwrap_or(false);
-        let auto_kb = num_of(&defaults, &["ImageSettings", "ImageAutoUseJPEGSize"]).unwrap_or(2048.0).max(1.0) as u32;
-        let quality = num_of(&defaults, &["ImageSettings", "ImageJPEGQuality"]).unwrap_or(90.0).clamp(1.0, 100.0) as u8;
-        let (image_format, value) = match (format.as_str(), auto) {
-            ("JPEG" | "JPG", _) => (Some(ImageFormat::Jpeg), format!("JPEG, quality {quality}")),
-            ("PNG", true) => (Some(ImageFormat::Auto), format!("PNG, JPEG when over {auto_kb} KB")),
-            ("PNG", false) => (Some(ImageFormat::Png), "PNG".to_string()),
-            (other, _) => (None, format!("{other} (LawyerX saves PNG or JPEG)")),
-        };
-        if let Some(f) = image_format {
-            settings.push(FoundSetting {
-                label: "Image format",
-                value,
-                selected: true,
-                apply: Box::new(move |s: &mut Settings| {
-                    s.image_format = f;
-                    s.jpeg_quality = quality;
-                    s.auto_jpeg_kb = auto_kb;
-                }),
-            });
-        }
-        if let Some(cursor) = bool_of(&defaults, &["CaptureSettings", "ShowCursor"]) {
-            settings.push(FoundSetting { label: "Show cursor in screenshots", value: if cursor { "yes" } else { "no" }.into(), selected: true, apply: Box::new(move |s: &mut Settings| s.show_cursor = cursor) });
-        }
-        if let Some(delay) = num_of(&defaults, &["CaptureSettings", "ScreenshotDelay"]).filter(|d| *d > 0.0) {
-            let secs = delay.round() as u32;
-            settings.push(FoundSetting { label: "Screenshot delay", value: format!("{secs} s"), selected: true, apply: Box::new(move |s: &mut Settings| s.capture_delay_s = secs) });
-        }
-        if let Some(fps) = num_of(&defaults, &["CaptureSettings", "GIFFPS"]) {
-            let fps = (fps as u32).clamp(5, 50);
-            settings.push(FoundSetting { label: "GIF frame rate", value: format!("{fps} fps"), selected: true, apply: Box::new(move |s: &mut Settings| s.recording.gif_fps = fps) });
-        }
-        if let Some(fps) = num_of(&defaults, &["CaptureSettings", "ScreenRecordFPS"]) {
-            let fps = (fps as u32).clamp(5, 120);
-            settings.push(FoundSetting { label: "Recording frame rate", value: format!("{fps} fps"), selected: true, apply: Box::new(move |s: &mut Settings| s.recording.fps = fps) });
+        // The default task settings, whole: after capture and upload tasks, image, capture,
+        // recording, naming and every other option, in ShareX's own shape.
+        if defaults.is_object() {
+            let doc = task_doc(&defaults);
+            let format = doc.str("ImageSettings.ImageFormat").to_string();
+            let value = format!("after capture: {}; {format} images; file names {}", describe_steps(&default_steps), doc.str("UploadSettings.NameFormatPattern"));
+            settings.push(FoundSetting { label: "Task settings", value, selected: true, apply: Box::new(move |s: &mut Settings| *s.task_mut() = doc.clone()) });
         }
         let tray = app.as_ref().and_then(|a| str_of(a, &["TrayLeftClickAction"])).and_then(|t| match t {
             "RectangleRegion" => Some((TrayClick::Region, "capture region")),
@@ -291,7 +196,7 @@ pub fn apply(found: &Found, s: &mut Settings) -> Applied {
         let own: Vec<Workflow> = s
             .workflows
             .drain(..)
-            .filter(|w| (w.custom || (w.job == Job::CommandPalette && !rows.iter().any(|r| r.job == Job::CommandPalette))) && !rows.iter().any(|r| r.job == w.job && r.custom == w.custom && r.tasks == w.tasks && r.name == w.name))
+            .filter(|w| (w.custom() || (w.job == Job::CommandPalette && !rows.iter().any(|r| r.job == Job::CommandPalette))) && !rows.iter().any(|r| r.job == w.job && r.task == w.task && r.name == w.name))
             .collect();
         s.workflows = rows;
         // A kept row loses keys an imported row now uses.
@@ -363,7 +268,7 @@ pub(crate) mod tests {
         let by_label = |l: &str| found.hotkeys.iter().find(|h| h.label == l).unwrap();
         let row = |l: &str| by_label(l).row.clone().unwrap();
         assert_eq!(by_label("Capture region").keys, "shift+super+KeyD");
-        assert_eq!((row("Capture region").job, row("Capture region").custom), (Job::RectangleRegion, false));
+        assert_eq!((row("Capture region").job, row("Capture region").custom()), (Job::RectangleRegion, false));
         assert_eq!(by_label("Capture entire screen").keys, "PrintScreen");
         assert_eq!(by_label("Start/Stop screen recording (GIF)").keys, "ctrl+shift+PrintScreen");
         // ShareX's description is the row's name.
@@ -371,7 +276,9 @@ pub(crate) mod tests {
         assert_eq!((text.job, text.hotkey.as_str(), text.title()), (Job::OCR, "ctrl+alt+KeyT", "Grab text".to_string()));
         // A second region hotkey with its own steps keeps them.
         let pin = row("Region, pin it");
-        assert!(pin.custom && pin.tasks.pin && !pin.tasks.copy_image);
+        let steps = crate::tasksettings::TaskView::of(&crate::tasksettings::effective(&pin.task, &TaskDoc::default()));
+        assert!(pin.custom() && steps.pin && !steps.copy_image);
+        assert!(!row("Grab text").custom(), "a row on the defaults stays on them");
         // A ShareX task LawyerX cannot run yet comes over too, greyed out.
         assert!(!by_label("Hash checker").usable() && by_label("Hash checker").selected);
         assert_eq!(by_label("Start/Stop scrolling capture").keys, "", "no keys set in ShareX");
@@ -379,7 +286,9 @@ pub(crate) mod tests {
 
         let mut s = Settings::default();
         // A workflow made in LawyerX, on keys ShareX's list does not use.
-        let mine = Workflow { name: "Mine".into(), hotkey: "ctrl+alt+KeyM".into(), job: Job::RectangleRegion, custom: true, ..Default::default() };
+        let mut own = TaskDoc::default();
+        own.set("UseDefaultAfterCaptureJob", false);
+        let mine = Workflow { name: "Mine".into(), hotkey: "ctrl+alt+KeyM".into(), job: Job::RectangleRegion, task: own };
         s.workflows.push(mine.clone());
         let done = apply(&found, &mut s);
         assert_eq!(s.workflows.last(), Some(&mine), "the user's own workflow stays, after ShareX's rows");
@@ -389,11 +298,13 @@ pub(crate) mod tests {
         assert_eq!(s.workflows[0].hotkey, "shift+super+KeyD");
         assert_eq!(Action::Region.hotkey(&s), "shift+super+KeyD");
         assert_eq!(Action::ActiveWindow.hotkey(&s), "alt+PrintScreen");
-        assert!(s.after_open_editor && s.copy_to_clipboard && s.save_to_disk);
-        assert_eq!(s.name_pattern, "%ra{10}");
-        assert_eq!((s.image_format, s.auto_jpeg_kb, s.jpeg_quality), (ImageFormat::Auto, 1500, 85));
-        assert!(s.show_cursor);
-        assert_eq!((s.recording.gif_fps, s.recording.fps), (20, 60));
+        // ShareX's default task settings came over whole.
+        let t = s.task();
+        assert!(t.open_editor && t.copy_image && t.save);
+        assert_eq!(t.name_pattern, "%ra{10}");
+        assert_eq!((t.jpeg, t.auto_jpeg, t.auto_jpeg_kb, t.jpeg_quality), (false, true, 1500, 85));
+        assert!(t.show_cursor);
+        assert_eq!((t.gif_fps, t.fps), (20, 60));
         assert_eq!(s.tray_left_click, TrayClick::MainWindow);
         assert_eq!(s.save_dir, None, "the folder is offered but not chosen by default");
         assert_eq!(s.destinations.len(), 1);

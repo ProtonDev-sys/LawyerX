@@ -14,7 +14,7 @@ use crate::menus::{self, Entry as MenuEntry, Popup};
 use crate::sx::{self, Sx};
 use crate::mainwin::{relative_time, truncate, Request};
 use crate::services::LoadPurpose;
-use crate::settings::{CaptureKind, Settings, ThemePref, TrayClick, Workflow};
+use crate::settings::{Settings, ThemePref, TrayClick, Workflow};
 use crate::theme::{self, Palette};
 use crate::widgets;
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, Id, Rect as ERect, RichText, Sense, Stroke, StrokeKind, TextureId};
@@ -40,7 +40,7 @@ pub fn size(d: Dialog) -> (f32, f32) {
     match d {
         Dialog::HotkeySettings => (680.0, 600.0),
         Dialog::ApplicationSettings => (760.0, 440.0),
-        Dialog::TaskSettings => (820.0, 520.0),
+        Dialog::TaskSettings => crate::taskwin::SIZE,
         Dialog::CustomUploaders => (680.0, 420.0),
         Dialog::History => (900.0, 560.0),
         Dialog::ImageHistory => (960.0, 620.0),
@@ -79,6 +79,8 @@ pub struct Dialogs {
     /// The ShareX setup offered for import (read when that window opens).
     sharex: Option<crate::sharex::Found>,
     sharex_loaded: bool,
+    /// Task settings: the default ones, or a hotkey's.
+    pub taskwin: crate::taskwin::TaskWin,
     /// What the last import did (or is doing).
     pub import_note: Option<String>,
     pub autostart: bool,
@@ -86,13 +88,11 @@ pub struct Dialogs {
     pub explorer_menu: bool,
     pub notice: Option<String>,
     selected_row: Option<usize>,
-    expanded: Option<usize>,
     /// The task menu of a hotkey row: the popup, the row, and the task each entry picks.
     task_menu: Option<(Popup, usize, Vec<Job>)>,
     /// The right-click menu of a hotkey button, and its row.
     keys_menu: Option<(Popup, usize)>,
     app_tab: usize,
-    task_tab: usize,
     confirm_clear: bool,
     confirm_reset: bool,
     history: Search,
@@ -192,16 +192,15 @@ impl Dialogs {
             sharex_running: false,
             sharex: None,
             sharex_loaded: false,
+            taskwin: crate::taskwin::TaskWin::new(None),
             import_note: None,
             autostart: false,
             explorer_menu: false,
             notice: None,
             selected_row: None,
-            expanded: None,
             task_menu: None,
             keys_menu: None,
             app_tab: 0,
-            task_tab: 0,
             confirm_clear: false,
             confirm_reset: false,
             history: Search { focus: true, ..Default::default() },
@@ -241,7 +240,6 @@ impl Dialogs {
                 self.confirm_reset = false;
                 self.task_menu = None;
                 self.keys_menu = None;
-                self.expanded = None;
             }
             Dialog::ImageHistory => {
                 self.thumbs.clear();
@@ -276,7 +274,15 @@ impl Dialogs {
         match d {
             Dialog::HotkeySettings => self.hotkeys(ui, full, s, &p),
             Dialog::ApplicationSettings => self.application(ui, full, s, &p),
-            Dialog::TaskSettings => self.task(ui, full, s, &p),
+            Dialog::TaskSettings => {
+                self.taskwin.show(ui, s, p.dark);
+                for r in self.taskwin.requests.drain(..) {
+                    match r {
+                        crate::taskwin::TaskRequest::Save => self.requests.push(Request::SaveSettings),
+                        crate::taskwin::TaskRequest::PickScreenshotsFolder => {}
+                    }
+                }
+            }
             Dialog::CustomUploaders => self.uploaders(ui, full, s, &p),
             Dialog::History => self.history(ui, full, &p, false),
             Dialog::ImageHistory => self.history(ui, full, &p, true),
@@ -371,12 +377,15 @@ impl Dialogs {
                     s.workflows.remove(i);
                     self.requests.push(Request::WorkflowRemoved(i));
                     self.selected_row = if s.workflows.is_empty() { None } else { Some(i.min(s.workflows.len() - 1)) };
-                    self.expanded = None;
-                    changed = true;
+                        changed = true;
                     rebind = true;
                 }
             }
-            Some(Tool::Edit) => self.expanded = if self.expanded == sel { None } else { sel },
+            Some(Tool::Edit) => {
+                if let Some(i) = sel {
+                    self.requests.push(Request::EditTask(i));
+                }
+            }
             Some(Tool::Duplicate) => {
                 if let Some(i) = sel {
                     // ShareX copies the task settings; the copy has no keys yet.
@@ -392,9 +401,6 @@ impl Dialogs {
                     let row = s.workflows.remove(i);
                     s.workflows.insert(j, row);
                     self.selected_row = Some(j);
-                    if self.expanded == Some(i) {
-                        self.expanded = Some(j);
-                    }
                     self.recording = None;
                     changed = true;
                     rebind = true;
@@ -506,13 +512,13 @@ impl Dialogs {
                 tx += 18.0 + 7.0;
                 let mut right = task.max.x - 8.0 - 14.0;
                 icons::modern(painter, "chevron-down", ERect::from_min_size(pos2(right, task.min.y), vec2(14.0, 34.0)), 14.0, sx.text);
-                if w.custom {
+                if w.custom() {
                     right -= 7.0 + 14.0;
                     icons::modern(painter, "edit", ERect::from_min_size(pos2(right, task.min.y), vec2(14.0, 34.0)), 14.0, sx.accent_icon);
                 }
                 let name = truncate(painter, &w.title(), normal.clone(), right - 7.0 - tx);
                 painter.text(pos2(tx, task.center().y), Align2::LEFT_CENTER, name, normal.clone(), if supported || w.job == Job::None { sx.text } else { sx.text.gamma_multiply(0.5) });
-                let tip = if w.job != Job::None && !supported { "Not in LawyerX yet" } else if w.custom { "This task has custom settings" } else { "" };
+                let tip = if w.job != Job::None && !supported { "Not in LawyerX yet" } else if w.custom() { "This task has custom settings" } else { "" };
                 let tr = if tip.is_empty() { tr } else { tr.on_hover_text(tip) };
                 if tr.clicked() {
                     acts.push(RowAct::TaskMenu(i, task.left_bottom()));
@@ -562,16 +568,6 @@ impl Dialogs {
                     acts.push(RowAct::FindFree(i));
                 }
 
-                if self.expanded == Some(i) {
-                    ui.add_space(4.0);
-                    egui::Frame::new().fill(sx.bg_main).stroke(Stroke::new(1.0, sx.border)).corner_radius(CornerRadius::same(4)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        // The rows above are packed edge to edge; the editor needs egui's spacing.
-                        ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
-                        changed |= workflow_editor(ui, p, s, i);
-                    });
-                    ui.add_space(6.0);
-                }
             }
         });
         for act in acts {
@@ -600,9 +596,10 @@ impl Dialogs {
                     }
                     self.task_menu = Some((Popup::new(Id::NULL.with("hk-task-menu"), at, root), i, jobs));
                 }
+                // As ShareX: Task settings for this hotkey.
                 RowAct::Edit(i) => {
                     self.selected_row = Some(i);
-                    self.expanded = if self.expanded == Some(i) { None } else { Some(i) };
+                    self.requests.push(Request::EditTask(i));
                 }
                 RowAct::Record(i) => {
                     self.selected_row = Some(i);
@@ -715,7 +712,6 @@ impl Dialogs {
                 self.requests.push(Request::WorkflowsReplaced);
                 s.workflows = crate::settings::default_hotkeys();
                 self.selected_row = None;
-                self.expanded = None;
                 self.confirm_reset = false;
                 changed = true;
                 rebind = true;
@@ -740,11 +736,6 @@ impl Dialogs {
     #[cfg(test)]
     pub fn task_menu_close(&mut self) {
         self.task_menu = None;
-    }
-
-    #[cfg(test)]
-    pub fn expand(&mut self, row: Option<usize>) {
-        self.expanded = row;
     }
 
     #[cfg(test)]
@@ -799,7 +790,7 @@ impl Dialogs {
                     let kind = match &h.row {
                         None => "  (unknown task)",
                         Some(_) if !usable => "  (not in LawyerX yet: kept, greyed out)",
-                        Some(w) if w.custom => "  (its own settings)",
+                        Some(w) if w.custom() => "  (its own settings)",
                         Some(_) => "",
                     };
                     ui.add_enabled(h.row.is_some(), egui::Checkbox::new(&mut h.selected, text(format!("{}: {keys}{kind}", h.label))));
@@ -1011,174 +1002,6 @@ impl Dialogs {
                 ui.label(RichText::new("Windows").font(theme::semibold(13.0)));
                 if ui.link("Print Screen key setting...").clicked() {
                     self.requests.push(Request::OpenWindowsKeyboardSettings);
-                }
-            }
-        });
-        if changed {
-            self.requests.push(Request::SaveSettings);
-        }
-    }
-
-    // ---- Task settings ----
-
-    fn task(&mut self, ui: &mut egui::Ui, full: ERect, s: &mut Settings, p: &Palette) {
-        let tabs = ["General", "After capture", "After upload", "Capture", "Screen recorder", "Upload"];
-        let side = ERect::from_min_size(full.min, vec2(160.0, full.height()));
-        tab_list(ui, p, side, &tabs, &mut self.task_tab);
-        let area = ERect::from_min_max(pos2(side.max.x + 14.0, full.min.y + 10.0), pos2(full.max.x - 14.0, full.max.y - 10.0));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
-        let mut changed = false;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| match self.task_tab {
-            0 => {
-                group(ui, p, "Notifications", |ui| {
-                    changed |= ui.checkbox(&mut s.show_card, "Show after capture notification").changed();
-                    ui.horizontal(|ui| {
-                        ui.label("Duration:");
-                        changed |= ui.add(egui::DragValue::new(&mut s.card_seconds).range(1.0..=30.0).speed(0.1).suffix(" seconds")).changed();
-                    });
-                    ui.label(RichText::new("Left click edits, right click closes, middle click opens the folder. Drag it to drop the file into another app.").color(p.dim));
-                });
-            }
-            1 => {
-                ui.label(RichText::new("What happens after every capture (workflows can choose their own):").color(p.dim));
-                ui.add_space(6.0);
-                changed |= ui.checkbox(&mut s.after_beautify, "Beautify image (background, padding, rounded corners, shadow)").changed();
-                changed |= ui.checkbox(&mut s.after_open_editor, "Open in image editor").changed();
-                changed |= ui.checkbox(&mut s.copy_to_clipboard, "Copy image to clipboard").changed();
-                changed |= ui.checkbox(&mut s.after_pin, "Pin to screen").changed();
-                changed |= ui.checkbox(&mut s.save_to_disk, "Save image to file").changed();
-                changed |= ui.checkbox(&mut s.after_copy_file, "Copy file to clipboard").changed();
-                changed |= ui.checkbox(&mut s.after_copy_path, "Copy file path to clipboard").changed();
-                changed |= ui.checkbox(&mut s.after_show_in_folder, "Show file in explorer").changed();
-                changed |= ui.checkbox(&mut s.after_ocr, "Recognize text (OCR)").changed();
-                let mut upload = s.upload_to.is_some();
-                if ui.add_enabled(!s.destinations.is_empty() || upload, egui::Checkbox::new(&mut upload, "Upload image to host")).changed() {
-                    s.upload_to = if upload { s.destinations.first().map(|d| d.name.clone()) } else { None };
-                    changed = true;
-                }
-                ui.add_space(8.0);
-                group(ui, p, "Beautify", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Background:");
-                        let names: Vec<&str> = lx_core::beautify::BACKGROUNDS.iter().map(|b| b.0).collect();
-                        egui::ComboBox::from_id_salt("beautify-bg").selected_text(names[s.beautify_background.min(names.len() - 1)]).show_ui(ui, |ui| {
-                            for (i, n) in names.iter().enumerate() {
-                                changed |= ui.selectable_value(&mut s.beautify_background, i, *n).changed();
-                            }
-                        });
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Padding:");
-                        changed |= ui.add(egui::DragValue::new(&mut s.beautify_padding).range(0..=400).suffix(" px")).changed();
-                        ui.label("Corner radius:");
-                        changed |= ui.add(egui::DragValue::new(&mut s.beautify_radius).range(0..=200).suffix(" px")).changed();
-                        changed |= ui.checkbox(&mut s.beautify_shadow, "Shadow").changed();
-                    });
-                    ui.label(RichText::new("Also in the image editor: Image > Beautify.").color(p.dim));
-                });
-            }
-            2 => {
-                changed |= ui.checkbox(&mut s.copy_link, "Copy URL to clipboard").changed();
-                changed |= ui.checkbox(&mut s.open_link, "Open URL").changed();
-            }
-            3 => {
-                ui.horizontal(|ui| {
-                    ui.label("Screenshot delay:");
-                    changed |= ui.add(egui::DragValue::new(&mut s.capture_delay_s).range(0..=10).suffix(" s")).changed();
-                });
-                changed |= ui.checkbox(&mut s.show_cursor, "Show cursor in screenshots").changed();
-                ui.add_space(6.0);
-                group(ui, p, "Image", |ui| {
-                    use crate::settings::ImageFormat;
-                    let label = |f: ImageFormat| match f {
-                        ImageFormat::Png => "PNG (lossless)",
-                        ImageFormat::Jpeg => "JPEG",
-                        ImageFormat::Auto => "PNG, or JPEG when the PNG is large",
-                    };
-                    ui.horizontal(|ui| {
-                        ui.label("Format:");
-                        egui::ComboBox::from_id_salt("image-format").selected_text(label(s.image_format)).show_ui(ui, |ui| {
-                            for f in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Auto] {
-                                changed |= ui.selectable_value(&mut s.image_format, f, label(f)).changed();
-                            }
-                        });
-                    });
-                    if s.image_format != ImageFormat::Png {
-                        ui.horizontal(|ui| {
-                            ui.label("JPEG quality:");
-                            changed |= ui.add(egui::Slider::new(&mut s.jpeg_quality, 50..=100)).changed();
-                        });
-                    }
-                    if s.image_format == ImageFormat::Auto {
-                        ui.horizontal(|ui| {
-                            ui.label("Use JPEG when the PNG is larger than");
-                            changed |= ui.add(egui::DragValue::new(&mut s.auto_jpeg_kb).range(100..=50_000).speed(50).suffix(" KB")).changed();
-                        });
-                    }
-                    ui.label(RichText::new("Screenshots of text and windows are smallest and sharpest as PNG; photos and video frames as JPEG.").color(p.dim));
-                });
-                group(ui, p, "Auto capture", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Capture");
-                        egui::ComboBox::from_id_salt("auto-area").selected_text(area_label(s.auto_capture_area)).show_ui(ui, |ui| {
-                            for k in [CaptureKind::Fullscreen, CaptureKind::ActiveMonitor, CaptureKind::Window, CaptureKind::LastRegion] {
-                                changed |= ui.selectable_value(&mut s.auto_capture_area, k, area_label(k)).changed();
-                            }
-                        });
-                        ui.label("every");
-                        changed |= ui.add(egui::DragValue::new(&mut s.auto_capture_interval_s).range(1..=86_400).suffix(" s")).changed();
-                    });
-                    ui.label(RichText::new("Start and stop it from Capture > Auto capture. Auto captures are saved to the screenshots folder only.").color(p.dim));
-                });
-                group(ui, p, "File naming", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Pattern:");
-                        changed |= ui.add(egui::TextEdit::singleline(&mut s.name_pattern).desired_width(320.0)).changed();
-                        if ui.button("Default").clicked() {
-                            s.name_pattern = crate::pipeline::DEFAULT_PATTERN.into();
-                            changed = true;
-                        }
-                    });
-                    let ext = if s.image_format == crate::settings::ImageFormat::Jpeg { "jpg" } else { "png" };
-                    let example = crate::pipeline::name_from_pattern(&s.name_pattern, chrono::Local::now(), "Code.exe", "Build failed - Visual Studio Code", ext);
-                    ui.label(RichText::new(format!("Example: {example}")).color(p.dim));
-                    ui.label(RichText::new("%y year  %yy  %mo month  %d day  %h hour  %mi minute  %s second  %ms  %pn process  %t window title  %rn random").font(theme::mono(11.5)).color(p.dim));
-                });
-            }
-            4 => {
-                let r = &mut s.recording;
-                ui.horizontal(|ui| {
-                    ui.label("Video FPS:");
-                    egui::ComboBox::from_id_salt("fps").selected_text(r.fps.to_string()).show_ui(ui, |ui| {
-                        for f in [30, 60] {
-                            changed |= ui.selectable_value(&mut r.fps, f, f.to_string()).changed();
-                        }
-                    });
-                });
-                ui.horizontal(|ui| {
-                    ui.label("GIF FPS:");
-                    changed |= ui.add(egui::DragValue::new(&mut r.gif_fps).range(5..=30)).changed();
-                    ui.label("Maximum GIF width:");
-                    changed |= ui.add(egui::DragValue::new(&mut r.gif_max_width).range(160..=3840).suffix(" px")).changed();
-                });
-                changed |= ui.checkbox(&mut r.cursor, "Show cursor").changed();
-                changed |= ui.checkbox(&mut r.system_audio, "Record system audio (videos)").changed();
-            }
-            _ => {
-                ui.label("Image uploader:");
-                let current = s.upload_to.clone();
-                if ui.radio(current.is_none(), "None (keep files local)").clicked() {
-                    s.upload_to = None;
-                    changed = true;
-                }
-                for d in s.destinations.clone() {
-                    if ui.radio(current.as_deref() == Some(d.name.as_str()), &d.name).clicked() {
-                        s.upload_to = Some(d.name.clone());
-                        changed = true;
-                    }
-                }
-                if s.destinations.is_empty() {
-                    ui.label(RichText::new("Add one under Custom uploader settings.").color(p.dim));
                 }
             }
         });
@@ -1477,15 +1300,6 @@ impl Dialogs {
     }
 }
 
-/// What auto capture captures, in ShareX's words.
-fn area_label(k: CaptureKind) -> &'static str {
-    match k {
-        CaptureKind::Fullscreen => "Capture entire screen",
-        CaptureKind::ActiveMonitor => "Capture active monitor",
-        CaptureKind::Window => "Capture active window",
-        _ => "Capture last region",
-    }
-}
 
 fn tray_label(t: TrayClick) -> &'static str {
     match t {
@@ -1503,65 +1317,3 @@ fn theme_label(t: ThemePref) -> &'static str {
     }
 }
 
-/// The steps editor for one workflow, shown under its hotkey row. Returns true on change.
-fn workflow_editor(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, i: usize) -> bool {
-    let destinations: Vec<String> = s.destinations.iter().map(|d| d.name.clone()).collect();
-    let w = &mut s.workflows[i];
-    let mut changed = false;
-    egui::Grid::new(("wf", i)).num_columns(2).spacing(vec2(12.0, 8.0)).show(ui, |ui| {
-        ui.label("Description:");
-        changed |= ui.add(egui::TextEdit::singleline(&mut w.name).hint_text(w.job.name()).desired_width(260.0)).changed();
-        ui.end_row();
-        let Some(kind) = w.job.capture_kind() else {
-            ui.label("Settings:");
-            ui.label(RichText::new(if w.job.supported() { "This task has no settings of its own." } else { "This task is not in LawyerX yet." }).color(p.dim));
-            ui.end_row();
-            return;
-        };
-        ui.label("Settings:");
-        changed |= ui.checkbox(&mut w.custom, "Use its own settings instead of Task settings").changed();
-        ui.end_row();
-        if !w.custom {
-            return;
-        }
-        ui.label("Screenshot delay:");
-        changed |= ui.add(egui::DragValue::new(&mut w.delay_s).range(0..=10).suffix(" s")).changed();
-        ui.end_row();
-        if !kind.is_capture() {
-            ui.label("Result:");
-            ui.label(RichText::new(match kind {
-                CaptureKind::Ocr | CaptureKind::QrScan => "The text is copied and shown in the corner.",
-                CaptureKind::ColorPicker => "The colour's hex value is copied.",
-                CaptureKind::Ruler => "Enter or C copies the measurement.",
-                CaptureKind::PinRegion => "The area is pinned to the screen.",
-                _ => "The clipboard's image or file is uploaded.",
-            }).color(p.dim));
-            ui.end_row();
-            return;
-        }
-        ui.label("After capture:");
-        ui.vertical(|ui| {
-            let t = &mut w.tasks;
-            changed |= ui.checkbox(&mut t.beautify, "Beautify image").changed();
-            changed |= ui.checkbox(&mut t.open_editor, "Open in image editor").changed();
-            changed |= ui.checkbox(&mut t.copy_image, "Copy image to clipboard").changed();
-            changed |= ui.checkbox(&mut t.pin, "Pin to screen").changed();
-            changed |= ui.checkbox(&mut t.save, "Save image to file").changed();
-            changed |= ui.checkbox(&mut t.copy_file, "Copy file to clipboard").changed();
-            changed |= ui.checkbox(&mut t.copy_path, "Copy file path to clipboard").changed();
-            changed |= ui.checkbox(&mut t.show_in_folder, "Show file in explorer").changed();
-            changed |= ui.checkbox(&mut t.copy_text, "Recognize text (OCR)").changed();
-            changed |= ui.checkbox(&mut t.show_card, "Show after capture notification").changed();
-        });
-        ui.end_row();
-        ui.label("Upload to:");
-        egui::ComboBox::from_id_salt(("wf-up", i)).selected_text(w.tasks.upload.clone().unwrap_or_else(|| "None".into())).show_ui(ui, |ui| {
-            changed |= ui.selectable_value(&mut w.tasks.upload, None, "None").changed();
-            for d in &destinations {
-                changed |= ui.selectable_value(&mut w.tasks.upload, Some(d.clone()), d).changed();
-            }
-        });
-        ui.end_row();
-    });
-    changed
-}

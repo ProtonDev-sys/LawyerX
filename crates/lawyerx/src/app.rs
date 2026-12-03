@@ -259,6 +259,8 @@ pub struct App {
     pending_tray_menu: bool,
     /// File steps (copy file, copy path, show in folder) waiting for this capture's save.
     file_tasks: Option<(u64, crate::settings::Tasks)>,
+    /// After upload steps of the capture with this number (copy link, open link).
+    upload_tasks: Option<(u64, bool, bool)>,
     palette: CommandPalette,
     hotkey_errors: HashMap<Action, String>,
     registered: Vec<HotKey>,
@@ -468,6 +470,7 @@ impl App {
             tray_double_at: None,
             pending_tray_menu: false,
             file_tasks: None,
+            upload_tasks: None,
             palette: CommandPalette::new(),
             hotkey_errors: HashMap::new(),
             keyrec_failed: false,
@@ -1076,8 +1079,9 @@ impl App {
         }
         // ShareX's "Screenshot delay" applies to every screenshot, hotkeys included.
         let screenshot = matches!(action, Action::Region | Action::Fullscreen | Action::ActiveWindow | Action::LastRegion);
-        if screenshot && self.settings.capture_delay_s > 0 {
-            self.pending_delayed = Some((Delayed::Capture(Cmd::Capture(action)), Instant::now() + Duration::from_secs(self.settings.capture_delay_s as u64)));
+        let delay = self.settings.task().delay_s;
+        if screenshot && delay > 0.0 {
+            self.pending_delayed = Some((Delayed::Capture(Cmd::Capture(action)), Instant::now() + Duration::from_secs_f32(delay)));
             return;
         }
         self.run_action_now(el, action);
@@ -1110,7 +1114,7 @@ impl App {
     fn capture_direct(&mut self, rect: Option<Rect>) {
         let t = Instant::now();
         let foreground = wins::foreground_window();
-        let cursor = if self.settings.show_cursor && self.forced_tasks.is_none() { wins::cursor_shot() } else { None };
+        let cursor = if self.capture_view().show_cursor && self.forced_tasks.is_none() { wins::cursor_shot() } else { None };
         let Some(gfx) = self.gfx.as_mut() else { return };
         if os::ipc::take_display_changed() {
             gfx.invalidate_outputs();
@@ -1183,7 +1187,7 @@ impl App {
             CaptureKind::ActiveMonitor => self.gfx.as_ref().and_then(|g| g.monitors().into_iter().find(|m| m.rect.contains(cursor)).map(|m| m.rect)),
             _ => None,
         };
-        self.forced_tasks = Some(crate::settings::Tasks { copy_image: false, save: true, upload: None, open_editor: false, pin: false, copy_text: false, show_card: false, copy_file: false, copy_path: false, show_in_folder: false, beautify: false });
+        self.forced_tasks = Some(crate::settings::Tasks { copy_image: false, save: true, upload: None, open_editor: false, pin: false, copy_text: false, show_card: false, copy_file: false, copy_path: false, show_in_folder: false, beautify: false, copy_link: false, open_link: false });
         self.capture_direct(area);
         self.forced_tasks = None;
     }
@@ -1289,7 +1293,7 @@ impl App {
         let t0 = Instant::now();
         let foreground = wins::foreground_window();
         // Taken before the overlay covers the screen (the pointer is hidden under it).
-        let cursor_shot = if self.settings.show_cursor && matches!(purpose, Purpose::Screenshot | Purpose::Pin) { wins::cursor_shot() } else { None };
+        let cursor_shot = if self.capture_view().show_cursor && matches!(purpose, Purpose::Screenshot | Purpose::Pin) { wins::cursor_shot() } else { None };
         let mut cursor = wins::cursor_pos();
         // Tests place a pretend cursor instead of moving the real one.
         if let Some(fake) = std::env::var("LAWYERX_TEST_CURSOR").ok().and_then(|v| v.split_once(',').and_then(|(x, y)| Some(lx_core::Point::new(x.trim().parse().ok()?, y.trim().parse().ok()?)))) {
@@ -1547,6 +1551,7 @@ impl App {
             ms(since.elapsed()),
         );
         let upload = tasks.upload.as_ref().and_then(|name| self.settings.destinations.iter().find(|d| &d.name == name)).cloned();
+        self.upload_tasks = Some((seq, tasks.copy_link, tasks.open_link));
         self.file_tasks = (tasks.save && (tasks.copy_file || tasks.copy_path || tasks.show_in_folder)).then(|| (seq, tasks.clone()));
         if let Some(services) = &self.services {
             services.send(Job::Add {
@@ -1581,7 +1586,7 @@ impl App {
     /// Runs a workflow: waits out its delay, then captures; ``deliver`` applies its steps.
     fn start_workflow(&mut self, el: &ActiveEventLoop, i: usize) {
         let Some(w) = self.settings.workflows.get(i).cloned() else { return };
-        let kind = match w.job.run(w.custom) {
+        let kind = match w.job.run(w.custom()) {
             Some(crate::jobs::Run::Capture(k)) => k,
             Some(crate::jobs::Run::Action(a)) => return self.run_action(el, a),
             Some(crate::jobs::Run::Cmd(c)) => return self.run_cmd(el, c),
@@ -1591,13 +1596,23 @@ impl App {
             }
         };
         // The row's own screenshot delay, or the default one for screenshots.
-        let delay = if w.custom { w.delay_s } else if kind.is_capture() { self.settings.capture_delay_s } else { 0 };
-        if delay > 0 {
+        // The row's own screenshot delay, or the default one, for screenshots.
+        let delay = if kind.is_capture() || w.custom() { self.settings.view_for(Some(&w)).delay_s } else { 0.0 };
+        if delay > 0.0 {
             log::info!("hotkey {:?} captures in {delay} s", w.title());
-            self.pending_delayed = Some((Delayed::Workflow(i), Instant::now() + Duration::from_secs(delay as u64)));
+            self.pending_delayed = Some((Delayed::Workflow(i), Instant::now() + Duration::from_secs_f32(delay)));
             return;
         }
         self.capture_for_workflow(el, i);
+    }
+
+    /// Task settings open on a hotkey row point at it by number: when rows move, it closes.
+    fn close_row_task_settings(&mut self) {
+        if self.dialogs.taskwin.row.is_some() {
+            if let Some(id) = self.dialog_window(Dialog::TaskSettings) {
+                self.close_window(id);
+            }
+        }
     }
 
     /// The hotkey list was reordered or replaced: a capture waiting to run a row, or one in
@@ -1609,10 +1624,15 @@ impl App {
         self.active_workflow = None;
     }
 
+    /// The settings of the capture under way: its hotkey row's, or the defaults.
+    fn capture_view(&self) -> crate::tasksettings::TaskView {
+        self.settings.view_for(self.active_workflow.and_then(|i| self.settings.workflows.get(i)))
+    }
+
     /// Runs a hotkey row whose wait is over: no further delay.
     fn run_workflow_now(&mut self, el: &ActiveEventLoop, i: usize) {
         let Some(w) = self.settings.workflows.get(i) else { return };
-        match w.job.run(w.custom) {
+        match w.job.run(w.custom()) {
             Some(crate::jobs::Run::Action(a)) => self.run_action_now(el, a),
             Some(crate::jobs::Run::Capture(_)) => self.capture_for_workflow(el, i),
             Some(crate::jobs::Run::Cmd(c)) => self.run_cmd(el, c),
@@ -1695,7 +1715,7 @@ impl App {
                 self.schedule_capture(cmd, Duration::from_millis(300));
             }
             Cmd::SetDelay(d) => {
-                self.settings.capture_delay_s = d;
+                self.settings.task_mut().set("CaptureSettings.ScreenshotDelay", d as f64);
                 self.settings_changed();
             }
             Cmd::UploadFile => self.upload_file(el),
@@ -1721,31 +1741,34 @@ impl App {
             Cmd::Workflow(i) => match self.settings.workflows.get(i) {
                 Some(w) if row_takes_screen(w) => {
                     let screenshot = w.job.capture_kind().is_some_and(|k| k.is_capture()) || matches!(w.job.action(), Some(Action::Region | Action::Fullscreen | Action::ActiveWindow | Action::LastRegion));
-                    let delay = if w.custom { w.delay_s } else if screenshot { self.settings.capture_delay_s } else { 0 };
-                    let wait = Duration::from_secs(delay as u64).max(Duration::from_millis(150));
+                    let delay = if screenshot || w.custom() { self.settings.view_for(Some(w)).delay_s } else { 0.0 };
+                    let wait = Duration::from_secs_f32(delay).max(Duration::from_millis(150));
                     self.pending_delayed = Some((Delayed::Workflow(i), Instant::now() + wait));
                 }
                 Some(_) => self.start_workflow(el, i),
                 None => {}
             },
-            Cmd::Toggle(TaskFlag::UploadImage) if self.settings.upload_to.is_none() && self.settings.destinations.is_empty() => self.open_dialog(el, Dialog::CustomUploaders),
+            // Uploading needs somewhere to upload to first.
+            Cmd::Toggle(TaskFlag::AfterCapture("UploadImageToHost")) if self.settings.destinations.is_empty() => self.open_dialog(el, Dialog::CustomUploaders),
             Cmd::Toggle(flag) => {
+                use crate::tasksettings as ts;
                 let s = &mut self.settings;
-                let flip = |b: &mut bool| *b = !*b;
                 match flag {
-                    TaskFlag::OpenInEditor => flip(&mut s.after_open_editor),
-                    TaskFlag::CopyImage => flip(&mut s.copy_to_clipboard),
-                    TaskFlag::PinToScreen => flip(&mut s.after_pin),
-                    TaskFlag::SaveImage => flip(&mut s.save_to_disk),
-                    TaskFlag::CopyFile => flip(&mut s.after_copy_file),
-                    TaskFlag::CopyFilePath => flip(&mut s.after_copy_path),
-                    TaskFlag::ShowFileInExplorer => flip(&mut s.after_show_in_folder),
-                    TaskFlag::RecognizeText => flip(&mut s.after_ocr),
-                    TaskFlag::UploadImage => s.upload_to = if s.upload_to.is_some() { None } else { s.destinations.first().map(|d| d.name.clone()) },
-                    TaskFlag::Beautify => flip(&mut s.after_beautify),
-                    TaskFlag::CopyUrl => flip(&mut s.copy_link),
-                    TaskFlag::OpenUrl => flip(&mut s.open_link),
-                    TaskFlag::ShowCursor => flip(&mut s.show_cursor),
+                    TaskFlag::AfterCapture(f) => {
+                        let on = !s.task_doc().has_flag("AfterCaptureJob", f);
+                        s.task_mut().set_flag("AfterCaptureJob", ts::AFTER_CAPTURE, f, on);
+                        if f == "UploadImageToHost" && on && s.upload_to.is_none() {
+                            s.upload_to = s.destinations.first().map(|d| d.name.clone());
+                        }
+                    }
+                    TaskFlag::AfterUpload(f) => {
+                        let on = !s.task_doc().has_flag("AfterUploadJob", f);
+                        s.task_mut().set_flag("AfterUploadJob", ts::AFTER_UPLOAD, f, on);
+                    }
+                    TaskFlag::ShowCursor => {
+                        let on = !s.task().show_cursor;
+                        s.task_mut().set("CaptureSettings.ShowCursor", on);
+                    }
                 }
                 self.settings_changed();
             }
@@ -1775,13 +1798,14 @@ impl App {
                 self.redraw_main();
             }
             Cmd::OpenMain => self.open_main(el),
+            Cmd::EditTask(i) => self.open_task_settings(el, Some(i)),
             Cmd::Exit => el.exit(),
         }
     }
 
     /// Captures after menus have left the screen, plus the screenshot delay.
     fn schedule_capture(&mut self, cmd: Cmd, at_least: Duration) {
-        let wait = Duration::from_secs(self.settings.capture_delay_s as u64).max(at_least).max(Duration::from_millis(150));
+        let wait = Duration::from_secs_f32(self.settings.task().delay_s).max(at_least).max(Duration::from_millis(150));
         self.pending_delayed = Some((Delayed::Capture(cmd), Instant::now() + wait));
     }
 
@@ -1876,7 +1900,7 @@ impl App {
                 let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
                 let capture = Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: "Clipboard".into() };
                 self.capture_seq += 1;
-                let save_dir = self.settings.save_to_disk.then(|| self.settings.save_dir());
+                let save_dir = self.settings.task().save.then(|| self.settings.save_dir());
                 self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir, clipboard_generation: None, remember: self.settings.history, index_text: self.settings.index_text, upload: Some(dest), format: self.settings.save_format() });
                 self.pending_upload = true;
                 self.pending_toast = Some((capture, false));
@@ -1886,7 +1910,7 @@ impl App {
                 // As ShareX: text goes up as a text file.
                 Some(text) => {
                     self.capture_seq += 1;
-                    let name = crate::pipeline::name_from_pattern(&self.settings.name_pattern, chrono::Local::now(), "", "", "txt");
+                    let name = crate::pipeline::name_from_pattern(&self.settings.task().name_pattern, chrono::Local::now(), "", "", "txt");
                     self.service(Job::UploadBytes { seq: self.capture_seq, name, mime: "text/plain; charset=utf-8", bytes: text.into_bytes(), dest });
                     let blank = Capture { bitmap: Arc::new(lx_core::Bitmap::filled(180, 100, [32, 32, 32, 255])), rect: Rect::new(0, 0, 180, 100), app: String::new(), title: "Clipboard text".into() };
                     self.pending_upload = true;
@@ -2230,7 +2254,7 @@ impl App {
                 win.surface.free_texture(tex);
             }
         }
-        let seconds = self.settings.card_seconds.clamp(1.0, 60.0);
+        let seconds = self.settings.task().card_seconds.clamp(1.0, 60.0);
         self.toast = Some(Toast { capture, tex: None, copied, saved: None, error: None, deadline: Instant::now() + Duration::from_secs_f32(seconds), hovered: false, uploading: std::mem::take(&mut self.pending_upload), link: None, link_copied: false, seq: self.capture_seq, video: None });
         if let Some(win) = self.wins.get_mut(&id) {
             win.window.set_outer_position(pos);
@@ -2489,7 +2513,7 @@ impl App {
             "upload" => match self.settings.upload_destination().cloned() {
                 Some(dest) => {
                     self.capture_seq += 1;
-                    self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir: self.settings.save_to_disk.then(|| self.settings.save_dir()), clipboard_generation: None, remember: self.settings.history, index_text: self.settings.index_text, upload: Some(dest), format: self.settings.save_format() });
+                    self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir: self.settings.task().save.then(|| self.settings.save_dir()), clipboard_generation: None, remember: self.settings.history, index_text: self.settings.index_text, upload: Some(dest), format: self.settings.save_format() });
                     self.pending_upload = true;
                     self.pending_toast = Some((capture, false));
                     let _ = self.proxy.send_event(UserEvent::Wake);
@@ -2784,8 +2808,26 @@ impl App {
         }
     }
 
+    /// Opens Task settings: the default task settings, or one hotkey's. Like ShareX, one Task
+    /// settings window at a time: if one is open it is brought forward as it is.
+    fn open_task_settings(&mut self, el: &ActiveEventLoop, row: Option<usize>) {
+        let d = Dialog::TaskSettings;
+        if self.raise(self.dialog_window(d)) {
+            return;
+        }
+        self.dialogs.taskwin = crate::taskwin::TaskWin::new(row);
+        let (w, h) = dialogs::size(d);
+        let title = crate::taskwin::title(&self.settings, row);
+        if let Some(id) = self.open_app_window(el, WinKind::Dialog(d), &title, (w, h), (w, 600.0)) {
+            self.show_new(id);
+        }
+    }
+
     /// Opens one of the ShareX-style settings or history windows.
     pub fn open_dialog(&mut self, el: &ActiveEventLoop, d: Dialog) {
+        if d == Dialog::TaskSettings {
+            return self.open_task_settings(el, None);
+        }
         if self.raise(self.dialog_window(d)) {
             return;
         }
@@ -2813,7 +2855,7 @@ impl App {
                         w.window.set_minimized(true);
                     }
                     let screenshot = !matches!(cmd, Cmd::Capture(Action::Record | Action::RecordGif));
-                    let delay = if screenshot { Duration::from_secs(self.settings.capture_delay_s as u64) } else { Duration::ZERO };
+                    let delay = if screenshot { Duration::from_secs_f32(self.settings.task().delay_s) } else { Duration::ZERO };
                     if let Cmd::CaptureWindow(id) = cmd {
                         wins::bring_to_front(id as isize);
                     }
@@ -2848,7 +2890,14 @@ impl App {
                 R::SaveSettings => self.settings_changed(),
                 R::Rebind => self.register_hotkeys(),
                 R::FindFreeHotkey(action) => self.find_free_hotkey(action),
-                R::WorkflowsReplaced => self.forget_rows(),
+                R::WorkflowsReplaced => {
+                    self.forget_rows();
+                    self.close_row_task_settings();
+                }
+                R::EditTask(i) => {
+                    self.pending_cmds.push(Cmd::EditTask(i));
+                    let _ = self.proxy.send_event(UserEvent::Wake);
+                }
                 R::CloseDialog(d) => {
                     if let Some(id) = self.dialog_window(d) {
                         self.close_window(id);
@@ -2893,6 +2942,7 @@ impl App {
                 R::ImportDestination => self.import_destination(),
                 R::ImportShareXHistory(db) => self.service(Job::ImportShareXHistory { db }),
                 R::WorkflowRemoved(i) => {
+                    self.close_row_task_settings();
                     // Indices after the removed one moved down by one.
                     let shift = |j: usize| if j > i { Some(j - 1) } else if j == i { None } else { Some(j) };
                     if let Some((Delayed::Workflow(j), _)) = &self.pending_delayed {
@@ -3082,10 +3132,14 @@ impl App {
                 let mut copied = false;
                 if let Ok(url) = &result {
                     // If another capture was taken meanwhile, the clipboard is its; leave it.
-                    if self.settings.copy_link && seq == self.capture_seq {
+                    let (copy_link, open_link) = match self.upload_tasks {
+                        Some((s, c, o)) if s == seq => (c, o),
+                        _ => (self.settings.task().copy_link, self.settings.task().open_link),
+                    };
+                    if copy_link && seq == self.capture_seq {
                         copied = os::clipboard::set_text(url);
                     }
-                    if self.settings.open_link && (url.starts_with("https://") || url.starts_with("http://")) {
+                    if open_link && (url.starts_with("https://") || url.starts_with("http://")) {
                         wins::shell_open(std::path::Path::new(url));
                     }
                 }

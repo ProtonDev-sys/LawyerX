@@ -21,22 +21,12 @@ pub enum Dialog {
     ImportShareX,
 }
 
-/// A flag in "After capture tasks" or "After upload tasks".
+/// A flag in "After capture tasks" or "After upload tasks" (ShareX's flag name), or Capture >
+/// Show cursor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskFlag {
-    OpenInEditor,
-    CopyImage,
-    PinToScreen,
-    SaveImage,
-    CopyFile,
-    CopyFilePath,
-    ShowFileInExplorer,
-    RecognizeText,
-    UploadImage,
-    Beautify,
-    CopyUrl,
-    OpenUrl,
-    /// Capture > Show cursor.
+    AfterCapture(&'static str),
+    AfterUpload(&'static str),
     ShowCursor,
 }
 
@@ -69,6 +59,8 @@ pub enum Cmd {
     DebugLog,
     ToggleHotkeys,
     OpenMain,
+    /// Task settings for this hotkey row.
+    EditTask(usize),
     Exit,
 }
 
@@ -118,7 +110,7 @@ impl Builder {
             window_items.push(Entry::item("window", "No windows found", u32::MAX).enabled(false));
         }
         let monitor_items: Vec<Entry> = monitors.iter().enumerate().map(|(i, m)| self.item("monitor", &format!("{}. {}x{}", i + 1, m.rect.w, m.rect.h), Cmd::CaptureMonitor(i))).collect();
-        let delay = s.capture_delay_s;
+        let delay = s.task().delay_s.round() as u32;
         let mut delays: Vec<Entry> = (0..=5u32)
             .map(|d| {
                 let id = self.id(Cmd::SetDelay(d));
@@ -129,7 +121,7 @@ impl Builder {
         delays.push(Self::soon("timer", "Just once"));
         let show_cursor = {
             let id = self.id(Cmd::Toggle(TaskFlag::ShowCursor));
-            Entry::Item { icon: Some("pointer"), label: "Show cursor".into(), shortcut: String::new(), checked: Some(s.show_cursor), enabled: true, action: id }
+            Entry::Item { icon: Some("pointer"), label: "Show cursor".into(), shortcut: String::new(), checked: Some(s.task().show_cursor), enabled: true, action: id }
         };
         vec![
             self.item("fullscreen", "Fullscreen", Cmd::Capture(Action::Fullscreen)),
@@ -174,7 +166,7 @@ impl Builder {
                 let id = self.id(Cmd::Workflow(i));
                 let keys = if w.hotkey.is_empty() { String::new() } else { crate::hotkeys::display(&w.hotkey) };
                 let mut title = w.title();
-                if w.custom {
+                if w.custom() {
                     title.push('*');
                 }
                 if !keys.is_empty() {
@@ -259,60 +251,41 @@ impl Builder {
         out
     }
 
-    /// After capture tasks (AfterCaptureTasks, in ShareX's order and words).
+    /// After capture tasks (AfterCaptureTasks, in ShareX's order and words). Tasks LawyerX
+    /// does not carry out yet show their saved state, greyed out.
     pub fn after_capture(&mut self, s: &Settings) -> Vec<Entry> {
-        let t = s.tasks_for(None);
-        let mut check = |icon: &'static str, label: &str, on: bool, flag: Option<TaskFlag>| match flag {
-            Some(f) => {
-                let id = self.id(Cmd::Toggle(f));
-                Entry::Item { icon: Some(icon), label: label.into(), shortcut: String::new(), checked: Some(on), enabled: true, action: id }
-            }
-            None => Entry::Item { icon: Some(icon), label: label.into(), shortcut: String::new(), checked: Some(false), enabled: false, action: u32::MAX },
-        };
-        vec![
-            check("menu", "Show quick task menu", false, None),
-            check("window", "Show \"After capture\" window", false, None),
-            check("image-beautifier", "Beautify image", t.beautify, Some(TaskFlag::Beautify)),
-            check("magic-wand", "Add image effects", false, None),
-            check("image-editor", "Open in image editor", t.open_editor, Some(TaskFlag::OpenInEditor)),
-            check("layers", "Open in photo editor", false, None),
-            check("clipboard-image", "Copy image to clipboard", t.copy_image, Some(TaskFlag::CopyImage)),
-            check("pin", "Pin to screen", t.pin, Some(TaskFlag::PinToScreen)),
-            check("printer", "Print image", false, None),
-            check("save", "Save image to file", t.save, Some(TaskFlag::SaveImage)),
-            check("save-as", "Save image to file as...", false, None),
-            check("image-download", "Save thumbnail image to file", false, None),
-            check("terminal", "Perform actions", false, None),
-            check("clipboard-copy", "Copy file to clipboard", t.copy_file, Some(TaskFlag::CopyFile)),
-            check("clipboard-list", "Copy file path to clipboard", t.copy_path, Some(TaskFlag::CopyFilePath)),
-            check("folder-bookmark", "Copy folder path to clipboard", false, None),
-            check("folder-open", "Show file in explorer", t.show_in_folder, Some(TaskFlag::ShowFileInExplorer)),
-            check("robot", "Analyze image", false, None),
-            check("qr-code", "Scan QR code", false, None),
-            check("text-recognition", "Recognize text (OCR)", t.copy_text, Some(TaskFlag::RecognizeText)),
-            check("window", "Show \"Before upload\" window", false, None),
-            check("cloud-upload", "Upload image to host", t.upload.is_some(), Some(TaskFlag::UploadImage)),
-            check("trash", "Delete file locally", false, None),
-        ]
+        use crate::tasksettings as ts;
+        let doc = s.task_doc();
+        ts::AFTER_CAPTURE_INFO
+            .iter()
+            .map(|(flag, label, icon)| {
+                let on = doc.has_flag("AfterCaptureJob", flag);
+                if ts::AFTER_CAPTURE_DONE.contains(flag) {
+                    let id = self.id(Cmd::Toggle(TaskFlag::AfterCapture(flag)));
+                    Entry::Item { icon: Some(icon), label: (*label).into(), shortcut: String::new(), checked: Some(on), enabled: true, action: id }
+                } else {
+                    Entry::Item { icon: Some(icon), label: (*label).into(), shortcut: String::new(), checked: Some(on), enabled: false, action: u32::MAX }
+                }
+            })
+            .collect()
     }
 
     /// After upload tasks (AfterUploadTasks).
     pub fn after_upload(&mut self, s: &Settings) -> Vec<Entry> {
-        let mut check = |icon: &'static str, label: &str, on: bool, flag: Option<TaskFlag>| match flag {
-            Some(f) => {
-                let id = self.id(Cmd::Toggle(f));
-                Entry::Item { icon: Some(icon), label: label.into(), shortcut: String::new(), checked: Some(on), enabled: true, action: id }
-            }
-            None => Entry::Item { icon: Some(icon), label: label.into(), shortcut: String::new(), checked: Some(false), enabled: false, action: u32::MAX },
-        };
-        vec![
-            check("window", "Show \"After upload\" window", false, None),
-            check("short-link", "Shorten URL", false, None),
-            check("share", "Share URL", false, None),
-            check("clipboard-link", "Copy URL to clipboard", s.copy_link, Some(TaskFlag::CopyUrl)),
-            check("external-link", "Open URL", s.open_link, Some(TaskFlag::OpenUrl)),
-            check("qr-code", "Show QR code window", false, None),
-        ]
+        use crate::tasksettings as ts;
+        let doc = s.task_doc();
+        ts::AFTER_UPLOAD_INFO
+            .iter()
+            .map(|(flag, label, icon)| {
+                let on = doc.has_flag("AfterUploadJob", flag);
+                if ts::AFTER_UPLOAD_DONE.contains(flag) {
+                    let id = self.id(Cmd::Toggle(TaskFlag::AfterUpload(flag)));
+                    Entry::Item { icon: Some(icon), label: (*label).into(), shortcut: String::new(), checked: Some(on), enabled: true, action: id }
+                } else {
+                    Entry::Item { icon: Some(icon), label: (*label).into(), shortcut: String::new(), checked: Some(on), enabled: false, action: u32::MAX }
+                }
+            })
+            .collect()
     }
 
     /// Destinations (MainMenuBuilder.BuildDestinationsMenu): the image uploader is the custom

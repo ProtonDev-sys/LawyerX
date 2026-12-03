@@ -53,6 +53,8 @@ pub enum Request {
     Chrome(ChromeAction),
     /// Hide (true) or show a tool in the Tools grid, by its name.
     SetToolHidden(String, bool),
+    /// Open Task settings for this hotkey row (Hotkey settings > Edit task...).
+    EditTask(usize),
     /// The hotkey list was reordered or replaced: row numbers held elsewhere are stale.
     WorkflowsReplaced,
     /// Close this dialog window (Escape in Hotkey settings, as ShareX).

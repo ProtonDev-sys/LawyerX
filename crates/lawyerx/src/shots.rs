@@ -10,7 +10,7 @@ use crate::gfx::{Painter, Surface};
 use crate::mainwin::MainWin;
 use crate::overlay::{self, FrameTex, Purpose, Session};
 use crate::jobs::Job;
-use crate::settings::{Settings, Tasks, Workflow};
+use crate::settings::{Settings, Workflow};
 use crate::theme;
 use egui::{pos2, vec2, Rect as ERect};
 use lx_core::history::{Entry, MediaKind};
@@ -115,9 +115,14 @@ fn settings() -> Settings {
     let mut workflows = crate::settings::default_hotkeys();
     workflows[0].hotkey = "shift+super+KeyD".into();
     workflows.push(Workflow { name: "Grab text".into(), hotkey: "ctrl+shift+KeyT".into(), job: Job::OCR, ..Default::default() });
-    workflows.push(Workflow { name: "Pin region".into(), job: Job::RectangleRegion, custom: true, tasks: Tasks { pin: true, ..Default::default() }, ..Default::default() });
+    let mut pin = crate::tasksettings::TaskDoc::default();
+    pin.set("UseDefaultAfterCaptureJob", false);
+    pin.set("AfterCaptureJob", "PinToScreen");
+    workflows.push(Workflow { name: "Pin region".into(), job: Job::RectangleRegion, task: pin, ..Default::default() });
     workflows.push(Workflow { hotkey: "ctrl+shift+KeyH".into(), job: Job::HashCheck, ..Default::default() });
-    Settings { workflows, ..Default::default() }
+    let mut s = Settings::default();
+    s.workflows = workflows;
+    s
 }
 
 fn monitors() -> Vec<MonitorInfo> {
@@ -245,16 +250,6 @@ fn shots_hotkey_states() {
         rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
     }
     rig.save("hotkeys-refused.png");
-    // "Edit task settings..." on the row with its own settings, in both themes.
-    dl.recording_note = None;
-    dl.expand(Some(7));
-    for dark in [true, false] {
-        for _ in 0..3 {
-            rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, dark));
-        }
-        rig.save(if dark { "hotkeys-edit.png" } else { "light-hotkeys-edit.png" });
-    }
-    dl.expand(None);
     // The task menu of the first row, with the Screen capture group open.
     dl.recording = None;
     dl.recording_note = None;
@@ -590,6 +585,33 @@ fn shots_settings_controls() {
                 rig.frame(vec![], |ui, _| draw(&mut st, ui));
             }
             rig.save("settings-search.png");
+        }
+    }
+}
+
+/// Task settings (taskwin.rs): the defaults on several pages, and one hotkey's Task page with
+/// its override cards, in both themes.
+#[test]
+#[ignore]
+fn shots_task_settings() {
+    use crate::taskwin::TaskWin;
+    let (w, h) = crate::taskwin::SIZE;
+    for dark in [true, false] {
+        let Some(mut rig) = Rig::new(w, h, dark) else { return };
+        let mut s = settings();
+        let pages: &[(Option<usize>, &'static str)] = if dark {
+            &[(None, "general-notifications"), (None, "image"), (None, "capture"), (None, "capture-screen-recorder"), (None, "upload-file-naming"), (None, "advanced"), (Some(7), "task"), (Some(7), "capture"), (Some(0), "task")]
+        } else {
+            &[(None, "capture"), (Some(7), "task")]
+        };
+        for (row, page) in pages {
+            let mut tw = TaskWin::new(*row);
+            tw.ui.selected = page;
+            for _ in 0..3 {
+                rig.frame(vec![], |ui, _| tw.show(ui, &mut s, dark));
+            }
+            let row_name = row.map(|r| format!("-row{r}")).unwrap_or_default();
+            rig.save(&format!("{}task-{page}{row_name}.png", if dark { "" } else { "light-" }));
         }
     }
 }
