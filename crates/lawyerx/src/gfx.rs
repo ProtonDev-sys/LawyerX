@@ -96,18 +96,39 @@ pub struct Surface {
     next_user: u64,
 }
 
+/// Compiled shader bytecode. Compiling needs no device, so start-up does it on a thread of
+/// its own while the device is being created.
+#[derive(Clone)]
+pub struct Shaders {
+    vs: Vec<u8>,
+    ps: Vec<u8>,
+    ps_opaque: Vec<u8>,
+}
+
+impl Shaders {
+    pub fn compile() -> Result<Self> {
+        Ok(Self {
+            vs: blob_bytes(&compile(s!("vs_main"), s!("vs_4_0"))?).to_vec(),
+            ps: blob_bytes(&compile(s!("ps_main"), s!("ps_4_0"))?).to_vec(),
+            ps_opaque: blob_bytes(&compile(s!("ps_opaque"), s!("ps_4_0"))?).to_vec(),
+        })
+    }
+}
+
 impl Painter {
     pub fn new(device: &ID3D11Device, ctx: &ID3D11DeviceContext) -> Result<Self> {
-        let vs_blob = compile(s!("vs_main"), s!("vs_4_0"))?;
-        let ps_blob = compile(s!("ps_main"), s!("ps_4_0"))?;
-        let pso_blob = compile(s!("ps_opaque"), s!("ps_4_0"))?;
+        Self::with_shaders(device, ctx, &Shaders::compile()?)
+    }
+
+    pub fn with_shaders(device: &ID3D11Device, ctx: &ID3D11DeviceContext, shaders: &Shaders) -> Result<Self> {
+        let vs_bytes = &shaders.vs;
         unsafe {
             let mut vs = None;
-            device.CreateVertexShader(blob_bytes(&vs_blob), None, Some(&mut vs))?;
+            device.CreateVertexShader(&shaders.vs, None, Some(&mut vs))?;
             let mut ps = None;
-            device.CreatePixelShader(blob_bytes(&ps_blob), None, Some(&mut ps))?;
+            device.CreatePixelShader(&shaders.ps, None, Some(&mut ps))?;
             let mut ps_opaque = None;
-            device.CreatePixelShader(blob_bytes(&pso_blob), None, Some(&mut ps_opaque))?;
+            device.CreatePixelShader(&shaders.ps_opaque, None, Some(&mut ps_opaque))?;
 
             let elem = |name: PCSTR, format, offset| D3D11_INPUT_ELEMENT_DESC {
                 SemanticName: name,
@@ -125,7 +146,7 @@ impl Painter {
                     elem(s!("TEXCOORD"), DXGI_FORMAT_R32G32_FLOAT, 8),
                     elem(s!("COLOR"), DXGI_FORMAT_R8G8B8A8_UNORM, 16),
                 ],
-                blob_bytes(&vs_blob),
+                vs_bytes,
                 Some(&mut layout),
             )?;
 

@@ -181,6 +181,7 @@ struct ActiveOverlay {
 
 pub struct App {
     proxy: EventLoopProxy<UserEvent>,
+    gfx_init: GfxInit,
     process_start: Instant,
     ready: bool,
     gfx: Option<Gfx>,
@@ -278,6 +279,55 @@ const COPY_TEXT_TAG: u64 = u64::MAX;
 /// Search serials at or above this belong to the palette, below it to the main window.
 const PALETTE_SERIAL: u64 = 1 << 40;
 
+/// The graphics devices and their renderers, created on a thread of their own at process
+/// start (see `GfxInit::start`).
+struct GfxReady {
+    gfx: Gfx,
+    painters: Vec<Painter>,
+    /// When the work finished, for the start-up log.
+    took: Duration,
+}
+
+// SAFETY: Direct3D 11 devices are free-threaded, and every device is created with
+// multithread protection on its immediate context (`create_device`). The value is built
+// on one thread and handed, whole and unused, to the event-loop thread.
+unsafe impl Send for GfxReady {}
+
+/// Creating the Direct3D device is most of LawyerX's start-up (about 57 ms of 76, almost
+/// all of it the driver loading). It needs nothing else, so it runs on its own thread from
+/// the first line of `main` while the event loop, settings, fonts, history and hotkeys are
+/// prepared on the main thread.
+pub struct GfxInit(Option<std::thread::JoinHandle<Result<GfxReady, String>>>);
+
+impl GfxInit {
+    pub fn start() -> Self {
+        let handle = std::thread::Builder::new()
+            .name("lx-gfx-init".into())
+            .spawn(|| {
+                let t = Instant::now();
+                // Shader compilation needs no device: it runs beside the driver loading.
+                let shaders = std::thread::spawn(crate::gfx::Shaders::compile);
+                let gfx = Gfx::new().map_err(|e| format!("no usable graphics device: {e}"))?;
+                let shaders = shaders.join().map_err(|_| "shader compiler panicked".to_string())?.map_err(|e| format!("shader compile failed: {e}"))?;
+                let mut painters = Vec::new();
+                for d in gfx.devices() {
+                    painters.push(Painter::with_shaders(&d.device, &d.ctx, &shaders).map_err(|e| format!("renderer setup failed on {}: {e}", d.name))?);
+                }
+                Ok(GfxReady { gfx, painters, took: t.elapsed() })
+            })
+            .ok();
+        Self(handle)
+    }
+
+    fn wait(&mut self) -> Result<GfxReady, String> {
+        match self.0.take().map(|h| h.join()) {
+            Some(Ok(r)) => r,
+            Some(Err(_)) => Err("graphics start-up thread panicked".into()),
+            None => Err("graphics start-up thread could not be started".into()),
+        }
+    }
+}
+
 fn hwnd_of(window: &Window) -> HWND {
     match window.window_handle().map(|h| h.as_raw()) {
         Ok(RawWindowHandle::Win32(h)) => HWND(h.hwnd.get() as *mut _),
@@ -297,9 +347,10 @@ fn ms(d: Duration) -> f64 {
 }
 
 impl App {
-    pub fn new(proxy: EventLoopProxy<UserEvent>, process_start: Instant) -> Self {
+    pub fn new(proxy: EventLoopProxy<UserEvent>, process_start: Instant, gfx_init: GfxInit) -> Self {
         Self {
             proxy,
+            gfx_init,
             process_start,
             ready: false,
             gfx: None,
@@ -362,27 +413,23 @@ impl App {
         os::ipc::listen(Box::new(move |code| {
             let _ = proxy.send_event(UserEvent::Command(code));
         }));
-        let gfx = match Gfx::new() {
-            Ok(g) => g,
+        // Everything that does not need the device happens while it is still being made.
+        self.fonts = Some(theme::Fonts::load());
+        let t_fonts = t.elapsed();
+        self.services = Some(Services::start(&crate::settings::home(), self.proxy.clone()));
+        self.register_hotkeys();
+        let t_other = t.elapsed();
+        let ready = match self.gfx_init.wait() {
+            Ok(r) => r,
             Err(e) => {
-                log::error!("no usable graphics device: {e}");
+                log::error!("{e}");
                 el.exit();
                 return;
             }
         };
-        let t_gfx = t.elapsed();
-        for d in gfx.devices() {
-            match Painter::new(&d.device, &d.ctx) {
-                Ok(p) => self.painters.push(p),
-                Err(e) => {
-                    log::error!("renderer setup failed on {}: {e}", d.name);
-                    el.exit();
-                    return;
-                }
-            }
-        }
-        let t_painter = t.elapsed();
-        self.fonts = Some(theme::Fonts::load());
+        let t_waited = t.elapsed();
+        let gfx = ready.gfx;
+        self.painters = ready.painters;
         self.dark = match self.settings.theme {
             ThemePref::Dark => true,
             ThemePref::Light => false,
@@ -392,9 +439,6 @@ impl App {
         self.gfx = Some(gfx);
         // Overlay windows are made right after ready (see `warm_overlays`), so a hotkey never
         // waits for one in practice, and they do not hold up startup.
-        let t_windows = t.elapsed();
-        self.services = Some(Services::start(&crate::settings::home(), self.proxy.clone()));
-        self.register_hotkeys();
         self.create_tray();
         self.ready = true;
         self.pending_warm = true;
@@ -408,14 +452,14 @@ impl App {
             self.open_main(el);
         }
         log::info!(
-            "ready in {:.1} ms since process start (devices {:.1}, renderer {:.1}, fonts {:.1}, hotkeys+tray {:.1})",
+            "ready in {:.1} ms since process start (devices and renderer {:.1} on their own thread; meanwhile fonts {:.1}, history and hotkeys {:.1}; then waited {:.1} for the device, tray {:.1})",
             ms(self.process_start.elapsed()),
-            ms(t_gfx),
-            ms(t_painter - t_gfx),
-            ms(t_windows - t_painter),
-            ms(t.elapsed() - t_windows),
-        );
-    }
+            ms(ready.took),
+            ms(t_fonts),
+            ms(t_other - t_fonts),
+            ms(t_waited - t_other),
+            ms(t.elapsed() - t_waited),
+        );    }
 
     /// Registers the global shortcuts from settings. Safe to call again after a change:
     /// the previous set is released first.

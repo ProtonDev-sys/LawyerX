@@ -30,7 +30,7 @@ Set before measuring.
 | Hotkey to overlay visible (p95) | 50 ms | 16-32 ms from command arrival, one monitor; key press to compositor not yet measured | **Not yet shown.** Needs `bench/compare.ps1 -Run` |
 | Selection released to image on clipboard | 20 ms | 16-31 ms for a full monitor, in-app timing | **Borderline**, in-app only |
 | Capture to editor window visible | 100 ms | 22-30 ms | **Met** |
-| Cold start to ready | 150 ms | 76 ms in-process, 105 ms timed from outside (three monitors); overlays warm at about 155 ms | **Met** |
+| Cold start to ready | 150 ms | 55.5 ms in-process (median of 10), 98 ms timed from outside (three monitors); overlays warm shortly after | **Met**, stretch (100 ms) met too |
 | Idle memory | 40 MB | 36 MB private, 52 MB working set | **Met** for private memory; **missed** for working set |
 | Idle CPU | 0% | 0 ms in 30 s | **Met** |
 
@@ -143,6 +143,20 @@ palettised and LZW-compressed in parallel batches; the change detection stays in
 | Same, with the compositor nudged by a 1x1 window move | 6.85 ms: no gain, idea dropped |
 | Display enumeration (cached) | 0.00 ms |
 | Listing windows for click-to-snap | 0.51 ms |
+
+### Start-up (`bench/startup.ps1`, headless)
+
+`.\bench\startup.ps1 -Runs 10`: release build, temporary settings with every hotkey cleared, no
+tray, nothing shown. 2026-12-03, three monitors.
+
+| Version | In-app, launch to ready | Timed from outside |
+|---|---|---|
+| Device, renderer, fonts, hotkeys in sequence | median 76.6 ms (69.6-107.1) | about 112 ms |
+| Device on its own thread from the first line of `main` | median 67.4 ms (61.5-76.3) | about 113 ms |
+| ... and shaders compiled beside the driver loading | median 55.5 ms (51.5-62.0) | about 98 ms |
+
+The device (driver loading) is now the whole critical path: fonts, history and hotkeys finish
+inside its shadow, and the main thread waits about 36 ms for it.
 
 ### Command-line capture (`lx capture`, nothing on screen)
 

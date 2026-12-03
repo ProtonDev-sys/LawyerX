@@ -62,7 +62,10 @@ fn main() {
     }
     if matches!(command, Some(app::command::QUIT | app::command::CANCEL)) {
         return;
-    }    logger::init(&settings::home().join("logs"));
+    }
+    // The graphics device takes most of start-up; begin it now, in parallel with the rest.
+    let gfx_init = app::GfxInit::start();
+    logger::init(&settings::home().join("logs"));
     let event_loop = match EventLoop::<app::UserEvent>::with_user_event().build() {
         Ok(l) => l,
         Err(e) => {
@@ -75,7 +78,7 @@ fn main() {
         // Runs as soon as the app is ready.
         let _ = proxy.send_event(app::UserEvent::Command(code));
     }
-    let mut app = app::App::new(proxy, start);
+    let mut app = app::App::new(proxy, start, gfx_init);
     if let Err(e) = event_loop.run_app(&mut app) {
         log::error!("event loop ended with an error: {e}");
     }
