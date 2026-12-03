@@ -853,6 +853,33 @@ mod tests {
     }
 
     #[test]
+    fn windows_are_made_as_their_xaml_says() {
+        // (window, resizable, topmost, in the taskbar, activated)
+        let table = [
+            (Win::Destinations, true, false, true, true),
+            (Win::TextUpload, true, false, true, true),
+            (Win::Response, true, false, true, true),
+            (Win::Select, false, true, true, true),
+            (Win::ShortenUrl, false, false, true, true),
+            (Win::UrlUpload, false, false, true, true),
+            (Win::Clipboard, true, false, true, true),
+            (Win::BeforeUpload, true, true, true, true),
+            (Win::AfterUpload(1), true, false, true, false),
+            (Win::Confirm, false, true, false, true),
+            (Win::FileExist, false, true, true, true),
+            (Win::DragDrop, false, true, false, true),
+        ];
+        for (w, resizable, topmost, taskbar, activate) in table {
+            let a = attrs(w);
+            assert_eq!((a.resizable, a.topmost, a.taskbar, a.activate), (resizable, topmost, taskbar, activate), "{w:?}");
+            assert!(a.min.0 <= a.size.0 && a.min.1 <= a.size.1, "{w:?}");
+        }
+        assert_eq!(attrs(Win::BeforeUpload).size, (900.0, 560.0));
+        assert_eq!(attrs(Win::AfterUpload(1)).min, (760.0, 460.0));
+        assert_eq!(attrs(Win::Response).size, (820.0, 600.0));
+    }
+
+    #[test]
     fn many_files_are_confirmed_first() {
         let mut s = Settings::default();
         let mut u = UploadWins::default();

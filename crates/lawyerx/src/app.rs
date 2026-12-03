@@ -2162,13 +2162,14 @@ impl App {
 
     /// "Upload file...": picks a file and sends it to the chosen destination.
     fn upload_file(&mut self, el: &ActiveEventLoop) {
-        let Some(dest) = self.settings.upload_destination().cloned() else {
+        if self.settings.upload_destination().is_none() {
             // Nowhere to upload to yet: show where to add a destination.
             self.open_dialog(el, Dialog::CustomUploaders);
             return;
-        };
+        }
         let Some(path) = wins::pick_file(self.owner_hwnd(), "Upload file", "Images and videos", "*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp;*.tif;*.tiff;*.mp4;*.webm") else { return };
-        self.upload_path(dest, path);
+        // To the custom uploader for its kind (image, text or file).
+        self.upload_files(vec![path]);
     }
 
     /// Uploads a file from disk as its own bytes, with the toast and a history entry.
@@ -2207,8 +2208,10 @@ impl App {
             self.open_dialog(el, Dialog::CustomUploaders);
             return;
         };
-        if let Some(path) = os::clipboard::get_files().into_iter().find(|p| p.is_file()) {
-            self.upload_path(dest, path);
+        let files = os::clipboard::get_files();
+        if !files.is_empty() {
+            // As ShareX's UploadFile(string[]): every file, by its kind, confirmed above ten.
+            self.upload_files(files);
             return;
         }
         match os::clipboard::get_image() {
@@ -2224,7 +2227,10 @@ impl App {
             }
             None => match os::clipboard::get_text().filter(|t| !t.trim().is_empty()) {
                 // As ShareX: text goes up as a text file.
-                Some(text) => self.upload_text(dest, text, "Clipboard text"),
+                Some(text) => match crate::customuploaders::destination_for(&self.settings, crate::customuploaders::Type::Text).cloned() {
+                    Some(text_dest) => self.upload_text(text_dest, text, "Clipboard text"),
+                    None => self.upload_text(dest, text, "Clipboard text"),
+                },
                 None => self.show_notice(el, "The clipboard has nothing to upload".into()),
             },
         }
@@ -2249,8 +2255,8 @@ impl App {
                 self.show_notice(el, "Only images and videos can be uploaded from Explorer".into());
                 return;
             }
-            match self.settings.upload_destination().cloned() {
-                Some(dest) => self.upload_path(dest, path),
+            match self.settings.upload_destination() {
+                Some(_) => self.upload_files(vec![path]),
                 None => self.open_dialog(el, Dialog::CustomUploaders),
             }
             return;
@@ -3214,11 +3220,11 @@ impl App {
                     let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                     self.service(Job::SetPath { id, path: Some(std::path::PathBuf::from(path)), bytes });
                 }
-                R::UploadPath(path) => match self.settings.upload_destination().cloned() {
-                    Some(dest) => self.upload_path(dest, std::path::PathBuf::from(path)),
+                R::UploadPath(path) => match self.settings.upload_destination() {
+                    Some(_) => self.upload_files(vec![std::path::PathBuf::from(path)]),
                     None => log::warn!("no upload destination is set"),
                 },
-                R::UploadText(text) => match self.settings.upload_destination().cloned() {
+                R::UploadText(text) => match crate::customuploaders::destination_for(&self.settings, crate::customuploaders::Type::Text).cloned() {
                     Some(dest) => self.upload_text(dest, text, "Debug log"),
                     None => log::warn!("no upload destination is set"),
                 },

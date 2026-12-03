@@ -557,7 +557,8 @@ fn save(png: &Arc<Vec<u8>>, dir: &Path, clipboard_generation: Option<u64>, name:
         lx_platform::os::clipboard::provide_png(generation, png.clone());
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    // A rare question (names are random or timed), asked on this thread as ShareX's task does.
+    // Asked on this thread, as ShareX's task does: while File exist is open, other store jobs wait.
+    // With a name pattern timed to the second, two captures in one second raise it.
     let Some(path) = crate::fileexist::handle_exists(dir.join(name), file_exist) else { return Ok(None) };
     std::fs::write(&path, png.as_slice()).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(Some((path, png.len() as u64)))

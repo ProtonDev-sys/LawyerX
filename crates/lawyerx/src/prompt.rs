@@ -34,13 +34,20 @@ impl DataKind {
 }
 
 /// An upload about to start (WorkerTask.DoUploadJob).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct UploadAsk {
     pub seq: u64,
     pub name: String,
     pub bytes: Arc<Vec<u8>>,
     pub kind: DataKind,
     pub dest: Destination,
+}
+
+// The destination carries credentials and the bytes can be large: neither is printed.
+impl std::fmt::Debug for UploadAsk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UploadAsk").field("seq", &self.seq).field("name", &self.name).field("bytes", &self.bytes.len()).field("kind", &self.kind).field("dest", &self.dest.name).finish()
+    }
 }
 
 #[derive(Debug)]
