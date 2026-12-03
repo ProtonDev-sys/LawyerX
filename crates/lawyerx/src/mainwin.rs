@@ -47,6 +47,8 @@ pub enum Request {
     UploadPath(String),
     /// Upload this text as a text file (Debug log's Upload log...).
     UploadText(String),
+    /// From the Auto capture window.
+    Auto(crate::autocapture::AutoRequest),
     /// Add or remove Explorer's right-click entries.
     SetExplorerMenu(bool),
     ThemeChanged,

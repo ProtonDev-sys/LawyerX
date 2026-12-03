@@ -19,6 +19,8 @@ pub enum Dialog {
     About,
     /// ShareX's Debug log window.
     DebugLog,
+    /// ShareX's Auto capture window.
+    AutoCapture,
     /// Bring hotkeys, settings, uploaders and history over from ShareX.
     ImportShareX,
 }

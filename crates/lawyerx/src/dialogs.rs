@@ -32,6 +32,7 @@ pub fn title(d: Dialog) -> &'static str {
         Dialog::ImageHistory => "LawyerX - Image History",
         Dialog::About => "LawyerX - About",
         Dialog::DebugLog => "LawyerX - Debug log",
+        Dialog::AutoCapture => "LawyerX - Auto capture",
         Dialog::ImportShareX => "LawyerX - Import from ShareX",
     }
 }
@@ -42,6 +43,8 @@ pub fn min_size(d: Dialog) -> (f32, f32) {
     match d {
         Dialog::About => (650.0, 500.0),
         Dialog::DebugLog => (600.0, 420.0),
+        // Not resizable in ShareX.
+        Dialog::AutoCapture => (460.0, 430.0),
         Dialog::ImageHistory => (720.0, 500.0),
         _ => {
             let (w, h) = size(d);
@@ -60,6 +63,7 @@ pub fn size(d: Dialog) -> (f32, f32) {
         Dialog::ImageHistory => (1100.0, 720.0),
         Dialog::About => (920.0, 540.0),
         Dialog::DebugLog => (850.0, 600.0),
+        Dialog::AutoCapture => (460.0, 430.0),
         Dialog::ImportShareX => (640.0, 600.0),
     }
 }
@@ -100,6 +104,11 @@ pub struct Dialogs {
     pub image_history_title: String,
     debuglog: crate::debuglog::DebugLogWin,
     aboutwin: crate::about::AboutWin,
+    autocapture: crate::autocapture::AutoCaptureWin,
+    /// The auto capture run as the window shows it, its count, and the virtual screen.
+    pub auto_running: Option<crate::autocapture::Running>,
+    pub auto_total: u64,
+    pub desktop: lx_core::Rect,
     selected_uploader: Option<usize>,
 }
 
@@ -172,6 +181,10 @@ impl Dialogs {
             imagehistorywin: crate::historywin::HistoryWin::new_images(),
             debuglog: Default::default(),
             aboutwin: Default::default(),
+            autocapture: Default::default(),
+            auto_running: None,
+            auto_total: 0,
+            desktop: lx_core::Rect::default(),
             image_history_title: String::new(),
             selected_uploader: None,
         }
@@ -217,6 +230,7 @@ impl Dialogs {
             Dialog::DebugLog => self.debuglog = Default::default(),
             // The clicker is never saved: a new game with every window.
             Dialog::About => self.aboutwin = Default::default(),
+            Dialog::AutoCapture => self.autocapture = Default::default(),
             Dialog::History => {
                 // A new window each time, as ShareX.
                 self.historywin = crate::historywin::HistoryWin::new();
@@ -283,6 +297,13 @@ impl Dialogs {
                         crate::about::AboutRequest::OpenUrl(u) => Request::OpenPath(u),
                         crate::about::AboutRequest::Close => Request::CloseDialog(Dialog::About),
                     });
+                }
+            }
+            Dialog::AutoCapture => {
+                let (running, total, desktop) = (self.auto_running, self.auto_total, self.desktop);
+                self.autocapture.show(ui, s, running, total, desktop, dark);
+                for r in std::mem::take(&mut self.autocapture.requests) {
+                    self.requests.push(Request::Auto(r));
                 }
             }
             Dialog::DebugLog => {

@@ -10,6 +10,7 @@
 mod about;
 mod actionedit;
 mod app;
+mod autocapture;
 mod appsettings;
 mod appwin;
 mod bind;

@@ -1026,3 +1026,24 @@ fn shots_recording_window() {
     rig.save("recording-frame.png");
 }
 
+/// ShareX's Auto capture window, ready and running.
+#[test]
+#[ignore]
+fn shots_auto_capture_window() {
+    use crate::autocapture::{AutoCaptureWin, Running};
+    let mut s = settings();
+    s.app_mut().set("AutoCaptureRegion", "100, 200, 1280, 720");
+    let mut w = AutoCaptureWin::default();
+    let desktop = Rect::new(0, 0, 2560, 1440);
+    let Some(mut rig) = Rig::new(460.0, 430.0, true) else { return };
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, _| w.show(ui, &mut s, None, 0, desktop, true));
+    }
+    rig.save("auto-capture.png");
+    let run = Running { delay: std::time::Duration::from_secs(60), left: std::time::Duration::from_secs(42) };
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, _| w.show(ui, &mut s, Some(run), 7, desktop, true));
+    }
+    rig.save("auto-capture-running.png");
+}
+

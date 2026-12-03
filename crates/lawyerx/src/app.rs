@@ -339,6 +339,13 @@ pub struct App {
     scrolling: Option<Scrolling>,
     /// When the next auto capture is due, while auto capture runs.
     auto_next: Option<Instant>,
+    /// The running auto capture: its delay, whether it waits for uploads, when the
+    /// current wait began (None before the first capture).
+    auto_run: Option<(Duration, bool, Option<Instant>)>,
+    /// Captures taken while the Auto capture window has been open.
+    auto_count: u64,
+    /// A region picked now goes to the Auto capture window.
+    pick_for_auto: bool,
     /// Steps that replace the usual ones for the next capture (auto capture only saves).
     forced_tasks: Option<crate::settings::Tasks>,
     /// The workflow whose capture is in progress; its steps replace the default ones.
@@ -563,6 +570,9 @@ impl App {
             active_workflow: None,
             scrolling: None,
             auto_next: None,
+            auto_run: None,
+            auto_count: 0,
+            pick_for_auto: false,
             forced_tasks: None,
             pending_delayed: None,
             pending_warm: false,
@@ -1296,23 +1306,67 @@ impl App {
 
     // ---- auto capture ----
 
-    /// One auto capture: saved only, never on the clipboard, no toast.
+    /// One auto capture (ACW.cs:148-188): the region in ApplicationConfig, with the task's
+    /// after capture steps but no editor and no toast.
     fn auto_capture_tick(&mut self) {
-        let every = Duration::from_secs(self.settings.auto_capture_interval_s.max(1) as u64);
-        self.auto_next = Some(Instant::now() + every);
+        let Some((delay, wait, _)) = self.auto_run else {
+            self.auto_next = None;
+            return;
+        };
+        // "Wait until tasks complete": an upload still running puts the capture off a second.
+        if wait && self.pending_upload {
+            self.auto_next = Some(Instant::now() + Duration::from_secs(1));
+            self.auto_run = Some((delay, wait, None));
+            return;
+        }
+        let now = Instant::now();
+        self.auto_next = Some(now + delay);
+        self.auto_run = Some((delay, wait, Some(now)));
+        self.auto_count += 1;
+        self.redraw_dialogs();
         if self.overlay.is_some() || self.scrolling.is_some() || self.recording_active() {
             return;
         }
-        let cursor = wins::cursor_pos();
-        let area = match self.settings.auto_capture_area {
-            CaptureKind::Window => wins::foreground_window().map(|w| w.rect),
-            CaptureKind::LastRegion => self.last_region,
-            CaptureKind::ActiveMonitor => self.gfx.as_ref().and_then(|g| g.monitors().into_iter().find(|m| m.rect.contains(cursor)).map(|m| m.rect)),
-            _ => None,
-        };
-        self.forced_tasks = Some(crate::settings::Tasks { copy_image: false, save: true, upload: None, open_editor: false, pin: false, copy_text: false, show_card: false, copy_file: false, copy_path: false, show_in_folder: false, beautify: false, copy_link: false, open_link: false, copy_folder: false, delete_file: false, actions: Vec::new(), save_as: false });
-        self.capture_direct(area);
+        let area = crate::tasksettings::parse_rect(self.settings.app_doc().str("AutoCaptureRegion"));
+        if area.w <= 0 || area.h <= 0 {
+            return;
+        }
+        let view = self.settings.task().clone();
+        let mut tasks = crate::settings::Tasks::of(&view, self.settings.upload_to.as_deref());
+        tasks.open_editor = false;
+        tasks.show_card = false;
+        self.forced_tasks = Some(tasks);
+        self.capture_direct(Some(area));
         self.forced_tasks = None;
+    }
+
+    /// Start (ACW.cs:115-132): the first capture a second later, then every repeat time.
+    fn start_auto_capture(&mut self) {
+        let d = self.settings.app_doc();
+        let delay = Duration::from_millis((d.num("AutoCaptureRepeatTime").clamp(1.0, 86400.0) * 1000.0) as u64);
+        let wait = d.bool("AutoCaptureWaitUpload");
+        let to_tray = d.bool("AutoCaptureMinimizeToTray");
+        self.auto_run = Some((delay, wait, None));
+        self.auto_next = Some(Instant::now() + Duration::from_secs(1));
+        self.settings.auto_capture_running = true;
+        log::info!("auto capture started (every {:.1} s)", delay.as_secs_f64());
+        if to_tray {
+            if let Some(w) = self.dialog_window(Dialog::AutoCapture).and_then(|id| self.wins.get(&id)) {
+                w.window.set_visible(false);
+            }
+        }
+        self.refresh_tray();
+        self.redraw_dialogs();
+    }
+
+    fn stop_auto_capture(&mut self) {
+        if self.auto_run.take().is_some() {
+            log::info!("auto capture stopped");
+        }
+        self.auto_next = None;
+        self.settings.auto_capture_running = false;
+        self.refresh_tray();
+        self.redraw_dialogs();
     }
 
     // ---- scrolling capture ----
@@ -1599,6 +1653,10 @@ impl App {
                 self.last_region = Some(*rect);
                 self.last_regions = vec![*rect];
                 self.pending_live = Some((*rect, self.active_workflow, Instant::now() + Duration::from_millis(50)));
+            }
+            Outcome::Region(rect) if ov.session.purpose == Purpose::PickCustomRegion && std::mem::take(&mut self.pick_for_auto) => {
+                self.settings.app_mut().set("AutoCaptureRegion", crate::tasksettings::rect_text(*rect));
+                self.settings_changed();
             }
             Outcome::Region(rect) if ov.session.purpose == Purpose::PickCustomRegion => {
                 let text = crate::tasksettings::rect_text(*rect);
@@ -1975,6 +2033,7 @@ impl App {
                 if self.overlay.is_none() {
                     self.custom_region_for = None;
                     self.active_workflow = None;
+                    self.pick_for_auto = false;
                 }
             }
             Delayed::Live(rect, row) => {
@@ -2110,11 +2169,14 @@ impl App {
                 self.settings_changed();
                 self.register_hotkeys();
             }
-            Cmd::SetAutoCapture(on) => {
-                if on != self.settings.auto_capture_running {
-                    self.run_cmd(el, Cmd::ToggleAutoCapture);
+            // ACWI:47-69: start shows the window and starts; stop never opens it.
+            Cmd::SetAutoCapture(true) => {
+                self.open_dialog(el, Dialog::AutoCapture);
+                if self.auto_run.is_none() {
+                    self.start_auto_capture();
                 }
             }
+            Cmd::SetAutoCapture(false) => self.stop_auto_capture(),
             Cmd::RecordFrom(from, gif) => self.record_from(el, from, gif),
             Cmd::StopRecording => self.stop_recording(),
             Cmd::PauseRecording => self.recbar_action(crate::recbar::Action::PauseResume),
@@ -2137,14 +2199,15 @@ impl App {
                 }
             }
             Cmd::ToggleTopMost => wins::toggle_topmost_foreground(),
+            // "Auto capture...": the window (shown again if hidden).
             Cmd::ToggleAutoCapture => {
-                let on = !self.settings.auto_capture_running;
-                self.settings.auto_capture_running = on;
-                let every = Duration::from_secs(self.settings.auto_capture_interval_s.max(1) as u64);
-                self.auto_next = on.then(|| Instant::now() + every);
-                log::info!("auto capture {} (every {} s)", if on { "started" } else { "stopped" }, every.as_secs());
-                self.refresh_tray();
-                self.redraw_main();
+                if let Some(w) = self.dialog_window(Dialog::AutoCapture).and_then(|id| self.wins.get(&id)) {
+                    w.window.set_visible(true);
+                    w.window.set_minimized(false);
+                    w.window.focus_window();
+                } else {
+                    self.open_dialog(el, Dialog::AutoCapture);
+                }
             }
             Cmd::OpenMain => self.open_main(el),
             Cmd::EditTask(i) => self.open_task_settings(el, Some(i)),
@@ -2410,6 +2473,12 @@ impl App {
             WinKind::Dialog(d) => {
                 let painter = &self.painters[win.device];
                 let surface = &mut win.surface;
+                if *d == Dialog::AutoCapture {
+                    let now = Instant::now();
+                    self.dialogs.auto_running = self.auto_run.map(|(delay, _, from)| crate::autocapture::Running { delay, left: from.map(|f| delay.saturating_sub(now.duration_since(f))).unwrap_or(delay) });
+                    self.dialogs.auto_total = self.auto_count;
+                    self.dialogs.desktop = self.gfx.as_ref().map(|g| g.virtual_desktop()).unwrap_or_default();
+                }
                 let dialogs = &mut self.dialogs;
                 let settings = &mut self.settings;
                 let dark = self.dark;
@@ -3501,6 +3570,24 @@ impl App {
                     Some(dest) => self.upload_path(dest, std::path::PathBuf::from(path)),
                     None => log::warn!("no upload destination is set"),
                 },
+                R::Auto(a) => {
+                    use crate::autocapture::AutoRequest as A;
+                    match a {
+                        A::Start => self.start_auto_capture(),
+                        A::Stop => self.stop_auto_capture(),
+                        A::SelectRegion => {
+                            self.pick_for_auto = true;
+                            self.custom_region_for = None;
+                            self.pending_pick_region = true;
+                            let _ = self.proxy.send_event(UserEvent::Wake);
+                        }
+                        A::Save => {
+                            if let Err(e) = self.settings.save() {
+                                log::error!("could not save settings: {e}");
+                            }
+                        }
+                    }
+                }
                 R::UploadText(text) => match self.settings.upload_destination().cloned() {
                     Some(dest) => self.upload_text(dest, text, "Debug log"),
                     None => {
@@ -4213,6 +4300,11 @@ impl App {
             }
             if let WinKind::Dialog(d) = win.kind {
                 self.dialogs.closed(d);
+                // Closing the Auto capture window stops the run and its count.
+                if d == Dialog::AutoCapture {
+                    self.stop_auto_capture();
+                    self.auto_count = 0;
+                }
             }
             if win.kind == WinKind::Main {
                 self.main = None;
@@ -4397,6 +4489,11 @@ impl ApplicationHandler<UserEvent> for App {
                 self.pending_setup_action = Some(crate::recsetup::SetupAction::Cancel);
                 let _ = self.proxy.send_event(UserEvent::Wake);
                 return;
+            }
+            // Minimising the Auto capture window hides it to the tray when that is set.
+            WindowEvent::Resized(_) if win.kind == WinKind::Dialog(Dialog::AutoCapture) && win.window.is_minimized() == Some(true) && self.settings.app_doc().bool("AutoCaptureMinimizeToTray") => {
+                win.window.set_visible(false);
+                win.window.set_minimized(false);
             }
             WindowEvent::Focused(false) if win.kind == WinKind::RecSetup => {
                 // Losing focus closes the open settings panel.
