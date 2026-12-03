@@ -2,6 +2,9 @@
 //!
 //! `lawyerx` starts the resident process. `lawyerx region|window|fullscreen|cancel|quit`
 //! sends that command to the running instance (starting one first if needed).
+// Byte-wise pixel loops read better as chunks_exact(4) than as_chunks; and a few worker
+// entry points genuinely take many independent values.
+#![allow(clippy::chunks_exact_to_as_chunks, clippy::too_many_arguments)]
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;

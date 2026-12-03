@@ -17,6 +17,9 @@
 //!   latency snap <file.png> [--scale N]
 //!   latency key <hotkey>
 //!   latency proc <process-name>
+// Byte-wise pixel loops read better as chunks_exact(4) than as_chunks; and a few worker
+// entry points genuinely take many independent values.
+#![allow(clippy::chunks_exact_to_as_chunks, clippy::too_many_arguments)]
 
 #[cfg(not(windows))]
 fn main() {
@@ -446,7 +449,7 @@ mod win {
         let scale: u32 = arg_value(args, "--scale").and_then(|v| v.parse().ok()).unwrap_or(2);
         let only: Option<usize> = arg_value(args, "--monitor").and_then(|v| v.parse().ok());
         let ws = watches()?;
-        let picked: Vec<&Watch> = ws.iter().enumerate().filter(|(i, _)| only.map_or(true, |o| o == *i)).map(|(_, w)| w).collect();
+        let picked: Vec<&Watch> = ws.iter().enumerate().filter(|(i, _)| only.is_none_or(|o| o == *i)).map(|(_, w)| w).collect();
         let left = picked.iter().map(|w| w.rect.left).min().ok_or("no monitor")?;
         let top = picked.iter().map(|w| w.rect.top).min().unwrap();
         let right = picked.iter().map(|w| w.rect.right).max().unwrap();

@@ -2421,7 +2421,7 @@ mod tests {
             let b = f.read(&g, s).ok()?;
             n += b
                 .bgra()
-                .chunks_exact(4)
+                .as_chunks::<4>().0.iter()
                 .filter(|p| p[2] > 200 && p[1] > 150 && p[0] < 90)
                 .count();
         }

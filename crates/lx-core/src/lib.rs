@@ -1,5 +1,8 @@
 //! LawyerX core. Nothing in this crate touches an operating-system API, so all of it
 //! is unit-testable on any platform.
+// Byte-wise pixel loops read better as chunks_exact(4) than as_chunks; and a few worker
+// entry points genuinely take many independent values.
+#![allow(clippy::chunks_exact_to_as_chunks, clippy::too_many_arguments)]
 
 pub mod annotate;
 pub mod bitmap;

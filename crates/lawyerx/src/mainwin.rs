@@ -107,7 +107,7 @@ pub fn truncate(painter: &egui::Painter, text: &str, font: egui::FontId, max_wid
     let chars: Vec<char> = text.chars().collect();
     let (mut lo, mut hi) = (0, chars.len());
     while lo < hi {
-        let mid = (lo + hi + 1) / 2;
+        let mid = (lo + hi).div_ceil(2);
         let candidate: String = chars[..mid].iter().collect::<String>() + "…";
         if painter.layout_no_wrap(candidate, font.clone(), Color32::WHITE).size().x <= max_width {
             lo = mid;
@@ -738,7 +738,8 @@ impl MainWin {
                     ui.add_space(10.0);
                     ui.label(egui::RichText::new(notice).font(theme::ui(12.0)).color(p.dim));
                 }
-            }            if page == Page::Shortcuts {
+            }
+            if page == Page::Shortcuts {
             let rows: [(Action, &str, &str); 7] = [
                 (Action::Palette, "Open command palette", "Search captures and run any command from the keyboard"),
                 (Action::Region, "Capture region", "Drag an area, or click a window to take all of it"),
@@ -900,9 +901,7 @@ mod tests {
             let surface = painter.create_offscreen(W as u32, H as u32).ok()?;
             let ctx = egui::Context::default();
             theme::install(&ctx, &theme::Fonts::load(), dark);
-            let mut settings = Settings::default();
-            settings.welcomed = true;
-            settings.workflows = Workflow::templates();
+            let mut settings = Settings { welcomed: true, workflows: Workflow::templates(), ..Default::default() };
             settings.workflows[0].hotkey = "ctrl+shift+KeyA".into();
             settings.destinations.push(lx_core::upload::Destination { name: "Team server".into(), method: "POST".into(), url: "https://uploads.example.com/api".into(), ..Default::default() });
             Some(Self { painter, surface, ctx, win: MainWin::new(Page::History), settings, time: 0.0 })

@@ -3,6 +3,9 @@
 //! A console program (unlike `lawyerx.exe`, which has no console) for scripts,
 //! automation and people who live in a terminal. Captures and text recognition run
 //! in this process with no window at all; other commands go to the running app.
+// Byte-wise pixel loops read better as chunks_exact(4) than as_chunks; and a few worker
+// entry points genuinely take many independent values.
+#![allow(clippy::chunks_exact_to_as_chunks, clippy::too_many_arguments)]
 
 use lx_core::{encode, Bitmap, Rect};
 use std::path::PathBuf;

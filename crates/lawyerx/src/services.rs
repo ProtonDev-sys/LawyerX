@@ -34,7 +34,7 @@ pub enum Job {
     Delete { id: i64 },
     Clear,
     SetText { id: i64, text: String },
-    /// Read the text of an image for a window (	ag says which one asked).
+    /// Read the text of an image for a window (`tag` says which one asked).
     Recognize { tag: u64, bitmap: Arc<Bitmap> },
 }
 

@@ -1,0 +1,22 @@
+name: ci
+on:
+  push:
+  pull_request:
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # Tests that need a GPU fall back to the software device (WARP) on the runner, and
+      # those that need a screen or a recording are #[ignore]d.
+      - run: cargo test --workspace --release
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: powershell -File tools/package.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lawyerx-windows-x64
+          path: dist/*.zip

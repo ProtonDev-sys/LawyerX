@@ -178,6 +178,11 @@ pub fn section(ui: &mut Ui, p: &Palette, title: &str) {
     ui.painter().text(pos2(rect.min.x, rect.center().y), Align2::LEFT_CENTER, title.to_uppercase(), theme::semibold(11.0), p.faint);
 }
 
+/// Width `keycaps` would use for this shortcut.
+pub fn keycaps_width(ui: &Ui, combo: &str) -> f32 {
+    pretty_keys(combo).iter().map(|part| ui.painter().layout_no_wrap(part.clone(), theme::mono(11.0), Color32::WHITE).size().x + 13.0).sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::pretty_keys;
@@ -190,9 +195,4 @@ mod tests {
         assert_eq!(pretty_keys("ctrl+shift+alt+F9"), ["Ctrl", "Shift", "Alt", "F9"]);
         assert_eq!(pretty_keys("ctrl+Digit4"), ["Ctrl", "4"]);
     }
-}
-
-/// Width `keycaps` would use for this shortcut.
-pub fn keycaps_width(ui: &Ui, combo: &str) -> f32 {
-    pretty_keys(combo).iter().map(|part| ui.painter().layout_no_wrap(part.clone(), theme::mono(11.0), Color32::WHITE).size().x + 13.0).sum()
 }

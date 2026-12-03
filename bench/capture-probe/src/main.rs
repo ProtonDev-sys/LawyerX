@@ -2,6 +2,9 @@
 //!
 //! Nothing here is product code. It exists so the capture architecture is chosen from
 //! numbers instead of from memory. Output is plain text, one measurement per line.
+// Byte-wise pixel loops read better as chunks_exact(4) than as_chunks; and a few worker
+// entry points genuinely take many independent values.
+#![allow(clippy::chunks_exact_to_as_chunks, clippy::too_many_arguments)]
 
 #[cfg(not(windows))]
 fn main() {
@@ -489,7 +492,7 @@ mod win {
                         let st = staging(&device, w, h, d.Format)?;
                         unsafe { ctx.CopyResource(&st, &tex) };
                         read_staging(&ctx, &st, w, h, &mut buf)?;
-                        let nonzero = buf.chunks_exact(4).step_by(997).filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0).count();
+                        let nonzero = buf.as_chunks::<4>().0.iter().step_by(997).filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0).count();
                         let sampled = buf.len() / 4 / 997;
                         println!(
                             "  {} acquire #{n} at {at:>6.2} ms: present_time {} accumulated {} -> {}/{} sampled pixels non-black",
