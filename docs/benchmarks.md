@@ -156,6 +156,20 @@ palettised and LZW-compressed in parallel batches; the change detection stays in
 with shadow. First version 108.2 ms (float buffer, full-resolution blur); now 16.1 ms (shadow blurred
 at quarter resolution and sampled back, 8-bit output, interior rows copied, rows across cores).
 
+### JPEG encoding (`jpeg_speed`, headless)
+
+`cargo test -p lx-core --release jpeg_speed -- --ignored --nocapture`: a 2560x1440 screen-like
+image (panels, text strokes, a photo area) at quality 85, 2026-12-03.
+
+| Version | Median | Size |
+|---|---|---|
+| jpeg-encoder, one core | 28.08 ms | 701 KB |
+| ... with its AVX2 code turned on (`simd`, checked at run time) | 22.29 ms | 701 KB |
+| ... strips of MCU rows on every core, joined with restart markers | 4.37 ms | 701 KB |
+
+The joined file is byte for byte what the encoder writes in one pass with the same restart
+interval (`parallel_jpeg_matches_one_pass`, odd sizes, 4:2:0 and 4:4:4, a 9000 px wide image).
+
 ### Text recognition (headless)
 
 `cargo test -p lx-platform --release timing_full_screen -- --nocapture` (2560x1440, 1543 words

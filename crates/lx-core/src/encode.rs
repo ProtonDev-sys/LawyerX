@@ -83,10 +83,95 @@ pub fn jpeg_bytes(bitmap: &Bitmap, quality: u8) -> Result<Vec<u8>, EncodeError> 
     if bitmap.width() > u16::MAX as u32 || bitmap.height() > u16::MAX as u32 {
         return Err(EncodeError::Io(std::io::Error::other("too large for JPEG (65535 px per side)")));
     }
-    let mut out = Vec::with_capacity(bitmap.bgra().len() / 10 + 1024);
-    let enc = jpeg_encoder::Encoder::new(&mut out, quality.clamp(1, 100));
-    enc.encode(bitmap.bgra(), bitmap.width() as u16, bitmap.height() as u16, jpeg_encoder::ColorType::Bgra).map_err(|e| EncodeError::Io(std::io::Error::other(e.to_string())))?;
+    let quality = quality.clamp(1, 100);
+    let (w, h) = (bitmap.width() as usize, bitmap.height() as usize);
+    // As the encoder chooses by itself: 4:2:0 below quality 90, else full colour. Its
+    // blocks of pixels (MCUs) are then 16 or 8 px square.
+    let mcu = if quality < 90 { 16 } else { 8 };
+    let per_row = w.div_ceil(mcu);
+    let mcu_rows = h.div_ceil(mcu);
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
+    // Under ~0.5 MP one core is quicker than starting threads. A restart interval is at
+    // most 65535 MCUs, which caps how many rows of them a strip may hold.
+    let strips = if w * h < 500_000 { 1 } else { cores.min(mcu_rows) };
+    let rows_per = mcu_rows.div_ceil(strips).min(u16::MAX as usize / per_row).max(1);
+    let strips = mcu_rows.div_ceil(rows_per);
+    if strips == 1 {
+        return jpeg_strip(bitmap.bgra(), w, h, quality, None);
+    }
+    // Strips of whole MCU rows, encoded on separate cores, each restarting its prediction
+    // as a restart marker requires; then one header and the strips joined by RSTn
+    // markers. The encoder works one row of MCUs at a time (no filtering across rows), so
+    // the result is byte for byte what it writes for the whole image with that restart
+    // interval (`parallel_jpeg_matches_one_pass`).
+    let interval = (rows_per * per_row) as u16;
+    let stride = w * 4;
+    let parts: Vec<Result<Vec<u8>, EncodeError>> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..strips)
+            .map(|i| {
+                let (y0, y1) = (i * rows_per * mcu, ((i + 1) * rows_per * mcu).min(h));
+                let px = &bitmap.bgra()[y0 * stride..y1 * stride];
+                s.spawn(move || jpeg_strip(px, w, y1 - y0, quality, Some(interval)))
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(EncodeError::Io(std::io::Error::other("JPEG strip encoder panicked"))))).collect()
+    });
+    let parts = parts.into_iter().collect::<Result<Vec<_>, _>>()?;
+    join_jpeg_strips(&parts, h as u16).ok_or_else(|| EncodeError::Io(std::io::Error::other("unexpected JPEG strip layout")))
+}
+
+/// One complete JPEG of `h` rows of BGRA pixels.
+fn jpeg_strip(px: &[u8], w: usize, h: usize, quality: u8, restart_interval: Option<u16>) -> Result<Vec<u8>, EncodeError> {
+    let mut out = Vec::with_capacity(px.len() / 10 + 1024);
+    let mut enc = jpeg_encoder::Encoder::new(&mut out, quality);
+    enc.set_sampling_factor(if quality < 90 { jpeg_encoder::SamplingFactor::F_2_2 } else { jpeg_encoder::SamplingFactor::F_1_1 });
+    if let Some(n) = restart_interval {
+        enc.set_restart_interval(n);
+    }
+    enc.encode(px, w as u16, h as u16, jpeg_encoder::ColorType::Bgra).map_err(|e| EncodeError::Io(std::io::Error::other(e.to_string())))?;
     Ok(out)
+}
+
+/// Joins strips encoded with one restart interval each: the first strip's headers (its
+/// frame height set to `height`), then each strip's entropy-coded data, with RST0..RST7
+/// markers in turn between them, then the end marker.
+fn join_jpeg_strips(parts: &[Vec<u8>], height: u16) -> Option<Vec<u8>> {
+    // Offset of the frame header and of the first byte after the scan header.
+    fn layout(j: &[u8]) -> Option<(Option<usize>, usize)> {
+        if j.get(..2)? != [0xFF, 0xD8] || j.get(j.len() - 2..)? != [0xFF, 0xD9] {
+            return None;
+        }
+        let (mut at, mut sof) = (2, None);
+        loop {
+            if *j.get(at)? != 0xFF {
+                return None;
+            }
+            let marker = *j.get(at + 1)?;
+            let len = u16::from_be_bytes([*j.get(at + 2)?, *j.get(at + 3)?]) as usize;
+            if marker == 0xC0 {
+                sof = Some(at);
+            }
+            if marker == 0xDA {
+                return Some((sof, at + 2 + len));
+            }
+            at += 2 + len;
+        }
+    }
+    let mut out = Vec::with_capacity(parts.iter().map(|p| p.len()).sum());
+    for (i, p) in parts.iter().enumerate() {
+        let (sof, data) = layout(p)?;
+        if i == 0 {
+            out.extend_from_slice(&p[..data]);
+            // Baseline frame header: FF C0, length, precision, then the height.
+            let at = sof? + 5;
+            out[at..at + 2].copy_from_slice(&height.to_be_bytes());
+        } else {
+            out.extend_from_slice(&[0xFF, 0xD0 + ((i - 1) % 8) as u8]);
+        }
+        out.extend_from_slice(&p[data..p.len() - 2]);
+    }
+    out.extend_from_slice(&[0xFF, 0xD9]);
+    Some(out)
 }
 
 pub fn png_bytes(bitmap: &Bitmap, effort: PngEffort) -> Result<Vec<u8>, EncodeError> {
@@ -160,5 +245,68 @@ mod tests {
     #[test]
     fn empty_image_is_an_error() {
         assert!(matches!(png_bytes(&Bitmap::new(0, 0), PngEffort::Fast), Err(EncodeError::Empty)));
+    }
+
+    /// A 2560x1440 screen-like image: flat panels, text-like strokes and a photo area.
+    pub(crate) fn screen_like() -> Bitmap {
+        let (w, h) = (2560u32, 1440u32);
+        let mut b = Bitmap::filled(w, h, [245, 245, 245, 255]);
+        let mut seed = 7u32;
+        for y in 0..h {
+            for x in 0..w {
+                let px = if x < 300 {
+                    [40, 40, 48, 255]
+                } else if x > 1600 && y > 300 && y < 1100 {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    [(x / 5 + (seed >> 28)) as u8, (y / 4) as u8, ((x + y) / 9) as u8, 255]
+                } else if (y / 6) % 4 == 0 && (x * 7 + y) % 11 < 5 {
+                    [20, 20, 20, 255]
+                } else {
+                    continue;
+                };
+                b.set_pixel(x, y, px);
+            }
+        }
+        b
+    }
+
+    #[test]
+    fn parallel_jpeg_matches_one_pass() {
+        // Odd sizes (partial MCUs at the right and bottom), both MCU sizes, and a width
+        // whose MCU count makes the restart-interval cap matter.
+        for (w, h, q) in [(2560u32, 1440u32, 85u8), (1283, 777, 85), (1283, 777, 95), (9000, 300, 80)] {
+            let mut b = Bitmap::new(w, h);
+            let mut seed = w ^ h;
+            for y in 0..h {
+                for x in 0..w {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    b.set_pixel(x, y, [(x / 3 + (seed >> 29)) as u8, (y / 2) as u8, ((x ^ y) / 4) as u8, 255]);
+                }
+            }
+            let joined = jpeg_bytes(&b, q).unwrap();
+            // What the encoder writes in one pass with the same restart interval.
+            let mcu = if q < 90 { 16 } else { 8 };
+            let (per_row, rows) = ((w as usize).div_ceil(mcu), (h as usize).div_ceil(mcu));
+            let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
+            let rows_per = rows.div_ceil(cores.min(rows)).min(u16::MAX as usize / per_row).max(1);
+            let one = jpeg_strip(b.bgra(), w as usize, h as usize, q, Some((rows_per * per_row) as u16)).unwrap();
+            assert!(joined == one, "{w}x{h} q{q}: {} vs {} bytes", joined.len(), one.len());
+        }
+    }
+
+    /// `cargo test -p lx-core --release jpeg_speed -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn jpeg_speed() {
+        let b = screen_like();
+        let mut v: Vec<f64> = (0..10)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                std::hint::black_box(jpeg_bytes(&b, 85).unwrap());
+                t.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!("JPEG 2560x1440 q85: median {:.2} ms, {} KB", v[5], jpeg_bytes(&b, 85).unwrap().len() / 1024);
     }
 }
