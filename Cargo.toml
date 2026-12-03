@@ -1,12 +1,21 @@
 [workspace]
 resolver = "2"
-members = ["bench/capture-probe"]
+members = ["crates/lx-core", "crates/lx-platform", "crates/lawyerx", "bench/capture-probe"]
+default-members = ["crates/lawyerx"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
 authors = ["LawyerX contributors"]
+
+[workspace.dependencies]
+lx-core = { path = "crates/lx-core" }
+lx-platform = { path = "crates/lx-platform" }
+egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
 
 [profile.release]
 opt-level = 3

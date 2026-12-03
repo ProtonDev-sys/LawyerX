@@ -1,0 +1,201 @@
+//! Clipboard.
+//!
+//! Copying an image must feel instant, so the work done before `set_image` returns is
+//! one memcpy: the pixels go on the clipboard as CF_DIB, which every Windows app can
+//! paste. The "PNG" format, which Chromium, Firefox, Office and Photoshop prefer because
+//! it is unambiguous about colour and alpha, is promised with delayed rendering and
+//! encoded only when something asks for it (or handed over early via `provide_png` if
+//! the save pipeline has already encoded it).
+
+use super::wide;
+use lx_core::{encode, Bitmap};
+use std::sync::{Arc, Mutex, OnceLock};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Gdi::{BITMAPINFOHEADER, BI_RGB};
+use windows::Win32::System::DataExchange::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const CF_UNICODETEXT: u32 = 13;
+const CF_DIB: u32 = 8;
+
+struct Pending {
+    generation: u64,
+    bitmap: Arc<Bitmap>,
+    png: Option<Arc<Vec<u8>>>,
+}
+
+static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
+static GENERATION: Mutex<u64> = Mutex::new(0);
+static OWNER: OnceLock<isize> = OnceLock::new();
+static PNG_FORMAT: OnceLock<u32> = OnceLock::new();
+
+fn png_format() -> u32 {
+    *PNG_FORMAT.get_or_init(|| unsafe { RegisterClipboardFormatW(w!("PNG")) })
+}
+
+unsafe fn to_global(bytes_len: usize, fill: impl FnOnce(&mut [u8])) -> Option<HGLOBAL> {
+    let h = GlobalAlloc(GMEM_MOVEABLE, bytes_len).ok()?;
+    let p = GlobalLock(h) as *mut u8;
+    if p.is_null() {
+        return None;
+    }
+    fill(std::slice::from_raw_parts_mut(p, bytes_len));
+    let _ = GlobalUnlock(h);
+    Some(h)
+}
+
+unsafe fn render_png() {
+    let (bitmap, ready) = {
+        let guard = PENDING.lock().unwrap();
+        match guard.as_ref() {
+            Some(p) => (p.bitmap.clone(), p.png.clone()),
+            None => return,
+        }
+    };
+    let png = match ready {
+        Some(p) => p,
+        None => match encode::png_bytes(&bitmap, encode::PngEffort::Fast) {
+            Ok(v) => Arc::new(v),
+            Err(_) => return,
+        },
+    };
+    if let Some(h) = to_global(png.len(), |dst| dst.copy_from_slice(&png)) {
+        let _ = SetClipboardData(png_format(), Some(HANDLE(h.0)));
+    }
+}
+
+unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_RENDERFORMAT => {
+            if wparam.0 as u32 == png_format() {
+                render_png();
+            }
+            LRESULT(0)
+        }
+        WM_RENDERALLFORMATS => {
+            // We are exiting while still owning the clipboard: make the promise real.
+            if OpenClipboard(Some(hwnd)).is_ok() {
+                if GetClipboardOwner().map(|o| o == hwnd).unwrap_or(false) {
+                    render_png();
+                }
+                let _ = CloseClipboard();
+            }
+            LRESULT(0)
+        }
+        WM_DESTROYCLIPBOARD => {
+            *PENDING.lock().unwrap() = None;
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Creates the hidden clipboard-owner window. Call once on the thread that pumps
+/// messages (the UI thread); delayed rendering requests arrive there.
+pub fn init() {
+    OWNER.get_or_init(|| unsafe {
+        let hinstance = GetModuleHandleW(PCWSTR::null()).map(|h| h.into()).unwrap_or_default();
+        let class = w!("LawyerXClipboardOwner");
+        let wc = WNDCLASSW { lpfnWndProc: Some(wnd_proc), hInstance: hinstance, lpszClassName: class, ..Default::default() };
+        RegisterClassW(&wc);
+        CreateWindowExW(WINDOW_EX_STYLE(0), class, w!(""), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(hinstance), None)
+            .map(|h| h.0 as isize)
+            .unwrap_or(0)
+    });
+}
+
+fn owner() -> Option<HWND> {
+    OWNER.get().filter(|h| **h != 0).map(|h| HWND(*h as *mut _))
+}
+
+fn open(owner: HWND) -> bool {
+    // Another app may hold the clipboard for a moment (clipboard managers do); retry briefly.
+    for attempt in 0..8 {
+        if unsafe { OpenClipboard(Some(owner)) }.is_ok() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1 << attempt.min(4)));
+    }
+    false
+}
+
+/// Puts an image on the clipboard. Returns a generation number to pass to
+/// `provide_png`, or `None` if the clipboard could not be opened.
+pub fn set_image(bitmap: Arc<Bitmap>) -> Option<u64> {
+    let owner = owner()?;
+    if bitmap.width() == 0 || bitmap.height() == 0 || !open(owner) {
+        return None;
+    }
+    let generation = {
+        let mut g = GENERATION.lock().unwrap();
+        *g += 1;
+        *g
+    };
+    unsafe {
+        let _ = EmptyClipboard();
+        // EmptyClipboard sent WM_DESTROYCLIPBOARD for the previous image; set ours after it.
+        *PENDING.lock().unwrap() = Some(Pending { generation, bitmap: bitmap.clone(), png: None });
+
+        let (w, h) = (bitmap.width() as usize, bitmap.height() as usize);
+        let header = std::mem::size_of::<BITMAPINFOHEADER>();
+        let stride = w * 4;
+        let dib = to_global(header + stride * h, |dst| {
+            let bih = BITMAPINFOHEADER {
+                biSize: header as u32,
+                biWidth: w as i32,
+                // Positive height means bottom-up rows. Top-down DIBs are legal but a
+                // number of applications mishandle them on paste.
+                biHeight: h as i32,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                biSizeImage: (stride * h) as u32,
+                ..Default::default()
+            };
+            std::ptr::copy_nonoverlapping(&bih as *const _ as *const u8, dst.as_mut_ptr(), header);
+            let src = bitmap.bgra();
+            for y in 0..h {
+                let s = (h - 1 - y) * stride;
+                dst[header + y * stride..header + (y + 1) * stride].copy_from_slice(&src[s..s + stride]);
+            }
+        });
+        let mut ok = false;
+        if let Some(dib) = dib {
+            ok = SetClipboardData(CF_DIB, Some(HANDLE(dib.0))).is_ok();
+        }
+        // Promise PNG without encoding it yet.
+        let _ = SetClipboardData(png_format(), None);
+        let _ = CloseClipboard();
+        ok.then_some(generation)
+    }
+}
+
+/// Hands over an already encoded PNG for the image set with the given generation,
+/// so a later paste does not have to encode.
+pub fn provide_png(generation: u64, png: Arc<Vec<u8>>) {
+    if let Some(p) = PENDING.lock().unwrap().as_mut() {
+        if p.generation == generation {
+            p.png = Some(png);
+        }
+    }
+}
+
+pub fn set_text(text: &str) -> bool {
+    let Some(owner) = owner() else { return false };
+    if !open(owner) {
+        return false;
+    }
+    let utf16 = wide(text);
+    unsafe {
+        let _ = EmptyClipboard();
+        let h = to_global(utf16.len() * 2, |dst| {
+            std::ptr::copy_nonoverlapping(utf16.as_ptr() as *const u8, dst.as_mut_ptr(), utf16.len() * 2);
+        });
+        let ok = h.map(|h| SetClipboardData(CF_UNICODETEXT, Some(HANDLE(h.0))).is_ok()).unwrap_or(false);
+        let _ = CloseClipboard();
+        ok
+    }
+}

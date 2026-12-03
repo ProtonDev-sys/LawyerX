@@ -1,0 +1,129 @@
+//! Top-level window enumeration, for snapping the selection to windows and for
+//! labelling captures with the app and title they came from.
+
+use crate::types::WindowInfo;
+use lx_core::Rect;
+use std::collections::HashMap;
+use windows::core::{BOOL, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::System::Threading::{
+    GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+struct Ctx {
+    own_pid: u32,
+    out: Vec<WindowInfo>,
+    names: HashMap<u32, String>,
+}
+
+fn process_name(pid: u32) -> String {
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return String::new();
+        };
+        let mut buf = [0u16; 520];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+        let _ = CloseHandle(h);
+        if !ok {
+            return String::new();
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        path.rsplit(['\\', '/']).next().unwrap_or("").to_string()
+    }
+}
+
+fn frame_bounds(hwnd: HWND) -> Option<Rect> {
+    let mut r = RECT::default();
+    unsafe {
+        // The extended frame bounds exclude the invisible resize border that
+        // GetWindowRect includes, so a snapped capture has no stray margin.
+        if DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut _, std::mem::size_of::<RECT>() as u32).is_err()
+            && GetWindowRect(hwnd, &mut r).is_err()
+        {
+            return None;
+        }
+    }
+    let rect = Rect::from_ltrb(r.left, r.top, r.right, r.bottom);
+    (!rect.is_empty()).then_some(rect)
+}
+
+unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = &mut *(lparam.0 as *mut Ctx);
+    if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+        return true.into();
+    }
+    let mut cloaked = 0u32;
+    let _ = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4);
+    if cloaked != 0 {
+        return true.into();
+    }
+    let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+    // Click-through overlays (GPU overlays, screen dimmers) would swallow every snap.
+    if ex & WS_EX_TRANSPARENT.0 != 0 {
+        return true.into();
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid == ctx.own_pid {
+        return true.into();
+    }
+    let mut class = [0u16; 64];
+    let n = GetClassNameW(hwnd, &mut class) as usize;
+    let class = String::from_utf16_lossy(&class[..n]);
+    // The desktop itself is covered by monitor snapping.
+    if class == "Progman" || class == "WorkerW" {
+        return true.into();
+    }
+    let Some(rect) = frame_bounds(hwnd) else {
+        return true.into();
+    };
+    let mut title = [0u16; 256];
+    let n = GetWindowTextW(hwnd, &mut title) as usize;
+    let title = String::from_utf16_lossy(&title[..n]);
+    let app = ctx.names.entry(pid).or_insert_with(|| process_name(pid)).clone();
+    ctx.out.push(WindowInfo { id: hwnd.0 as usize as u64, rect, title, app, pid });
+    true.into()
+}
+
+/// Visible top-level windows, topmost first. LawyerX's own windows are left out.
+pub fn list_windows() -> Vec<WindowInfo> {
+    let mut ctx = Ctx { own_pid: unsafe { GetCurrentProcessId() }, out: Vec::with_capacity(48), names: HashMap::new() };
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut ctx as *mut _ as isize));
+    }
+    ctx.out
+}
+
+/// The window the user was working in when capture started.
+pub fn foreground_window() -> Option<WindowInfo> {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_invalid() {
+            return None;
+        }
+        let rect = frame_bounds(hwnd)?;
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let mut title = [0u16; 256];
+        let n = GetWindowTextW(hwnd, &mut title) as usize;
+        Some(WindowInfo {
+            id: hwnd.0 as usize as u64,
+            rect,
+            title: String::from_utf16_lossy(&title[..n]),
+            app: process_name(pid),
+            pid,
+        })
+    }
+}
+
+/// Cursor position in physical virtual-desktop pixels.
+pub fn cursor_pos() -> lx_core::Point {
+    let mut p = windows::Win32::Foundation::POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    lx_core::Point::new(p.x, p.y)
+}
