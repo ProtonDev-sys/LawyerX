@@ -1128,3 +1128,32 @@ fn shots_video_player() {
     drop(w);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// ShareX's Video trimmer: empty, then a clip (muted) with a selection and its filmstrip.
+#[test]
+#[ignore]
+fn shots_video_trimmer() {
+    use crate::videotrim::VideoTrimmerWin;
+    let Some(mut rig) = Rig::new(900.0, 720.0, true) else { return };
+    let mut s = Settings::default();
+    let mut w = VideoTrimmerWin::default();
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.show(ui, &mut s, true));
+    }
+    rig.save("video-trimmer-empty.png");
+    let dir = std::env::temp_dir().join(format!("lx-shot-vtrim-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let Some(clip) = test_clip(&dir, 12) else { return };
+    w.test_muted = true;
+    let ctx = rig.ctx.clone();
+    w.load(clip, &ctx);
+    assert!(w.wait_loaded(&ctx), "the clip opens");
+    w.select_for_test(2.5, 9.0);
+    for _ in 0..6 {
+        rig.frame(vec![], |ui, _| w.show(ui, &mut s, true));
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    rig.save("video-trimmer.png");
+    drop(w);
+    let _ = std::fs::remove_dir_all(&dir);
+}

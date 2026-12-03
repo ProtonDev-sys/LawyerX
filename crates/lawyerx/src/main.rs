@@ -51,6 +51,7 @@ mod gifmaker;
 mod giftrim;
 mod trimkit;
 mod videoplayer;
+mod videotrim;
 mod gditext;
 mod videothumb;
 mod videoconv;
