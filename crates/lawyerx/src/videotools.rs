@@ -44,6 +44,7 @@ pub struct Tools {
     pub thumbnailer: crate::videothumb::VideoThumbnailerWin,
     pub options: crate::ffmpegopts::FFmpegOptionsWin,
     pub gif_maker: crate::gifmaker::GifMakerWin,
+    pub gif_trimmer: crate::giftrim::GifTrimmerWin,
 }
 
 impl Tools {
@@ -65,6 +66,10 @@ impl Tools {
                 self.gif_maker.show(ui, dark);
                 std::mem::take(&mut self.gif_maker.requests)
             }
+            Dialog::GifTrimmer => {
+                self.gif_trimmer.show(ui, dark);
+                std::mem::take(&mut self.gif_trimmer.requests)
+            }
             _ => Vec::new(),
         };
         for r in requests {
@@ -85,6 +90,7 @@ impl Tools {
             Dialog::VideoThumbnailer => self.thumbnailer = Default::default(),
             Dialog::FFmpegOptions => self.options = Default::default(),
             Dialog::GifMaker => self.gif_maker = Default::default(),
+            Dialog::GifTrimmer => self.gif_trimmer = Default::default(),
             _ => {}
         }
     }
@@ -96,6 +102,7 @@ impl Tools {
             Dialog::VideoThumbnailer => self.thumbnailer.picked(slot, paths),
             Dialog::FFmpegOptions => self.options.picked(slot, paths),
             Dialog::GifMaker => self.gif_maker.picked(slot, paths),
+            Dialog::GifTrimmer => self.gif_trimmer.picked(slot, paths),
             _ => {}
         }
     }

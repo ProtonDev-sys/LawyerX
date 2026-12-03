@@ -1057,3 +1057,38 @@ fn shots_gif_maker() {
     rig.save("gif-maker.png");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// ShareX's Animated GIF trimmer: empty, then a GIF with a selection and a crop.
+#[test]
+#[ignore]
+fn shots_gif_trimmer() {
+    use crate::giftrim::GifTrimmerWin;
+    let Some(mut rig) = Rig::new(900.0, 720.0, true) else { return };
+    let mut w = GifTrimmerWin::default();
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.show(ui, true));
+    }
+    rig.save("gif-trimmer-empty.png");
+    let dir = std::env::temp_dir().join(format!("lx-shot-giftrim-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("Code_2026-12-03_10-12-44.gif");
+    crate::giftrim::test_gif(&f, 14);
+    let ctx = rig.ctx.clone();
+    w.load_now(&f, &ctx);
+    w.select_for_test(3, 11, Some((8, 6, 40, 28)));
+    for _ in 0..6 {
+        rig.frame(vec![], |ui, _| w.show(ui, true));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    rig.save("gif-trimmer.png");
+    let Some(mut rig) = Rig::new(900.0, 720.0, false) else { return };
+    let mut w = GifTrimmerWin::default();
+    let ctx = rig.ctx.clone();
+    w.load_now(&f, &ctx);
+    for _ in 0..6 {
+        rig.frame(vec![], |ui, _| w.show(ui, false));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    rig.save("gif-trimmer-light.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}

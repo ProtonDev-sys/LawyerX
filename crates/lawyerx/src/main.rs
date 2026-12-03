@@ -48,6 +48,8 @@ mod widgets;
 mod ffmpeg;
 mod ffmpegopts;
 mod gifmaker;
+mod giftrim;
+mod trimkit;
 mod gditext;
 mod videothumb;
 mod videoconv;

@@ -178,6 +178,7 @@ impl Job {
             Job::OpenImageHistory => Cmd::Dialog(Dialog::ImageHistory),
             Job::VideoConverter => Cmd::Dialog(Dialog::VideoConverter),
             Job::VideoThumbnailer => Cmd::Dialog(Dialog::VideoThumbnailer),
+            Job::AnimatedGifTrimmer => Cmd::Dialog(Dialog::GifTrimmer),
             Job::ExitShareX => Cmd::Exit,
             _ => return None,
         })
