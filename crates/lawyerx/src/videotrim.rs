@@ -97,6 +97,9 @@ pub fn trim(exe: &Path, input: &Path, output: &Path, start: f64, end: f64, durat
     r
 }
 
+/// The filmstrip: each thumbnail's time and picture.
+type ThumbsResult = Result<Vec<(f64, lx_core::Bitmap)>, String>;
+
 struct Export {
     rx: Receiver<Result<(), String>>,
     progress: Arc<std::sync::Mutex<f64>>,
@@ -116,7 +119,7 @@ pub struct VideoTrimmerWin {
     playing: bool,
     precise: bool,
     loading: bool,
-    thumbs_rx: Option<(Receiver<Result<Vec<(f64, lx_core::Bitmap)>, String>>, Arc<AtomicBool>)>,
+    thumbs_rx: Option<(Receiver<ThumbsResult>, Arc<AtomicBool>)>,
     thumbs: Vec<(f64, egui::TextureHandle)>,
     texture: Option<egui::TextureHandle>,
     serial: u64,

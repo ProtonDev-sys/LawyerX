@@ -68,6 +68,9 @@ pub fn create(output: &Path, images: &[String], delay_ms: u32, looped: bool, rep
     result
 }
 
+/// A preview build: its version and the fitted frames.
+type PreviewResult = (u64, Result<Vec<Bitmap>, String>);
+
 struct Preview {
     frames: Vec<egui::TextureHandle>,
     size: (u32, u32),
@@ -85,7 +88,7 @@ pub struct GifMakerWin {
     message: String,
     busy: Option<Receiver<Result<PathBuf, String>>>,
     preview: Option<Preview>,
-    loading: Option<(u64, Receiver<(u64, Result<Vec<Bitmap>, String>)>)>,
+    loading: Option<(u64, Receiver<PreviewResult>)>,
     version: u64,
     /// When the preview should be rebuilt (100 ms after a change).
     rebuild_at: Option<f64>,

@@ -130,17 +130,12 @@ impl GifIndex {
                         if label == 0xFF {
                             // NETSCAPE2.0 / ANIMEXTS1.0: sub-block 1 holds the repeat count.
                             let save = r.at;
-                            if r.byte() == Ok(11) {
-                                if let Ok(id) = r.take(11) {
-                                    if id == b"NETSCAPE2.0" || id == b"ANIMEXTS1.0" {
-                                        if r.byte() == Ok(3) {
-                                            if let Ok(d) = r.take(3) {
-                                                if d[0] == 1 {
-                                                    looped = true;
-                                                    repeat = word(d, 1);
-                                                }
-                                            }
-                                        }
+                            let id_ok = r.byte() == Ok(11) && r.take(11).is_ok_and(|id| id == b"NETSCAPE2.0" || id == b"ANIMEXTS1.0");
+                            if id_ok && r.byte() == Ok(3) {
+                                if let Ok(d) = r.take(3) {
+                                    if d[0] == 1 {
+                                        looped = true;
+                                        repeat = word(d, 1);
                                     }
                                 }
                             }

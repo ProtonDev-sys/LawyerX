@@ -112,7 +112,7 @@ pub fn export(doc: &Doc, input: &Path, output: &Path, first: usize, end: usize, 
             let mut f = w.finish()?;
             std::io::Write::flush(&mut f).map_err(|e| e.to_string())?;
         } else {
-            let bytes = idx.copy(doc.frames.bytes(), first, end, |p| progress(p))?;
+            let bytes = idx.copy(doc.frames.bytes(), first, end, progress)?;
             std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
             if cancel.load(Ordering::SeqCst) {
                 return Err("cancelled".to_string());
@@ -185,6 +185,8 @@ enum Edges {
     New,
 }
 
+type CropDrag = (Edges, (f64, f64), (i32, i32, i32, i32));
+
 struct Export {
     rx: Receiver<Result<bool, String>>,
     progress: Arc<std::sync::Mutex<f64>>,
@@ -216,7 +218,8 @@ pub struct GifTrimmerWin {
     status: String,
     error: Option<String>,
     drag: Drag,
-    crop_drag: Option<(Edges, (f64, f64), (i32, i32, i32, i32))>,
+    /// The crop drag: what is dragged, where it started (source pixels) and the crop then.
+    crop_drag: Option<CropDrag>,
     start_text: Option<String>,
     end_text: Option<String>,
     pending_save: Option<PathBuf>,
