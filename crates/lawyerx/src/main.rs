@@ -27,6 +27,7 @@ mod pipeline;
 mod recbar;
 mod services;
 mod settings;
+mod settingsui;
 mod sharex;
 mod sx;
 #[cfg(test)]

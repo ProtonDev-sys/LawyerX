@@ -538,3 +538,58 @@ fn shots_history_menu() {
     }
     rig.save("history-menu.png");
 }
+
+/// The shared settings window pieces (settingsui.rs) on a sample page: every kind of control,
+/// a row, the override card, a greyed card, then the same with a search typed in.
+#[test]
+#[ignore]
+fn shots_settings_controls() {
+    use crate::settingsui::{NavItem, SettingsUi};
+    let nav = vec![
+        NavItem::new("task", "Task", "settings").with(vec![NavItem::new("notifications", "Notifications", "bell")]),
+        NavItem::new("image", "Image", "image").with(vec![NavItem::new("effects", "Effects", "magic-wand"), NavItem::new("thumbnail", "Thumbnail", "image-thumbnailer")]),
+        NavItem::new("capture", "Capture", "camera"),
+    ];
+    for dark in [true, false] {
+        let Some(mut rig) = Rig::new(950.0, 720.0, dark) else { return };
+        let sx = crate::sx::Sx::of(dark);
+        let mut st = SettingsUi::new("capture");
+        let (mut over, mut cursor, mut delay, mut fmt, mut name, mut fps) = (true, true, 0.0f64, 0usize, "%y-%mo-%d_%h-%mi".to_string(), 30i64);
+        let mut draw = |st: &mut SettingsUi, ui: &mut egui::Ui| {
+            st.show(ui, &sx, &nav, |id, p| {
+                if id != "capture" {
+                    p.card("Sample", |p| p.label(id));
+                    return;
+                }
+                p.override_card(&mut over, "Override capture settings");
+                p.card("Capture", |p| {
+                    p.check("Show cursor in screenshots", &mut cursor);
+                    p.row("Screenshot delay:", Some("Seconds to wait before capturing"), |p| p.number(&mut delay, 0.0, 10.0, 0.1, 1));
+                    p.row("Image format:", None, |p| p.combo("fmt", &mut fmt, &["PNG", "JPEG", "GIF", "BMP", "TIFF", "WebP"], &[true, true, false, false, false, false]));
+                    p.row("File name:", None, |p| p.text(&mut name));
+                    p.hint("Use %y, %mo, %d for the date.");
+                    p.check_soon("Capture with transparency", false);
+                    p.line(|p| {
+                        p.button("Open folder");
+                        p.button_soon("Test");
+                    });
+                });
+                p.card_enabled(false, "Screen recording", |p| {
+                    p.row("Frames per second:", None, |p| p.number_i(&mut fps, 1, 120, 1));
+                    p.check("Show recording bar", &mut cursor);
+                });
+            });
+        };
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| draw(&mut st, ui));
+        }
+        rig.save(if dark { "settings-controls.png" } else { "light-settings-controls.png" });
+        if dark {
+            st.search = "format".into();
+            for _ in 0..3 {
+                rig.frame(vec![], |ui, _| draw(&mut st, ui));
+            }
+            rig.save("settings-search.png");
+        }
+    }
+}
