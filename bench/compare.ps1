@@ -23,7 +23,11 @@
   - ShareX runs with -sandbox (default settings, nothing saved to its configuration),
     so your ShareX settings, hotkeys and history are not read or changed.
   - Uploads are blocked for the whole run: HKCU\SOFTWARE\ShareX\DisableUpload is set
-    to 1 and put back to its previous state afterwards, even if the script fails.
+    to 1 and put back to its previous state afterwards, even if the script fails. The old
+    value is written to bench/results first, so if the run is killed outright, the next run
+    of this script (even a dry run) restores it.
+  - Every ShareX command carries -sandbox, and the run stops rather than ever start ShareX
+    on your own settings.
   - Screenshot files ShareX saves during the run are deleted afterwards.
   - LawyerX runs with its own temporary settings folder.
   - The clipboard is used (that is what is measured). It ends up holding a test capture.
@@ -49,6 +53,29 @@ $latency = Join-Path $root 'target\release\latency.exe'
 $hotkey = 'ctrl+shift+alt+F9'
 
 function Section($t) { Write-Host ''; Write-Host "== $t ==" -ForegroundColor Yellow }
+
+# If an earlier run was killed before it could restore ShareX's upload setting, put it back now.
+$marker = Join-Path $PSScriptRoot 'results\.sharex-upload-restore.json'
+$regPath = 'HKCU:\SOFTWARE\ShareX'
+function Restore-Upload($state) {
+    if ($null -eq $state.value) { Remove-ItemProperty -Path $regPath -Name DisableUpload -ErrorAction SilentlyContinue } else { Set-ItemProperty -Path $regPath -Name DisableUpload -Value $state.value -ErrorAction SilentlyContinue }
+    if (-not $state.hadKey) { Remove-Item -Path $regPath -Recurse -Force -ErrorAction SilentlyContinue }
+}
+if (Test-Path $marker) {
+    Restore-Upload (Get-Content $marker -Raw | ConvertFrom-Json)
+    Remove-Item $marker -Force
+    Write-Host '  restored the ShareX upload setting left by an interrupted run' -ForegroundColor Cyan
+}
+
+# The screenshots folder ShareX uses, following its documented personal-folder rules.
+function Get-ShareXScreenshots {
+    $personal = $null
+    foreach ($hive in 'HKCU:', 'HKLM:') { $v = (Get-ItemProperty "$hive\SOFTWARE\ShareX" -Name PersonalPath -ErrorAction SilentlyContinue).PersonalPath; if ($v) { $personal = $v; break } }
+    $cfg = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'ShareX\PersonalPath.cfg'
+    if (-not $personal -and (Test-Path $cfg)) { $personal = (Get-Content $cfg -Raw).Trim() }
+    if (-not $personal) { $personal = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'ShareX' }
+    Join-Path ([Environment]::ExpandEnvironmentVariables($personal)) 'Screenshots'
+}
 
 # ---------------------------------------------------------------- prerequisites
 Section 'Checks'
@@ -81,7 +108,14 @@ if ($problems) { throw 'Fix the problems above first.' }
 # ---------------------------------------------------------------- build
 Section 'Build'
 Push-Location $root
-try { cargo build --release -p lawyerx -p latency 2>&1 | Select-String -Pattern 'Finished|error' | ForEach-Object { "  $_" } } finally { Pop-Location }
+try {
+    # cargo reports progress on stderr; with ErrorActionPreference=Stop, Windows PowerShell would treat that as fatal.
+    $ErrorActionPreference = 'Continue'
+    cargo build --release -p lawyerx -p latency 2>&1 | ForEach-Object { "$_" } | Select-String -Pattern 'Finished|error' | ForEach-Object { "  $_" }
+    $built = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($built -ne 0) { throw "build failed (exit $built)" }
+} finally { Pop-Location }
 
 $report = [System.Collections.Generic.List[string]]::new()
 $report.Add("# LawyerX vs ShareX, $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
@@ -91,15 +125,18 @@ $report.Add('')
 function Add-Block($title, $lines) { $report.Add("## $title"); $report.Add(''); $report.Add('```'); $lines | ForEach-Object { $report.Add("$_") }; $report.Add('```'); $report.Add('') }
 
 # ---------------------------------------------------------------- safety
-$regPath = 'HKCU:\SOFTWARE\ShareX'
 $hadKey = Test-Path $regPath
 $oldDisable = if ($hadKey) { (Get-ItemProperty $regPath -Name DisableUpload -ErrorAction SilentlyContinue).DisableUpload } else { $null }
-$shotsDir = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'ShareX\Screenshots'
+$shotsDir = Get-ShareXScreenshots
+'  ShareX screenshots folder: ' + $shotsDir
 $before = if (Test-Path $shotsDir) { Get-ChildItem $shotsDir -Recurse -File | ForEach-Object FullName } else { @() }
 $benchHome = Join-Path ([IO.Path]::GetTempPath()) "lawyerx-bench-$PID"
 New-Item -ItemType Directory -Force $benchHome | Out-Null
 
 try {
+    # Written first, so a killed run is undone by the next run of this script.
+    New-Item -ItemType Directory -Force (Split-Path $marker) | Out-Null
+    @{ hadKey = $hadKey; value = $oldDisable } | ConvertTo-Json | Set-Content $marker
     if (-not $hadKey) { New-Item -Path $regPath -Force | Out-Null }
     New-ItemProperty -Path $regPath -Name DisableUpload -Value 1 -PropertyType DWord -Force | Out-Null
 
@@ -115,7 +152,8 @@ try {
     for ($i = 0; $i -lt 10; $i++) {
         if (Test-Path $log) { Remove-Item $log -Force }
         $t0 = [DateTime]::UtcNow; $p = Start-Process $lawyerx -PassThru
-        while (-not ((Test-Path $log) -and (Select-String -Path $log -Pattern 'ready in' -Quiet))) { Start-Sleep -Milliseconds 2 }
+        $deadline = (Get-Date).AddSeconds(15)
+        while (-not ((Test-Path $log) -and (Select-String -Path $log -Pattern 'ready in' -Quiet))) { if ((Get-Date) -gt $deadline) { throw 'LawyerX did not become ready within 15 s' }; Start-Sleep -Milliseconds 2 }
         $starts += [math]::Round(((Get-Item $log).LastWriteTimeUtc - $t0).TotalMilliseconds, 1)
         if ($i -lt 9) { & $lawyerx quit; $p.WaitForExit(5000) | Out-Null }
     }
@@ -142,9 +180,11 @@ try {
     Start-Sleep -Seconds 3
     $sxIdle = & $latency proc sharex --idle 10
     $sxIdle
-    $sxCmd = & $latency overlay --exe $ShareX --arg -RectangleRegion --runs $Runs --label 'ShareX -RectangleRegion'
+    if (-not (Get-Process ShareX -ErrorAction SilentlyContinue)) { throw 'the sandboxed ShareX is not running; stopping rather than start ShareX with your own settings' }
+    $sxCmd = & $latency overlay --exe $ShareX --arg -sandbox --arg -RectangleRegion --runs $Runs --label 'ShareX -RectangleRegion'
     $sxCmd
-    $sxClip = & $latency clipboard --exe $ShareX --arg -RectangleRegion --runs $Runs --label 'ShareX'
+    if (-not (Get-Process ShareX -ErrorAction SilentlyContinue)) { throw 'the sandboxed ShareX is not running; stopping rather than start ShareX with your own settings' }
+    $sxClip = & $latency clipboard --exe $ShareX --arg -sandbox --arg -RectangleRegion --runs $Runs --label 'ShareX'
     $sxClip
     $sxAfter = & $latency proc sharex --idle 5
     Get-Process ShareX -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -157,15 +197,14 @@ try {
     $report.Add("- The first press after idle is printed separately by the harness and left out of the statistics.")
 }
 finally {
-    Get-Process ShareX, lawyerx -ErrorAction SilentlyContinue | Stop-Process -Force
-    if ($null -eq $oldDisable) { Remove-ItemProperty -Path $regPath -Name DisableUpload -ErrorAction SilentlyContinue } else { Set-ItemProperty -Path $regPath -Name DisableUpload -Value $oldDisable }
-    if (-not $hadKey) { Remove-Item -Path $regPath -Recurse -Force -ErrorAction SilentlyContinue }
-    if (Test-Path $shotsDir) { Get-ChildItem $shotsDir -Recurse -File | Where-Object { $before -notcontains $_.FullName } | Remove-Item -Force }
+    # Restore first: nothing below may stop it from happening.
+    try { Restore-Upload @{ hadKey = $hadKey; value = $oldDisable }; Remove-Item $marker -Force -ErrorAction SilentlyContinue } catch { Write-Host "  ! could not restore DisableUpload: $_" -ForegroundColor Red }
+    try { Get-Process ShareX, lawyerx -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}
+    try { if (Test-Path $shotsDir) { Get-ChildItem $shotsDir -Recurse -File | Where-Object { $before -notcontains $_.FullName } | Remove-Item -Force -ErrorAction SilentlyContinue } } catch {}
     Remove-Item Env:LAWYERX_HOME -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $benchHome -ErrorAction SilentlyContinue
     Write-Host '  restored ShareX upload setting and removed test files'
 }
-
 $out = Join-Path $root "bench\results\compare-$(Get-Date -Format 'yyyy-MM-dd-HHmm').md"
 New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
 $report | Set-Content $out

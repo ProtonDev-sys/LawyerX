@@ -52,7 +52,7 @@ pub enum UserEvent {
     /// The tray icon was clicked.
     TrayClick,
     /// A recording was finalised (or failed).
-    Recorded(Result<recording::Recorded, String>),
+    Recorded(Box<Capture>, Result<recording::Recorded, String>),
 }
 
 /// Command codes shared by the command line and the control channel.
@@ -203,8 +203,8 @@ pub struct App {
     /// When to check whether the overlay really lost keyboard focus.
     focus_check: Option<Instant>,
     recording: Option<recording::ActiveRecording>,
-    /// The first frame of the recording being finalised, for its card and history.
-    recording_capture: Option<Capture>,
+    /// Threads finalising recordings; joined on exit so no file is left half-written.
+    finishing: Vec<std::thread::JoinHandle<()>>,
     pending_recording: Option<(Capture, bool)>,
     pins: HashMap<u64, Pin>,
     next_pin: u64,
@@ -285,7 +285,7 @@ impl App {
             pending_upload: false,
             focus_check: None,
             recording: None,
-            recording_capture: None,
+            finishing: Vec::new(),
             pending_recording: None,
             pins: HashMap::new(),
             next_pin: 1,
@@ -611,9 +611,25 @@ impl App {
         if os::ipc::take_display_changed() {
             gfx.invalidate_outputs();
         }
-        let frames = os::capture_area(gfx, rect);
         let desktop = gfx.virtual_desktop();
-        let area = rect.and_then(|r| r.intersect(&desktop)).unwrap_or(desktop);
+        let area = match rect {
+            None => desktop,
+            Some(r) => match r.intersect(&desktop) {
+                Some(a) => a,
+                None => {
+                    // A minimized window, or a region on a monitor that is gone.
+                    log::warn!("nothing to capture: {r:?} is not on any monitor");
+                    self.active_workflow = None;
+                    return;
+                }
+            },
+        };
+        let frames = os::capture_area(gfx, Some(area));
+        if frames.is_empty() {
+            log::error!("capture failed: no monitor could be read");
+            self.active_workflow = None;
+            return;
+        }
         let refs: Vec<&Frame> = frames.iter().collect();
         match os::compose(gfx, &refs, area) {
             Ok(bitmap) => {
@@ -792,6 +808,12 @@ impl App {
                     win.surface.free_texture(tex.nearest);
                 }
             }
+        }
+        // Whatever the overlay ended with, a workflow's steps apply to this capture only.
+        self.active_workflow = None;
+        if self.pending_delayed.is_some() {
+            // A delayed capture was waiting for this overlay to close.
+            let _ = self.proxy.send_event(UserEvent::Wake);
         }
         let on_screen = ov.t_hotkey.elapsed();
         drop(ov);
@@ -1571,6 +1593,14 @@ impl App {
                 }
                 mainwin::Request::ThemeChanged => self.apply_theme(None),
                 mainwin::Request::ImportDestination => self.import_destination(),
+                mainwin::Request::WorkflowRemoved(i) => {
+                    // Indices after the removed one moved down by one.
+                    let shift = |j: usize| if j > i { Some(j - 1) } else if j == i { None } else { Some(j) };
+                    if let Some((Delayed::Workflow(j), at)) = self.pending_delayed {
+                        self.pending_delayed = shift(j).map(|k| (Delayed::Workflow(k), at));
+                    }
+                    self.active_workflow = self.active_workflow.and_then(shift);
+                }
                 mainwin::Request::OpenWindowsKeyboardSettings => wins::open_keyboard_settings(),
                 mainwin::Request::DismissWelcome => {
                     self.settings.welcomed = true;
@@ -2016,7 +2046,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.open_main(el, Page::History);
                 }
             }
-            UserEvent::Recorded(result) => self.recorded(el, result),
+            UserEvent::Recorded(capture, result) => self.recorded(el, *capture, result),
             UserEvent::Service(reply) => self.service_reply(el, reply),
             UserEvent::Command(code) => match code {
                 command::SHOW => self.open_main(el, Page::History),
@@ -2154,11 +2184,9 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
         // A recording in progress is finalised, not lost.
-        #[cfg(feature = "record")]
-        if let Some(rec) = self.recording.as_mut().and_then(|r| r.take_recorder()) {
-            if let Err(e) = rec.stop() {
-                log::error!("recording could not be finalised on exit: {e}");
-            }
+        self.stop_recording();
+        for t in self.finishing.drain(..) {
+            let _ = t.join();
         }
         // An image copied from LawyerX must stay pasteable after LawyerX has gone.
         os::clipboard::flush();
@@ -2185,11 +2213,13 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
         if let Some((_, at)) = self.pending_delayed {
-            if at <= now {
+            // While an overlay is open the delayed capture waits; closing it sends a wake.
+            if at <= now && self.overlay.is_none() {
                 let _ = self.proxy.send_event(UserEvent::Wake);
-            } else {
+            } else if at > now {
                 next = Some(next.map_or(at, |n: Instant| n.min(at)));
             }
+            // Otherwise an overlay is open; finish_overlay sends the wake when it closes.
         }
         if let Some((_, at)) = self.pending_action {
             if at <= now {

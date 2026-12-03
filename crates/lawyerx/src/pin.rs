@@ -95,7 +95,9 @@ impl Pin {
         }
         if hovered && scroll != 0.0 {
             let step = if scroll > 0.0 { 1.1 } else { 1.0 / 1.1 };
-            let z = (self.zoom * step).clamp(0.1, 8.0);
+            // Keep the window within what the GPU and memory allow: 8192 px on the long side.
+            let longest = self.capture.bitmap.width().max(self.capture.bitmap.height()).max(1) as f32;
+            let z = (self.zoom * step).clamp(0.1, (8192.0 / longest).clamp(0.1, 8.0));
             // Snap to 100% when passing through it: that is the size people want back.
             self.zoom = if (z - 1.0).abs() < 0.06 { 1.0 } else { z };
             return Some(Action::Zoom);

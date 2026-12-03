@@ -219,30 +219,30 @@ impl App {
         let capture = active.capture.clone();
         let settings = self.settings.recording.clone();
         let gif_dir = self.settings.video_dir();
-        self.recording_capture = Some(capture);
         #[cfg(feature = "record")]
         {
             let Some(recorder) = active.recorder.take() else { return };
             let mp4 = active.path.clone();
-            let _ = std::thread::Builder::new().name("lx-record-finish".into()).spawn(move || {
+            self.finishing.retain(|t| !t.is_finished());
+            if let Ok(t) = std::thread::Builder::new().name("lx-record-finish".into()).spawn(move || {
                 let result = finish(recorder, mp4, gif, &settings, &gif_dir);
-                let _ = proxy.send_event(UserEvent::Recorded(result));
-            });
+                let _ = proxy.send_event(UserEvent::Recorded(Box::new(capture), result));
+            }) {
+                self.finishing.push(t);
+            }
         }
         #[cfg(not(feature = "record"))]
         {
-            let _ = (proxy, gif, settings, gif_dir);
+            let _ = (proxy, gif, settings, gif_dir, capture);
         }
     }
 
     fn recording_failed(&mut self, capture: Capture, message: String) {
-        self.recording_capture = Some(capture);
-        let _ = self.proxy.send_event(UserEvent::Recorded(Err(message)));
+        let _ = self.proxy.send_event(UserEvent::Recorded(Box::new(capture), Err(message)));
     }
 
     /// The event loop's side of a finished recording.
-    pub(super) fn recorded(&mut self, el: &ActiveEventLoop, result: Result<Recorded, String>) {
-        let Some(capture) = self.recording_capture.take() else { return };
+    pub(super) fn recorded(&mut self, el: &ActiveEventLoop, capture: Capture, result: Result<Recorded, String>) {
         self.capture_seq += 1;
         match result {
             Ok(rec) => {
@@ -288,7 +288,15 @@ impl App {
 #[cfg(feature = "record")]
 fn finish(recorder: os::record::Recorder, mp4: PathBuf, gif: bool, settings: &crate::settings::RecordingSettings, gif_dir: &std::path::Path) -> Result<Recorded, String> {
     let t = Instant::now();
-    let done = recorder.stop().map_err(|e| e.to_string())?;
+    let done = match recorder.stop() {
+        Ok(d) => d,
+        Err(e) => {
+            if gif {
+                let _ = std::fs::remove_file(&mp4);
+            }
+            return Err(e.to_string());
+        }
+    };
     log::info!("recording finalised in {:.0} ms: {} frames, {} dropped, encoder {}", t.elapsed().as_secs_f64() * 1000.0, done.frames, done.dropped, done.encoder);
     let duration = Duration::from_millis(done.duration_ms);
     if !gif {
@@ -311,29 +319,32 @@ fn to_gif(done: &os::record::Finished, settings: &crate::settings::RecordingSett
     let file = std::io::BufWriter::new(std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?);
     let fps = settings.gif_fps.clamp(5, 50);
     let options = GifOptions { fps, max_width: Some(settings.gif_max_width.max(160)), repeat: true };
-    let mut encoder = GifEncoder::new(file, done.width, done.height, options).map_err(|e| e.to_string())?;
-    let mut error = None;
-    let frames = os::video::decode(&done.path, fps, done.width, done.height, |bitmap, _| match encoder.frame(&bitmap) {
-        Ok(()) => true,
-        Err(e) => {
-            error = Some(e.to_string());
-            false
+    // Any failure from here on must not leave a half-written GIF behind.
+    let result = (|| -> Result<(u64, (u32, u32)), String> {
+        let mut encoder = GifEncoder::new(file, done.width, done.height, options).map_err(|e| e.to_string())?;
+        let mut error = None;
+        let frames = os::video::decode(&done.path, fps, done.width, done.height, |bitmap, _| match encoder.frame(&bitmap) {
+            Ok(()) => true,
+            Err(e) => {
+                error = Some(e.to_string());
+                false
+            }
+        })?;
+        if let Some(e) = error {
+            return Err(e);
         }
-    })?;
-    if let Some(e) = error {
-        let _ = std::fs::remove_file(&path);
-        return Err(e);
-    }
-    let (w, h) = encoder.size();
-    encoder.finish().map_err(|e| e.to_string())?;
+        let size = encoder.size();
+        encoder.finish().map_err(|e| e.to_string())?;
+        Ok((frames, size))
+    })();
+    let (frames, (w, h)) = match result {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
+    };
     let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     log::info!("GIF made from {frames} frames in {:.0} ms ({} KB)", t.elapsed().as_secs_f64() * 1000.0, bytes / 1024);
     Ok(Recorded { path, duration, width: w, height: h, bytes, gif: true })
-}
-
-impl ActiveRecording {
-    #[cfg(feature = "record")]
-    pub(super) fn take_recorder(&mut self) -> Option<os::record::Recorder> {
-        self.recorder.take()
-    }
 }

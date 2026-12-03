@@ -46,6 +46,8 @@ pub enum Request {
     /// Ask the user for a ShareX uploader file and add it.
     ImportDestination,
     OpenWindowsKeyboardSettings,
+    /// A workflow was deleted; anything referring to it by index must follow.
+    WorkflowRemoved(usize),
     DismissWelcome,
 }
 
@@ -629,6 +631,7 @@ impl MainWin {
             }
             if let Some(i) = remove {
                 s.workflows.remove(i);
+                self.requests.push(Request::WorkflowRemoved(i));
                 self.recording = None;
                 changed = true;
                 // Indices after this one moved, so every workflow shortcut is registered again.

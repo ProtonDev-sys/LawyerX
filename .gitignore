@@ -6,3 +6,4 @@ Thumbs.db
 /.dev-home
 
 /dist
+bench/results/.sharex-upload-restore.json
