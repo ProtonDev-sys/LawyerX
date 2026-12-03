@@ -246,6 +246,8 @@ pub struct Editor {
     image_menu: Option<crate::menus::Popup>,
     /// The image and annotations before each rotate or flip, so undo can go back past it.
     before_transform: Vec<(Arc<Bitmap>, Document)>,
+    /// Transforms undone, so redo can bring them back.
+    after_transform: Vec<(Arc<Bitmap>, Document)>,
     /// Textures of a replaced image, freed on the next frame (when the GPU is at hand).
     retired: Vec<TextureId>,
     /// What Image > Beautify does (from Task settings).
@@ -410,6 +412,7 @@ impl Editor {
             style_open: false,
             image_menu: None,
             before_transform: Vec::new(),
+            after_transform: Vec::new(),
             retired: Vec::new(),
             beautify: lx_core::beautify::Beautify::default(),
         }
@@ -432,6 +435,7 @@ impl Editor {
         let old_doc = std::mem::replace(&mut self.doc, fresh);
         let old_base = std::mem::replace(&mut self.base, Arc::new(bitmap));
         self.before_transform.push((old_base, old_doc));
+        self.after_transform.clear();
         self.reset_view();
     }
 
@@ -440,11 +444,29 @@ impl Editor {
         if self.doc.can_undo() {
             self.doc.undo();
         } else if let Some((base, doc)) = self.before_transform.pop() {
-            self.base = base;
-            self.doc = doc;
+            let now_base = std::mem::replace(&mut self.base, base);
+            let now_doc = std::mem::replace(&mut self.doc, doc);
+            self.after_transform.push((now_base, now_doc));
             self.reset_view();
         }
         self.selected = None;
+    }
+
+    /// Redo, including a rotate or flip that was undone.
+    fn redo(&mut self) {
+        if self.doc.can_redo() {
+            self.doc.redo();
+        } else if let Some((base, doc)) = self.after_transform.pop() {
+            let now_base = std::mem::replace(&mut self.base, base);
+            let now_doc = std::mem::replace(&mut self.doc, doc);
+            self.before_transform.push((now_base, now_doc));
+            self.reset_view();
+        }
+        self.selected = None;
+    }
+
+    fn can_redo(&self) -> bool {
+        self.doc.can_redo() || !self.after_transform.is_empty()
     }
 
     fn can_undo(&self) -> bool {
@@ -676,8 +698,7 @@ impl Editor {
             self.undo();
         }
         if redo {
-            self.doc.redo();
-            self.selected = None;
+            self.redo();
         }
         if delete {
             if let Some(id) = self.selected.take() {
@@ -806,7 +827,7 @@ impl Editor {
                 B::Act(icon, tip, a) => {
                     let enabled = match a {
                         Act::Undo => self.can_undo(),
-                        Act::Redo => self.doc.can_redo(),
+                        Act::Redo => self.can_redo(),
                         Act::Delete => self.selected.is_some(),
                         _ => true,
                     };
@@ -851,10 +872,7 @@ impl Editor {
             Some(Act::Upload) => self.requests.push(Request::Upload),
             Some(Act::Pin) => self.requests.push(Request::Pin),
             Some(Act::Undo) => self.undo(),
-            Some(Act::Redo) => {
-                self.doc.redo();
-                self.selected = None;
-            }
+            Some(Act::Redo) => self.redo(),
             Some(Act::Delete) => {
                 if let Some(id) = self.selected.take() {
                     self.doc.checkpoint();
@@ -1537,6 +1555,10 @@ mod tests {
         rig.frame(vec![z(false), egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
         assert_eq!((rig.editor.base.width(), rig.editor.base.height()), (400, 300));
         assert_eq!(rig.editor.doc.items().len(), 1, "the arrow is editable again");
+        let y = |pressed| egui::Event::Key { key: Key::Y, physical_key: None, pressed, repeat: false, modifiers: ctrl };
+        rig.frame(vec![egui::Event::ModifiersChanged(ctrl), y(true)]);
+        rig.frame(vec![y(false), egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+        assert_eq!((rig.editor.base.width(), rig.editor.base.height()), (300, 400), "redo turns it again");
     }
 
     #[test]

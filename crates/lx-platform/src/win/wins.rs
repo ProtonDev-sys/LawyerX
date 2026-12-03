@@ -336,6 +336,31 @@ pub fn explorer_menu_enabled() -> bool {
     }
 }
 
+/// If the right-click entries are on but the program they run no longer exists (LawyerX was
+/// moved), points them at this copy. Another copy that still exists (an installed one,
+/// while a development build runs) is left alone. Does nothing when they are off.
+pub fn refresh_explorer_menu() {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    if !explorer_menu_enabled() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else { return };
+    let path = super::wide(&format!(r"{EXPLORER_MENU_ROOT}\{}\command", EXPLORER_VERBS[0].0));
+    let mut buf = vec![0u16; 1024];
+    let mut size = (buf.len() * 2) as u32;
+    let current = unsafe { RegGetValueW(HKEY_CURRENT_USER, windows::core::PCWSTR(path.as_ptr()), windows::core::PCWSTR::null(), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut size)) };
+    let stored = if current.is_ok() { super::from_wide(&buf) } else { String::new() };
+    // The command starts with the program's path in quotes.
+    let program = stored.strip_prefix('"').and_then(|s| s.split('"').next()).map(std::path::PathBuf::from);
+    if program.as_deref().is_some_and(|p| p.exists()) || stored == explorer_command(&exe, EXPLORER_VERBS[0].2) {
+        return;
+    }
+    {
+        log::info!("Explorer entries pointed at another copy of LawyerX; updating them");
+        let _ = set_explorer_menu(true);
+    }
+}
+
 /// Adds or removes the right-click entries. Returns true if every change was made.
 pub fn set_explorer_menu(enabled: bool) -> bool {
     use windows::core::PCWSTR;

@@ -3053,6 +3053,8 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 if std::mem::take(&mut self.pending_tray_menu) {
                     self.refresh_tray();
+                    // After ready, off the start-up path: keep Explorer's entries pointing here.
+                    wins::refresh_explorer_menu();
                 }
                 if let Some((capture, copied)) = self.pending_toast.take() {
                     self.show_toast(el, capture, copied);
