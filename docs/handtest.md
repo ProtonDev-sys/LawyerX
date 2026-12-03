@@ -51,7 +51,10 @@ Note anything that is not as described, with the line number.
     "Grab text", tick only Recognize text (OCR), and click its hotkey button to give it a shortcut.
     Press the shortcut and select some text on screen; the text, not the image, is on the clipboard.
 16. Right-click the tray icon: ShareX's menu, with icons. Capture > Monitor > 1 captures that monitor.
-    Tools > Screen color picker: click a pixel, then paste: a hex colour.
+    Tools > Screen color picker: click a pixel, then paste: a hex colour. Tools > Ruler: drag, read
+    the label, press Enter, paste: the measurement. Tools > OCR on some text: the toast shows the
+    text. Copy a URL, then Tools > QR code from clipboard text; point a phone at the pinned code;
+    then Tools > Scan QR code over it: the URL comes back.
 
 ## Benchmark
 

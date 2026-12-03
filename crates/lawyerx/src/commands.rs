@@ -46,6 +46,8 @@ pub enum Cmd {
     PinRegion,
     OcrRegion,
     QrScan,
+    /// A QR code of the clipboard's text, pinned to the screen.
+    QrFromClipboard,
     ScreenColorPicker,
     /// Measure on screen.
     Ruler,
@@ -161,6 +163,7 @@ impl Builder {
             Entry::Sep,
             self.item("text-recognition", "OCR...", Cmd::OcrRegion),
             self.item("qr-scan", "Scan QR code...", Cmd::QrScan),
+            self.item("qr-code", "QR code from clipboard text", Cmd::QrFromClipboard),
             Entry::Sep,
             self.keyed("search", "Command palette...", Cmd::Palette, &s.hotkeys.palette),
         ]

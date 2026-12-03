@@ -1195,6 +1195,21 @@ impl App {
                 self.settings_changed();
             }
             Cmd::UploadFile => self.upload_file(el),
+            Cmd::QrFromClipboard => {
+                let text = os::clipboard::get_text().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+                let code = text.as_deref().and_then(|t| lx_core::qr::encode(t, 8));
+                match (text, code) {
+                    (Some(text), Some(qr)) => {
+                        let rect = Rect::new(i32::MIN, i32::MIN, qr.width() as i32, qr.height() as i32);
+                        self.open_pin(el, Capture { bitmap: Arc::new(qr), rect, app: String::new(), title: text });
+                    }
+                    (text, _) => {
+                        let why = if text.is_none() { "The clipboard has no text to turn into a QR code" } else { "The text is too long for a QR code" };
+                        let blank = Capture { bitmap: Arc::new(lx_core::Bitmap::filled(180, 100, [32, 32, 32, 255])), rect: Rect::new(0, 0, 180, 100), app: String::new(), title: String::new() };
+                        self.show_text_toast(el, blank, Err(why.into()));
+                    }
+                }
+            }
             Cmd::OpenImageEditor => self.open_image_file(el, false),
             Cmd::PinFile => self.open_image_file(el, true),
             Cmd::Workflow(i) => self.start_workflow(el, i),

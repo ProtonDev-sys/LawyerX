@@ -8,7 +8,8 @@ if you know ShareX you know where everything is.
 
 Left-click the tray icon to capture a region; double-click it to open the main window.
 Right-click it for ShareX's menu: Capture (fullscreen, a window, a monitor, region, last region,
-recording, screenshot delay), Upload, Workflows, Tools (colour picker, pin, image editor, OCR),
+recording, screenshot delay), Upload, Workflows, Tools (colour picker, ruler, pin, image editor,
+OCR, scan QR code, QR code from clipboard text),
 After capture tasks, After upload tasks, Destinations, the settings windows, and Disable hotkeys.
 
 The main window has the same menu on the left and your captures on the right as thumbnails.
@@ -86,6 +87,15 @@ In the palette:
 
 The list and the text index stay on this computer. Recognition uses Windows' own built-in
 engine; nothing is sent anywhere.
+
+## Tools
+
+- **Screen color picker**: click a pixel; its hex value is copied.
+- **Ruler**: drag to measure width, height, length and angle; the measurement stays until the next
+  drag, and Enter or C copies it.
+- **OCR**: select an area; its text is copied and shown in the corner.
+- **Scan QR code**: select an area; the text of every QR code in it is copied and shown.
+- **QR code from clipboard text**: pins a QR code of the copied text to the screen.
 
 ## Pins
 

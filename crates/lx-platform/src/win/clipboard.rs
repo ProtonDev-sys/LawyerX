@@ -246,6 +246,31 @@ pub fn provide_png(generation: u64, png: Arc<Vec<u8>>) {
     }
 }
 
+/// The clipboard's text, if it holds any.
+pub fn get_text() -> Option<String> {
+    let owner = owner()?;
+    if !open(owner) {
+        return None;
+    }
+    unsafe {
+        let text = GetClipboardData(CF_UNICODETEXT).ok().and_then(|h| {
+            let h = HGLOBAL(h.0);
+            let p = GlobalLock(h) as *const u16;
+            if p.is_null() {
+                return None;
+            }
+            // CF_UNICODETEXT is NUL-terminated; never read past the block.
+            let max = windows::Win32::System::Memory::GlobalSize(h) / 2;
+            let len = (0..max).take_while(|&i| *p.add(i) != 0).count();
+            let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, len));
+            let _ = GlobalUnlock(h);
+            Some(s)
+        });
+        let _ = CloseClipboard();
+        text
+    }
+}
+
 pub fn set_text(text: &str) -> bool {
     let Some(owner) = owner() else { return false };
     if !open(owner) {
