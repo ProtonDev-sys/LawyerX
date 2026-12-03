@@ -301,6 +301,8 @@ pub struct App {
     pending_scroll: Option<Rect>,
     /// Area of the last region screenshot, for "capture last region again".
     last_region: Option<Rect>,
+    /// The capture whose actions are still running; its file steps wait for them.
+    actions_pending: Option<u64>,
     /// The last recording's area (Start/Stop screen recording using last region).
     last_record_region: Option<Rect>,
     /// Each area of the last region capture (several in multi-region mode).
@@ -525,6 +527,7 @@ impl App {
             last_region: None,
             last_regions: Vec::new(),
             last_record_region: None,
+            actions_pending: None,
             custom_region_for: None,
             direct_mask: Vec::new(),
             last_capture_rect: None,
@@ -1275,7 +1278,7 @@ impl App {
             CaptureKind::ActiveMonitor => self.gfx.as_ref().and_then(|g| g.monitors().into_iter().find(|m| m.rect.contains(cursor)).map(|m| m.rect)),
             _ => None,
         };
-        self.forced_tasks = Some(crate::settings::Tasks { copy_image: false, save: true, upload: None, open_editor: false, pin: false, copy_text: false, show_card: false, copy_file: false, copy_path: false, show_in_folder: false, beautify: false, copy_link: false, open_link: false, copy_folder: false, delete_file: false });
+        self.forced_tasks = Some(crate::settings::Tasks { copy_image: false, save: true, upload: None, open_editor: false, pin: false, copy_text: false, show_card: false, copy_file: false, copy_path: false, show_in_folder: false, beautify: false, copy_link: false, open_link: false, copy_folder: false, delete_file: false, actions: Vec::new() });
         self.capture_direct(area);
         self.forced_tasks = None;
     }
@@ -1727,6 +1730,8 @@ impl App {
         let upload = tasks.upload.as_ref().and_then(|name| self.settings.destinations.iter().find(|d| &d.name == name)).cloned();
         self.upload_tasks = Some((seq, tasks.copy_link, tasks.open_link));
         self.file_tasks = (tasks.save && (tasks.copy_file || tasks.copy_path || tasks.copy_folder || tasks.show_in_folder || tasks.delete_file)).then(|| (seq, tasks.clone()));
+        // With actions, the file steps wait for the file the actions leave.
+        self.actions_pending = (tasks.save && !tasks.actions.is_empty()).then_some(seq);
         if let Some(services) = &self.services {
             services.send(Job::Add {
                 seq,
@@ -1737,6 +1742,7 @@ impl App {
                 index_text: self.settings.app().index_text,
                 upload: upload.clone(),
                 format: format.clone(),
+                actions: if tasks.save { tasks.actions.clone() } else { Vec::new() },
             });
             if tasks.copy_text {
                 services.send(Job::Recognize { tag: COPY_TEXT_TAG, bitmap: capture.bitmap.clone() });
@@ -2144,7 +2150,7 @@ impl App {
                 let capture = Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: "Clipboard".into() };
                 self.capture_seq += 1;
                 let save_dir = self.settings.task().save.then(|| self.settings.save_dir());
-                self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir, clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: Some(dest), format: self.settings.save_format() });
+                self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir, clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: Some(dest), format: self.settings.save_format(), actions: Vec::new() });
                 self.pending_upload = true;
                 self.pending_toast = Some((capture, false));
                 let _ = self.proxy.send_event(UserEvent::Wake);
@@ -2751,12 +2757,12 @@ impl App {
             }
             "save" => {
                 self.capture_seq += 1;
-                self.service(Job::Add { seq: self.capture_seq, capture, save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: None, format: self.settings.save_format() });
+                self.service(Job::Add { seq: self.capture_seq, capture, save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: None, format: self.settings.save_format(), actions: Vec::new() });
             }
             "upload" => match self.settings.upload_destination().cloned() {
                 Some(dest) => {
                     self.capture_seq += 1;
-                    self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir: self.settings.task().save.then(|| self.settings.save_dir()), clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: Some(dest), format: self.settings.save_format() });
+                    self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir: self.settings.task().save.then(|| self.settings.save_dir()), clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: Some(dest), format: self.settings.save_format(), actions: Vec::new() });
                     self.pending_upload = true;
                     self.pending_toast = Some((capture, false));
                     let _ = self.proxy.send_event(UserEvent::Wake);
@@ -3161,6 +3167,14 @@ impl App {
                     self.dialogs.appwin.integration.autostart = self.dialogs.autostart;
                 }
                 R::Combine(ids, vertical) => self.service(Job::Combine { ids, vertical }),
+                R::BrowseActionProgram => {
+                    if let Some(p) = wins::pick_file(self.owner_hwnd(), "Choose program", "All files", "*.*") {
+                        if let Some(e) = self.dialogs.taskwin.actions.edit.as_mut() {
+                            e.path = p.to_string_lossy().into_owned();
+                        }
+                        self.redraw_dialogs();
+                    }
+                }
                 R::SelectCustomRegion(row) => {
                     self.custom_region_for = Some(row);
                     self.pending_delayed = Some((Delayed::PickCustomRegion, Instant::now()));
@@ -3303,8 +3317,51 @@ impl App {
         }
     }
 
+    /// The after capture steps that use the saved file (WorkerTask.DoFileJobs), in ShareX's order.
+    fn file_steps(&mut self, seq: u64, p: &std::path::Path) {
+        let Some((_, tasks)) = self.file_tasks.take_if(|(s, _)| *s == seq) else { return };
+        // One of these, in this order, as ShareX.
+        if tasks.copy_file {
+            os::clipboard::set_files(&[p.to_path_buf()]);
+        } else if tasks.copy_path {
+            os::clipboard::set_text(&p.to_string_lossy());
+        } else if tasks.copy_folder {
+            if let Some(dir) = p.parent() {
+                os::clipboard::set_text(&dir.to_string_lossy());
+            }
+        }
+        if tasks.show_in_folder {
+            wins::reveal_in_folder(p);
+        }
+        // "Delete file locally" runs when the task is done: now, or after the upload.
+        if tasks.delete_file {
+            if tasks.upload.is_some() {
+                self.delete_after_upload = Some((seq, p.to_path_buf()));
+            } else if let Err(e) = std::fs::remove_file(p) {
+                log::warn!("could not delete {}: {e}", p.display());
+            }
+        }
+    }
+
     fn service_reply(&mut self, el: &ActiveEventLoop, reply: Reply) {
         match reply {
+            Reply::ActionsDone { seq, path } => {
+                if self.actions_pending == Some(seq) {
+                    self.actions_pending = None;
+                }
+                match path {
+                    Some(p) => {
+                        log::info!("actions done: {}", p.display());
+                        self.file_steps(seq, &p);
+                        if let Some(t) = self.toast.as_mut().filter(|t| t.seq == seq) {
+                            t.saved = Some(p);
+                        }
+                    }
+                    None => {
+                        self.file_tasks = None;
+                    }
+                }
+            }
             Reply::Added { seq, id, path, error, ms } => {
                 if path.is_some() && id.is_some() && seq == self.capture_seq {
                     // The file can be reloaded on demand, so the pixels need not stay in memory.
@@ -3313,29 +3370,10 @@ impl App {
                 }
                 if let Some(p) = &path {
                     log::info!("saved {} ({ms:.1} ms){}", p.display(), id.map(|i| format!(", history entry {i}")).unwrap_or_default());
-                    // After capture steps that need the file, in ShareX's order.
-                    if let Some((_, tasks)) = self.file_tasks.take_if(|(s, _)| *s == seq) {
-                        // One of these, in this order, as ShareX (WorkerTask.DoAfterCaptureJobs).
-                        if tasks.copy_file {
-                            os::clipboard::set_files(std::slice::from_ref(p));
-                        } else if tasks.copy_path {
-                            os::clipboard::set_text(&p.to_string_lossy());
-                        } else if tasks.copy_folder {
-                            if let Some(dir) = p.parent() {
-                                os::clipboard::set_text(&dir.to_string_lossy());
-                            }
-                        }
-                        if tasks.show_in_folder {
-                            wins::reveal_in_folder(p);
-                        }
-                        // "Delete file locally" runs when the task is done: now, or after the upload.
-                        if tasks.delete_file {
-                            if tasks.upload.is_some() {
-                                self.delete_after_upload = Some((seq, p.clone()));
-                            } else if let Err(e) = std::fs::remove_file(p) {
-                                log::warn!("could not delete {}: {e}", p.display());
-                            }
-                        }
+                    // After capture steps that need the file, in ShareX's order (after the
+                    // actions, when there are any).
+                    if self.actions_pending != Some(seq) {
+                        self.file_steps(seq, p);
                     }
                 }
                 if let Some(e) = &error {
@@ -3669,7 +3707,7 @@ impl App {
                         let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
                         let capture = Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: source };
                         self.capture_seq += 1;
-                        self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: Some(dest), format: self.settings.save_format() });
+                        self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: Some(dest), format: self.settings.save_format(), actions: Vec::new() });
                         self.pending_upload = true;
                         self.pending_toast = Some((capture, false));
                         let _ = self.proxy.send_event(UserEvent::Wake);
@@ -3681,7 +3719,7 @@ impl App {
                         let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
                         let capture = Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: source };
                         if let Some(services) = &self.services {
-                            services.send(Job::Add { seq: 0, capture, save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: None, format: self.settings.save_format() });
+                            services.send(Job::Add { seq: 0, capture, save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: None, format: self.settings.save_format(), actions: Vec::new() });
                         }
                     }
                 }

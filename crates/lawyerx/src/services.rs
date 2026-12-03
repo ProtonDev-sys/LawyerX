@@ -96,7 +96,8 @@ impl SaveFormat {
 
 pub enum Job {
     /// Record a new capture: optionally save it, add it to history, index its text.
-    Add { seq: u64, capture: Capture, save_dir: Option<PathBuf>, clipboard_generation: Option<u64>, remember: bool, index_text: bool, upload: Option<Destination>, format: SaveFormat },
+    /// `actions` run on the saved file (Perform actions) before it is uploaded.
+    Add { seq: u64, capture: Capture, save_dir: Option<PathBuf>, clipboard_generation: Option<u64>, remember: bool, index_text: bool, upload: Option<Destination>, format: SaveFormat, actions: Vec<crate::pipeline::ExternalProgram> },
     SetUrl { id: i64, url: String },
     /// Record a finished screen recording (already on disk).
     /// A file that already exists (a recording, or an image chosen with Upload file): kept in
@@ -136,6 +137,8 @@ pub enum LoadPurpose {
 #[derive(Debug)]
 pub enum Reply {
     Added { seq: u64, id: Option<i64>, path: Option<PathBuf>, error: Option<String>, ms: f64 },
+    /// The capture's actions have run; `path` is the file they left (None: one failed).
+    ActionsDone { seq: u64, path: Option<PathBuf> },
     Results { serial: u64, entries: Vec<Entry>, total: u64 },
     Thumbnail { id: i64, bitmap: Option<Bitmap> },
     Loaded { purpose: LoadPurpose, capture: Option<Capture>, error: Option<String> },
@@ -241,7 +244,7 @@ impl Services {
                 };
                 for job in rx {
                     match job {
-                        Job::Add { seq, capture, save_dir, clipboard_generation, remember, index_text, upload, format } => {
+                        Job::Add { seq, capture, save_dir, clipboard_generation, remember, index_text, upload, format, actions } => {
                             let t = Instant::now();
                             let mut path = None;
                             let mut error = None;
@@ -293,7 +296,24 @@ impl Services {
                                     Err(e) => log::error!("could not add capture to history: {e}"),
                                 }
                             }
-                            if let (Some(dest), Some((data, _, mime))) = (upload, encoded) {
+                            if let (false, Some(saved)) = (actions.is_empty(), path.clone()) {
+                                // ShareX runs the actions on the task's own thread, waiting for each
+                                // program; the upload then sends the file they left.
+                                let (proxy, store) = (proxy.clone(), upload_tx.clone());
+                                let _ = std::thread::Builder::new().name("lx-actions".into()).spawn(move || {
+                                    let done = run_actions(&actions, saved);
+                                    if let (Some(dest), Some(p)) = (upload, done.as_ref()) {
+                                        match std::fs::read(p) {
+                                            Ok(bytes) => {
+                                                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| pipeline::file_name(now));
+                                                spawn_upload(seq, dest, name, Arc::new(bytes), mime_of(p), id, store, proxy.clone());
+                                            }
+                                            Err(e) => log::error!("could not read {} to upload it: {e}", p.display()),
+                                        }
+                                    }
+                                    let _ = proxy.send_event(UserEvent::Service(Reply::ActionsDone { seq, path: done }));
+                                });
+                            } else if let (Some(dest), Some((data, _, mime))) = (upload, encoded) {
                                 let name = path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).or(name).unwrap_or_else(|| pipeline::file_name(now));
                                 spawn_upload(seq, dest, name, data, mime, id, upload_tx.clone(), proxy.clone());
                             }
@@ -493,6 +513,43 @@ pub fn mime_for(path: &std::path::Path) -> &'static str {
 }
 
 /// Uploads on its own thread: a slow server must not hold up saving or searching.
+/// Runs each action on the file in turn (WorkerTask.DoFileJobs): each works on the file the
+/// one before it left. None when an action's result file does not exist.
+fn run_actions(actions: &[crate::pipeline::ExternalProgram], mut file: PathBuf) -> Option<PathBuf> {
+    for a in actions {
+        let result = a.run(&file);
+        let next = result.as_ref().map(|(p, _)| p.clone()).unwrap_or_else(|| file.clone());
+        if !next.is_file() {
+            log::warn!("action result file does not exist: {}", next.display());
+            return None;
+        }
+        if let Some((p, delete)) = result {
+            if let Some(d) = delete {
+                if let Err(e) = std::fs::remove_file(&d) {
+                    log::warn!("could not delete the action's input {}: {e}", d.display());
+                }
+            }
+            file = p;
+        }
+    }
+    Some(file)
+}
+
+/// The upload type of a file an action left, from its extension.
+fn mime_of(p: &Path) -> &'static str {
+    match p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("bmp") => "image/bmp",
+        Some("webp") => "image/webp",
+        Some("tif" | "tiff") => "image/tiff",
+        Some("mp4") => "video/mp4",
+        Some("txt") => "text/plain",
+        _ => "application/octet-stream",
+    }
+}
+
 fn spawn_upload(seq: u64, dest: Destination, name: String, png: Arc<Vec<u8>>, mime: &'static str, history_id: Option<i64>, store: Sender<Job>, proxy: EventLoopProxy<UserEvent>) {
     let _ = std::thread::Builder::new().name("lx-upload".into()).spawn(move || {
         let t = Instant::now();

@@ -651,7 +651,7 @@ fn check_box(ui: &mut egui::Ui, sx: &Sx, text: &str, value: &mut bool, enabled: 
 }
 
 /// A Fluent check box: a 20 px box with 4 px corners, accent filled with a check when on.
-fn check_box_response(ui: &mut egui::Ui, sx: &Sx, text: &str, value: &mut bool, enabled: bool) -> egui::Response {
+pub(crate) fn check_box_response(ui: &mut egui::Ui, sx: &Sx, text: &str, value: &mut bool, enabled: bool) -> egui::Response {
     let font = theme::ui(sx::FONT);
     let tw = ui.painter().layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x;
     let (r, resp) = ui.allocate_exact_size(vec2((20.0 + 8.0 + tw).min(ui.available_width()), d::CHECK_H), if enabled { Sense::click() } else { Sense::hover() });
@@ -669,12 +669,19 @@ fn check_box_response(ui: &mut egui::Ui, sx: &Sx, text: &str, value: &mut bool, 
         p.rect_filled(b, CornerRadius::same(4), if hover { sx.control_hover } else { sx.control });
         p.rect_stroke(b, CornerRadius::same(4), Stroke::new(1.0, if enabled { sx.text_secondary.gamma_multiply(0.8) } else { dim(sx.text_secondary) }), StrokeKind::Inside);
     }
+    if text.is_empty() {
+        return resp;
+    }
     let label = truncate(p, text, font.clone(), r.width() - 28.0);
     p.text(pos2(b.max.x + 8.0, r.center().y), Align2::LEFT_CENTER, label, font, if enabled { sx.text } else { dim(sx.text) });
     resp
 }
 
-fn text_box(ui: &mut egui::Ui, sx: &Sx, value: &mut String, w: f32, enabled: bool) -> bool {
+pub(crate) fn text_box(ui: &mut egui::Ui, sx: &Sx, value: &mut String, w: f32, enabled: bool) -> bool {
+    text_box_response(ui, sx, value, w, enabled).changed()
+}
+
+pub(crate) fn text_box_response(ui: &mut egui::Ui, sx: &Sx, value: &mut String, w: f32, enabled: bool) -> egui::Response {
     let (r, _) = ui.allocate_exact_size(vec2(w, d::CONTROL_H), Sense::hover());
     let edit = egui::TextEdit::singleline(value)
         .font(theme::ui(sx::FONT))
@@ -687,8 +694,7 @@ fn text_box(ui: &mut egui::Ui, sx: &Sx, value: &mut String, w: f32, enabled: boo
     let focused = child.memory(|m| m.focused()) == Some(focused_id);
     ui.painter().rect_filled(r, CornerRadius::same(4), sx.control);
     ui.painter().rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, if focused { sx.accent_border } else { sx.control_border }), StrokeKind::Inside);
-    let resp = child.add_enabled(enabled, edit.min_size(r.size()));
-    resp.changed()
+    child.add_enabled(enabled, edit.min_size(r.size()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -739,9 +745,14 @@ fn number_box(ui: &mut egui::Ui, sx: &Sx, value: &mut f64, min: f64, max: f64, s
 }
 
 fn button(ui: &mut egui::Ui, sx: &Sx, text: &str, enabled: bool) -> egui::Response {
+    button_min(ui, sx, text, 0.0, enabled)
+}
+
+/// A button at least `min_w` wide.
+pub(crate) fn button_min(ui: &mut egui::Ui, sx: &Sx, text: &str, min_w: f32, enabled: bool) -> egui::Response {
     let font = theme::semibold(sx::FONT);
     let tw = ui.painter().layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x;
-    let (r, resp) = ui.allocate_exact_size(vec2(tw + 2.0 * d::BUTTON_PAD.0, d::CONTROL_H), if enabled { Sense::click() } else { Sense::hover() });
+    let (r, resp) = ui.allocate_exact_size(vec2((tw + 2.0 * d::BUTTON_PAD.0).max(min_w), d::CONTROL_H), if enabled { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
     p.rect_filled(r, CornerRadius::same(4), if enabled && resp.hovered() { sx.control_hover } else { sx.control });
     p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, sx.control_border), StrokeKind::Inside);

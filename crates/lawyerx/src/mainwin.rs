@@ -39,6 +39,8 @@ pub enum Request {
     PickFolder(bool),
     /// Select the pre-configured region on screen, for this hotkey row (or the defaults).
     SelectCustomRegion(Option<usize>),
+    /// Choose the program of the action being edited in Task settings.
+    BrowseActionProgram,
     /// Add or remove Explorer's right-click entries.
     SetExplorerMenu(bool),
     ThemeChanged,

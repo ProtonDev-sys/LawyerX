@@ -240,3 +240,163 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// One of ShareX's actions (ExternalProgram): a program run on the saved file after capture.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct ExternalProgram {
+    pub active: bool,
+    pub name: String,
+    pub path: String,
+    pub args: String,
+    /// The output file's extension; empty means the program changes the file in place.
+    pub output_ext: String,
+    /// Only files with these extensions (any separators, "jpg png"); empty means all.
+    pub extensions: String,
+    pub hidden: bool,
+    pub delete_input: bool,
+}
+
+impl ExternalProgram {
+    /// From an entry of TaskSettings.ExternalPrograms.
+    pub fn of(v: &serde_json::Value) -> Self {
+        let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let b = |k: &str| v.get(k).and_then(|x| x.as_bool()).unwrap_or(false);
+        Self { active: b("IsActive"), name: s("Name"), path: s("Path"), args: s("Args"), output_ext: s("OutputExtension"), extensions: s("Extensions"), hidden: b("HiddenWindow"), delete_input: b("DeleteInputFile") }
+    }
+
+    /// ExternalProgram.CheckExtension: the file ends in one of the listed extensions.
+    pub fn takes(&self, path: &str) -> bool {
+        if path.trim().is_empty() {
+            return false;
+        }
+        if self.extensions.trim().is_empty() {
+            return true;
+        }
+        let lower = path.to_lowercase();
+        self.extensions.split(|c: char| !c.is_alphanumeric()).filter(|e| !e.is_empty()).any(|e| lower.ends_with(&format!(".{}", e.to_lowercase())))
+    }
+
+    /// The command line's arguments and the output path, as ExternalProgram.Run builds them.
+    pub fn arguments(&self, input: &str) -> (String, String) {
+        if self.args.is_empty() {
+            return (format!("\"{input}\""), input.to_string());
+        }
+        let mut output = input.to_string();
+        if !self.output_ext.trim().is_empty() {
+            let p = Path::new(input);
+            let stem = p.with_extension("");
+            output = stem.to_string_lossy().into_owned();
+            if !self.output_ext.starts_with('.') {
+                output.push('.');
+            }
+            output.push_str(&self.output_ext);
+        }
+        // CodeMenuEntryActions.Parse: %input quoted first, then $input bare; the same for output.
+        let a = self.args.replace("%input", &format!("\"{input}\"")).replace("$input", input);
+        let a = a.replace("%output", &format!("\"{output}\"")).replace("$output", &output);
+        (a, output)
+    }
+
+    /// Runs the program on `input` and waits for it. Returns the file it produced (the output
+    /// file, or the input changed in place), or None when it did not run. Also returns the
+    /// input to delete afterwards, when "Delete input file" applies.
+    pub fn run(&self, input: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
+        let program = expand_folder_vars(&self.path);
+        let input_s = input.to_string_lossy().trim_matches('"').to_string();
+        if program.is_empty() || !Path::new(&program).is_file() || !self.takes(&input_s) {
+            return None;
+        }
+        let (args, output) = self.arguments(&input_s);
+        log::info!("action {:?}: \"{program}\" {args}", self.name);
+        let mut cmd = std::process::Command::new(&program);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.raw_arg(&args);
+            if self.hidden {
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+        }
+        if let Err(e) = cmd.status() {
+            log::warn!("action {:?} could not run: {e}", self.name);
+            return None;
+        }
+        let out = PathBuf::from(&output);
+        if out.is_file() {
+            let delete = (self.delete_input && !input_s.eq_ignore_ascii_case(&output)).then(|| PathBuf::from(&input_s));
+            return Some((out, delete));
+        }
+        Some((PathBuf::from(input_s), None))
+    }
+}
+
+/// FileHelpers.ExpandFolderVariables: %SpecialFolder% names and environment variables.
+pub fn expand_folder_vars(path: &str) -> String {
+    let env = |k: &str| std::env::var(k).unwrap_or_default();
+    let profile = env("USERPROFILE");
+    let windir = env("windir");
+    let special: [(&str, String); 14] = [
+        ("ProgramFilesX86", env("ProgramFiles(x86)")),
+        ("CommonProgramFilesX86", env("CommonProgramFiles(x86)")),
+        ("MyDocuments", format!("{profile}\\Documents")),
+        ("Personal", format!("{profile}\\Documents")),
+        ("MyPictures", format!("{profile}\\Pictures")),
+        ("MyVideos", format!("{profile}\\Videos")),
+        ("MyMusic", format!("{profile}\\Music")),
+        ("Desktop", format!("{profile}\\Desktop")),
+        ("DesktopDirectory", format!("{profile}\\Desktop")),
+        ("ApplicationData", env("APPDATA")),
+        ("LocalApplicationData", env("LOCALAPPDATA")),
+        ("CommonApplicationData", env("ProgramData")),
+        ("Windows", windir.clone()),
+        ("System", format!("{windir}\\System32")),
+    ];
+    let mut out = path.to_string();
+    for (name, value) in special {
+        let pat = format!("%{name}%");
+        while let Some(i) = out.to_ascii_lowercase().find(&pat.to_ascii_lowercase()) {
+            out.replace_range(i..i + pat.len(), &value);
+        }
+    }
+    // Environment variables (%ProgramFiles%, %UserProfile%, ...), ignoring case as Windows does.
+    let mut result = String::new();
+    let mut rest = out.as_str();
+    while let Some(a) = rest.find('%') {
+        let Some(b) = rest[a + 1..].find('%') else { break };
+        let name = &rest[a + 1..a + 1 + b];
+        result.push_str(&rest[..a]);
+        match std::env::vars_os().find(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case(name)) {
+            Some((_, v)) => {
+                result.push_str(&v.to_string_lossy());
+                rest = &rest[a + 2 + b..];
+            }
+            None => {
+                result.push('%');
+                rest = &rest[a + 1..];
+            }
+        }
+    }
+    result.push_str(rest);
+    result
+}
+
+#[cfg(test)]
+mod action_tests {
+    use super::*;
+
+    #[test]
+    fn actions_build_their_command_line_as_sharex() {
+        let mut a = ExternalProgram { args: "\"$input\"".into(), ..Default::default() };
+        assert_eq!(a.arguments(r"C:\a b\x.png"), (r#""C:\a b\x.png""#.into(), r"C:\a b\x.png".into()));
+        a.args = "-i %input -o $output".into();
+        a.output_ext = "webp".into();
+        assert_eq!(a.arguments(r"C:\s\x.png"), (r#"-i "C:\s\x.png" -o C:\s\x.webp"#.into(), r"C:\s\x.webp".into()));
+        a.args.clear();
+        assert_eq!(a.arguments("y.png").0, "\"y.png\"");
+        a.extensions = "jpg, PNG".into();
+        assert!(a.takes("shot.png") && !a.takes("shot.gif") && !a.takes(""));
+        std::env::set_var("LX_TEST_DIR", r"D:\tools");
+        assert_eq!(expand_folder_vars(r"%lx_test_dir%\p.exe %nope%"), r"D:\tools\p.exe %nope%");
+    }
+}

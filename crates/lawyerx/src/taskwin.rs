@@ -27,6 +27,8 @@ pub enum TaskRequest {
     PickScreenshotsFolder,
     /// Select the pre-configured region on screen (for this hotkey, or the defaults).
     SelectRegion,
+    /// Choose the program for the action being edited.
+    BrowseProgram,
 }
 
 pub struct TaskWin {
@@ -34,6 +36,8 @@ pub struct TaskWin {
     /// The hotkey row whose settings are edited, or `None` for the default task settings.
     pub row: Option<usize>,
     pub requests: Vec<TaskRequest>,
+    /// The Actions page's selection and action editor.
+    pub actions: crate::actionedit::ActionsUi,
 }
 
 fn nav(row: bool) -> Vec<NavItem> {
@@ -64,7 +68,7 @@ pub fn title(s: &Settings, row: Option<usize>) -> String {
 
 impl TaskWin {
     pub fn new(row: Option<usize>) -> Self {
-        Self { ui: SettingsUi::new(if row.is_some() { "task" } else { "general-notifications" }), row, requests: Vec::new() }
+        Self { ui: SettingsUi::new(if row.is_some() { "task" } else { "general-notifications" }), row, requests: Vec::new(), actions: Default::default() }
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, s: &mut Settings, dark: bool) {
@@ -124,12 +128,28 @@ impl TaskWin {
                 "tools" => tools_page(p, &mut c),
                 "tools-image-editor" => image_editor_page(p, &mut c),
                 "tools-mouse-highlighter" => highlighter_page(p, &mut c),
-                "actions" => actions_page(p, &mut c),
+                "actions" => actions_page(p, &mut c, &mut self.actions),
                 "watch-folders" => watch_page(p, &mut c),
                 "advanced" => advanced_page(p, &mut c),
                 _ => {}
             }
         });
+        // The action editor, over the whole window.
+        if self.actions.edit.is_some() {
+            let full = ui.ctx().content_rect();
+            let actions = &mut self.actions;
+            let request = egui::Area::new(egui::Id::NULL.with("action-editor"))
+                // Above the settings pages, which draw some of their parts in the foreground.
+                .order(egui::Order::Tooltip)
+                .fade_in(false)
+                .constrain(false)
+                .fixed_pos(full.min)
+                .show(ui.ctx(), |ui| crate::actionedit::editor(ui, full, &sx, actions, &mut doc))
+                .inner;
+            if let Some(crate::actionedit::EditorRequest::Browse) = request {
+                self.requests.push(TaskRequest::BrowseProgram);
+            }
+        }
         if let Some(g) = goto {
             self.ui.selected = g;
         }
@@ -743,22 +763,10 @@ fn highlighter_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     });
 }
 
-fn actions_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
+fn actions_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>, st: &mut crate::actionedit::ActionsUi) {
     let live = c.override_card(p, "UseDefaultActions", "Override actions");
-    let rows: Vec<String> = c
-        .doc
-        .get("ExternalPrograms")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().map(|x| format!("{}  \u{2014} {}", x.get("Name").and_then(Value::as_str).unwrap_or(""), x.get("Path").and_then(Value::as_str).unwrap_or(""))).collect())
-        .unwrap_or_default();
     p.card_enabled(live, "Actions", |p| {
-        p.enabled(false, |p| list_box(p, &rows, 230.0));
-        p.line(|p| {
-            p.button_soon("Add...");
-            p.button_soon("Edit...");
-            p.button_soon("Duplicate");
-            p.button_soon("Remove");
-        });
+        crate::actionedit::page(p, c.doc, live, st);
         p.hint("You can enable or disable actions from After capture tasks \u{2192} Perform actions.");
     });
 }
@@ -866,7 +874,7 @@ mod tests {
                     "tools" => tools_page(&mut p, &mut c),
                     "tools-image-editor" => image_editor_page(&mut p, &mut c),
                     "tools-mouse-highlighter" => highlighter_page(&mut p, &mut c),
-                    "actions" => actions_page(&mut p, &mut c),
+                    "actions" => actions_page(&mut p, &mut c, &mut Default::default()),
                     "watch-folders" => watch_page(&mut p, &mut c),
                     "advanced" => advanced_page(&mut p, &mut c),
                     other => panic!("page {other} is not built"),

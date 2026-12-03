@@ -657,6 +657,23 @@ fn shots_task_settings() {
             let row_name = row.map(|r| format!("-row{r}")).unwrap_or_default();
             rig.save(&format!("{}task-{page}{row_name}.png", if dark { "" } else { "light-" }));
         }
+        // The Actions page with two actions, then its editor open.
+        s.task_mut().set("ExternalPrograms", serde_json::json!([
+            { "IsActive": true, "Name": "Paint", "Path": "%windir%\\system32\\mspaint.exe", "Args": "\"$input\"" },
+            { "IsActive": false, "Name": "Optimise PNG", "Path": "C:\\Tools\\oxipng.exe", "Args": "-o 4 \"$input\"", "Extensions": "png", "HiddenWindow": true }
+        ]));
+        let mut tw = TaskWin::new(None);
+        tw.ui.selected = "actions";
+        tw.actions.selected = Some(1);
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| tw.show(ui, &mut s, dark));
+        }
+        rig.save(&format!("{}task-actions.png", if dark { "" } else { "light-" }));
+        tw.actions.add();
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| tw.show(ui, &mut s, dark));
+        }
+        rig.save(&format!("{}task-action-editor.png", if dark { "" } else { "light-" }));
     }
 }
 
