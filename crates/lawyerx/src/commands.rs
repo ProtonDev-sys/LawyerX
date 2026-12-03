@@ -93,6 +93,8 @@ pub enum Cmd {
     /// Task settings for this hotkey row.
     EditTask(usize),
     Exit,
+    /// Open the tray icon's menu (ShareX's Toggle tray menu).
+    ShowTrayMenu,
 }
 
 /// Builds menus: entries refer to commands by index into `cmds`.

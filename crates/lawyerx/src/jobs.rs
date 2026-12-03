@@ -178,6 +178,7 @@ impl Job {
             Job::OpenHistory => Cmd::Dialog(Dialog::History),
             Job::OpenImageHistory => Cmd::Dialog(Dialog::ImageHistory),
             Job::ExitShareX => Cmd::Exit,
+            Job::ToggleTrayMenu => Cmd::ShowTrayMenu,
             _ => return None,
         })
     }

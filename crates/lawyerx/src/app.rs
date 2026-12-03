@@ -2043,6 +2043,11 @@ impl App {
                 self.settings_changed();
             }
             Cmd::CustomWindow => self.capture_custom_window(el),
+            Cmd::ShowTrayMenu => {
+                if let Some(t) = &self._tray {
+                    t.show_menu();
+                }
+            }
             Cmd::UploadFile => self.upload_file(el),
             Cmd::UploadClipboard => self.upload_clipboard(el),
             Cmd::QrFromClipboard => {
