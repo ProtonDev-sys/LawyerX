@@ -656,6 +656,19 @@ impl Dialogs {
                     }
                     ui.label(RichText::new("Screenshots of text and windows are smallest and sharpest as PNG; photos and video frames as JPEG.").color(p.dim));
                 });
+                group(ui, p, "Auto capture", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Capture");
+                        egui::ComboBox::from_id_salt("auto-area").selected_text(capture_label(s.auto_capture_area)).show_ui(ui, |ui| {
+                            for k in [CaptureKind::Fullscreen, CaptureKind::ActiveMonitor, CaptureKind::Window, CaptureKind::LastRegion] {
+                                changed |= ui.selectable_value(&mut s.auto_capture_area, k, capture_label(k)).changed();
+                            }
+                        });
+                        ui.label("every");
+                        changed |= ui.add(egui::DragValue::new(&mut s.auto_capture_interval_s).range(1..=86_400).suffix(" s")).changed();
+                    });
+                    ui.label(RichText::new("Start and stop it from Capture > Auto capture. Auto captures are saved to the screenshots folder only.").color(p.dim));
+                });
                 group(ui, p, "File naming", |ui| {
                     ui.horizontal(|ui| {
                         ui.label("Pattern:");

@@ -93,6 +93,12 @@ In the palette:
 The list and the text index stay on this computer. Recognition uses Windows' own built-in
 engine; nothing is sent anywhere.
 
+## Auto capture
+
+Capture > Auto capture starts and stops capturing every N seconds (the entire screen, the active monitor,
+the active window or the last region; set in Task settings > Capture). Auto captures are only saved to
+the screenshots folder and history: the clipboard is left alone and no toast appears.
+
 ## Scrolling capture
 
 Capture > Scrolling capture: click the window (or drag the area) that scrolls. LawyerX puts the

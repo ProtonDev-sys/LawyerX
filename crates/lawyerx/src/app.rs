@@ -11,7 +11,7 @@ use crate::commands::{Builder, Cmd, Dialog, TaskFlag};
 use crate::dialogs::{self, Dialogs};
 use crate::mainwin::{self, MainWin};
 use crate::menus::Entry as MenuEntry;
-use crate::settings::TrayClick;
+use crate::settings::{CaptureKind, TrayClick};
 use crate::palette::{self, CommandPalette};
 use crate::services::{Job, LoadPurpose, Reply, Services};
 use crate::overlay::{self, FrameTex, Outcome, Purpose, Session};
@@ -265,6 +265,10 @@ pub struct App {
     pin_rect_pending: Option<Rect>,
     /// Scrolling capture in progress.
     scrolling: Option<Scrolling>,
+    /// When the next auto capture is due, while auto capture runs.
+    auto_next: Option<Instant>,
+    /// Steps that replace the usual ones for the next capture (auto capture only saves).
+    forced_tasks: Option<crate::settings::Tasks>,
     /// The workflow whose capture is in progress; its steps replace the default ones.
     active_workflow: Option<usize>,
     /// A delayed capture: which workflow (or plain action) and when.
@@ -445,6 +449,8 @@ impl App {
             pin_rect_pending: None,
             active_workflow: None,
             scrolling: None,
+            auto_next: None,
+            forced_tasks: None,
             pending_delayed: None,
             pending_warm: false,
             capture_seq: 0,
@@ -928,6 +934,27 @@ impl App {
         Some(composed)
     }
 
+    // ---- auto capture ----
+
+    /// One auto capture: saved only, never on the clipboard, no toast.
+    fn auto_capture_tick(&mut self) {
+        let every = Duration::from_secs(self.settings.auto_capture_interval_s.max(1) as u64);
+        self.auto_next = Some(Instant::now() + every);
+        if self.overlay.is_some() || self.scrolling.is_some() || self.recording_active() {
+            return;
+        }
+        let cursor = wins::cursor_pos();
+        let area = match self.settings.auto_capture_area {
+            CaptureKind::Window => wins::foreground_window().map(|w| w.rect),
+            CaptureKind::LastRegion => self.last_region,
+            CaptureKind::ActiveMonitor => self.gfx.as_ref().and_then(|g| g.monitors().into_iter().find(|m| m.rect.contains(cursor)).map(|m| m.rect)),
+            _ => None,
+        };
+        self.forced_tasks = Some(crate::settings::Tasks { copy_image: false, save: true, upload: None, open_editor: false, pin: false, copy_text: false, show_card: false, copy_file: false, copy_path: false, show_in_folder: false, beautify: false });
+        self.capture_direct(area);
+        self.forced_tasks = None;
+    }
+
     // ---- scrolling capture ----
 
     /// Starts scrolling capture of `area`: the pointer is put in its middle, and each step
@@ -1238,7 +1265,7 @@ impl App {
         self.last_capture_rect = Some(capture.rect);
         // A workflow's own steps, or the defaults from After capture.
         let workflow = self.active_workflow.take().and_then(|i| self.settings.workflows.get(i).cloned());
-        let tasks = self.settings.tasks_for(workflow.as_ref());
+        let tasks = self.forced_tasks.take().unwrap_or_else(|| self.settings.tasks_for(workflow.as_ref()));
         let mut capture = capture;
         if tasks.beautify {
             let t_b = Instant::now();
@@ -1443,6 +1470,15 @@ impl App {
                 self.settings.hotkeys_enabled = !self.settings.hotkeys_enabled;
                 self.settings_changed();
                 self.register_hotkeys();
+            }
+            Cmd::ToggleAutoCapture => {
+                let on = !self.settings.auto_capture_running;
+                self.settings.auto_capture_running = on;
+                let every = Duration::from_secs(self.settings.auto_capture_interval_s.max(1) as u64);
+                self.auto_next = on.then(|| Instant::now() + every);
+                log::info!("auto capture {} (every {} s)", if on { "started" } else { "stopped" }, every.as_secs());
+                self.refresh_tray();
+                self.redraw_main();
             }
             Cmd::OpenMain => self.open_main(el),
             Cmd::Exit => el.exit(),
@@ -2938,6 +2974,9 @@ impl ApplicationHandler<UserEvent> for App {
                         self.run_delayed(el, delayed);
                     }
                 }
+                if self.auto_next.is_some_and(|at| Instant::now() >= at) {
+                    self.auto_capture_tick();
+                }
                 if let Some(area) = self.pending_scroll.take() {
                     self.start_scrolling(area);
                 }
@@ -3102,6 +3141,13 @@ impl ApplicationHandler<UserEvent> for App {
                 next = Some(next.map_or(at, |n: Instant| n.min(at)));
             }
             // Otherwise an overlay is open; finish_overlay sends the wake when it closes.
+        }
+        if let Some(at) = self.auto_next {
+            if at <= now {
+                let _ = self.proxy.send_event(UserEvent::Wake);
+            } else {
+                next = Some(next.map_or(at, |n: Instant| n.min(at)));
+            }
         }
         if let Some(at) = self.scrolling.as_ref().map(|s| s.next_at) {
             if at <= now {

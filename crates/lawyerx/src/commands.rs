@@ -53,6 +53,7 @@ pub enum Cmd {
     /// Measure on screen.
     Ruler,
     ScrollingCapture,
+    ToggleAutoCapture,
     UploadFile,
     UploadClipboard,
     OpenImageEditor,
@@ -130,6 +131,7 @@ impl Builder {
             self.keyed("screen-recording", "Screen recording", Cmd::Capture(Action::Record), &hk(Action::Record)),
             self.keyed("animated-gif-maker", "Screen recording (GIF)", Cmd::Capture(Action::RecordGif), &hk(Action::RecordGif)),
             self.item("scrolling-capture", "Scrolling capture...", Cmd::ScrollingCapture),
+            self.check("Auto capture", s.auto_capture_running, Cmd::ToggleAutoCapture),
             Entry::Sep,
             Entry::sub("timer", "Screenshot delay", delays),
         ]
