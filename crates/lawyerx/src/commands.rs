@@ -21,6 +21,8 @@ pub enum Dialog {
     DebugLog,
     /// ShareX's Auto capture window.
     AutoCapture,
+    /// The Actions toolbar's editor.
+    ActionsToolbarEditor,
     /// Bring hotkeys, settings, uploaders and history over from ShareX.
     ImportShareX,
 }
@@ -97,6 +99,8 @@ pub enum Cmd {
     Exit,
     /// Open the tray icon's menu (ShareX's Toggle tray menu).
     ShowTrayMenu,
+    /// Show or close ShareX's Actions toolbar.
+    ToggleActionsToolbar,
 }
 
 /// Builds menus: entries refer to commands by index into `cmds`.
@@ -386,7 +390,7 @@ impl Builder {
             self.item("image-history", "Image history...", Cmd::Dialog(Dialog::ImageHistory)),
             Entry::Sep,
             Self::soon("restart-as-admin", "Restart as administrator"),
-            Self::soon("toolbar", "Actions toolbar"),
+            self.item("toolbar", "Actions toolbar", Cmd::ToggleActionsToolbar),
             self.item("window", "Show LawyerX", Cmd::OpenMain),
             self.item("exit", "Exit", Cmd::Exit),
         ]

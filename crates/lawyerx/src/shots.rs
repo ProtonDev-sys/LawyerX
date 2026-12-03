@@ -1074,3 +1074,33 @@ fn shots_after_capture_window() {
     rig.save("after-capture-url.png");
 }
 
+/// ShareX's Actions toolbar (default list) and its editor.
+#[test]
+#[ignore]
+fn shots_actions_toolbar() {
+    use crate::actionsbar::{self, BarView, EditorWin};
+    use crate::jobs::Job;
+    let mut items = vec![Some(Job::RectangleRegion), Some(Job::PrintScreen), Some(Job::ScreenRecorder), None, Some(Job::FileUpload), Some(Job::ClipboardUploadWithContentViewer)];
+    let mut width = 300.0;
+    if let Some(mut rig) = Rig::new(300.0, actionsbar::HEIGHT, true) {
+        rig.frame(vec![], |ui, _| width = actionsbar::ui(ui, &BarView { items: &items, locked: false, dark: true, drop_hover: false }).1);
+    }
+    let Some(mut rig) = Rig::new(width, actionsbar::HEIGHT, true) else { return };
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, _| {
+            actionsbar::ui(ui, &BarView { items: &items, locked: false, dark: true, drop_hover: false });
+        });
+    }
+    rig.save("actions-toolbar.png");
+    rig.frame(vec![], |ui, _| {
+        actionsbar::ui(ui, &BarView { items: &items, locked: false, dark: true, drop_hover: true });
+    });
+    rig.save("actions-toolbar-drop.png");
+    let mut ed = EditorWin::default();
+    let Some(mut rig) = Rig::new(620.0, 570.0, true) else { return };
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, _| ed.show(ui, &mut items, true));
+    }
+    rig.save("actions-toolbar-editor.png");
+}
+
