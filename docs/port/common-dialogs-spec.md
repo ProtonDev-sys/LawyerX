@@ -234,3 +234,45 @@ Behaviour (`CPW.cs`):
 
 LawyerX: `crates/lawyerx/src/colorpicker.rs`. The screen pick uses LawyerX's screen colour picker; the colour comes
 back to the window whatever the task's copy format is, and is not copied.
+
+## 7. Print (`PW`, `PPW`, `PH`, `PS`)
+
+Window (`PW.axaml:1-13`): title "ShareX - Print options", Width 470, `SizeToContent="Height"`, not resizable,
+centred on its owner (the main window) or the screen.
+
+Layout (`PW.axaml:35-130`):
+1. Header band as ErrorWindow's (section 4): `Printer` icon, "Print options", "Configure image placement and
+   scaling." (1 apart).
+2. Options panel, margin 18,14,18,12: `Background.Panel`, 1 px border, 6 px corners, padding 14,12; a stack 6
+   apart: "Margin:" | NumericUpDown (130 wide, 34 high, 0..1000, centred, with its spinner) | "px" (secondary), 8
+   apart, 3 below; then check boxes (Normal weight, margin 0,1): "Auto rotate image", "Auto scale image", "Allow
+   image to enlarge" (24 in), "Center image position" (24 in). The last two are enabled only with auto scale.
+3. Buttons, margin 18,0,18,18, 7 apart: "Preview..." on the left; "Print" ("Print..." when the Windows print dialog
+   is shown; primary, default, disabled in preview-only mode) and "Cancel" (cancel) on the right. `compact`:
+   Height 36, MinWidth 92, padding 14,5.
+
+Settings (`PS`, application settings `PrintSettings`): Margin 5, AutoRotateImage true, AutoScaleImage true,
+AllowEnlargeImage false, CenterImage false, ShowPrintDialog true, DefaultPrinterOverride "". The window changes the
+settings object directly, so changes stay even after Cancel.
+
+Page (`PH.cs:117-160`): page bounds in hundredths of an inch (the default printer's, else 850 x 1100), drawn at 3x
+(300 dpi) on white; the area is the page less the margin on each side. Auto rotate turns the image a quarter
+clockwise when its orientation differs from the area's. Auto scale fits it in the area (not past 100 % unless
+enlarging is allowed), at the area's corner or centred; without it the image is drawn unscaled (one pixel per
+hundredth of an inch), clipped to the area. One image is one page.
+
+Printing (`PH.cs:96-115`, `WindowsPrintDialog.cs`): with ShowPrintDialog, the Windows print dialog (PrintDlgEx: no
+selection, no page numbers, no current page); else the override printer, or the default printer when the override
+does not exist ("Printer "{0}" does not exist. Continuing with the Windows default printer. You can set the
+default printer override in the application settings.", "Invalid printer name", OK, Information).
+
+Preview (`PPW`): title "Preview", 850 x 900, Min 400 x 300; a row (margin 8, 8 apart) of "←", the page number,
+"→", "Print", "Close"; under it the page on #696969 with padding 12, fitted. Print closes it once printed.
+
+Used for (`TaskHelpers.cs:735-753`, `ApplicationSettingsViewModel.cs:877-884`): the "Print image" after capture task
+(the window, or straight to printing with "Don't show image print settings dialog"); Application settings > Print >
+"Image print settings..." (a screenshot of the active screen, preview only).
+
+LawyerX: `crates/lawyerx/src/printwin.rs`, `crates/lx-platform/src/win/print.rs`. The override printer is used only
+without the Windows print dialog (ShareX also applies it after the dialog, replacing the printer just chosen). The
+page is placed on the whole sheet (ShareX's .NET drawing starts at the printable area's corner). Tests never print.

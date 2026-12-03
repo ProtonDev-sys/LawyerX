@@ -29,6 +29,8 @@ pub enum AppRequest {
     OpenScreenshotsFolder,
     /// LawyerX's import of a ShareX setup.
     ImportShareX,
+    /// Print > "Image print settings...".
+    ImagePrintSettings,
 }
 
 /// State read from Windows when the window opens (the Integration page).
@@ -92,7 +94,11 @@ impl AppWin {
                 "clipboard-formats" => clipboard_page(p, &mut c),
                 "upload" => upload_page(p, &mut c),
                 "history" => history_page(p, &mut c),
-                "print" => print_page(p, &mut c),
+                "print" => {
+                    if print_page(p, &mut c) {
+                        out.push(AppRequest::ImagePrintSettings);
+                    }
+                }
                 "proxy" => proxy_page(p, &mut c),
                 "advanced" => advanced_page(p, &mut c),
                 _ => {}
@@ -399,18 +405,20 @@ fn history_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
     });
 }
 
-fn print_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
+/// True when "Image print settings..." was pressed.
+fn print_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) -> bool {
+    let mut open = false;
     p.card("", |p| {
         c.label_w = 190.0;
         c.check(p, "Don't show image print settings dialog", "DontShowPrintSettingsDialog");
-        p.button_soon("Image print settings...");
+        open = p.button("Image print settings...");
         // Stored inverted: the check is "don't show", the field is ShowPrintDialog.
-        let show = c.doc.bool("PrintSettings.ShowPrintDialog");
-        p.check_soon("Don't show Windows print dialog", !show);
-        if !show {
+        c.check_inv(p, "Don't show Windows print dialog", "PrintSettings.ShowPrintDialog", true);
+        if !c.doc.bool("PrintSettings.ShowPrintDialog") {
             c.text(p, "Default printer override:", "PrintSettings.DefaultPrinterOverride");
         }
     });
+    open
 }
 
 fn proxy_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
@@ -529,7 +537,9 @@ mod tests {
                 "clipboard-formats" => clipboard_page(&mut p, &mut c),
                 "upload" => upload_page(&mut p, &mut c),
                 "history" => history_page(&mut p, &mut c),
-                "print" => print_page(&mut p, &mut c),
+                "print" => {
+                    print_page(&mut p, &mut c);
+                }
                 "proxy" => proxy_page(&mut p, &mut c),
                 "advanced" => advanced_page(&mut p, &mut c),
                 other => panic!("page {other} is not built"),

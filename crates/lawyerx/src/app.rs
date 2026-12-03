@@ -1920,6 +1920,9 @@ impl App {
         if tasks.pin {
             self.pending_pin = Some(capture.clone());
         }
+        if tasks.print {
+            self.print_after_capture(capture.bitmap.clone());
+        }
         if tasks.open_editor {
             self.pending_edit = Some(capture.clone());
             self.pending_edit_row = row;

@@ -222,7 +222,7 @@ pub const AFTER_UPLOAD_INFO: &[(&str, &str, &str)] = &[
 
 /// The after capture tasks LawyerX carries out; the others are listed greyed out.
 pub const AFTER_CAPTURE_DONE: &[&str] = &[
-    "ShowAfterCaptureWindow", "BeautifyImage", "AnnotateImage", "CopyImageToClipboard", "PinToScreen", "SaveImageToFile", "SaveImageToFileWithDialog", "SaveThumbnailImageToFile", "PerformActions", "CopyFileToClipboard", "CopyFilePathToClipboard", "CopyFolderPathToClipboard", "ShowInExplorer", "DoOCR", "UploadImageToHost", "DeleteFile",
+    "ShowAfterCaptureWindow", "BeautifyImage", "AnnotateImage", "CopyImageToClipboard", "PinToScreen", "SendImageToPrinter", "SaveImageToFile", "SaveImageToFileWithDialog", "SaveThumbnailImageToFile", "PerformActions", "CopyFileToClipboard", "CopyFilePathToClipboard", "CopyFolderPathToClipboard", "ShowInExplorer", "DoOCR", "UploadImageToHost", "DeleteFile",
 ];
 pub const AFTER_UPLOAD_DONE: &[&str] = &["CopyURLToClipboard", "OpenURL"];
 
@@ -301,6 +301,8 @@ pub struct TaskView {
     pub upload: bool,
     pub open_editor: bool,
     pub pin: bool,
+    /// "Print image" (SendImageToPrinter).
+    pub print: bool,
     pub copy_text: bool,
     pub copy_file: bool,
     pub copy_path: bool,
@@ -370,6 +372,7 @@ impl TaskView {
             upload: has("UploadImageToHost"),
             open_editor: has("AnnotateImage"),
             pin: has("PinToScreen"),
+            print: has("SendImageToPrinter"),
             copy_text: has("DoOCR"),
             copy_file: has("CopyFileToClipboard"),
             copy_path: has("CopyFilePathToClipboard"),

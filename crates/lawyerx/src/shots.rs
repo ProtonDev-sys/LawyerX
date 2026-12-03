@@ -1195,3 +1195,31 @@ fn shots_color_picker() {
     rig.frame(vec![], |ui, gpu| p.ui(ui, gpu, false));
     rig.save("color-picker-light-copy.png");
 }
+
+/// ShareX's Print options window (from the settings: Print greyed), and its preview.
+#[test]
+#[ignore]
+fn shots_print_window() {
+    use crate::printwin::{PrintPreview, PrintSettings, PrintWin};
+    let s = PrintSettings { margin: 5, auto_rotate: true, auto_scale: true, allow_enlarge: false, center: false, show_dialog: true, printer: String::new() };
+    let image = std::sync::Arc::new(fake_window(1600, 900, [0x30, 0x8C, 0xF2, 255]));
+    let Some(mut rig) = Rig::new(crate::printwin::WIDTH, crate::printwin::HEIGHT, true) else { return };
+    let mut w = PrintWin::new(image.clone(), s.clone(), true);
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.ui(ui, true));
+    }
+    rig.save("print-window.png");
+    let Some(mut rig) = Rig::new(crate::printwin::WIDTH, crate::printwin::HEIGHT, false) else { return };
+    let mut w = PrintWin::new(image.clone(), PrintSettings { auto_scale: false, show_dialog: false, ..s.clone() }, false);
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.ui(ui, false));
+    }
+    rig.save("print-window-light.png");
+    let (pw, ph) = crate::printwin::PREVIEW_SIZE;
+    let Some(mut rig) = Rig::new(pw, ph, true) else { return };
+    let mut v = PrintPreview::new(image, PrintSettings { center: true, ..s }, (850, 1100));
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| v.ui(ui, gpu, true));
+    }
+    rig.save("print-preview.png");
+}

@@ -267,6 +267,7 @@ impl Dialogs {
                         A::PickScreenshotsFolder => Request::PickFolder(false),
                         A::OpenScreenshotsFolder => Request::OpenFolder,
                         A::ImportShareX => Request::Cmd(crate::commands::Cmd::Dialog(Dialog::ImportShareX)),
+                        A::ImagePrintSettings => Request::Cmd(crate::commands::Cmd::Common(crate::boxes::Common::PrintSettings)),
                     });
                 }
             }

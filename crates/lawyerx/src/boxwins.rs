@@ -59,6 +59,51 @@ impl App {
                 let p = crate::colorpicker::ColorPicker::new(recent, selected, clip.as_deref());
                 self.boxes.show(crate::boxes::Kind::Color(p), Then::Nothing);
             }
+            // ApplicationSettingsViewModel.cs:877-884: the active screen, preview only.
+            crate::boxes::Common::PrintSettings => {
+                let cursor = wins::cursor_pos();
+                let monitor = self.gfx.as_ref().and_then(|g| g.monitors().into_iter().find(|m| m.rect.contains(cursor)).or_else(|| g.monitors().into_iter().next()));
+                if let Some(image) = monitor.and_then(|m| os::capture::gdi_capture(m.rect)) {
+                    let s = crate::printwin::PrintSettings::of(self.settings.app_doc());
+                    self.boxes.show(crate::boxes::Kind::Print(crate::printwin::PrintWin::new(Arc::new(image), s, true)), Then::Nothing);
+                }
+            }
+        }
+    }
+
+    /// The "Print image" after capture task (TaskHelpers.PrintImage, TaskHelpers.cs:735-753):
+    /// the print options window, or straight to the printer when it is not to be shown.
+    pub(super) fn print_after_capture(&mut self, image: Arc<lx_core::Bitmap>) {
+        let s = crate::printwin::PrintSettings::of(self.settings.app_doc());
+        if self.settings.app_doc().bool("DontShowPrintSettingsDialog") {
+            self.print_image(image, s);
+        } else {
+            self.boxes.show(crate::boxes::Kind::Print(crate::printwin::PrintWin::new(image, s, false)), Then::Nothing);
+        }
+    }
+
+    /// PrintHelper.Print: the Windows print dialog (when set) or the printer override or the
+    /// default printer, then the page, rendered and sent off the event loop. True once sent.
+    fn print_image(&mut self, image: Arc<lx_core::Bitmap>, s: crate::printwin::PrintSettings) -> bool {
+        match os::print::choose(self.owner_hwnd(), s.show_dialog, if s.show_dialog { "" } else { &s.printer }) {
+            Ok((Some(printer), missing)) => {
+                if missing {
+                    // PrintHelper.cs:113-126.
+                    let text = format!("Printer \"{}\" does not exist. Continuing with the Windows default printer. You can set the default printer override in the application settings.", s.printer);
+                    self.boxes.ask(crate::boxes::Ask::message(text, "Invalid printer name", crate::msgbox::Icon::Information), Then::Nothing);
+                }
+                std::thread::spawn(move || {
+                    if let Err(e) = printer.print("LawyerX", |page| crate::printwin::render_page(&image, page, &s)) {
+                        log::warn!("printing failed: {e}");
+                    }
+                });
+                true
+            }
+            Ok((None, _)) => false,
+            Err(e) => {
+                log::warn!("could not print: {e}");
+                false
+            }
         }
     }
 
@@ -138,6 +183,23 @@ impl App {
                 Out::RecentColorsSelected(on) => {
                     self.settings.task_mut().set("ToolsSettings.ColorPickerOptions.RecentColorsSelected", on);
                     self.settings_changed();
+                }
+                Out::PrintSettings(s) => {
+                    for (k, v) in s.fields() {
+                        self.settings.app_mut().set(k, v);
+                    }
+                    self.settings_changed();
+                }
+                Out::PrintPreview(image, s) => {
+                    let page = os::print::default_page().unwrap_or((850, 1100));
+                    self.boxes.show(crate::boxes::Kind::PrintPreview(crate::printwin::PrintPreview::new(image, s, page)), Then::Nothing);
+                }
+                Out::Print(image, s, preview) => {
+                    if self.print_image(image, s) {
+                        if let Some(id) = preview {
+                            self.boxes.printed(id);
+                        }
+                    }
                 }
                 Out::ReadClipboard(bid) => {
                     if let (Some(t), Some(p)) = (os::clipboard::get_text(), self.boxes.picker(bid)) {

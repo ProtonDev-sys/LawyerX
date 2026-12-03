@@ -13,6 +13,7 @@ use crate::imageviewer::ImageViewer;
 use crate::inputbox::InputBox;
 use crate::msgbox::{self, Buttons, Icon, MsgBox};
 use crate::outputbox::OutputBox;
+use crate::printwin::{PrintOut, PrintPreview, PrintSettings, PrintWin};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -45,6 +46,8 @@ pub enum Kind {
     Error(ErrorWin),
     Viewer(ImageViewer),
     Color(ColorPicker),
+    Print(PrintWin),
+    PrintPreview(PrintPreview),
 }
 
 /// A common dialog a menu entry or hotkey task opens.
@@ -54,6 +57,9 @@ pub enum Common {
     ImageViewer,
     /// TaskHelpers.ShowColorPickerDialog.
     ColorPicker,
+    /// Application settings > Print > "Image print settings...": the print options for a
+    /// screenshot of the active screen, preview only.
+    PrintSettings,
 }
 
 /// What to do with the answer.
@@ -90,6 +96,12 @@ pub enum Out {
     PickScreenColor(u64),
     /// This colour picker wants the clipboard's text.
     ReadClipboard(u64),
+    /// The print options changed.
+    PrintSettings(PrintSettings),
+    /// Show the print preview of this image.
+    PrintPreview(std::sync::Arc<lx_core::Bitmap>, PrintSettings),
+    /// Print this image; from this preview window (which closes once printed).
+    Print(std::sync::Arc<lx_core::Bitmap>, PrintSettings, Option<u64>),
 }
 
 /// How a dialog's window is made.
@@ -167,6 +179,8 @@ impl Boxes {
             Kind::Error(_) => s("LawyerX - Error".into(), crate::errorwin::SIZE, crate::errorwin::MIN, None, true, true, true),
             Kind::Viewer(_) => Spec { fullscreen: true, ..s("LawyerX - Image viewer".into(), (1200.0, 760.0), (200.0, 200.0), None, false, true, true) },
             Kind::Color(c) => s("LawyerX - Color picker".into(), (790.0, c.height()), (760.0, c.height()), None, false, false, true),
+            Kind::Print(_) => s("LawyerX - Print options".into(), (crate::printwin::WIDTH, crate::printwin::HEIGHT), (crate::printwin::WIDTH, crate::printwin::HEIGHT), None, false, false, true),
+            Kind::PrintPreview(_) => s("Preview".into(), crate::printwin::PREVIEW_SIZE, crate::printwin::PREVIEW_MIN, None, true, false, true),
         })
     }
 
@@ -216,12 +230,35 @@ impl Boxes {
                     });
                 }
             }
+            Kind::Print(w) => {
+                w.ui(ui, dark);
+                for o in w.out.drain(..) {
+                    self.out.push(match o {
+                        PrintOut::Settings(s) => Out::PrintSettings(s),
+                        PrintOut::Preview => Out::PrintPreview(w.image.clone(), w.s.clone()),
+                        PrintOut::Print => Out::Print(w.image.clone(), w.s.clone(), None),
+                    });
+                }
+            }
+            Kind::PrintPreview(v) => {
+                v.ui(ui, gpu, dark);
+                if std::mem::take(&mut v.print) {
+                    self.out.push(Out::Print(v.image.clone(), v.s.clone(), Some(id)));
+                }
+            }
         }
     }
 
     /// The colour pickers open now.
     pub fn pickers(&mut self) -> impl Iterator<Item = &mut ColorPicker> {
         self.open.values_mut().filter_map(|e| if let Kind::Color(c) = &mut e.kind { Some(c) } else { None })
+    }
+
+    /// A print preview printed: it closes (PrintPreviewWindow.cs:44).
+    pub fn printed(&mut self, id: u64) {
+        if let Some(Kind::PrintPreview(v)) = self.open.get_mut(&id).map(|e| &mut e.kind) {
+            v.closed = true;
+        }
     }
 
     pub fn picker(&mut self, id: u64) -> Option<&mut ColorPicker> {
@@ -247,6 +284,8 @@ impl Boxes {
             Kind::Error(w) => w.closed,
             Kind::Viewer(v) => v.closed,
             Kind::Color(c) => c.closed,
+            Kind::Print(w) => w.closed,
+            Kind::PrintPreview(v) => v.closed,
         })
     }
 
@@ -276,7 +315,7 @@ impl Boxes {
                 }
             }
             Kind::Input(b) => Answer::Text(b.result.flatten()),
-            Kind::Output(_) | Kind::Error(_) | Kind::Viewer(_) | Kind::Color(_) => Answer::Closed,
+            Kind::Output(_) | Kind::Error(_) | Kind::Viewer(_) | Kind::Color(_) | Kind::Print(_) | Kind::PrintPreview(_) => Answer::Closed,
         };
         self.out.push(Out::Answered(e.then, answer));
     }

@@ -42,6 +42,7 @@ mod overlay;
 mod palette;
 mod pin;
 mod pipeline;
+mod printwin;
 mod recbar;
 mod recsetup;
 mod services;
