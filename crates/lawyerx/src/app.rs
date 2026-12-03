@@ -242,6 +242,10 @@ pub struct App {
     toast: Option<Toast>,
     /// A capture waiting for its card to be shown on the next turn of the event loop.
     pending_toast: Option<(Capture, bool)>,
+    /// How long the next card stays: the capture's own task settings, else the defaults.
+    card_seconds: Option<f32>,
+    /// The settings a recording started from a hotkey with its own settings uses.
+    record_view: Option<crate::tasksettings::TaskView>,
     pending_edit: Option<Capture>,
     services: Option<Services>,
     main: Option<MainWin>,
@@ -261,6 +265,8 @@ pub struct App {
     file_tasks: Option<(u64, crate::settings::Tasks)>,
     /// After upload steps of the capture with this number (copy link, open link).
     upload_tasks: Option<(u64, bool, bool)>,
+    /// The file to delete when this capture's upload ends ("Delete file locally").
+    delete_after_upload: Option<(u64, std::path::PathBuf)>,
     palette: CommandPalette,
     hotkey_errors: HashMap<Action, String>,
     registered: Vec<HotKey>,
@@ -459,6 +465,8 @@ impl App {
             last_saved: None,
             toast: None,
             pending_toast: None,
+            card_seconds: None,
+            record_view: None,
             pending_edit: None,
             services: None,
             main: None,
@@ -471,6 +479,7 @@ impl App {
             pending_tray_menu: false,
             file_tasks: None,
             upload_tasks: None,
+            delete_after_upload: None,
             palette: CommandPalette::new(),
             hotkey_errors: HashMap::new(),
             keyrec_failed: false,
@@ -1187,7 +1196,7 @@ impl App {
             CaptureKind::ActiveMonitor => self.gfx.as_ref().and_then(|g| g.monitors().into_iter().find(|m| m.rect.contains(cursor)).map(|m| m.rect)),
             _ => None,
         };
-        self.forced_tasks = Some(crate::settings::Tasks { copy_image: false, save: true, upload: None, open_editor: false, pin: false, copy_text: false, show_card: false, copy_file: false, copy_path: false, show_in_folder: false, beautify: false, copy_link: false, open_link: false });
+        self.forced_tasks = Some(crate::settings::Tasks { copy_image: false, save: true, upload: None, open_editor: false, pin: false, copy_text: false, show_card: false, copy_file: false, copy_path: false, show_in_folder: false, beautify: false, copy_link: false, open_link: false, copy_folder: false, delete_file: false });
         self.capture_direct(area);
         self.forced_tasks = None;
     }
@@ -1516,7 +1525,11 @@ impl App {
         self.last_capture_rect = Some(capture.rect);
         // A workflow's own steps, or the defaults from After capture.
         let workflow = self.active_workflow.take().and_then(|i| self.settings.workflows.get(i).cloned());
-        let tasks = self.forced_tasks.take().unwrap_or_else(|| self.settings.tasks_for(workflow.as_ref()));
+        // The hotkey's own settings (with what it takes from the defaults), or the defaults.
+        let view = self.settings.view_for(workflow.as_ref());
+        let tasks = self.forced_tasks.take().unwrap_or_else(|| crate::settings::Tasks::of(&view, self.settings.upload_to.as_deref()));
+        let format = crate::settings::Settings::format_of(&view);
+        self.card_seconds = Some(view.card_seconds);
         let mut capture = capture;
         if tasks.beautify {
             // The result must still fit in one texture (editor, pins); padding shrinks if needed.
@@ -1552,7 +1565,7 @@ impl App {
         );
         let upload = tasks.upload.as_ref().and_then(|name| self.settings.destinations.iter().find(|d| &d.name == name)).cloned();
         self.upload_tasks = Some((seq, tasks.copy_link, tasks.open_link));
-        self.file_tasks = (tasks.save && (tasks.copy_file || tasks.copy_path || tasks.show_in_folder)).then(|| (seq, tasks.clone()));
+        self.file_tasks = (tasks.save && (tasks.copy_file || tasks.copy_path || tasks.copy_folder || tasks.show_in_folder || tasks.delete_file)).then(|| (seq, tasks.clone()));
         if let Some(services) = &self.services {
             services.send(Job::Add {
                 seq,
@@ -1562,7 +1575,7 @@ impl App {
                 remember: self.settings.history,
                 index_text: self.settings.index_text,
                 upload: upload.clone(),
-                format: self.settings.save_format(),
+                format: format.clone(),
             });
             if tasks.copy_text {
                 services.send(Job::Recognize { tag: COPY_TEXT_TAG, bitmap: capture.bitmap.clone() });
@@ -1588,7 +1601,13 @@ impl App {
         let Some(w) = self.settings.workflows.get(i).cloned() else { return };
         let kind = match w.job.run(w.custom()) {
             Some(crate::jobs::Run::Capture(k)) => k,
-            Some(crate::jobs::Run::Action(a)) => return self.run_action(el, a),
+            Some(crate::jobs::Run::Action(a)) => {
+                // A recording hotkey with its own capture settings records with them.
+                if matches!(a, Action::Record | Action::RecordGif) && w.custom() && !self.recording_active() {
+                    self.record_view = Some(self.settings.view_for(Some(&w)));
+                }
+                return self.run_action(el, a);
+            }
             Some(crate::jobs::Run::Cmd(c)) => return self.run_cmd(el, c),
             None => {
                 log::info!("hotkey task {:?} is not in LawyerX yet", w.job);
@@ -2254,7 +2273,7 @@ impl App {
                 win.surface.free_texture(tex);
             }
         }
-        let seconds = self.settings.task().card_seconds.clamp(1.0, 60.0);
+        let seconds = self.card_seconds.take().unwrap_or(self.settings.task().card_seconds).clamp(1.0, 60.0);
         self.toast = Some(Toast { capture, tex: None, copied, saved: None, error: None, deadline: Instant::now() + Duration::from_secs_f32(seconds), hovered: false, uploading: std::mem::take(&mut self.pending_upload), link: None, link_copied: false, seq: self.capture_seq, video: None });
         if let Some(win) = self.wins.get_mut(&id) {
             win.window.set_outer_position(pos);
@@ -3050,14 +3069,26 @@ impl App {
                     log::info!("saved {} ({ms:.1} ms){}", p.display(), id.map(|i| format!(", history entry {i}")).unwrap_or_default());
                     // After capture steps that need the file, in ShareX's order.
                     if let Some((_, tasks)) = self.file_tasks.take_if(|(s, _)| *s == seq) {
+                        // One of these, in this order, as ShareX (WorkerTask.DoAfterCaptureJobs).
                         if tasks.copy_file {
                             os::clipboard::set_files(std::slice::from_ref(p));
-                        }
-                        if tasks.copy_path {
+                        } else if tasks.copy_path {
                             os::clipboard::set_text(&p.to_string_lossy());
+                        } else if tasks.copy_folder {
+                            if let Some(dir) = p.parent() {
+                                os::clipboard::set_text(&dir.to_string_lossy());
+                            }
                         }
                         if tasks.show_in_folder {
                             wins::reveal_in_folder(p);
+                        }
+                        // "Delete file locally" runs when the task is done: now, or after the upload.
+                        if tasks.delete_file {
+                            if tasks.upload.is_some() {
+                                self.delete_after_upload = Some((seq, p.clone()));
+                            } else if let Err(e) = std::fs::remove_file(p) {
+                                log::warn!("could not delete {}: {e}", p.display());
+                            }
                         }
                     }
                 }
@@ -3129,6 +3160,11 @@ impl App {
             }
             Reply::Uploaded { seq, destination, result } => {
                 let ok = result.is_ok();
+                if let Some((_, p)) = self.delete_after_upload.take_if(|(s, _)| *s == seq) {
+                    if let Err(e) = std::fs::remove_file(&p) {
+                        log::warn!("could not delete {}: {e}", p.display());
+                    }
+                }
                 let mut copied = false;
                 if let Ok(url) = &result {
                     // If another capture was taken meanwhile, the clipboard is its; leave it.

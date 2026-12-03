@@ -36,6 +36,8 @@ pub(super) struct ActiveRecording {
     bar: Option<WindowId>,
     frame: Vec<WindowId>,
     shown_at: Instant,
+    /// The task settings it records with (the hotkey's own, or the defaults).
+    view: crate::tasksettings::TaskView,
 }
 
 impl App {
@@ -60,6 +62,7 @@ impl App {
         // holds most of it.
         let Some(monitor) = monitors.iter().max_by_key(|m| m.rect.intersect(&capture.rect).map(|r| r.area()).unwrap_or(0)).cloned() else { return };
         let Some(area) = capture.rect.intersect(&monitor.rect) else { return };
+        let view = self.record_view.take().unwrap_or_else(|| self.settings.task().clone());
         let now = chrono::Local::now();
         let stem = pipeline::file_name(now).trim_end_matches(".png").to_string();
         let path = if gif {
@@ -77,7 +80,7 @@ impl App {
         let recorder = {
             use os::record::{Options, Recorder, Target};
             let target = if area == monitor.rect { Target::Monitor(monitor.id.clone()) } else { Target::Region(area) };
-            let t = self.settings.task();
+            let t = &view;
             let options = Options { fps: if gif { t.gif_fps.max(10) * 2 } else { t.fps }, bitrate_kbps: None, cursor: t.record_cursor, system_audio: t.system_audio && !gif, path: path.clone() };
             match Recorder::start(target, options) {
                 Ok(r) => Some(r),
@@ -100,7 +103,7 @@ impl App {
             let device = gfx.device_index_for_monitor(&monitor.id);
             let frame = self.create_record_frame(el, area, &monitor, device);
             let bar = self.create_record_bar(el, area, &monitor, device);
-            self.recording = Some(ActiveRecording { recorder, gif, capture: Capture { rect: area, ..capture }, path, bar, frame, shown_at: Instant::now() });
+            self.recording = Some(ActiveRecording { recorder, gif, capture: Capture { rect: area, ..capture }, path, bar, frame, shown_at: Instant::now(), view });
         }
     }
 
@@ -218,7 +221,7 @@ impl App {
         let gif = active.gif;
         let capture = active.capture.clone();
         let settings = self.settings.recording.clone();
-        let gif_fps = self.settings.task().gif_fps;
+        let gif_fps = active.view.gif_fps;
         let gif_dir = self.settings.video_dir();
         #[cfg(feature = "record")]
         {
@@ -250,7 +253,7 @@ impl App {
                 log::info!("recording saved: {} ({:.1} s, {} KB)", rec.path.display(), rec.duration.as_secs_f64(), rec.bytes / 1024);
                 // As a file on the clipboard it pastes as an attachment in chat and mail.
                 let copied = self.settings.task().copy_image && os::clipboard::set_files(std::slice::from_ref(&rec.path));
-                let upload = self.settings.upload_destination().cloned();
+                let upload = self.settings.upload_destination().filter(|_| self.settings.task().upload).cloned();
                 self.pending_upload = upload.is_some();
                 if let Some(services) = &self.services {
                     services.send(Job::AddFile {

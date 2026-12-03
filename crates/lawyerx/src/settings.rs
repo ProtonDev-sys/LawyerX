@@ -94,6 +94,8 @@ fn migrate_tasks(v: &mut serde_json::Value) {
     // settings.
     // A row's own capture settings start from the default ones.
     let base_capture = obj.get("default_task").and_then(|d| d.get("CaptureSettings")).filter(|c| c.is_object()).cloned().unwrap_or_else(|| tasksettings::sharex_defaults()["CaptureSettings"].clone());
+    let base_general = obj.get("default_task").and_then(|d| d.get("GeneralSettings")).filter(|c| c.is_object()).cloned().unwrap_or_else(|| tasksettings::sharex_defaults()["GeneralSettings"].clone());
+    let default_card = base_general.get("ShowToastNotificationAfterTaskCompleted").and_then(Value::as_bool).unwrap_or(true);
     let Some(rows) = obj.get_mut("workflows").and_then(|w| w.as_array_mut()) else { return };
     for row in rows {
         let Some(r) = row.as_object_mut() else { continue };
@@ -120,6 +122,16 @@ fn migrate_tasks(v: &mut serde_json::Value) {
                 ("UploadImageToHost", steps.get("upload").is_some_and(Value::is_string)),
             ] {
                 doc.set_flag("AfterCaptureJob", tasksettings::AFTER_CAPTURE, flag, on);
+            }
+            // A workflow could hide the card shown after a capture: its own notification settings.
+            let card = b("show_card", true);
+            if card != default_card {
+                doc.set("UseDefaultGeneralSettings", false);
+                let mut general = base_general.clone();
+                if let Some(g) = general.as_object_mut() {
+                    g.insert("ShowToastNotificationAfterTaskCompleted".into(), card.into());
+                }
+                doc.set("GeneralSettings", general);
             }
             if delay > 0.0 {
                 doc.set("UseDefaultCaptureSettings", false);
@@ -311,6 +323,10 @@ pub struct Tasks {
     /// After upload: put the link on the clipboard, open it.
     pub copy_link: bool,
     pub open_link: bool,
+    /// Put the saved file's folder on the clipboard.
+    pub copy_folder: bool,
+    /// Delete the saved file once everything else is done (after the upload, if any).
+    pub delete_file: bool,
 }
 
 impl Tasks {
@@ -330,13 +346,15 @@ impl Tasks {
             beautify: v.beautify,
             copy_link: v.copy_link,
             open_link: v.open_link,
+            copy_folder: v.copy_folder,
+            delete_file: v.delete_file,
         }
     }
 }
 
 impl Default for Tasks {
     fn default() -> Self {
-        Self { copy_image: true, save: true, upload: None, open_editor: false, pin: false, copy_text: false, show_card: true, copy_file: false, copy_path: false, show_in_folder: false, beautify: false, copy_link: true, open_link: false }
+        Self { copy_image: true, save: true, upload: None, open_editor: false, pin: false, copy_text: false, show_card: true, copy_file: false, copy_path: false, show_in_folder: false, beautify: false, copy_link: true, open_link: false, copy_folder: false, delete_file: false }
     }
 }
 
@@ -549,10 +567,12 @@ impl Settings {
 
     pub fn format_of(v: &TaskView) -> crate::services::SaveFormat {
         let format = if v.jpeg { ImageFormat::Jpeg } else if v.auto_jpeg { ImageFormat::Auto } else { ImageFormat::Png };
-        crate::services::SaveFormat { pattern: v.name_pattern.clone(), format, jpeg_quality: v.jpeg_quality.clamp(1, 100), auto_jpeg_kb: v.auto_jpeg_kb.max(1) }
+        let thumbnail = v.save_thumbnail.then(|| v.thumbnail.clone());
+        crate::services::SaveFormat { pattern: v.name_pattern.clone(), format, jpeg_quality: v.jpeg_quality.clamp(1, 100), auto_jpeg_kb: v.auto_jpeg_kb.max(1), thumbnail }
     }
 
-    /// The destination captures are uploaded to, when uploading is switched on.
+    /// The custom uploader uploads go to (the After capture task "Upload image to host"
+    /// decides whether captures go there; Upload file and Upload clipboard always do).
     pub fn upload_destination(&self) -> Option<&lx_core::upload::Destination> {
         let name = self.upload_to.as_ref()?;
         self.destinations.iter().find(|d| &d.name == name)
@@ -603,7 +623,11 @@ mod tests {
         let text = s.workflows.last().unwrap();
         assert_eq!(text.title(), "Text");
         let t = s.tasks_for(Some(text));
-        assert!(t.pin && t.copy_image, "missing steps keep their defaults");
+        assert!(t.pin && t.copy_image && t.show_card, "missing steps keep their defaults");
+        // A workflow that hid the card keeps it hidden.
+        let quiet = Settings::parse(r#"{ "hotkeys": {}, "workflows": [ { "name": "Q", "capture": "region", "tasks": { "show_card": false } } ] }"#).unwrap();
+        let q = quiet.workflows.iter().find(|w| w.name == "Q").unwrap();
+        assert!(!quiet.tasks_for(Some(q)).show_card && quiet.task().show_card);
         assert_eq!(s.workflows[0].title(), "Capture region");
         // Saved again, it reads back the same and is not migrated twice.
         assert_eq!(Settings::parse(&serde_json::to_string(&s).unwrap()).unwrap(), s);
@@ -702,8 +726,7 @@ mod bench {
     #[test]
     #[ignore]
     fn steps_for_a_capture() {
-        let mut s = Settings::default();
-        s.workflows = Workflow::templates();
+        let s = Settings { workflows: Workflow::templates(), ..Default::default() };
         let row = s.workflows[0].clone();
         let n = 2000;
         let t = std::time::Instant::now();

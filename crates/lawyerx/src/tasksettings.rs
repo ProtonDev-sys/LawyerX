@@ -125,9 +125,8 @@ pub const SECTIONS: &[(&str, &[&str])] = &[
 /// A hotkey's own task settings with every section it takes from the defaults filled in from
 /// `defaults` (TaskSettings.GetSafeTaskSettings).
 pub fn effective(own: &TaskDoc, defaults: &TaskDoc) -> TaskDoc {
-    if using_defaults(own) {
-        return defaults.clone();
-    }
+    // The hotkey's own fields stay its own (watch folders, overrides); only the sections it
+    // takes from the defaults are filled in.
     let mut out = own.clone();
     for (flag, keys) in SECTIONS {
         if own.get(flag).and_then(Value::as_bool).unwrap_or(true) {
@@ -215,7 +214,9 @@ pub const AFTER_UPLOAD_INFO: &[(&str, &str, &str)] = &[
 ];
 
 /// The after capture tasks LawyerX carries out; the others are listed greyed out.
-pub const AFTER_CAPTURE_DONE: &[&str] = &["BeautifyImage", "AnnotateImage", "CopyImageToClipboard", "PinToScreen", "SaveImageToFile", "CopyFileToClipboard", "CopyFilePathToClipboard", "ShowInExplorer", "DoOCR", "UploadImageToHost"];
+pub const AFTER_CAPTURE_DONE: &[&str] = &[
+    "BeautifyImage", "AnnotateImage", "CopyImageToClipboard", "PinToScreen", "SaveImageToFile", "SaveThumbnailImageToFile", "CopyFileToClipboard", "CopyFilePathToClipboard", "CopyFolderPathToClipboard", "ShowInExplorer", "DoOCR", "UploadImageToHost", "DeleteFile",
+];
 pub const AFTER_UPLOAD_DONE: &[&str] = &["CopyURLToClipboard", "OpenURL"];
 
 /// Every field `TaskView` reads. The settings window greys out the rest.
@@ -228,6 +229,10 @@ pub const HONOURED: &[&str] = &[
     "ImageSettings.ImageJPEGQuality",
     "ImageSettings.ImageAutoUseJPEG",
     "ImageSettings.ImageAutoUseJPEGSize",
+    "ImageSettings.ThumbnailWidth",
+    "ImageSettings.ThumbnailHeight",
+    "ImageSettings.ThumbnailName",
+    "ImageSettings.ThumbnailCheckSize",
     "CaptureSettings.ShowCursor",
     "CaptureSettings.ScreenshotDelay",
     "CaptureSettings.ScreenRecordFPS",
@@ -254,6 +259,10 @@ pub struct TaskView {
     pub copy_path: bool,
     pub show_in_folder: bool,
     pub beautify: bool,
+    pub copy_folder: bool,
+    pub delete_file: bool,
+    pub save_thumbnail: bool,
+    pub thumbnail: crate::services::ThumbSpec,
     pub copy_link: bool,
     pub open_link: bool,
     /// The card shown after a capture (ShareX's toast notification).
@@ -289,6 +298,15 @@ impl TaskView {
             copy_path: has("CopyFilePathToClipboard"),
             show_in_folder: has("ShowInExplorer"),
             beautify: has("BeautifyImage"),
+            copy_folder: has("CopyFolderPathToClipboard"),
+            delete_file: has("DeleteFile"),
+            save_thumbnail: has("SaveThumbnailImageToFile"),
+            thumbnail: crate::services::ThumbSpec {
+                width: doc.num("ImageSettings.ThumbnailWidth").clamp(0.0, 10000.0) as u32,
+                height: doc.num("ImageSettings.ThumbnailHeight").clamp(0.0, 10000.0) as u32,
+                name: doc.str("ImageSettings.ThumbnailName").to_string(),
+                check_size: doc.bool("ImageSettings.ThumbnailCheckSize"),
+            },
             copy_link: au.contains(&"CopyURLToClipboard"),
             open_link: au.contains(&"OpenURL"),
             show_card: doc.bool("GeneralSettings.ShowToastNotificationAfterTaskCompleted"),
@@ -329,6 +347,24 @@ mod tests {
         for p in HONOURED {
             assert!(paths.iter().any(|x| x == p), "{p} is not a ShareX TaskSettings field");
         }
+    }
+
+    #[test]
+    fn the_parity_checklist_lists_the_after_tasks_lawyerx_does() {
+        let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/parity.ps1")).unwrap();
+        let list = |name: &str| -> Vec<String> {
+            let line = text.lines().find(|l| l.starts_with(&format!("${name} = "))).unwrap();
+            let mut v: Vec<String> = line.split_once(" = ").unwrap().1.split(',').map(|n| n.trim().trim_matches('\'').to_string()).collect();
+            v.sort();
+            v
+        };
+        let sorted = |v: &[&str]| -> Vec<String> {
+            let mut v: Vec<String> = v.iter().map(|s| s.to_string()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(list("after_capture"), sorted(AFTER_CAPTURE_DONE), "update $after_capture in tools/parity.ps1");
+        assert_eq!(list("after_upload"), sorted(AFTER_UPLOAD_DONE), "update $after_upload in tools/parity.ps1");
     }
 
     #[test]

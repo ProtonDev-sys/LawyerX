@@ -28,6 +28,51 @@ pub struct SaveFormat {
     pub format: crate::settings::ImageFormat,
     pub jpeg_quality: u8,
     pub auto_jpeg_kb: u32,
+    /// Also save a thumbnail next to the image (ShareX's "Save thumbnail image to file").
+    pub thumbnail: Option<ThumbSpec>,
+}
+
+/// ShareX's thumbnail settings (TaskSettingsImage.Thumbnail*).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThumbSpec {
+    pub width: u32,
+    pub height: u32,
+    /// Added to the image's name: "-thumbnail" makes "Shot-thumbnail.jpg".
+    pub name: String,
+    /// Only when the image is bigger than the thumbnail.
+    pub check_size: bool,
+}
+
+/// Writes the thumbnail ShareX makes (TaskHelpers.CreateThumbnail): resized (a 0 side keeps
+/// the aspect ratio), on white, as JPEG quality 90, named after the image. Returns its path.
+pub fn write_thumbnail(image: &Bitmap, saved: &std::path::Path, t: &ThumbSpec) -> Option<PathBuf> {
+    if t.width == 0 && t.height == 0 {
+        return None;
+    }
+    if t.check_size && !(image.width() > t.width && image.height() > t.height) {
+        return None;
+    }
+    let mut thumb = image.resized(t.width, t.height);
+    // FillBackground(White): the alpha over white.
+    for p in thumb.bgra_mut().chunks_exact_mut(4) {
+        let a = p[3] as u32;
+        for c in &mut p[..3] {
+            *c = ((*c as u32 * a + 255 * (255 - a) + 127) / 255) as u8;
+        }
+        p[3] = 255;
+    }
+    let stem = saved.file_stem()?.to_string_lossy();
+    let dir = saved.parent()?;
+    let mut path = dir.join(format!("{stem}{}.jpg", t.name));
+    // An existing file gets a number, as the image itself does.
+    let mut n = 1;
+    while path.exists() {
+        path = dir.join(format!("{stem}{} ({n}).jpg", t.name));
+        n += 1;
+    }
+    let bytes = encode::jpeg_bytes(&thumb, 90).ok()?;
+    std::fs::write(&path, bytes).ok()?;
+    Some(path)
 }
 
 impl SaveFormat {
@@ -206,6 +251,11 @@ impl Services {
                                 let generation = clipboard_generation.filter(|_| *ext == "png");
                                 match save(data, &dir, generation, now, name) {
                                     Ok((p, n)) => {
+                                        if let Some(t) = &format.thumbnail {
+                                            if write_thumbnail(&capture.bitmap, &p, t).is_none() {
+                                                log::debug!("no thumbnail made for {}", p.display());
+                                            }
+                                        }
                                         path = Some(p);
                                         bytes = n;
                                     }
@@ -463,6 +513,24 @@ fn spawn_upload(seq: u64, dest: Destination, name: String, png: Arc<Vec<u8>>, mi
 #[cfg(test)]
 mod format_tests {
     use super::*;
+
+    #[test]
+    fn thumbnails_are_made_as_sharex_makes_them() {
+        let dir = std::env::temp_dir().join(format!("lx-thumb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shot = dir.join("Shot.png");
+        std::fs::write(&shot, b"x").unwrap();
+        let image = Bitmap::filled(400, 200, [10, 20, 30, 0]);
+        let t = ThumbSpec { width: 200, height: 0, name: "-thumbnail".into(), check_size: false };
+        let p = write_thumbnail(&image, &shot, &t).unwrap();
+        assert_eq!(p.file_name().unwrap(), "Shot-thumbnail.jpg");
+        let again = write_thumbnail(&image, &shot, &t).unwrap();
+        assert_eq!(again.file_name().unwrap(), "Shot-thumbnail (1).jpg", "an existing thumbnail is kept");
+        // Only bigger images get one, when asked.
+        assert!(write_thumbnail(&image, &shot, &ThumbSpec { width: 500, height: 100, check_size: true, ..t.clone() }).is_none());
+        assert!(write_thumbnail(&image, &shot, &ThumbSpec { width: 0, height: 0, ..t }).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use crate::settings::ImageFormat;
 
     #[test]
@@ -484,7 +552,7 @@ mod format_tests {
 
     #[test]
     fn auto_keeps_png_for_screens_and_switches_for_photos() {
-        let f = |format| SaveFormat { pattern: String::new(), format, jpeg_quality: 85, auto_jpeg_kb: 64 };
+        let f = |format| SaveFormat { pattern: String::new(), format, jpeg_quality: 85, auto_jpeg_kb: 64, thumbnail: None };
         let flat = Bitmap::filled(400, 300, [240, 240, 240, 255]);
         let mut noisy = Bitmap::new(400, 300);
         let mut seed = 1u32;

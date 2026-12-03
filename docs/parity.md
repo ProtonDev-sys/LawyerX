@@ -7,7 +7,7 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 
 - Windows: 3 of 89 ported, 12 more exist in the old look
 - Hotkey tasks: 25 of 85
-- After capture tasks: 10 of 23
+- After capture tasks: 13 of 23
 - After upload tasks: 2 of 6
 - Upload destinations: 2 of 71
 
@@ -193,7 +193,7 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 - [x] ExitShareX
 - [ ] AnimatedGifTrimmer
 
-## After capture tasks (10 of 23)
+## After capture tasks (13 of 23)
 
 - [ ] ShowQuickTaskMenu
 - [ ] ShowAfterCaptureWindow
@@ -206,18 +206,18 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 - [ ] SendImageToPrinter
 - [x] SaveImageToFile
 - [ ] SaveImageToFileWithDialog
-- [ ] SaveThumbnailImageToFile
+- [x] SaveThumbnailImageToFile
 - [ ] PerformActions
 - [x] CopyFileToClipboard
 - [x] CopyFilePathToClipboard
-- [ ] CopyFolderPathToClipboard
+- [x] CopyFolderPathToClipboard
 - [x] ShowInExplorer
 - [ ] AnalyzeImage
 - [ ] ScanQRCode
 - [x] DoOCR
 - [ ] ShowBeforeUploadWindow
 - [x] UploadImageToHost
-- [ ] DeleteFile
+- [x] DeleteFile
 
 ## After upload tasks (2 of 6)
 

@@ -312,6 +312,20 @@ impl Bitmap {
         let scale = (max_w as f64 / self.width as f64).min(max_h as f64 / self.height as f64).min(1.0);
         let tw = ((self.width as f64 * scale).round() as u32).max(1);
         let th = ((self.height as f64 * scale).round() as u32).max(1);
+        self.resized(tw, th)
+    }
+
+    /// Resized to exactly `tw` x `th` (ShareX's Resize effect: a 0 keeps the aspect ratio from
+    /// the other). Box filter, so shrinking averages; growing repeats pixels.
+    pub fn resized(&self, tw: u32, th: u32) -> Bitmap {
+        if self.width == 0 || self.height == 0 || (tw == 0 && th == 0) {
+            return Bitmap::new(0, 0);
+        }
+        let (tw, th) = match (tw, th) {
+            (0, h) => (((self.width as f64 * h as f64 / self.height as f64).round() as u32).max(1), h),
+            (w, 0) => (w, ((self.height as f64 * w as f64 / self.width as f64).round() as u32).max(1)),
+            wh => wh,
+        };
         if tw == self.width && th == self.height {
             return self.clone();
         }
@@ -383,6 +397,15 @@ mod tests {
             }
         }
         b
+    }
+
+    #[test]
+    fn resized_keeps_aspect_when_one_side_is_zero() {
+        let b = gradient(400, 200);
+        let r = b.resized(100, 0);
+        assert_eq!((r.width(), r.height()), (100, 50));
+        assert_eq!((b.resized(0, 20).width(), b.resized(30, 40).height()), (40, 40));
+        assert_eq!(b.thumbnail(100, 100).width(), 100, "thumbnail fits as before");
     }
 
     #[test]
