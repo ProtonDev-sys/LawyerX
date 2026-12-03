@@ -180,21 +180,22 @@ fn draw_band(dst: &mut Bitmap, src: &Bitmap, tx: &Taps, ty: &Taps, (x0, y0): (us
         for (ci, part) in tmp.chunks_mut(chunk * ow * 4).enumerate() {
             s.spawn(move || {
                 let mut pre = vec![0f32; (c1 - c0) * 4];
+                const K: f32 = 1.0 / 255.0;
                 for (k, line) in part.chunks_exact_mut(ow * 4).enumerate() {
                     let y = r0 + ci * chunk + k;
                     let row = &data[y * stride + c0 * 4..y * stride + c1 * 4];
                     for (p, q) in row.chunks_exact(4).zip(pre.chunks_exact_mut(4)) {
-                        let a = p[3] as f32 / 255.0;
-                        q[0] = p[0] as f32 / 255.0 * a;
-                        q[1] = p[1] as f32 / 255.0 * a;
-                        q[2] = p[2] as f32 / 255.0 * a;
+                        let a = p[3] as f32 * K;
+                        let m = a * K;
+                        q[0] = p[0] as f32 * m;
+                        q[1] = p[1] as f32 * m;
+                        q[2] = p[2] as f32 * m;
                         q[3] = a;
                     }
                     for (o, px) in line.chunks_exact_mut(4).enumerate() {
                         let (f, c, off) = (tx.first[o] - c0, tx.count[o], tx.offset[o]);
                         let mut acc = [0f32; 4];
-                        for (j, wt) in tx.weights[off..off + c].iter().enumerate() {
-                            let q = &pre[(f + j) * 4..(f + j) * 4 + 4];
+                        for (q, &wt) in pre[f * 4..(f + c) * 4].chunks_exact(4).zip(&tx.weights[off..off + c]) {
                             acc[0] += q[0] * wt;
                             acc[1] += q[1] * wt;
                             acc[2] += q[2] * wt;
@@ -215,23 +216,24 @@ fn draw_band(dst: &mut Bitmap, src: &Bitmap, tx: &Taps, ty: &Taps, (x0, y0): (us
     std::thread::scope(|s| {
         for (ci, part) in dst_data.chunks_mut(chunk * dstride).enumerate() {
             s.spawn(move || {
+                // Row by row: each tap adds a whole filtered row, in order in memory.
+                let mut acc = vec![0f32; ow * 4];
                 for (k, line) in part.chunks_exact_mut(dstride).enumerate() {
                     let oy = b0 + ci * chunk + k;
                     let (f, c, off) = (ty.first[oy] - r0, ty.count[oy], ty.offset[oy]);
-                    let cov_y = ty.coverage[oy] * opacity;
-                    for o in 0..ow {
-                        let mut acc = [0f32; 4];
-                        for (j, wt) in ty.weights[off..off + c].iter().enumerate() {
-                            let q = &tmp[((f + j) * ow + o) * 4..((f + j) * ow + o) * 4 + 4];
-                            acc[0] += q[0] * wt;
-                            acc[1] += q[1] * wt;
-                            acc[2] += q[2] * wt;
-                            acc[3] += q[3] * wt;
+                    acc.fill(0.0);
+                    for (j, &wt) in ty.weights[off..off + c].iter().enumerate() {
+                        let src = &tmp[(f + j) * ow * 4..(f + j + 1) * ow * 4];
+                        for (a, s) in acc.iter_mut().zip(src) {
+                            *a += s * wt;
                         }
+                    }
+                    let cov_y = ty.coverage[oy] * opacity;
+                    for (o, q) in acc.chunks_exact(4).enumerate() {
                         // Cubic lobes can overshoot: keep a valid premultiplied colour.
-                        let a = acc[3].clamp(0.0, 1.0);
+                        let a = q[3].clamp(0.0, 1.0);
                         let m = cov_y * tx.coverage[o];
-                        let s = [acc[0].clamp(0.0, a) * m, acc[1].clamp(0.0, a) * m, acc[2].clamp(0.0, a) * m, a * m];
+                        let s = [q[0].clamp(0.0, a) * m, q[1].clamp(0.0, a) * m, q[2].clamp(0.0, a) * m, a * m];
                         let x = x0 + o;
                         over(&mut line[x * 4..x * 4 + 4], s);
                     }
@@ -394,5 +396,26 @@ mod tests {
         let out = flatten(&src, [255, 0, 0]);
         assert_eq!(out.pixel(0, 0), [0, 0, 255, 255]);
         assert_eq!(out.pixel(1, 0), [255, 255, 255, 255]);
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+
+    /// `cargo test -p lx-core --release draw_speed -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn draw_speed() {
+        let mut src = Bitmap::new(4000, 3000);
+        for (i, p) in src.bgra_mut().chunks_exact_mut(4).enumerate() {
+            p.copy_from_slice(&[(i % 251) as u8, (i % 241) as u8, (i % 239) as u8, 255]);
+        }
+        for (w, h) in [(1920u32, 1080u32), (1600, 1200), (150, 150), (8000, 6000)] {
+            let t = std::time::Instant::now();
+            let out = scaled(&src, w, h, Sampling::Mitchell);
+            std::hint::black_box(&out);
+            println!("4000x3000 -> {w}x{h}: {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+        }
     }
 }
