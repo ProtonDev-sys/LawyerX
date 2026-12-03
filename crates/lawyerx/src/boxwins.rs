@@ -10,6 +10,8 @@ impl App {
         self.pick_screen_color(el);
         for bid in std::mem::take(&mut self.boxes.to_open) {
             let Some(spec) = self.boxes.spec(bid) else { continue };
+            // A message box with no LawyerX window active to sit over is topmost (MB.cs:223-233).
+            let topmost = spec.topmost || (self.boxes.is_message(bid) && !self.wins.values().any(|w| w.window.has_focus()));
             let Some(id) = self.open_app_window(el, WinKind::Box(bid), &spec.title, spec.size, spec.min) else {
                 // No window: answer as if closed, so nothing waits forever.
                 self.boxes.closed(bid);
@@ -21,7 +23,7 @@ impl App {
                 if let (Some((mw, mh)), Some(m)) = (spec.max, w.monitor.as_ref()) {
                     w.window.set_max_inner_size(Some(PhysicalSize::new((mw * m.scale) as u32, (mh * m.scale) as u32)));
                 }
-                if spec.topmost {
+                if topmost {
                     w.window.set_window_level(WindowLevel::AlwaysOnTop);
                 }
                 w.window.set_skip_taskbar(!spec.taskbar);
@@ -98,11 +100,14 @@ impl App {
         if self.boxes.finished(bid) {
             self.close_window(id);
         } else if let Some(win) = self.wins.get(&id) {
-            if let (Some(h), Some(m)) = (self.boxes.fit_height(bid, &win.egui), win.monitor.as_ref()) {
-                let want = (h * m.scale).round() as u32;
-                let size = win.window.inner_size();
-                if size.height.abs_diff(want) > 1 {
-                    let _ = win.window.request_inner_size(PhysicalSize::new(size.width, want));
+            // Asked once per height: a size Windows will not give must not ask again each frame.
+            if let Some(h) = self.boxes.fit_height(bid, &win.egui) {
+                let want = (h * win.window.scale_factor() as f32).round() as u32;
+                if let Some(e) = self.boxes.open.get_mut(&bid).filter(|e| e.asked_h != Some(want)) {
+                    e.asked_h = Some(want);
+                    // These windows cannot be resized by hand, so no lower limit is needed.
+                    win.window.set_min_inner_size(None::<PhysicalSize<u32>>);
+                    let _ = win.window.request_inner_size(PhysicalSize::new(win.window.inner_size().width, want));
                 }
             }
         }
@@ -117,7 +122,10 @@ impl App {
                     os::clipboard::set_text(&t);
                 }
                 Out::OpenPath(p) => wins::shell_open(std::path::Path::new(&p)),
-                Out::Quit => self.pending_cmds.push(Cmd::Exit),
+                Out::Quit => {
+                    self.pending_cmds.push(Cmd::Exit);
+                    let _ = self.proxy.send_event(UserEvent::Wake);
+                }
                 Out::Answered(then, answer) => self.box_answered(then, answer),
                 Out::RecentColors(list) => {
                     let saved: Vec<String> = list.iter().map(|c| crate::colorpicker::color_to_setting(*c)).collect();

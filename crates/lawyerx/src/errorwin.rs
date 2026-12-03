@@ -133,7 +133,8 @@ const CRASH_FILE: &str = "lawyerx.crash.txt";
 /// (release builds abort), so instead of showing the window now it keeps the error, and the next
 /// start shows it: the message as the title, the details with the backtrace and the version.
 pub fn save_crash(dir: &std::path::Path, message: &str, details: &str) {
-    let text = format!("{message}\n{details}\r\n\r\nLawyerX {}", env!("CARGO_PKG_VERSION"));
+    let details = format!("{details}\r\n\r\nLawyerX {}", env!("CARGO_PKG_VERSION"));
+    let text = serde_json::json!({ "title": message, "details": details }).to_string();
     let _ = std::fs::write(dir.join(CRASH_FILE), text);
 }
 
@@ -142,8 +143,8 @@ pub fn take_crash(dir: &std::path::Path) -> Option<(String, String)> {
     let path = dir.join(CRASH_FILE);
     let text = std::fs::read_to_string(&path).ok()?;
     let _ = std::fs::remove_file(&path);
-    let (title, details) = text.split_once('\n')?;
-    Some((title.to_string(), details.to_string()))
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    Some((v["title"].as_str()?.to_string(), v["details"].as_str()?.to_string()))
 }
 
 #[cfg(test)]
@@ -155,9 +156,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lx-crash-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(take_crash(&dir), None);
-        save_crash(&dir, "index out of bounds", "panicked at src/editor.rs:1:1:\nindex out of bounds\nstack backtrace: ...");
+        save_crash(&dir, "assertion failed\n left: 1\n right: 2", "panicked at src/editor.rs:1:1:\nindex out of bounds\nstack backtrace: ...");
         let (title, details) = take_crash(&dir).unwrap();
-        assert_eq!(title, "index out of bounds");
+        assert_eq!(title, "assertion failed\n left: 1\n right: 2", "a message over several lines stays whole");
         assert!(details.starts_with("panicked at src/editor.rs:1:1:") && details.ends_with(&format!("LawyerX {}", env!("CARGO_PKG_VERSION"))), "{details}");
         assert_eq!(take_crash(&dir), None);
         let _ = std::fs::remove_dir_all(&dir);

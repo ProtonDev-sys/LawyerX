@@ -83,8 +83,9 @@ pub fn init(dir: &Path) {
     // A windowed app has no console, so a panic would otherwise vanish without a trace.
     std::panic::set_hook(Box::new(|info| {
         log::error!("panic: {info}");
-        // ShareX's ErrorWindow for an unhandled exception, shown at the next start.
-        if let Some(dir) = self::file().and_then(|f| f.parent().map(Path::to_path_buf)) {
+        // ShareX's ErrorWindow for an unhandled exception, shown at the next start. Only where
+        // a panic ends the program (release builds); a debug build's caught panics are no crash.
+        if let Some(dir) = self::file().and_then(|f| f.parent().map(Path::to_path_buf)).filter(|_| cfg!(panic = "abort")) {
             let message = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_else(|| "Unexpected error".into());
             let backtrace = std::backtrace::Backtrace::force_capture();
             crate::errorwin::save_crash(&dir, &message, &format!("{info}\r\n\r\n{backtrace}"));

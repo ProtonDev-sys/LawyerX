@@ -26,10 +26,13 @@ pub fn is_image_file(p: &Path) -> bool {
     p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).is_some_and(|e| IMAGE_EXTS.contains(&e.as_str()))
 }
 
-/// The image files of a folder, in name order (Directory.GetFiles on NTFS).
+/// The image files of a folder, in name order (Directory.GetFiles on NTFS, which compares
+/// names upper-cased).
 pub fn image_files_in(dir: &Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(dir).map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_file() && is_image_file(p)).collect()).unwrap_or_default();
-    v.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default());
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|rd| rd.filter_map(|e| e.ok()).filter(|e| e.file_type().is_ok_and(|t| !t.is_dir())).map(|e| e.path()).filter(|p| is_image_file(p)).collect())
+        .unwrap_or_default();
+    v.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_uppercase()).unwrap_or_default());
     v
 }
 

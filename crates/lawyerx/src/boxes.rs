@@ -111,6 +111,8 @@ pub struct Spec {
 pub struct Entry {
     pub kind: Kind,
     pub then: Then,
+    /// The window height last asked for (fitting to the content), in pixels.
+    pub asked_h: Option<u32>,
 }
 
 #[derive(Default)]
@@ -128,7 +130,7 @@ impl Boxes {
     /// Queues a dialog; the app makes its window on its next turn. Returns its number.
     pub fn show(&mut self, kind: Kind, then: Then) -> u64 {
         self.next += 1;
-        self.open.insert(self.next, Entry { kind, then });
+        self.open.insert(self.next, Entry { kind, then, asked_h: None });
         self.to_open.push(self.next);
         self.next
     }
@@ -166,6 +168,10 @@ impl Boxes {
             Kind::Viewer(_) => Spec { fullscreen: true, ..s("LawyerX - Image viewer".into(), (1200.0, 760.0), (200.0, 200.0), None, false, true, true) },
             Kind::Color(c) => s("LawyerX - Color picker".into(), (790.0, c.height()), (760.0, c.height()), None, false, false, true),
         })
+    }
+
+    pub fn is_message(&self, id: u64) -> bool {
+        matches!(self.open.get(&id).map(|e| &e.kind), Some(Kind::Message(_)))
     }
 
     /// The height this dialog wants now (MessageBox sizes to its content).
