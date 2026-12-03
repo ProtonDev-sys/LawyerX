@@ -6,6 +6,7 @@
 use crate::app::Action;
 use crate::menus::Entry;
 use crate::settings::Settings;
+use crate::toolwin::Tool;
 use lx_platform::{MonitorInfo, WindowInfo};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -21,6 +22,8 @@ pub enum Dialog {
     DebugLog,
     /// Bring hotkeys, settings, uploaders and history over from ShareX.
     ImportShareX,
+    /// One of ShareX's image tools (Image combiner, splitter, ...).
+    Tool(crate::toolwin::Tool),
 }
 
 /// A flag in "After capture tasks" or "After upload tasks" (ShareX's flag name), or Capture >
@@ -236,7 +239,7 @@ impl Builder {
                 self.item("image-editor", "Image editor...", Cmd::OpenImageEditor),
                 Self::soon("magic-wand", "Image effects..."),
                 Self::soon("resize", "Image resizer..."),
-                Self::soon("split", "Image splitter..."),
+                self.item("split", "Image splitter...", Cmd::Dialog(Dialog::Tool(Tool::ImageSplitter))),
                 Self::soon("image-thumbnailer", "Image thumbnailer..."),
                 Self::soon("layers", "Photo editor..."),
                 Self::soon("pixel-editor", "Pixel editor..."),

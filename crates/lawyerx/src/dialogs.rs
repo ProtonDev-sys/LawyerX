@@ -33,6 +33,7 @@ pub fn title(d: Dialog) -> &'static str {
         Dialog::About => "LawyerX - About",
         Dialog::DebugLog => "LawyerX - Debug log",
         Dialog::ImportShareX => "LawyerX - Import from ShareX",
+        Dialog::Tool(t) => t.title(),
     }
 }
 
@@ -48,6 +49,15 @@ pub fn size(d: Dialog) -> (f32, f32) {
         Dialog::About => (920.0, 540.0),
         Dialog::DebugLog => (850.0, 600.0),
         Dialog::ImportShareX => (640.0, 600.0),
+        Dialog::Tool(t) => t.size(),
+    }
+}
+
+/// Smallest window size in points: ShareX's own for the tools, else three quarters.
+pub fn min_size(d: Dialog) -> (f32, f32) {
+    match d {
+        Dialog::Tool(t) => t.min_size(),
+        _ => (size(d).0 * 0.75, size(d).1 * 0.75),
     }
 }
 
@@ -87,6 +97,8 @@ pub struct Dialogs {
     pub image_history_title: String,
     debuglog: crate::debuglog::DebugLogWin,
     aboutwin: crate::about::AboutWin,
+    /// ShareX's image tools.
+    pub tools: crate::toolwin::Tools,
     selected_uploader: Option<usize>,
 }
 
@@ -159,6 +171,7 @@ impl Dialogs {
             imagehistorywin: crate::historywin::HistoryWin::new_images(),
             debuglog: Default::default(),
             aboutwin: Default::default(),
+            tools: Default::default(),
             image_history_title: String::new(),
             selected_uploader: None,
         }
@@ -202,6 +215,7 @@ impl Dialogs {
                 self.image_history_title.clear();
             }
             Dialog::DebugLog => self.debuglog = Default::default(),
+            Dialog::Tool(t) => self.tools.closed(t),
             // The clicker is never saved: a new game with every window.
             Dialog::About => self.aboutwin = Default::default(),
             Dialog::History => {
@@ -285,6 +299,17 @@ impl Dialogs {
                 }
             }
             Dialog::ImportShareX => self.import_sharex(ui, full, s, &p),
+            Dialog::Tool(t) => {
+                for r in self.tools.show(t, ui, gpu, s, dark) {
+                    use crate::toolwin::ToolRequest as T;
+                    self.requests.push(match r {
+                        T::Pick { slot, pick } => Request::ToolPick { tool: t, slot, pick },
+                        T::Reveal(path) => Request::Reveal(path.to_string_lossy().into_owned()),
+                        T::RunImageTask(bitmap) => Request::RunImageTask(bitmap),
+                        T::SaveSettings => Request::SaveSettings,
+                    });
+                }
+            }
         }
     }
 

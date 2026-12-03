@@ -20,6 +20,7 @@ mod dialogs;
 mod editor;
 mod gfx;
 mod historywin;
+mod imgsplitter;
 mod hotkeys;
 mod icons;
 mod jobs;
@@ -44,6 +45,7 @@ mod sx;
 mod shots;
 mod theme;
 mod toast;
+mod toolwin;
 mod widgets;
 
 use std::time::Instant;

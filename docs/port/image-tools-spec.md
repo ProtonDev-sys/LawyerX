@@ -87,7 +87,7 @@ exists is appended, duplicates included (`ICVM:125-138`). Dropped files are appe
 `Path.ChangeExtension(path, ext)` (`IRVM:370-374`). Consequences kept as they are:
 - The template may contain folders; missing folders are created (`FileHelpers.CreateDirectoryFromFilePath`).
 - `ChangeExtension` replaces whatever follows the last dot of the *result*: a source named `a.b.png` with
-  `$filename_x` gives `a.b_x` -> `a.b_x.png`, but the template `$filename` alone gives `a.png` for `a.b.png`.
+  `$filename_x` gives `a.b_x`, then `a.png`.
 - Existing files are overwritten without asking (`FileMode.Create`).
 - A source that no longer exists or cannot be decoded is skipped silently.
 - After a run, the folder of the first output file opens with it selected (`FileHelpers.OpenFolderWithFile`).
@@ -193,9 +193,10 @@ With auto fill, the canvas is first cleared to the bottom-right pixel of the fir
 Window width 680, minimum width 580, height sized to the content (`IS.axaml:13-16`). Margin 16, rows `Auto x4`, spacing
 12 (`IS.axaml:19`).
 
-- Row 0 `tool-panel` (padding 12): columns `Auto,*,Auto`, spacing 12: "Image" section heading (margin 0), path text
-  (or "Choose an image to split"), "Browse..." button (`IS.axaml:20-32`).
-- Row 1 `tool-panel`: the same with "Output folder" and "Choose an output folder" (`IS.axaml:34-46`).
+- Row 0 `tool-panel` (padding 12): columns `Auto,*,Auto`, spacing 12: "Image" section heading (margin 0), path text,
+  "Browse..." button (`IS.axaml:20-32`). The path binding's `TargetNullValue` "Choose an image to split" never shows:
+  the path starts as an empty string, not null, so the text is empty until an image is chosen.
+- Row 1 `tool-panel`: the same with "Output folder" (its "Choose an output folder" never shows either) (`IS.axaml:34-46`).
 - Row 2 `tool-panel`, padding 16 (`IS.axaml:48-68`): rows spacing 14: "Split layout" heading; columns `*,Auto,*`,
   spacing 24: "Columns" row label over a NumericUpDown 1..100 (centred text), 6 apart; the grid size "{0} × {1}"
   (columns × rows) at 28 SemiBold in `Accent.Text`; "Rows" with its NumericUpDown.
@@ -332,8 +333,8 @@ Applying (`IWS:101-114`):
   `2 - ascent + i * lineHeight`, in the text colour with alpha `round(opacity / 100 * 255)`, antialiased.
 - Image (`IWS:219-234`): scale `min(W * p / w, H * p / h)` with `p = scale / 100`, size rounded, drawn with alpha
   `round(opacity * 2.55)`.
-- Rotation (`IWS:236-253`): `angle % 360`; below 0.01 none; else the bitmap grows to the rotated bounding box (ceil) and
-  is rotated about its centre.
+- Rotation (`IWS:236-253`): `angle % 360`; below 0.01 none; else the bitmap grows to the rotated bounding box (ceil, in
+  doubles: a 90 degree turn of 40 x 10 is 11 x 40) and is rotated about its centre.
 - Position (`IWS:255-276`): left = margin, right = `W - w - margin`, centre = `(W - w) / 2`, same for y.
 - The watermark is drawn source-over at that point (may fall outside).
 Preview: the source scaled to at most 1600, margin and font size scaled with it (`IWS:74-99`).

@@ -3161,7 +3161,7 @@ impl App {
         }
         self.dialogs.hotkey_errors = self.hotkey_errors.clone();
         let (w, h) = dialogs::size(d);
-        if let Some(id) = self.open_app_window(el, WinKind::Dialog(d), dialogs::title(d), (w, h), (w * 0.75, h * 0.75)) {
+        if let Some(id) = self.open_app_window(el, WinKind::Dialog(d), dialogs::title(d), (w, h), dialogs::min_size(d)) {
             self.show_new(id);
         }
     }
@@ -3252,6 +3252,15 @@ impl App {
                     self.dialogs.appwin.integration.autostart = self.dialogs.autostart;
                 }
                 R::Combine(ids, vertical) => self.service(Job::Combine { ids, vertical }),
+                R::ToolPick { tool, slot, pick } => {
+                    let got = crate::toolwin::run_pick(self.owner_hwnd(), &pick);
+                    self.dialogs.tools.picked(tool, slot, got);
+                    self.redraw_dialogs();
+                }
+                R::RunImageTask(bitmap) => {
+                    let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
+                    self.deliver(Capture { bitmap, rect, app: String::new(), title: String::new() }, Instant::now());
+                }
                 R::BrowseActionProgram => {
                     if let Some(p) = wins::pick_file(self.owner_hwnd(), "Choose program", "All files", "*.*") {
                         if let Some(e) = self.dialogs.taskwin.actions.edit.as_mut() {

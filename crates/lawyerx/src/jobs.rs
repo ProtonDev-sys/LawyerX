@@ -176,6 +176,7 @@ impl Job {
             Job::OpenScreenshotsFolder => Cmd::ScreenshotsFolder,
             Job::OpenHistory => Cmd::Dialog(Dialog::History),
             Job::OpenImageHistory => Cmd::Dialog(Dialog::ImageHistory),
+            Job::ImageSplitter => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageSplitter)),
             Job::ExitShareX => Cmd::Exit,
             _ => return None,
         })

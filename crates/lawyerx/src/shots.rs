@@ -947,3 +947,50 @@ fn shots_about_window() {
     }
     rig.save("about-clicker.png");
 }
+
+/// A test image file in a fresh folder: a colourful gradient, `w` x `h`.
+fn tool_image(dir: &std::path::Path, name: &str, w: u32, h: u32) -> std::path::PathBuf {
+    let mut b = Bitmap::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            b.set_pixel(x, y, [(x * 255 / w) as u8, (y * 255 / h) as u8, 0xC0, 255]);
+        }
+    }
+    let path = dir.join(name);
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(&path, lx_core::encode::png_bytes(&b, lx_core::encode::PngEffort::Fast).unwrap()).unwrap();
+    path
+}
+
+fn tool_dir(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("lawyerx-shots-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+/// ShareX's Image splitter, empty and then with an image and a 3 x 2 grid.
+#[test]
+#[ignore]
+fn shots_image_splitter() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::ImageSplitter);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-splitter-empty.png");
+    let dir = tool_dir("splitter");
+    let img = tool_image(&dir, "screenshot.png", 300, 200);
+    dl.tools.picked(Tool::ImageSplitter, 0, vec![img]);
+    dl.tools.splitter.columns = 3;
+    dl.tools.splitter.rows = 2;
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-splitter.png");
+    assert!(dl.requests.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
