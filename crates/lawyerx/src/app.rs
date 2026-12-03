@@ -2479,7 +2479,14 @@ impl App {
             Cmd::QrScan => self.begin_region(el, Purpose::QrCode),
             Cmd::ScreenColorPicker => self.begin_region(el, Purpose::ColorPicker),
             Cmd::Ruler => self.open_ruler(el),
-            Cmd::ScrollingCapture => self.begin_region(el, Purpose::Scroll),
+            Cmd::ScrollingCapture => {
+                self.begin_region(el, Purpose::Scroll);
+                if self.overlay.is_none() && self.pending_scroll.is_none() && std::mem::take(&mut self.scroll_selecting) {
+                    // The selection could not start: the window comes back.
+                    self.dialogs.scrollwin.status = Some(crate::scrollwin::Status::Cancelled);
+                    self.scroll_restore();
+                }
+            }
             Cmd::RegionTransparent => self.begin_region(el, Purpose::Transparent),
             Cmd::CustomRegion => self.capture_custom_region(),
             Cmd::CustomWindow => self.capture_custom_window(el),
