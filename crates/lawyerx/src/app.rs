@@ -301,10 +301,12 @@ pub struct App {
     pending_scroll: Option<Rect>,
     /// Area of the last region screenshot, for "capture last region again".
     last_region: Option<Rect>,
+    /// A transparent capture's area, captured live once the overlay is gone (for this row).
+    pending_live: Option<(Rect, Option<usize>, Instant)>,
+    /// "Select region..." was pressed in Task settings.
+    pending_pick_region: bool,
     /// The capture whose actions are still running; its file steps wait for them.
     actions_pending: Option<u64>,
-    /// The last recording's area (Start/Stop screen recording using last region).
-    last_record_region: Option<Rect>,
     /// Each area of the last region capture (several in multi-region mode).
     last_regions: Vec<Rect>,
     /// Where a picked pre-configured region goes: a hotkey row, or the defaults (None).
@@ -526,8 +528,9 @@ impl App {
             pending_text_notice: None,
             last_region: None,
             last_regions: Vec::new(),
-            last_record_region: None,
             actions_pending: None,
+            pending_live: None,
+            pending_pick_region: false,
             custom_region_for: None,
             direct_mask: Vec::new(),
             last_capture_rect: None,
@@ -1409,13 +1412,13 @@ impl App {
         let opts = if purpose == Purpose::Pin { crate::overlay::RegionOpts::default() } else { self.capture_view().region };
         let cursor_monitor = monitors.iter().position(|m| m.rect.contains(cursor)).unwrap_or(0);
         // Active monitor mode: only the monitor under the pointer gets an overlay.
-        let only = opts.active_monitor.then_some(cursor_monitor);
+        let only = (opts.active_monitor && purpose != Purpose::ColorPicker).then_some(cursor_monitor);
         let ids: Vec<Option<WindowId>> = monitors.iter().zip(&device_of).enumerate().map(|(i, (m, d))| if only.is_some_and(|o| o != i) { None } else { self.ensure_overlay_window(el, m, *d) }).collect();
         // ShareX lists the windows and controls on a background thread once the overlay is
         // up; here it runs while the frames are still on their way.
         self.overlay_serial += 1;
         let serial = self.overlay_serial;
-        if opts.detect_windows && !matches!(purpose, Purpose::ColorPicker | Purpose::Ruler) {
+        if opts.detect_windows && !matches!(purpose, Purpose::ColorPicker | Purpose::Ruler | Purpose::Transparent) {
             let ignore: Vec<isize> = ids.iter().flatten().filter_map(|id| self.wins.get(id)).map(|w| hwnd_of(&w.window).0 as isize).collect();
             let (children, proxy) = (opts.detect_controls, self.proxy.clone());
             let _ = std::thread::Builder::new().name("snap-list".into()).spawn(move || {
@@ -1558,7 +1561,7 @@ impl App {
             Outcome::Region(rect) if ov.session.purpose == Purpose::Transparent => {
                 self.last_region = Some(*rect);
                 self.last_regions = vec![*rect];
-                self.pending_delayed = Some((Delayed::Live(*rect, self.active_workflow), Instant::now() + Duration::from_millis(50)));
+                self.pending_live = Some((*rect, self.active_workflow, Instant::now() + Duration::from_millis(50)));
             }
             Outcome::Region(rect) if ov.session.purpose == Purpose::PickCustomRegion => {
                 let text = crate::tasksettings::rect_text(*rect);
@@ -1777,6 +1780,13 @@ impl App {
                 }
                 return self.run_action(el, a);
             }
+            Some(crate::jobs::Run::Cmd(c @ Cmd::RecordFrom(..))) => {
+                // Records with the row's own settings (its region, frame rate, cursor).
+                self.active_workflow = Some(i);
+                self.run_cmd(el, c);
+                self.active_workflow = None;
+                return;
+            }
             Some(crate::jobs::Run::Cmd(c)) => return self.run_cmd(el, c),
             None => {
                 log::info!("hotkey task {:?} is not in LawyerX yet", w.job);
@@ -1862,10 +1872,9 @@ impl App {
                 self.active_workflow = None;
                 self.begin_region(el, Purpose::QrCode);
             }
-            CaptureKind::ColorPicker => {
-                self.active_workflow = None;
-                self.begin_region(el, Purpose::ColorPicker);
-            }
+            // The row's own picker options are read as the overlay opens; the overlay ends the
+            // workflow (a colour has no after capture steps).
+            CaptureKind::ColorPicker => self.begin_region(el, Purpose::ColorPicker),
             CaptureKind::Ruler => {
                 self.active_workflow = None;
                 self.begin_region(el, Purpose::Ruler);
@@ -1898,6 +1907,8 @@ impl App {
             Delayed::Region => self.begin_region(el, Purpose::Screenshot),
             Delayed::Capture(cmd) => self.capture_now(el, cmd),
             Delayed::PickCustomRegion => {
+                // With that hotkey's own region capture options.
+                self.active_workflow = self.custom_region_for.flatten();
                 self.begin_region(el, Purpose::PickCustomRegion);
                 if self.overlay.is_none() {
                     self.custom_region_for = None;
@@ -2019,13 +2030,16 @@ impl App {
             Cmd::StopRecording => self.stop_recording(),
             Cmd::PauseRecording => self.recbar_action(crate::recbar::Action::TogglePause),
             Cmd::AbortRecording => self.abort_recording(),
-            Cmd::PinClipboard => match os::clipboard::get_image() {
+            Cmd::PinClipboard => match os::clipboard::get_image().or_else(|| {
+                // ShareX's TryGetImage also takes the first image file copied in Explorer.
+                os::clipboard::get_files().into_iter().filter(|p| p.is_file()).find_map(|p| crate::services::load_file(&p).ok())
+            }) {
                 Some(bitmap) => {
                     // Not from the screen, so it opens under the pointer.
                     let rect = Rect::new(i32::MIN / 2, i32::MIN / 2, bitmap.width() as i32, bitmap.height() as i32);
                     self.open_pin(el, Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: "Clipboard".into() });
                 }
-                None => self.show_notice(el, "The clipboard does not contain an image.".into()),
+                None => self.show_notice(el, "Clipboard does not contain an image.".into()),
             },
             Cmd::PinCloseAll => {
                 let pins: Vec<(WindowId, u64)> = self.wins.iter().filter_map(|(id, w)| if let WinKind::Pin(pid) = w.kind { Some((*id, pid)) } else { None }).collect();
@@ -3179,7 +3193,7 @@ impl App {
                 }
                 R::SelectCustomRegion(row) => {
                     self.custom_region_for = Some(row);
-                    self.pending_delayed = Some((Delayed::PickCustomRegion, Instant::now()));
+                    self.pending_pick_region = true;
                     let _ = self.proxy.send_event(UserEvent::Wake);
                 }
                 R::PickFolder(recordings) => {
@@ -3851,6 +3865,14 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(capture) = self.pending_pin.take() {
                     self.open_pin(el, capture);
                 }
+                if self.pending_live.is_some_and(|(_, _, at)| Instant::now() >= at) && self.overlay.is_none() {
+                    if let Some((rect, row, _)) = self.pending_live.take() {
+                        self.run_delayed(el, Delayed::Live(rect, row));
+                    }
+                }
+                if std::mem::take(&mut self.pending_pick_region) && self.overlay.is_none() {
+                    self.run_delayed(el, Delayed::PickCustomRegion);
+                }
                 if self.pending_delayed.as_ref().is_some_and(|(_, at)| Instant::now() >= *at) && self.overlay.is_none() {
                     if let Some((delayed, _)) = self.pending_delayed.take() {
                         self.run_delayed(el, delayed);
@@ -4023,6 +4045,13 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             } else {
                 next = Some(at);
+            }
+        }
+        if let Some((_, _, at)) = self.pending_live {
+            if at <= now && self.overlay.is_none() {
+                let _ = self.proxy.send_event(UserEvent::Wake);
+            } else if at > now {
+                next = Some(next.map_or(at, |n: Instant| n.min(at)));
             }
         }
         if let Some((_, at)) = self.pending_delayed.as_ref().map(|(d, at)| (d, *at)) {

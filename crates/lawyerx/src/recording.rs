@@ -62,19 +62,13 @@ impl App {
             self.stop_recording();
             return;
         }
-        if self.overlay.is_some() {
+        if self.overlay.is_some() || self.pending_recording.is_some() {
             return;
         }
         let area = match from {
             RecordArea::ActiveWindow => wins::foreground_window().map(|w| w.rect),
             RecordArea::CustomRegion => Some(self.capture_view().custom_region).filter(|r| r.w > 0 && r.h > 0),
-            RecordArea::LastRegion => match self.last_record_region {
-                Some(r) => Some(r),
-                None => {
-                    self.toggle_recording(el, gif);
-                    return;
-                }
-            },
+            RecordArea::LastRegion => self.settings.last_record_region,
         };
         let desktop = self.gfx.as_ref().map(|g| g.virtual_desktop());
         let Some(area) = area.zip(desktop).and_then(|(a, d)| a.intersect(&d)) else {
@@ -96,16 +90,23 @@ impl App {
         #[cfg(feature = "record")]
         if let Some(recorder) = active.recorder.take() {
             let mp4 = active.path.clone();
-            let _ = std::thread::Builder::new().name("lx-record-abort".into()).spawn(move || {
+            self.finishing.retain(|t| !t.is_finished());
+            if let Ok(t) = std::thread::Builder::new().name("lx-record-abort".into()).spawn(move || {
                 let _ = recorder.stop();
                 let _ = std::fs::remove_file(&mp4);
-            });
+            }) {
+                self.finishing.push(t);
+            }
         }
         log::info!("recording aborted");
     }
 
     /// Called with the area picked in the overlay.
     pub(super) fn start_recording(&mut self, el: &ActiveEventLoop, capture: Capture, gif: bool) {
+        if self.recording.is_some() {
+            log::warn!("a recording is already running; the new one was not started");
+            return;
+        }
         let Some(gfx) = self.gfx.as_ref() else { return };
         let monitors = gfx.monitors();
         // A recording covers one monitor: keep the part of the area on the monitor that
@@ -150,7 +151,12 @@ impl App {
         #[cfg(feature = "record")]
         {
             log::info!("recording {}x{} at ({}, {}) to {}", area.w, area.h, area.x, area.y, path.display());
-            self.last_record_region = Some(area);
+            if self.settings.last_record_region != Some(area) {
+                self.settings.last_record_region = Some(area);
+                if let Err(e) = self.settings.save() {
+                    log::error!("could not save settings: {e}");
+                }
+            }
             let device = gfx.device_index_for_monitor(&monitor.id);
             let frame = self.create_record_frame(el, area, &monitor, device);
             let bar = self.create_record_bar(el, area, &monitor, device);

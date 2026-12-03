@@ -244,6 +244,9 @@ pub struct Settings {
     /// Auto capture is running (not saved: it never starts on its own after a restart).
     #[serde(skip)]
     pub auto_capture_running: bool,
+    /// The last screen recording's area (ShareX's ScreenRecordRegion), for "using last region".
+    #[serde(default)]
+    pub last_record_region: Option<lx_core::Rect>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -443,7 +446,7 @@ impl Default for RecordingSettings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { app: fresh_app(), app_view: AppCache::default(), default_task: TaskDoc::default(), view: ViewCache::default(), destinations: Vec::new(), upload_to: None, recording: RecordingSettings::default(), welcomed: false, workflows: default_hotkeys(), beautify_padding: 64, beautify_radius: 12, beautify_shadow: true, beautify_background: 0, auto_capture_area: CaptureKind::Fullscreen, auto_capture_interval_s: 60, auto_capture_running: false }
+        Self { app: fresh_app(), app_view: AppCache::default(), default_task: TaskDoc::default(), view: ViewCache::default(), destinations: Vec::new(), upload_to: None, recording: RecordingSettings::default(), welcomed: false, workflows: default_hotkeys(), beautify_padding: 64, beautify_radius: 12, beautify_shadow: true, beautify_background: 0, auto_capture_area: CaptureKind::Fullscreen, auto_capture_interval_s: 60, auto_capture_running: false, last_record_region: None }
     }
 }
 

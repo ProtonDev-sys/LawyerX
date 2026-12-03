@@ -309,12 +309,12 @@ pub fn mask_outside(bitmap: &mut lx_core::Bitmap, area: Rect, rects: &[Rect]) {
     let (w, h) = (bitmap.width() as i32, bitmap.height() as i32);
     let keep: Vec<Rect> = rects.iter().filter_map(|r| r.intersect(&area)).map(|r| Rect::new(r.x - area.x, r.y - area.y, r.w, r.h)).collect();
     let px = bitmap.bgra_mut();
+    // Fully cleared, colour too, as ShareX starts from an empty image: a format or app that
+    // ignores alpha must not show what was left out.
     for r in uncovered(Rect::new(0, 0, w, h), &keep) {
         for y in r.y..r.bottom() {
             let row = (y * w) as usize * 4;
-            for x in r.x..r.right() {
-                px[row + x as usize * 4 + 3] = 0;
-            }
+            px[row + r.x as usize * 4..row + r.right() as usize * 4].fill(0);
         }
     }
 }
@@ -841,7 +841,8 @@ impl Session {
         if std::mem::take(&mut self.swallow_right) {
             return;
         }
-        if self.purpose == Purpose::Transparent {
+        // The transparent window and the screen colour picker always cancel on a right click.
+        if matches!(self.purpose, Purpose::Transparent | Purpose::ColorPicker) {
             self.outcome = Some(Outcome::Cancelled);
             return;
         }
@@ -1163,7 +1164,8 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
             s.run(s.opts.x2);
         }
     }
-    if scroll != 0.0 {
+    // The colour picker and the transparent window have no region magnifier to resize.
+    if scroll != 0.0 && !matches!(s.purpose, Purpose::ColorPicker | Purpose::Transparent) {
         s.wheel(scroll > 0.0, ctrl, ppp);
     }
     if escape {
@@ -1875,8 +1877,8 @@ mod tests {
         mask_outside(&mut b, Rect::new(100, 100, 10, 10), &[Rect::new(100, 100, 3, 3), Rect::new(105, 105, 5, 5)]);
         assert_eq!(b.pixel(1, 1)[3], 255);
         assert_eq!(b.pixel(9, 9)[3], 255);
-        assert_eq!(b.pixel(4, 4)[3], 0);
-        assert_eq!(b.pixel(9, 0), [1, 2, 3, 0]);
+        assert_eq!(b.pixel(4, 4), [0, 0, 0, 0]);
+        assert_eq!(b.pixel(9, 0), [0, 0, 0, 0]);
     }
 
     #[test]
