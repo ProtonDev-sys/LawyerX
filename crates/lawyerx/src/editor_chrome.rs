@@ -224,7 +224,7 @@ fn dim(c: Color32) -> Color32 {
 
 /// A toolbar button (ControlStyles toolbar-button): 40 x 40, radius 4, control background and
 /// border; the active one filled with the accent gradient.
-fn tool_button(ui: &mut egui::Ui, sx: &Sx, r: ERect, id: egui::Id, active: bool, enabled: bool) -> egui::Response {
+pub(crate) fn tool_button(ui: &mut egui::Ui, sx: &Sx, r: ERect, id: egui::Id, active: bool, enabled: bool) -> egui::Response {
     let resp = ui.interact(r, id, if enabled { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
     if active {

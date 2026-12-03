@@ -1437,6 +1437,13 @@ impl App {
         let mut session = Session::new(match only { Some(o) => vec![monitors[o].clone()], None => monitors.clone() }, cursor);
         session.purpose = purpose;
         session.picker = self.capture_view().picker;
+        // Capture region offers ShareX's annotation toolbar, unless the task turns it off.
+        if purpose == Purpose::Screenshot {
+            let view_doc = self.active_workflow.and_then(|i| self.settings.workflows.get(i)).filter(|w| w.custom()).map(|w| self.settings.row_doc(w)).unwrap_or_else(|| self.settings.task_doc().clone());
+            session.annot.enabled = !view_doc.bool("AdvancedSettings.RegionCaptureDisableAnnotation");
+            session.annot.options = view_doc.get("ToolsSettings.ImageEditorOptions").cloned().unwrap_or_default();
+            session.annot.doc = lx_core::annotate::Document::new(1, 1);
+        }
         session.double_click = Duration::from_millis(unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() } as u64);
         session.dark = self.dark;
         session.last_regions = self.last_regions.clone();
@@ -1588,6 +1595,13 @@ impl App {
                         Ok(mut bitmap) => {
                             if let Some(c) = &ov.cursor {
                                 wins::draw_cursor(&mut bitmap, rect.x, rect.y, c);
+                            }
+                            // Shapes drawn in the overlay go into the capture (before the mask, as
+                            // ShareX takes its snapshot with the annotations, then masks).
+                            if ov.session.annot.has_shapes() {
+                                if let Some(flat) = self.flatten_annotations(&bitmap, &crate::overlay::shapes_in(&ov.session.annot, *rect)) {
+                                    bitmap = flat;
+                                }
                             }
                             if ov.session.completed.len() > 1 {
                                 crate::overlay::mask_outside(&mut bitmap, *rect, &ov.session.completed);
@@ -3797,6 +3811,20 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Draws annotation shapes into a capture with the editor's renderer.
+    fn flatten_annotations(&mut self, bitmap: &lx_core::Bitmap, shapes: &[(lx_core::annotate::Shape, lx_core::annotate::Style)]) -> Option<lx_core::Bitmap> {
+        let fonts = self.fonts.as_ref()?;
+        let mut ed = Editor::new(Arc::new(bitmap.clone()), String::new(), self.dark);
+        for (shape, style) in shapes {
+            ed.doc.add(shape.clone(), *style);
+        }
+        let out = ed.export(self.painters.first_mut()?, fonts);
+        if out.is_none() {
+            log::error!("could not draw the annotations into the capture");
+        }
+        out
     }
 
     fn export_editor(&mut self, eid: u64, device: usize) -> Option<lx_core::Bitmap> {

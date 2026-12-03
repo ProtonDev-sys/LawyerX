@@ -71,6 +71,14 @@ mod chrome;
 #[path = "editor_options.rs"]
 mod options;
 
+pub(crate) use chrome::tool_button;
+
+/// The style a new shape of `tool` gets from a task's ImageEditorOptions (region capture's
+/// annotations use the same remembered options as the editor).
+pub fn tool_style(options: &serde_json::Value, tool: Tool) -> Style {
+    options::ToolStyles::load(options).style_for(tool)
+}
+
 /// ShareX's transparent-canvas checkerboard: 15 px squares in two greys.
 fn checkerboard(painter: &egui::Painter, rect: ERect, dark: bool) {
     let (a, b) = if dark { (Color32::from_gray(46), Color32::from_gray(39)) } else { (Color32::from_gray(255), Color32::from_gray(230)) };
@@ -588,7 +596,7 @@ fn box_nodes(mn: Pt, mx: Pt) -> [Pt; 8] {
 
 /// ShareX's hover and selection outline: a black and a white 1 px line, dashed 3, 3, the
 /// white one offset by 3; around boxes 2 px out, along lines and freehand strokes.
-fn outline(painter: &egui::Painter, item: &Item, xf: &Xf, text: Option<(f32, f32)>) {
+pub(crate) fn outline(painter: &egui::Painter, item: &Item, xf: &Xf, text: Option<(f32, f32)>) {
     let pts: Vec<Pos2> = match &item.shape {
         Shape::Arrow { from, to } | Shape::Line { from, to } => vec![xf.p(*from), xf.p(*to)],
         Shape::Pen { points } => points.iter().map(|p| xf.p(*p)).collect(),

@@ -402,6 +402,24 @@ fn shots_overlay() {
         });
     }
     rig.save("overlay-multi.png");
+
+    // The annotation toolbar at the top, and an arrow drawn with it.
+    let mut s = Session::new(ms.clone(), Point::new(640, 400));
+    s.set_snaps(vec![lx_platform::os::wins::SnapRect { rect: Rect::new(160, 120, 700, 460), hwnd: 1, window: true }]);
+    s.annot.enabled = true;
+    let key = |k| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let steps = vec![
+        vec![mv(640.0, 400.0)], vec![key(egui::Key::A)], vec![], vec![button(400.0, 500.0, true)], vec![mv(600.0, 300.0)], vec![mv(700.0, 250.0)], vec![button(700.0, 250.0, false)], vec![mv(900.0, 600.0)], vec![],
+    ];
+    for events in steps {
+        rig.frame(events, |ui, gpu| {
+            if tex.is_none() {
+                tex = gpu.upload_pair(&desktop).map(|[linear, nearest]| FrameTex { linear, nearest });
+            }
+            overlay::draw(ui, &mut s, &m, tex, &mut fx);
+        });
+    }
+    rig.save("overlay-annotate.png");
 }
 
 #[test]

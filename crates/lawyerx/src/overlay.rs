@@ -16,6 +16,10 @@ use lx_platform::os::wins::SnapRect;
 use lx_platform::MonitorInfo;
 use std::time::{Duration, Instant};
 
+#[path = "overlay_annot.rs"]
+mod annot;
+pub use annot::{shapes_in, Annot};
+
 /// What the user asked the overlay for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
@@ -383,6 +387,8 @@ pub struct Session {
     pub revision: u64,
     /// The last ruler measurement: from and to, in desktop pixels.
     pub measured: Option<(Point, Point)>,
+    /// The annotation toolbar and the shapes drawn on the screen (Capture region).
+    pub annot: Annot,
 }
 
 impl Session {
@@ -424,6 +430,7 @@ impl Session {
             revision: 0,
             purpose: Purpose::Screenshot,
             measured: None,
+            annot: Annot::default(),
         };
         s.update_hover();
         s
@@ -532,7 +539,7 @@ impl Session {
     }
 
     fn update_hover(&mut self) {
-        let hover = if matches!(self.purpose, Purpose::ColorPicker | Purpose::Ruler | Purpose::Transparent) {
+        let hover = if matches!(self.purpose, Purpose::ColorPicker | Purpose::Ruler | Purpose::Transparent) || self.annotating() {
             None
         } else if self.interaction == Interaction::None && (if self.multi() { !self.in_any_region(self.cursor) } else { self.valid_selection().is_none() }) {
             self.hover_at(self.cursor)
@@ -852,7 +859,8 @@ impl Session {
     fn run(&mut self, action: RegionAction) {
         let p = self.cursor;
         match action {
-            RegionAction::None | RegionAction::SwapToolType => {}
+            RegionAction::None => {}
+            RegionAction::SwapToolType => self.swap_tool(),
             RegionAction::CancelCapture => self.outcome = Some(Outcome::Cancelled),
             RegionAction::RemoveShapeCancelCapture | RegionAction::RemoveShape => {
                 if self.valid_selection().is_some_and(|r| r.contains(p)) {
@@ -1135,6 +1143,14 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
         let p = Point::new(origin.x + (pos.x * ppp).floor() as i32, origin.y + (pos.y * ppp).floor() as i32);
         s.set_cursor(p, ctrl, shift);
     }
+    // The annotation toolbar, drawn above everything; presses on it are its own.
+    let mut top = ui.new_child(egui::UiBuilder::new().layer_id(egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("rc-toolbar"))).max_rect(full));
+    let bar = annot::toolbar(&mut top, s, monitor, ppp);
+    let (l_down, l_up, r_down, r_up) = if bar.over { (false, l_up && s.annotating(), false, false) } else { (l_down, l_up, r_down, r_up) };
+    if s.annotating() {
+        annot::pointer(s, l_down, l_up, r_down);
+    }
+    let (l_down, l_up, r_down, r_up) = if s.annotating() { (false, false, false, false) } else { (l_down, l_up, r_down, r_up) };
     if l_down {
         s.press();
     }
@@ -1224,6 +1240,10 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
     if let Some(t) = tex {
         painter.image(t.linear, full, ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     }
+    annot::paint(&painter, s, origin, ppp);
+    // While annotating, the region layer (dim, outlines) shows only with quick capture off
+    // and an area picked.
+    let region_layer = !s.annotating() || (!s.quick() && s.valid_selection().is_some());
     let ink = ink(s.dark);
     let px = 1.0 / ppp;
 
@@ -1232,7 +1252,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
     let alpha = s.opts.dim_alpha();
     let active = s.active();
     // The screen colour picker is a clear window over the desktop: no dim.
-    if alpha > 0 && !matches!(s.purpose, Purpose::ColorPicker | Purpose::Transparent) {
+    if alpha > 0 && region_layer && !matches!(s.purpose, Purpose::ColorPicker | Purpose::Transparent) {
         let dim = Color32::from_black_alpha(alpha);
         let pending = matches!(s.interaction, Interaction::PendingHover) || s.valid_selection().is_none() && s.interaction == Interaction::None;
         // Picked areas are never dimmed; the extra hover only without "dim all except selection".
@@ -1285,11 +1305,14 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
         ant((r, t), (r, b));
         ant((l, b), (r, b));
     };
-    for r in s.regions() {
-        outline(*r);
-    }
-    if let Some(h) = s.extra_hover() {
-        outline(h);
+    let active = active.filter(|_| region_layer);
+    if region_layer {
+        for r in s.regions() {
+            outline(*r);
+        }
+        if let Some(h) = s.extra_hover() {
+            outline(h);
+        }
     }
     if let Some(a) = active {
         outline(a);
@@ -1309,7 +1332,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
         }
     }
     // The screen crosshair: across every monitor, with a 5 px gap around the pointer.
-    if s.opts.screen_crosshair && !matches!(s.purpose, Purpose::ColorPicker | Purpose::Transparent) {
+    if s.opts.screen_crosshair && !s.annotating() && !matches!(s.purpose, Purpose::ColorPicker | Purpose::Transparent) {
         let d = s.desktop();
         let (x, y) = (s.cursor.x as f32 + 0.5, s.cursor.y as f32 + 0.5);
         let (l, t, r, b) = (d.x as f32, d.y as f32, d.right() as f32, d.bottom() as f32);
@@ -1335,7 +1358,9 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
     let cursor_here = origin.contains(s.cursor);
     let busy = matches!(s.interaction, Interaction::Moving { .. } | Interaction::Resizing { .. });
     let _ = busy;
-    if cursor_here && s.purpose == Purpose::ColorPicker {
+    if s.annotating() {
+        // The magnifier and the size label are hidden in the annotation tool.
+    } else if cursor_here && s.purpose == Purpose::ColorPicker {
         draw_picker_card(&painter, s, monitor, tex, to_local((s.cursor.x as f32, s.cursor.y as f32)), full, ppp);
     } else if cursor_here && !transparent {
         let info = s.opts.show_info.then(|| match (&s.opts.custom_info, s.shown_pixel()) {
@@ -1352,7 +1377,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
         let c = to_local((s.cursor.x as f32, s.cursor.y as f32));
         draw_hud(&painter, s, monitor, tex.filter(|_| magnifier), c, full, ppp, info.as_deref(), &ink);
     }
-    if s.opts.show_info && !matches!(s.purpose, Purpose::ColorPicker | Purpose::Transparent) {
+    if s.opts.show_info && !s.annotating() && !matches!(s.purpose, Purpose::ColorPicker | Purpose::Transparent) {
         if let Some(a) = active {
             let text = match ruler_line {
                 Some((p, q)) => ruler_text(p, q),
@@ -1758,6 +1783,34 @@ mod tests {
         s.press();
         s.release();
         assert_eq!(s.window_for(&Rect::new(100, 100, 800, 600)), Some(1));
+    }
+
+    #[test]
+    fn shapes_drawn_in_the_annotation_tool_stay_and_the_region_tool_comes_back() {
+        let mut s = session(Point::new(100, 100), vec![window(0, 0, 2560, 1440)]);
+        s.annot.enabled = true;
+        s.swap_tool();
+        assert!(s.annotating());
+        assert_eq!(s.active(), None, "no hover while annotating");
+        annot::pointer(&mut s, true, false, false);
+        at(&mut s, 300, 200);
+        annot::pointer(&mut s, false, true, false);
+        assert_eq!(s.annot.doc.items().len(), 1, "a rectangle (the first tool)");
+        // A click is not a shape.
+        annot::pointer(&mut s, true, false, false);
+        at(&mut s, 302, 201);
+        annot::pointer(&mut s, false, true, false);
+        assert_eq!(s.annot.doc.items().len(), 1);
+        // The right button removes the shape under the pointer.
+        at(&mut s, 150, 150);
+        annot::pointer(&mut s, false, false, true);
+        assert!(s.annot.doc.items().is_empty());
+        assert_eq!(s.outcome, None);
+        s.swap_tool();
+        assert!(!s.annotating());
+        assert!(s.active().is_some(), "hover is back");
+        let shapes = shapes_in(&s.annot, Rect::new(100, 100, 10, 10));
+        assert!(shapes.is_empty());
     }
 
     #[test]
