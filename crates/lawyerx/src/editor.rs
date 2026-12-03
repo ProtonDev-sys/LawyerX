@@ -88,6 +88,21 @@ const TOOLS: &[ToolInfo] = &[
     ToolInfo { tool: Tool::Crop, icon: "crop", name: "Crop", key: Key::C, letter: "C" },
 ];
 
+/// ShareX draws white icon variants on its dark toolbar; the light toolbar uses the normal ones.
+fn themed(icon: &'static str, dark: bool) -> &'static str {
+    if dark {
+        return icon;
+    }
+    match icon {
+        "line-white" => "line",
+        "arrow-white" => "arrow",
+        "text-white" => "text",
+        "blur-white" => "blur",
+        "text-recognition-white" => "text-recognition",
+        other => other,
+    }
+}
+
 /// Height kept free at the top for the floating toolbar.
 const TOOLBAR_ZONE: f32 = 52.0;
 
@@ -500,7 +515,7 @@ impl Editor {
         self.canvas(ui, canvas, &p);
         let bar = self.toolbar(ui, full, &p);
         self.style_popup(ui, bar, &p);
-        self.info(ui, full, &p);
+        self.info(ui, full);
         // Effect textures may have changed during this frame's input handling.
         self.sync_textures(gpu);
     }
@@ -621,7 +636,7 @@ impl Editor {
             ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), p.bg3);
             ui.painter().rect_stroke(rect, CornerRadius::same(theme::RADIUS), Stroke::new(1.0, p.line_strong), StrokeKind::Inside);
         }
-        crate::icons::paint(ui.painter(), icon, rect, 16.0, !enabled);
+        crate::icons::paint(ui.painter(), themed(icon, p.dark), rect, 16.0, !enabled);
         let clicked = resp.clicked();
         resp.on_hover_text(tip);
         clicked
@@ -832,13 +847,14 @@ impl Editor {
     }
 
     /// Image size and zoom in the corner, and any notice in the middle, as small labels.
-    fn info(&mut self, ui: &mut egui::Ui, full: ERect, p: &Palette) {
+    fn info(&mut self, ui: &mut egui::Ui, full: ERect) {
         let out = self.doc.output_rect();
         let text = format!("{} x {}   {:.0}%", out.w, out.h, self.zoom * 100.0);
-        let g = ui.painter().layout_no_wrap(text, theme::ui(12.0), p.dim);
+        let ink = Color32::from_gray(225);
+        let g = ui.painter().layout_no_wrap(text, theme::ui(12.0), ink);
         let r = ERect::from_min_size(pos2(full.max.x - g.size().x - 20.0, full.max.y - g.size().y - 14.0), g.size() + vec2(12.0, 6.0));
-        ui.painter().rect_filled(r, CornerRadius::same(theme::RADIUS), Color32::from_black_alpha(150));
-        ui.painter().galley(r.min + vec2(6.0, 3.0), g, p.dim);
+        ui.painter().rect_filled(r, CornerRadius::same(theme::RADIUS), Color32::from_black_alpha(160));
+        ui.painter().galley(r.min + vec2(6.0, 3.0), g, ink);
         let notice = match &self.notice {
             Some(n) => Some(n.clone()),
             None if self.text.is_some() => Some("Type, then click away or press Esc".to_string()),
@@ -1390,6 +1406,7 @@ mod tests {
     fn every_tool_icon_exists_and_keys_are_unique() {
         for t in TOOLS {
             assert!(crate::icons::exists(t.icon), "missing icon {}", t.icon);
+            assert!(crate::icons::exists(themed(t.icon, false)), "missing light icon for {}", t.icon);
         }
         let mut keys: Vec<_> = TOOLS.iter().map(|t| t.letter).collect();
         keys.sort();

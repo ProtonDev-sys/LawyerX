@@ -210,6 +210,10 @@ pub struct App {
     pending_cmds: Vec<Cmd>,
     /// A single tray click waits out the double-click time before it acts.
     pending_tray_click: Option<Instant>,
+    /// When the tray icon was last double-clicked; Windows sends one more button-up after it.
+    tray_double_at: Option<Instant>,
+    /// Build the tray menu on the next turn of the event loop, after ready.
+    pending_tray_menu: bool,
     /// File steps (copy file, copy path, show in folder) waiting for this capture's save.
     file_tasks: Option<(u64, crate::settings::Tasks)>,
     palette: CommandPalette,
@@ -263,6 +267,11 @@ enum Delayed {
     Capture(Cmd),
 }
 
+/// Commands that capture the screen, so the main window must leave it first.
+fn takes_screen(cmd: &Cmd) -> bool {
+    matches!(cmd, Cmd::Capture(_) | Cmd::CaptureMonitor(_) | Cmd::CaptureWindow(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::ScreenColorPicker | Cmd::Workflow(_)) && !matches!(cmd, Cmd::Capture(Action::Palette | Action::Workflow(_)))
+}
+
 /// Text-recognition requests with this tag put the text on the clipboard.
 const COPY_TEXT_TAG: u64 = u64::MAX;
 
@@ -313,6 +322,8 @@ impl App {
             tray_icons: HashMap::new(),
             pending_cmds: Vec::new(),
             pending_tray_click: None,
+            tray_double_at: None,
+            pending_tray_menu: false,
             file_tasks: None,
             palette: CommandPalette::new(),
             hotkey_errors: HashMap::new(),
@@ -499,7 +510,8 @@ impl App {
             Ok(t) => self._tray = Some(t),
             Err(e) => log::warn!("tray icon unavailable: {e}"),
         }
-        self.refresh_tray();
+        // The menu (40 icons and the window list) is built just after ready.
+        self.pending_tray_menu = true;
     }
 
     /// Rebuilds the tray menu (ShareX's, with its icons) from the current settings and windows.
@@ -578,18 +590,21 @@ impl App {
             }
             return;
         }
+        let dbl = Duration::from_millis(unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() }.clamp(100, 900) as u64);
         if double {
             self.pending_tray_click = None;
+            self.tray_double_at = Some(Instant::now());
             self.open_main(el);
+            return;
+        }
+        if self.tray_double_at.take().is_some_and(|at| at.elapsed() < dbl) {
+            // The button-up that ends a double click.
             return;
         }
         match self.settings.tray_left_click {
             TrayClick::MainWindow => self.open_main(el),
             // As ShareX: wait out the double-click time, so a double click only opens the window.
-            _ => {
-                let ms = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() }.clamp(100, 900);
-                self.pending_tray_click = Some(Instant::now() + Duration::from_millis(ms as u64));
-            }
+            _ => self.pending_tray_click = Some(Instant::now() + dbl),
         }
     }
     /// Creates the hidden overlay window for every monitor, with fonts and shaders warm.
@@ -694,10 +709,9 @@ impl App {
         // buffers are all warm before the first hotkey.
         let mut surface = surface;
         let mut warm = egui.run_ui(egui::RawInput::default(), |ui| {
-            let text = "0123456789 × #ABCDEF, Drag region Click window C copy colour Esc cancel Release capture Space move back";
-            ui.painter().text(egui::pos2(0.0, 0.0), egui::Align2::LEFT_TOP, text, theme::mono(12.0), egui::Color32::WHITE);
-            ui.painter().text(egui::pos2(0.0, 0.0), egui::Align2::LEFT_TOP, text, theme::mono(11.0), egui::Color32::WHITE);
-            ui.painter().text(egui::pos2(0.0, 0.0), egui::Align2::LEFT_TOP, text, theme::ui(12.0), egui::Color32::WHITE);
+            // The overlay's labels: coordinates, sizes, colour values and the F1 hint.
+            let text = "X: Y: W: H: R: G: B: Hex: #0123456789ABCDEF -Press F1 to show hotkeys";
+            ui.painter().text(egui::pos2(0.0, 0.0), egui::Align2::LEFT_TOP, text, theme::info(12.0), egui::Color32::WHITE);
         });
         let prims = egui.tessellate(warm.shapes, warm.pixels_per_point);
         if let Err(e) = self.painters[device].paint(&mut surface, [0.0, 0.0, 0.0, 1.0], warm.pixels_per_point, &prims, &mut warm.textures_delta) {
@@ -1197,7 +1211,7 @@ impl App {
             self.open_dialog(el, Dialog::CustomUploaders);
             return;
         };
-        let Some(path) = wins::pick_file(self.owner_hwnd(), "Upload file", "Images", "*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp;*.mp4") else { return };
+        let Some(path) = wins::pick_file(self.owner_hwnd(), "Upload file", "Images", "*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp;*.tif;*.tiff") else { return };
         match os::image::load(&path) {
             Ok(bitmap) => {
                 let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
@@ -1410,11 +1424,11 @@ impl App {
         }
         if kind == WinKind::Main {
             let requests = self.main.as_mut().map(|m| std::mem::take(&mut m.requests)).unwrap_or_default();
-            self.handle_requests(requests);
+            self.handle_requests(requests, true);
         }
         if matches!(kind, WinKind::Dialog(_)) {
             let requests = std::mem::take(&mut self.dialogs.requests);
-            self.handle_requests(requests);
+            self.handle_requests(requests, false);
         }
         if kind == WinKind::Palette {
             self.palette_requests();
@@ -1931,10 +1945,22 @@ impl App {
         }
     }
 
-    fn handle_requests(&mut self, requests: Vec<mainwin::Request>) {
+    fn handle_requests(&mut self, requests: Vec<mainwin::Request>, from_main: bool) {
         use mainwin::Request as R;
         for request in requests {
             match request {
+                R::Cmd(cmd) if from_main && takes_screen(&cmd) => {
+                    // Get the main window out of the picture first; it stays minimised.
+                    if let Some(w) = self.main_window().and_then(|id| self.wins.get(&id)) {
+                        w.window.set_minimized(true);
+                    }
+                    let screenshot = !matches!(cmd, Cmd::Capture(Action::Record | Action::RecordGif));
+                    let delay = if screenshot { Duration::from_secs(self.settings.capture_delay_s as u64) } else { Duration::ZERO };
+                    if let Cmd::CaptureWindow(id) = cmd {
+                        wins::bring_to_front(id as isize);
+                    }
+                    self.pending_delayed = Some((Delayed::Capture(cmd), Instant::now() + delay.max(Duration::from_millis(250))));
+                }
                 R::Cmd(cmd) => {
                     self.pending_cmds.push(cmd);
                     let _ = self.proxy.send_event(UserEvent::Wake);
@@ -2398,8 +2424,8 @@ impl App {
             if let WinKind::Editor(eid) = win.kind {
                 self.editors.remove(&eid);
             }
-            if win.kind == WinKind::Dialog(Dialog::HotkeySettings) {
-                self.dialogs.recording = None;
+            if let WinKind::Dialog(d) = win.kind {
+                self.dialogs.closed(d);
             }
             if win.kind == WinKind::Main {
                 self.main = None;
@@ -2468,6 +2494,9 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Wake => {
                 if std::mem::take(&mut self.pending_warm) {
                     self.warm_overlays(el);
+                }
+                if std::mem::take(&mut self.pending_tray_menu) {
+                    self.refresh_tray();
                 }
                 if let Some((capture, copied)) = self.pending_toast.take() {
                     self.show_toast(el, capture, copied);

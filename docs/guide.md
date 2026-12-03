@@ -1,7 +1,19 @@
 # Using LawyerX
 
 LawyerX waits in the tray. Everything starts from a key; the windows are there when you want
-them, never in the way.
+them, never in the way. The windows and menus are laid out like ShareX's, with the same names, so
+if you know ShareX you know where everything is.
+
+## The tray and the main window
+
+Left-click the tray icon to capture a region; double-click it to open the main window.
+Right-click it for ShareX's menu: Capture (fullscreen, a window, a monitor, region, last region,
+recording, screenshot delay), Upload, Workflows, Tools (colour picker, pin, image editor, OCR),
+After capture tasks, After upload tasks, Destinations, the settings windows, and Disable hotkeys.
+
+The main window has the same menu on the left and your captures on the right as thumbnails.
+Double-click one to open it, drag it into another app, or right-click it for Open, Copy, Edit,
+Pin, OCR and Delete. With no captures yet, it lists your hotkeys.
 
 ## Capturing
 
@@ -30,24 +42,28 @@ that is the case, with a button to the setting.
 | `Enter` | Take what is highlighted. |
 | `P` | Pin what is highlighted to the screen instead. |
 | `C` | Copy the colour under the pointer as hex. |
-| `Esc` | First: drop the selection. Second: leave. |
+| `F1` | Show or hide the list of these keys. |
+| `Esc` or right click | First: drop the selection. Second: leave. |
 
 ## After a capture
 
 By default the image is copied, saved to `Pictures\LawyerX\<year-month>`, added to history, and
-a small card appears in the corner. Click the card to edit. It also has buttons to pin and show
-in folder. It never takes the keyboard and never shows up in your next capture. Change all of
-this under **After capture**.
+the image appears in the corner of the screen (the toast). Hover it to see the file path. Click it
+to edit, right-click to close, middle-click to show the file in its folder, or drag it into another
+app. It never takes the keyboard and never shows up in your next capture. Change what happens
+under **After capture tasks** (a checklist, as in ShareX) or in **Task settings**.
 
 ## Editing
 
-One letter per tool: `V` select, `A` arrow, `L` line, `R` rectangle, `E` ellipse, `P` pen,
-`H` highlighter, `T` text, `N` step number, `B` blur, `X` pixelate, `D` redact, `C` crop.
-`1`–`8` pick a colour, `[` `]` change thickness. `Ctrl+Z` / `Ctrl+Y` undo and redo, and
+The toolbar at the top has Save, Copy, Upload and Pin, then the tools in ShareX's order, the colour
+and thickness, and Undo, Redo and Delete. One letter per tool: `V` select, `R` rectangle,
+`E` ellipse, `P` freehand, `L` line, `A` arrow, `T` text, `N` step, `B` blur, `X` pixelate,
+`D` redact, `H` highlight, `C` crop. `1`–`8` pick a colour, `[` `]` change thickness. `Ctrl+Z` / `Ctrl+Y` undo and redo, and
 `Delete` removes the selected item. Use `Ctrl+0` to fit and `Ctrl+1` for 100%; hold Space or the
 middle button to pan.
 
 - `Enter` copies the result and closes. `Ctrl+C` copies and keeps editing. `Ctrl+S` saves.
+  `Ctrl+U` uploads.
 - `Ctrl+T` copies the text in the image.
 - `Ctrl+R` finds sensitive information (email addresses, card numbers, keys, tokens, passwords,
   phone numbers and more) and offers to cover it. Click one to redact it, or choose Redact all.
@@ -58,7 +74,8 @@ middle button to pan.
 ## History and the command palette
 
 Every capture is kept in a local list with the text read from it, so you can find a capture
-by a word that was in it. Open **History** from the tray, or press the palette key and type.
+by a word that was in it. Open **History...** or **Image history...** from the tray or the main
+window and type in the search box, or press the palette key and type.
 In the palette:
 
 - `Enter` copies the highlighted capture.
@@ -78,14 +95,17 @@ scroll to zoom, and press `Esc` or double-click to close it.
 ## Workflows
 
 A workflow is a capture with its own key, an optional delay, and its own steps. The steps are
-copy, save, upload, open editor, pin, copy text and show card. Make them under **Workflows**.
-Start from a template: Annotate, Reference pin, Grab text, or Menu in 3 seconds.
+the After capture tasks (copy, save, upload, open editor, pin, copy file or path, show in folder,
+recognise text, show the toast). Make them in **Hotkey settings**: Add, then set the name, the
+capture, the delay and the steps in the panel that opens under the row, and click the hotkey
+button to give it a key.
 
 ## Uploads
 
-Nothing is uploaded unless you choose a destination. Under **Destinations**, import a ShareX
-custom uploader (`.sxcu`) file and choose it. LawyerX then uploads each capture and copies the
-link.
+Nothing is uploaded unless you choose a destination. In **Custom uploader settings**, import a
+ShareX custom uploader (`.sxcu`) file, then choose it under **Destinations > Image uploaders**.
+LawyerX then uploads each capture and copies the link (After upload tasks). **Upload > Upload
+file...** sends an image file from disk.
 
 ## Recording
 

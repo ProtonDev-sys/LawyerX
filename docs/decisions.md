@@ -71,12 +71,12 @@ browsers, Office and Photoshop prefer is promised with delayed rendering and enc
 application asks, or handed over early if the save pipeline already encoded it. CF_DIBV5 is not
 published: applications disagree about its alpha.
 
-## D7. System interface fonts, Lucide icons
+## D7. System interface fonts, ShareX icons
 
-LawyerX loads the OS's own UI font at run time (Segoe UI Variable on Windows, weight axis used for
-semibold) and its monospace font (Cascadia Mono). It reads as native on each OS and ships no font
-files. Icons are the Lucide icon font (ISC licence): one consistent stroke style, crisp at any
-scale because they are glyphs.
+LawyerX loads the OS's own UI font at run time (Segoe UI on Windows, as ShareX) and its monospace
+font (Cascadia Mono). It ships no font files. Icons are ShareX's icon set (CC BY 3.0, credited in
+`res/icons/NOTICE.md` and About), embedded as SVG and rasterised at the exact pixel size, so they
+are crisp at any scale. (Superseded: Lucide icons, before the interface moved to ShareX's.)
 
 ## D8. Licence MIT, no GPL code
 
@@ -128,3 +128,12 @@ present timestamp, and on clipboard is the clipboard sequence number. LawyerX's 
 measured as well, and reported separately. ShareX runs with `-sandbox`, so it uses its own
 defaults and none of the user's settings. Uploads are blocked with ShareX's documented
 `DisableUpload` registry switch for the length of the run.
+
+## D15. The interface is ShareX's
+
+The project owner rejected an original design ("doesn't look like ShareX at all") and asked for
+ShareX's whole interface, improved only where needed. The main window, tray menu, task menu,
+settings windows, region capture, image editor and toast now follow ShareX 22.5: the same
+structure, names, icons and colours. ShareX's code is GPL and none of it is used; the layout was
+rebuilt from ShareX's documented behaviour, its UI strings and measurements of its windows.
+Departures are listed in `design-system.md` under "Where LawyerX differs", each with its reason.

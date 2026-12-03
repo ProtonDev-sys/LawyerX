@@ -66,11 +66,15 @@ pointer position is shown.
 | Kind | File | Notes |
 |---|---|---|
 | Overlay | `overlay.rs` | One per monitor, created at startup and kept hidden |
-| Capture card | `toast.rs` | No focus, hidden from capture, reused |
+| After-capture toast | `toast.rs` | No focus, hidden from capture, reused |
 | Editor | `editor.rs` | One per opened capture |
-| Main window | `mainwin.rs` | History, After capture, Destinations, Shortcuts, Settings |
+| Main window | `mainwin.rs` | ShareX's left menu (`commands.rs`, drawn by `menus.rs`), captures as thumbnails or a list |
+| Settings and history windows | `dialogs.rs` | Hotkey, Application, Task, Custom uploader settings; History; Image history; About |
 | Command palette | `palette.rs` | Kept hidden after first use |
 | Recording bar and frame | `recbar.rs`, `recording.rs` | No focus, hidden from capture |
+
+The main window, the tray menu and the task menu are all built from `commands::Builder`, so
+they cannot disagree. `shots.rs` renders every window offscreen for checking by eye.
 
 ## Background work (`services.rs`)
 
@@ -81,7 +85,7 @@ pointer position is shown.
 | `lx-upload` | One per upload, so a slow server holds up nothing else |
 | `lx-record-finish` | Finalises a recording and converts GIFs |
 
-Replies carry the capture's sequence number, so a late reply never updates a newer capture's card.
+Replies carry the capture's sequence number, so a late reply never updates a newer capture's toast.
 
 ## Files on disk
 

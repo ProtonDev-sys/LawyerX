@@ -194,12 +194,34 @@ impl Dialogs {
         self.pending_thumbs.push((id, bitmap));
     }
 
+    /// A dialog window closed. Its textures went with its surface.
+    pub fn closed(&mut self, d: Dialog) {
+        match d {
+            Dialog::HotkeySettings => {
+                self.recording = None;
+                self.confirm_reset = false;
+            }
+            Dialog::ImageHistory => {
+                self.thumbs.clear();
+                self.pending_thumbs.clear();
+                self.image_history = Search { focus: true, ..Default::default() };
+            }
+            Dialog::History => self.history = Search { focus: true, ..Default::default() },
+            Dialog::ApplicationSettings => self.confirm_clear = false,
+            Dialog::CustomUploaders => self.notice = None,
+            _ => {}
+        }
+    }
+
     pub fn ui(&mut self, d: Dialog, ui: &mut egui::Ui, gpu: &mut Gpu, s: &mut Settings, dark: bool) {
         let p = Palette::of(dark);
-        for (id, bitmap) in self.pending_thumbs.drain(..) {
-            let tex = bitmap.as_ref().and_then(|b| gpu.upload(b, false));
-            if let Some(old) = self.thumbs.insert(id, Thumb { tex, requested: true }).and_then(|t| t.tex) {
-                gpu.free(old);
+        // Thumbnails are textures of the Image history window's own surface.
+        if d == Dialog::ImageHistory {
+            for (id, bitmap) in self.pending_thumbs.drain(..) {
+                let tex = bitmap.as_ref().and_then(|b| gpu.upload(b, false));
+                if let Some(old) = self.thumbs.insert(id, Thumb { tex, requested: true }).and_then(|t| t.tex) {
+                    gpu.free(old);
+                }
             }
         }
         let full = ui.max_rect();
@@ -682,7 +704,7 @@ impl Dialogs {
         let bar = ERect::from_min_size(full.min + vec2(8.0, 8.0), vec2(full.width() - 16.0, 30.0));
         let mut b = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
         b.label("Search:");
-        let r = widgets::text_field(&mut b, p, &mut search.query, "Text inside captures, window titles, apps, file names", Some(lucide_icons::Icon::Search), (bar.width() - 230.0).max(200.0));
+        let r = widgets::text_field(&mut b, p, &mut search.query, "Text inside captures, window titles, apps, file names", Some(lucide_icons::Icon::Search), (bar.width() - 270.0).max(200.0));
         if search.focus {
             r.request_focus();
             search.focus = false;

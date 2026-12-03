@@ -274,3 +274,37 @@ fn shots_overlay() {
         rig.save(name);
     }
 }
+
+#[test]
+#[ignore]
+fn shots_light_theme() {
+    let ms = monitors();
+    let s = settings();
+    let Some(mut rig) = Rig::new(900.0, 580.0, false) else { return };
+    let mut main = MainWin::new();
+    rig.frame(vec![], |ui, gpu| main.ui(ui, gpu, &s, &ms, false));
+    main.set_results(1, entries());
+    for e in entries() {
+        main.set_thumbnail(e.id, Some(fake_window(e.width / 4, e.height / 4, [0xF2, 0x8C, 0x30, 255])));
+    }
+    for events in [vec![], vec![]].into_iter().chain(click(pos2(60.0, 140.0))).chain(hover(pos2(250.0, 160.0))) {
+        rig.frame(events, |ui, gpu| main.ui(ui, gpu, &s, &ms, false));
+    }
+    rig.save("light-main.png");
+
+    let Some(mut rig) = Rig::new(1000.0, 640.0, false) else { return };
+    let mut ed = crate::editor::Editor::new(std::sync::Arc::new(fake_window(800, 480, [0x30, 0x8C, 0xF2, 255])), "test".into(), false);
+    rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    rig.save("light-editor.png");
+
+    let d = Dialog::HotkeySettings;
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, false) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, false));
+    }
+    rig.save("light-hotkeys.png");
+}

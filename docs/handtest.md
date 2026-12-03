@@ -36,7 +36,7 @@ Note anything that is not as described, with the line number.
 
 ## Recording
 
-12. Press `Shift+PrtSc`, drag an area, and play some audio. The yellow frame and the time bar
+12. Press `Shift+PrtSc`, drag an area, and play some audio. The blue frame and the time bar
     appear. Press `Shift+PrtSc` again after 5 s. Paste into a chat: an MP4. Play it: it shows
     the area, no frame or bar is visible, and if system audio is on in settings you hear the
     sound.
