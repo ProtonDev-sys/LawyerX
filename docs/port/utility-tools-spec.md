@@ -95,3 +95,92 @@ There is no status line: `StatusText` is set by the view model but not bound in 
 - MD5 and the SHA family come from Windows' CNG (BCrypt, `lx_platform::os::hash`), CRC-32 from `crc32fast`; files are
   read 1 MB at a time on a worker thread (ShareX reads 8 KB through a CryptoStream).
 - The notification sound: LawyerX plays no sounds yet (nothing greyed: the window has no control for it).
+
+## 2. Directory indexer
+
+Files: `DirectoryIndexer/DirectoryIndexerWindow.axaml` (`DIW.axaml`), `.axaml.cs` (`DIW.cs`),
+`DirectoryIndexerViewModel.cs` (`DIVM`), `Indexer.cs`, `IndexerText.cs`, `IndexerHtml.cs`, `IndexerXml.cs`,
+`IndexerJson.cs`, `FolderInfo.cs`, `HtmlHelper.cs`, `IndexerSettings.cs`, `IndexerDefault.css`.
+
+Two ways in:
+- Tools > Index folder... calls `TaskHelpers.OpenDirectoryIndexer` (`ShareX/TaskHelpers.cs:1075-1088`): the window,
+  with the task's `ToolsSettings.IndexerSettings` and `BinaryUnits` from the application settings.
+- The `IndexFolder` hotkey task calls `UploadManager.IndexFolder()` (`ShareX/UploadManager.cs:538-570`): no
+  window; a folder picker, the index made with the task's settings, then uploaded as a text task whose file
+  extension is the output's.
+
+### 2.1 Window
+
+- Title `DirectoryIndexerWindow_ShareX_Directory_Indexer` = "ShareX - Directory Indexer"; 980 x 680, min 820 x 580,
+  centred (`DIW.axaml:12-17`). Background `Background.Main`, margin 16, rows `Auto,*,Auto`, spacing 12.
+- Row 0, `tool-panel` (`DIW.axaml:21-37`), grid `Auto,*,Auto,Auto` spacing 10: heading "Folder"; the folder path
+  (`path-text`, ellipsis; empty until a folder is chosen); "Browse..." (enabled while idle); "Generate output"
+  with icon `folder-search` (enabled when idle and the folder exists).
+- Row 1, grid `360,*` spacing 12 (`DIW.axaml:39-206`):
+  - Left: a vertical ScrollViewer with a StackPanel, spacing 12, margin right 10, of `tool-panel`s:
+    - "Index options" (rows spacing 8): "Output format" (label column 115, spacing 10) combo HTML / Text / XML /
+      JSON; "Maximum depth" NumericUpDown 0-1000 (0 is unlimited); toggle rows (text Normal at the left, a
+      ToggleSwitch without On/Off text at the right, MinHeight 30): Skip hidden folders, Skip hidden files, Folders
+      only, then Show sizes and Add generated-by footer.
+    - Only for Text: "Text output" (spacing 10): "Indentation" text box; "Empty line after folders" toggle.
+    - Only for HTML: "HTML output" (spacing 9): "Display folder paths"; "Limit paths to root folder" (enabled only
+      when Display folder paths is on); "Use custom CSS file"; a text box (placeholder "Select a CSS file") and
+      "Browse..." (spacing 8), both enabled only with the custom CSS on.
+    - Only for XML: "XML output": "Write information as attributes". Only for JSON: "JSON output": "Create parseable
+      structured JSON".
+  - Right: a `tool-panel` with padding 0: header (margin 12) "Generated output" and, once there is output, "Ready to
+    save or upload" in `Accent.Text` (Normal) at the right; an indeterminate 4 px progress bar while indexing; then
+    (margin 12,0,12,12) the output in a read-only Consolas text box without wrapping (not for HTML), or, for HTML,
+    icon `file-code` 44 over "The HTML index was generated successfully. HTML preview is unavailable, but the output
+    is ready to save or upload.", or, before any output, icon `folder-tree` 44 over "Choose a folder and generate
+    output. Nothing is saved until you use Save as or Upload." (both centred, max width 390, spacing 10,
+    `Text.Secondary`, Normal).
+- Row 2, grid `*,Auto,Auto` spacing 8: the error message (Normal, `TaskMode.Cancel.Border` #EF4444, wrapping);
+  "Save as..." (icon `save`); "Upload" (icon `upload`); both enabled when there is output.
+
+### 2.2 Behaviour
+
+- On open the folder picker ("Select folder to index") shows at once; a chosen folder is indexed at once
+  (`DIW.cs:57-61`, `DIVM:139-157`).
+- Generate output: writes the options into the settings, clears output and error, indexes on a worker; an exception
+  becomes the error text (`DIVM:168-192`).
+- Changing the output format re-indexes when the folder exists (`DIVM:217-226`). Other options only take effect on
+  the next Generate output.
+- Save as: a save dialog "Save directory index", name "Index for <folder name>", filters "<EXT> file" (`*.<ext>`) and
+  all files, written as UTF-8 with BOM; the window then closes (`DIVM:194-205`, `DIW.cs:94-122`).
+- Upload: uploads the output as a text task named with the output's extension, then closes (`DIVM:207-215`,
+  `ShareX/TaskHelpers.cs:1081-1087`).
+- Dropping a folder on the window sets it without indexing (`DIW.cs:124-139`).
+
+### 2.3 The index (`Indexer*.cs`)
+
+- Scan (`Indexer.cs:57-103`): sub folders (hidden skipped when asked) recursively until `MaxDepthLevel` (0 =
+  unlimited; at the limit a folder is listed but not read); files unless "Folders only" (hidden skipped when asked),
+  sorted by name; an unreadable folder stays empty. `Update` (`FolderInfo.cs:57-65`) sorts sub folders by name and
+  totals size, file and folder counts. Names sort as .NET's culture-aware `CompareTo`.
+- Sizes `ToSizeString` (`ShareX.HelpersLib/Extensions/NumberExtensions.cs:75-83`): under 1000 (1024) "N B", else
+  two decimals and KB, MB... (KiB, MiB... with binary units).
+- Text: folder rows `indent*level + name [size]` (size only when the folder is non-empty), files at level+1 with
+  their size; empty lines after folders when asked; trimmed; footer "_" repeated to the footer's length, then
+  "Generated by ShareX Directory Indexer on yyyy-MM-dd at HH:mm:ss UTC. Latest version can be downloaded from:
+  https://getsharex.com" (`IndexerText_Generated_by`). Line ends CRLF.
+- HTML: doctype, head with UTF-8 meta, `X-UA-Compatible`, title "Index for <name>", the CSS (custom file, else
+  `IndexerDefault.css`) in a style element; each folder an `h1`-`h6` (level+1, at most 6) with the name (or the full
+  path, or the path from the root folder's name with "Limit paths") and, when not empty, a `FolderInfo` span "size
+  (n files, n folders)"; a `MainFolderBorder` / `FolderBorder` div with a `ul` of files (`FileSize` spans), then
+  the sub folders. Footer div "Generated by <a href=...>ShareX Directory Indexer</a> on ... UTC". Text through
+  `URLHelpers.HtmlEncode` (HTML entities, then every character above 127 as `&#n;`).
+- XML: `XmlWriter`, indented, UTF-8 declaration; `Folder` with `Name`/`Size` as attributes (or elements), `Files` of
+  `File`, `Folders` of `Folder`.
+- JSON: Json.NET indented; parseable `{ "Name", "Size", "Folders": [..], "Files": [{ "Name", "Size" }] }`, or
+  simple `{ "<folder>": [ {sub folders}..., "file names"... ] }`.
+
+### 2.4 LawyerX
+
+- The index is `lx_core::indexer` (same text byte for byte, CRLF). The footers name LawyerX: "Generated by LawyerX
+  Directory Indexer on ... UTC." The text footer drops ShareX's "Latest version can be downloaded from: <ShareX
+  site>" sentence and the HTML footer has no link, because LawyerX has no public download site.
+- Options are read from and written to the default task settings (`ToolsSettings.IndexerSettings`), as the Tools
+  menu does in ShareX; a hotkey row's own Tools settings are not used for this window.
+- The `IndexFolder` hotkey indexes on the UI thread after the folder is picked (ShareX uses a worker); LawyerX's
+  scan is fast enough that this is not noticed on normal folders.

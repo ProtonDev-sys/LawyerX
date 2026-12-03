@@ -963,3 +963,28 @@ fn shots_hash_checker() {
         rig.save(name);
     }
 }
+
+/// ShareX's Directory indexer: before a folder, a text index, and an HTML one.
+#[test]
+#[ignore]
+fn shots_directory_indexer() {
+    use lx_core::indexer::{FileEntry, Folder, Output, Settings as Opts};
+    let mut root = Folder::new(r"C:\Users\me\Documents\Projects");
+    root.files = vec![FileEntry { name: "notes.md".into(), len: 4_210 }, FileEntry { name: "todo.txt".into(), len: 312 }];
+    let mut app = Folder::new(r"C:\Users\me\Documents\Projects\app");
+    app.files = (1..=14).map(|i| FileEntry { name: format!("module_{i:02}.rs"), len: 1_000 * i }).collect();
+    root.folders = vec![app, Folder::new(r"C:\Users\me\Documents\Projects\assets")];
+    root.update();
+    let footer = lx_core::indexer::Footer { product: "LawyerX".into(), when: "2026-12-03 at 10:00:00 UTC".into() };
+    let text = lx_core::indexer::text(&root, &Opts::default(), &footer);
+    let mut s = settings();
+    for (name, output, source) in [("dir-indexer-empty.png", Output::Html, String::new()), ("dir-indexer-text.png", Output::Txt, text), ("dir-indexer-html.png", Output::Html, "<html></html>".to_string())] {
+        let Some(mut rig) = Rig::new(980.0, 680.0, true) else { return };
+        let mut w = crate::dirindex::DirIndexWin::sample(output, &source);
+        let mut out = crate::tools::Out::default();
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| w.show(ui, &mut s, true, &mut out));
+        }
+        rig.save(name);
+    }
+}

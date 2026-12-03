@@ -2041,6 +2041,17 @@ impl App {
                 wins::shell_open(&dir);
             }
             Cmd::DebugLog => self.open_dialog(el, Dialog::DebugLog),
+            Cmd::IndexFolder => {
+                // As ShareX's UploadManager.IndexFolder: a folder, its index, uploaded.
+                let Some(dir) = wins::pick_folder(self.owner_hwnd(), "Select folder to index", None) else { return };
+                let opts = crate::dirindex::options(self.settings.task_doc(), self.settings.app_doc().bool("BinaryUnits"));
+                let text = crate::dirindex::index(&dir.to_string_lossy(), &opts);
+                match self.settings.upload_destination().cloned() {
+                    Some(dest) if !text.is_empty() => self.upload_text_as(dest, text, "Directory index", opts.output.ext()),
+                    Some(_) => {}
+                    None => log::warn!("no upload destination is set"),
+                }
+            }
             Cmd::ToggleHotkeys => {
                 let off = self.settings.app().hotkeys_enabled;
                 self.settings.app_mut().set("DisableHotkeys", off);
@@ -2184,9 +2195,20 @@ impl App {
 
     /// Text goes up as a text file, as ShareX's UploadManager.UploadText.
     fn upload_text(&mut self, dest: lx_core::upload::Destination, text: String, title: &str) {
+        self.upload_text_as(dest, text, title, "txt");
+    }
+
+    /// Text goes up as a file with this extension (the Directory indexer's index).
+    fn upload_text_as(&mut self, dest: lx_core::upload::Destination, text: String, title: &str, ext: &str) {
         self.capture_seq += 1;
-        let name = crate::pipeline::name_from_pattern(&self.settings.task().name_pattern, chrono::Local::now(), "", "", "txt");
-        self.service(Job::UploadBytes { seq: self.capture_seq, name, mime: "text/plain; charset=utf-8", bytes: text.into_bytes(), dest });
+        let name = crate::pipeline::name_from_pattern(&self.settings.task().name_pattern, chrono::Local::now(), "", "", ext);
+        let mime = match ext {
+            "html" => "text/html; charset=utf-8",
+            "xml" => "application/xml; charset=utf-8",
+            "json" => "application/json; charset=utf-8",
+            _ => "text/plain; charset=utf-8",
+        };
+        self.service(Job::UploadBytes { seq: self.capture_seq, name, mime, bytes: text.into_bytes(), dest });
         let blank = Capture { bitmap: Arc::new(lx_core::Bitmap::filled(180, 100, [32, 32, 32, 255])), rect: Rect::new(0, 0, 180, 100), app: String::new(), title: title.into() };
         self.pending_upload = true;
         self.pending_toast = Some((blank, false));
@@ -3205,6 +3227,10 @@ impl App {
                 },
                 R::UploadText(text) => match self.settings.upload_destination().cloned() {
                     Some(dest) => self.upload_text(dest, text, "Debug log"),
+                    None => log::warn!("no upload destination is set"),
+                },
+                R::UploadTextFile(text, ext) => match self.settings.upload_destination().cloned() {
+                    Some(dest) => self.upload_text_as(dest, text, "Directory index", &ext),
                     None => log::warn!("no upload destination is set"),
                 },
                 R::Reveal(path) => wins::reveal_in_folder(std::path::Path::new(&path)),

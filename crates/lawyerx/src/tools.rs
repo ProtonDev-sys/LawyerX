@@ -11,6 +11,7 @@ use std::path::PathBuf;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tool {
     HashChecker,
+    DirectoryIndexer,
 }
 
 impl Tool {
@@ -18,6 +19,7 @@ impl Tool {
     pub fn title(self) -> &'static str {
         match self {
             Tool::HashChecker => "LawyerX - Hash Checker",
+            Tool::DirectoryIndexer => "LawyerX - Directory Indexer",
         }
     }
 
@@ -25,6 +27,7 @@ impl Tool {
     pub fn size(self) -> (f32, f32) {
         match self {
             Tool::HashChecker => (700.0, crate::hashcheck::height(false)),
+            Tool::DirectoryIndexer => (980.0, 680.0),
         }
     }
 
@@ -32,12 +35,12 @@ impl Tool {
     pub fn min_size(self) -> (f32, f32) {
         match self {
             Tool::HashChecker => (700.0, crate::hashcheck::height(false)),
+            Tool::DirectoryIndexer => (820.0, 580.0),
         }
     }
 }
 
 /// What a tool asks the system file dialogs for.
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum PickKind {
     Open,
@@ -88,7 +91,6 @@ impl Out {
         self.requests.push(Request::FitDialog(Dialog::Tool(tool), height));
     }
 
-    #[allow(dead_code)]
     pub fn push(&mut self, r: Request) {
         self.requests.push(r);
     }
@@ -98,13 +100,15 @@ impl Out {
 #[derive(Default)]
 pub struct Tools {
     hash: crate::hashcheck::HashWin,
+    dirindex: crate::dirindex::DirIndexWin,
 }
 
 impl Tools {
-    pub fn show(&mut self, tool: Tool, ui: &mut egui::Ui, _s: &mut Settings, dark: bool, requests: &mut Vec<Request>) {
+    pub fn show(&mut self, tool: Tool, ui: &mut egui::Ui, s: &mut Settings, dark: bool, requests: &mut Vec<Request>) {
         let mut out = Out::default();
         match tool {
             Tool::HashChecker => self.hash.show(ui, dark, &mut out),
+            Tool::DirectoryIndexer => self.dirindex.show(ui, s, dark, &mut out),
         }
         requests.append(&mut out.requests);
     }
@@ -113,6 +117,7 @@ impl Tools {
     pub fn closed(&mut self, tool: Tool) {
         match tool {
             Tool::HashChecker => self.hash = Default::default(),
+            Tool::DirectoryIndexer => self.dirindex = Default::default(),
         }
     }
 
@@ -120,6 +125,7 @@ impl Tools {
     pub fn picked(&mut self, tool: Tool, slot: u32, path: PathBuf) {
         match tool {
             Tool::HashChecker => self.hash.picked(slot, path),
+            Tool::DirectoryIndexer => self.dirindex.picked(slot, path),
         }
     }
 }

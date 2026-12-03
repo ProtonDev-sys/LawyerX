@@ -89,6 +89,8 @@ pub enum Cmd {
     Dialog(Dialog),
     ScreenshotsFolder,
     DebugLog,
+    /// Pick a folder, index it and upload the index (ShareX's UploadManager.IndexFolder).
+    IndexFolder,
     ToggleHotkeys,
     OpenMain,
     /// Task settings for this hotkey row.
@@ -257,7 +259,7 @@ impl Builder {
             ("Data & text", vec![
                 Self::soon("robot", "Analyze image..."),
                 self.item("hash", "Hash checker...", Cmd::Dialog(Dialog::Tool(Tool::HashChecker))),
-                Self::soon("folder-tree", "Index folder..."),
+                self.item("folder-tree", "Index folder...", Cmd::Dialog(Dialog::Tool(Tool::DirectoryIndexer))),
                 Self::soon("tag", "Metadata..."),
                 self.item("text-recognition", "OCR...", Cmd::OcrRegion),
                 self.item("qr-code", "QR code...", Cmd::QrScan),

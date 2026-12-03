@@ -257,3 +257,91 @@ pub fn dropped_file(ui: &Ui) -> Option<(std::path::PathBuf, Option<Pos2>)> {
         Some((path, at))
     })
 }
+
+/// A Fluent ToggleSwitch with no On/Off text: a 40x20 pill, its knob at the right and the pill
+/// in the accent when on. `r` is the row; the switch sits at its right end, centred.
+pub fn toggle(ui: &mut Ui, sx: &Sx, row: Rect, id: Id, value: &mut bool, enabled: bool) -> Response {
+    let r = Rect::from_min_size(pos2(row.max.x - 40.0, row.center().y - 10.0), vec2(40.0, 20.0));
+    let resp = ui.interact(r, id, if enabled { Sense::click() } else { Sense::hover() });
+    if resp.clicked() {
+        *value = !*value;
+    }
+    let p = ui.painter();
+    let hover = enabled && resp.hovered();
+    let knob_r = if hover { 7.0 } else { 6.0 };
+    if *value {
+        let fill = if !enabled { dim(sx.accent) } else if hover { sx.accent_end } else { sx.accent };
+        p.rect_filled(r, CornerRadius::same(10), fill);
+        p.circle_filled(pos2(r.max.x - 10.0, r.center().y), knob_r, if enabled { sx.on_accent } else { dim(sx.on_accent) });
+    } else {
+        let ink = if enabled { sx.text_secondary.gamma_multiply(0.8) } else { dim(sx.text_secondary) };
+        p.rect_filled(r, CornerRadius::same(10), if hover { sx.control_hover } else { sx.control });
+        p.rect_stroke(r, CornerRadius::same(10), Stroke::new(1.0, ink), StrokeKind::Inside);
+        p.circle_filled(pos2(r.min.x + 10.0, r.center().y), knob_r, if enabled { sx.text } else { dim(sx.text) });
+    }
+    resp
+}
+
+/// A row of a settings panel: its text (Normal weight) at the left, a toggle switch at the right.
+pub fn toggle_row(ui: &mut Ui, sx: &Sx, row: Rect, id: Id, text: &str, value: &mut bool, enabled: bool) -> bool {
+    let ink = if enabled { sx.text_secondary } else { dim(sx.text_secondary) };
+    ui.painter().text(pos2(row.min.x, row.center().y), Align2::LEFT_CENTER, text, font(), ink);
+    toggle(ui, sx, row, id, value, enabled).clicked()
+}
+
+/// A NumericUpDown (40 high, the value centred, spinner buttons 18 wide at the right).
+pub fn number(ui: &mut Ui, sx: &Sx, r: Rect, id: Id, value: &mut f64, min: f64, max: f64, enabled: bool) -> bool {
+    let p = ui.painter().clone();
+    p.rect_filled(r, CornerRadius::same(4), sx.control);
+    p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+    let before = *value;
+    let spin = Rect::from_min_max(pos2(r.max.x - 19.0, r.min.y + 1.0), pos2(r.max.x - 1.0, r.max.y - 1.0));
+    let field = Rect::from_min_max(pos2(r.min.x + 8.0, r.min.y), pos2(spin.min.x, r.max.y));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field).id_salt(id).layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)));
+    let wv = &mut child.visuals_mut().widgets;
+    for w in [&mut wv.inactive, &mut wv.hovered, &mut wv.active, &mut wv.noninteractive] {
+        w.bg_stroke = Stroke::NONE;
+        w.bg_fill = Color32::TRANSPARENT;
+        w.weak_bg_fill = Color32::TRANSPARENT;
+        w.fg_stroke = Stroke::new(1.0, if enabled { sx.text } else { dim(sx.text) });
+    }
+    child.add_enabled(enabled, egui::DragValue::new(value).range(min..=max).speed(0.2).max_decimals(0));
+    p.rect_filled(spin, CornerRadius { nw: 0, ne: 3, sw: 0, se: 3 }, sx.control_disabled);
+    let half = spin.height() / 2.0;
+    for (i, (icon, dir)) in [("chevron-up", 1.0), ("chevron-down", -1.0)].into_iter().enumerate() {
+        let b = Rect::from_min_size(pos2(spin.min.x, spin.min.y + i as f32 * half), vec2(spin.width(), half));
+        let resp = ui.interact(b, id.with(icon), if enabled { Sense::click() } else { Sense::hover() });
+        if enabled && resp.hovered() {
+            p.rect_filled(b, 0.0, sx.control_hover);
+        }
+        icons::modern(&p, icon, b, 10.0, if enabled { sx.text } else { dim(sx.text) });
+        if resp.clicked() {
+            *value = (*value + dir).clamp(min, max);
+        }
+    }
+    (*value - before).abs() > f64::EPSILON
+}
+
+/// An indeterminate Fluent ProgressBar: a segment sweeping across the track.
+pub fn progress_busy(ui: &Ui, r: Rect, sx: &Sx) {
+    let p = ui.painter();
+    p.rect_filled(r, 0.0, sx.control_hover);
+    let t = (ui.input(|i| i.time) % 2.0) as f32 / 2.0;
+    let w = r.width() * 0.3;
+    let x = r.min.x - w + (r.width() + w) * t;
+    let seg = Rect::from_min_max(pos2(x.max(r.min.x), r.min.y), pos2((x + w).min(r.max.x), r.max.y));
+    if seg.width() > 0.0 {
+        p.rect_filled(seg, 0.0, sx.accent);
+    }
+    ui.ctx().request_repaint();
+}
+
+/// Text wrapped to `max_w` and centred under `top`.
+pub fn wrapped_centred(p: &Painter, top: Pos2, max_w: f32, text: &str, color: Color32) -> f32 {
+    let mut job = egui::text::LayoutJob::simple(text.to_string(), font(), color, max_w);
+    job.halign = egui::Align::Center;
+    let g = p.layout_job(job);
+    let h = g.size().y;
+    p.galley(pos2(top.x, top.y), g, color);
+    h
+}

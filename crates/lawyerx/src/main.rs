@@ -16,6 +16,7 @@ mod bind;
 mod colors;
 mod commands;
 mod debuglog;
+mod dirindex;
 mod hashcheck;
 mod dialogs;
 mod editor;

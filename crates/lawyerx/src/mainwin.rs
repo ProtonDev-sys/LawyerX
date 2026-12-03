@@ -47,6 +47,8 @@ pub enum Request {
     UploadPath(String),
     /// Upload this text as a text file (Debug log's Upload log...).
     UploadText(String),
+    /// Upload this text as a file with this extension (Directory indexer's index).
+    UploadTextFile(String, String),
     /// Add or remove Explorer's right-click entries.
     SetExplorerMenu(bool),
     ThemeChanged,
