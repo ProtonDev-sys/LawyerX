@@ -4,8 +4,7 @@
 //! from capture, so it can sit inside the recorded area without appearing in the video.
 
 use crate::theme::{self, Palette};
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, Rect as ERect, Sense, Stroke, StrokeKind};
-use lucide_icons::Icon;
+use egui::{pos2, vec2, Align2, CornerRadius, Rect as ERect, Sense, Stroke, StrokeKind};
 use std::time::Duration;
 
 pub const WIDTH: f32 = 216.0;
@@ -36,12 +35,12 @@ pub fn format_elapsed(d: Duration) -> String {
     }
 }
 
-fn button(ui: &mut egui::Ui, rect: ERect, icon: Icon, tip: &str, ink: Color32, p: &Palette) -> bool {
+fn button(ui: &mut egui::Ui, rect: ERect, icon: &'static str, tip: &str, p: &Palette) -> bool {
     let resp = ui.interact(rect, ui.scope_id().with(("recbar", rect.min.x as i32)), Sense::click());
     if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), p.bg3);
     }
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, theme::icon(icon), theme::ui(15.0), ink);
+    crate::icons::paint(ui.painter(), icon, rect, 16.0, false);
     let clicked = resp.clicked();
     resp.on_hover_text(tip);
     clicked
@@ -58,7 +57,7 @@ pub fn ui(ui: &mut egui::Ui, view: &View) -> Option<Action> {
     // Status dot: red and pulsing while recording, a pause glyph when paused.
     let dot = pos2(full.min.x + 18.0, y);
     if view.paused {
-        ui.painter().text(dot, Align2::CENTER_CENTER, theme::icon(Icon::Pause), theme::ui(14.0), p.dim);
+        crate::icons::paint(ui.painter(), "pause", ERect::from_center_size(dot, vec2(16.0, 16.0)), 14.0, true);
     } else if view.starting {
         ui.painter().circle_stroke(dot, 5.0, Stroke::new(1.5, p.dim));
     } else {
@@ -77,12 +76,12 @@ pub fn ui(ui: &mut egui::Ui, view: &View) -> Option<Action> {
     let size = 28.0;
     let mut action = None;
     let stop = ERect::from_min_size(pos2(full.max.x - 6.0 - size, y - size / 2.0), vec2(size, size));
-    if button(ui, stop, Icon::Square, "Stop and save   (press the record shortcut again)", p.danger, &p) {
+    if button(ui, stop, "stop", "Stop and save   (press the record shortcut again)", &p) {
         action = Some(Action::Stop);
     }
     let pause = ERect::from_min_size(pos2(stop.min.x - 2.0 - size, y - size / 2.0), vec2(size, size));
-    let (icon, tip) = if view.paused { (Icon::Play, "Resume") } else { (Icon::Pause, "Pause") };
-    if !view.starting && button(ui, pause, icon, tip, p.text, &p) {
+    let (icon, tip) = if view.paused { ("play", "Resume") } else { ("pause", "Pause") };
+    if !view.starting && button(ui, pause, icon, tip, &p) {
         action = Some(Action::TogglePause);
     }
     action

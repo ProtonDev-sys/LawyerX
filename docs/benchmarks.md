@@ -92,7 +92,7 @@ the release build was used.
 | Idle, 5 s after start | 52 MB working set, 36 MB private, 30 threads | 1 |
 | CPU over 30 s idle | 0 ms | 1 |
 | After an all-screens capture (7680x1440), saving off | 80 MB private while the capture is kept for "edit last"; 38 MB once it is released (2 min) | 1 |
-| Executable | 11.1 MB, one file (ShareX 22.5 install: 571 MB in 1,763 files) | |
+| Executable | 12.7 MB, one file, with ShareX's 557 icons embedded (was 11.1 MB before them; ShareX 22.5 install: 571 MB in 1,763 files) | |
 
 ### Release to clipboard, by stage (`release_path`, headless)
 

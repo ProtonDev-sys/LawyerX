@@ -1,4 +1,4 @@
-//! LawyerX design system: colour, type and icon tokens, and the egui style built from them.
+//! LawyerX design system: colour and type tokens, and the egui style built from them.
 //!
 //! The identity is graphite surfaces with one accent: legal-pad yellow. The accent is
 //! reserved for the thing the user is acting on (the selection, the primary action, the
@@ -7,7 +7,6 @@
 
 use egui::epaint::text::{Blob, VariationCoords};
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke};
-use lucide_icons::Icon;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug)]
@@ -113,12 +112,6 @@ pub fn mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
 }
 
-/// The glyph for a Lucide icon. Icons are a font, so they inherit text colour and
-/// size and stay crisp at every scale factor.
-pub fn icon(i: Icon) -> String {
-    char::from(i).to_string()
-}
-
 /// Font files, shared between every window.
 ///
 /// Files are memory-mapped, not read: the OS pages in only the glyph data that is
@@ -216,10 +209,6 @@ impl Fonts {
             defs.font_data.insert("lx-mono".into(), Arc::new(FontData::from_blob(blob.clone(), 0)));
             monos.push("lx-mono".into());
         }
-        let mut icons = FontData::from_static(lucide_icons::LUCIDE_FONT_BYTES);
-        // Lucide glyphs sit slightly high against text; nudge them onto the baseline.
-        icons.tweak.y_offset_factor = 0.08;
-        defs.font_data.insert("lx-icons".into(), Arc::new(icons));
 
         let mut extra: Vec<String> = Vec::new();
         for (n, blob) in self.fallbacks.iter().enumerate() {
@@ -228,7 +217,8 @@ impl Fonts {
             extra.push(name);
         }
 
-        // Our fonts, then icons, then the system fallbacks, then egui's built-ins.
+        // Our fonts, then the system fallbacks, then egui's built-ins. (Icons are ShareX's SVGs,
+        // see icons.rs, not a font.)
         let builtin = |family: &FontFamily| defs.families.get(family).cloned().unwrap_or_default();
         let prop_builtin = builtin(&FontFamily::Proportional);
         let mono_builtin = builtin(&FontFamily::Monospace);
@@ -236,7 +226,6 @@ impl Fonts {
             semi = prop.clone();
         }
         let chain = |mut own: Vec<String>, rest: &[String]| {
-            own.push("lx-icons".into());
             own.extend(extra.iter().cloned());
             own.extend(rest.iter().cloned());
             own

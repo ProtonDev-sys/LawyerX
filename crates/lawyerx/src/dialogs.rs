@@ -815,7 +815,7 @@ impl Dialogs {
         let bar = ERect::from_min_size(full.min + vec2(8.0, 8.0), vec2(full.width() - 16.0, 30.0));
         let mut b = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
         b.label("Search:");
-        let r = widgets::text_field(&mut b, p, &mut search.query, "Text inside captures, window titles, apps, file names", Some(lucide_icons::Icon::Search), (bar.width() - 270.0).max(200.0));
+        let r = widgets::text_field(&mut b, p, &mut search.query, "Text inside captures, window titles, apps, file names", Some("search"), (bar.width() - 270.0).max(200.0));
         if search.focus {
             r.request_focus();
             search.focus = false;
