@@ -94,6 +94,7 @@ impl ToolStyles {
             strength: 0.0,
             blur: 0.0,
             ellipse: false,
+            sample: None,
         };
         let tb = colour("TextBorderColorHex", red);
         let text_style = Style {
@@ -114,6 +115,7 @@ impl ToolStyles {
             strength: 0.0,
             blur: 0.0,
             ellipse: false,
+            sample: None,
         };
         let sb = colour("StepBorderColorHex", clear);
         let step = Style {
@@ -134,6 +136,7 @@ impl ToolStyles {
             strength: 0.0,
             blur: 0.0,
             ellipse: false,
+            sample: None,
         };
         let mb = colour("MagnifierBorderColorHex", clear);
         let magnify = Style {
@@ -224,9 +227,12 @@ impl ToolStyles {
             Tool::Rect | Tool::Ellipse | Tool::Line | Tool::Arrow | Tool::Pen => self.shape = *st,
             _ => {}
         }
-        // The shadow switch is one for all tools.
-        for s in [&mut self.shape, &mut self.text, &mut self.step] {
-            s.shadow = st.shadow;
+        // The shadow switch is one for all tools that have it (Magnify, Spotlight and the
+        // effects have none, so they leave it alone).
+        if matches!(tool, Tool::Rect | Tool::Ellipse | Tool::Line | Tool::Arrow | Tool::Pen | Tool::Text | Tool::Step) {
+            for s in [&mut self.shape, &mut self.text, &mut self.step] {
+                s.shadow = st.shadow;
+            }
         }
         if *self != before {
             self.changed = true;

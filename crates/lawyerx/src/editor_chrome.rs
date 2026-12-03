@@ -592,13 +592,17 @@ impl Editor {
                     let t = if hi > lo { ((v - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 0.0 };
                     painter.rect_filled(ERect::from_min_max(track.min, pos2(track.min.x + track.width() * t, track.max.y)), CornerRadius::same(2), if *on { sx.accent } else { ink });
                     painter.circle_filled(pos2(track.min.x + track.width() * t, track.center().y), 7.0, if *on { sx.accent } else { ink });
-                    if *on && (resp.dragged() || resp.clicked()) {
+                    // Only the track takes the pointer (not the number or the blur icon); one undo
+                    // step per drag.
+                    let on_track = ui.input(|i| i.pointer.press_origin()).is_some_and(|p| p.x >= track.min.x - 8.0 && p.x <= track.max.x + 8.0);
+                    if *on && on_track && (resp.dragged() || resp.clicked()) {
                         if let Some(p) = resp.interact_pointer_pos() {
                             let nv = (lo + (p.x - track.min.x) / track.width() * (hi - lo)).round().clamp(lo, hi);
+                            let step = resp.drag_started() || resp.clicked();
                             if *o == Opt::SpotBlur {
-                                self.apply_style(|st| st.blur = nv);
+                                self.apply_style_step(|st| st.blur = nv, step);
                             } else {
-                                self.apply_style(|st| st.strength = nv);
+                                self.apply_style_step(|st| st.strength = nv, step);
                             }
                         }
                     }

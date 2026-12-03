@@ -299,7 +299,7 @@ fn effect_bitmap(base: &Bitmap, item: &Item) -> Option<(Rect, Bitmap)> {
         Shape::Pixelate { .. } => annotate::pixelate(base, rect, strength),
         Shape::Magnify { .. } => annotate::magnify(base, rect, item.style.strength.max(1.0)),
         // Sampled at the corner the box was drawn from.
-        Shape::SmartEraser { a, .. } => annotate::smart_erase(base, rect, a),
+        Shape::SmartEraser { a, .. } => annotate::smart_erase(base, rect, item.style.sample.unwrap_or(a)),
         _ => return None,
     };
     Some((rect, bmp))
@@ -596,11 +596,15 @@ fn paint_shape(painter: &egui::Painter, item: &Item, xf: &Xf, effect: Option<(Te
         // and a border inside the bounds when its colour is not transparent.
         Shape::Magnify { a, b } => {
             let r = ERect::from_two_pos(xf.p(*a), xf.p(*b));
-            if let Some((tex, _)) = effect {
+            // The pixels cover the box's part on the image (V = R ∩ image), not past its edge.
+            if let Some((tex, v)) = effect {
+                let vr = xf.rect(v);
                 if st.ellipse {
-                    textured_ellipse(painter, tex, r, ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
+                    // The ellipse of the whole box, its uv mapped from V, clipped to V.
+                    let uv = |p: Pos2| pos2((p.x - vr.min.x) / vr.width().max(0.001), (p.y - vr.min.y) / vr.height().max(0.001));
+                    textured_ellipse(&painter.with_clip_rect(vr.intersect(painter.clip_rect())), tex, r, ERect::from_min_max(uv(r.min), uv(r.max)));
                 } else {
-                    painter.image(tex, r, ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    painter.image(tex, vr, ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                 }
             }
             if color.a() > 0 && w > 0.0 {
@@ -847,6 +851,8 @@ Size: {w}x{h}"), "image-editor.cut-out");
     fn reset_view(&mut self) {
         self.retired.extend(self.base_tex.take().into_iter().flatten());
         self.retired.extend(self.effects.drain().map(|(_, e)| e.tex));
+        // The spotlight blur was made from the old image.
+        self.retired.extend(self.spot_blur.take().map(|s| s.1));
         self.selected = None;
         self.drag = None;
         self.findings.clear();
@@ -884,12 +890,21 @@ Size: {w}x{h}"), "image-editor.cut-out");
         for item in self.doc.items() {
             let Some(code) = effect_code(&item.shape) else { continue };
             let Some((a, b)) = item.shape.ends() else { continue };
-            let Some(rect) = annotate::pixel_rect(a, b, self.base.width(), self.base.height()) else { continue };
+            let Some(rect) = annotate::pixel_rect(a, b, self.base.width(), self.base.height()) else {
+                // Wholly off the image: nothing to show (as the export).
+                if let Some(old) = self.effects.remove(&item.id) {
+                    gpu.free(old.tex);
+                }
+                continue;
+            };
             // Also the colour (highlight), the zoom (magnify) or the sampled corner (smart eraser).
             let extra = match &item.shape {
                 Shape::Highlight { .. } => item.style.rgb,
                 Shape::Magnify { .. } => [item.style.strength.clamp(0.0, 255.0) as u8, 0, 0],
-                Shape::SmartEraser { a, .. } => [(a.x.round() as i32 & 0xFF) as u8, (a.y.round() as i32 & 0xFF) as u8, ((a.x.round() as i32 >> 8) ^ (a.y.round() as i32 >> 8)) as u8],
+                Shape::SmartEraser { a, .. } => {
+                    let s = item.style.sample.unwrap_or(*a);
+                    [(s.x.round() as i32 & 0xFF) as u8, (s.y.round() as i32 & 0xFF) as u8, ((s.x.round() as i32 >> 8) ^ (s.y.round() as i32 >> 8)) as u8]
+                }
                 _ => [0; 3],
             };
             let key = (rect, code, extra);
@@ -993,6 +1008,12 @@ Size: {w}x{h}"), "image-editor.cut-out");
     }
 
     fn apply_style(&mut self, f: impl Fn(&mut Style)) {
+        self.apply_style_step(f, true);
+    }
+
+    /// As `apply_style`; `step` false changes a selected shape without a new undo step (the
+    /// frames of a slider drag after its first).
+    fn apply_style_step(&mut self, f: impl Fn(&mut Style), step: bool) {
         f(&mut self.style);
         // The tool whose options these are: the selected shape's, or the current tool's.
         let mut tool = self.tool;
@@ -1002,7 +1023,9 @@ Size: {w}x{h}"), "image-editor.cut-out");
                 let mut after = i.style;
                 f(&mut after);
                 if after != i.style {
-                    self.doc.checkpoint();
+                    if step {
+                        self.doc.checkpoint();
+                    }
                     self.doc.edit(id, |i| f(&mut i.style));
                 }
             }
@@ -1431,7 +1454,9 @@ Size: {w}x{h}"), "image-editor.cut-out");
                     _ => return,
                 };
                 self.doc.checkpoint();
-                let id = self.doc.add(shape, self.style);
+                // A smart eraser samples the colour where it starts, whatever happens after.
+                let style = if tool == Tool::SmartEraser { Style { sample: Some(at), ..self.style } } else { self.style };
+                let id = self.doc.add(shape, style);
                 self.drag = Some(Drag::Create { id, start: at, last: at, ctrl_was: ctrl, moving: false });
             }
         }

@@ -157,6 +157,9 @@ pub struct Style {
     /// Magnify and Spotlight: an ellipse rather than a rectangle.
     #[serde(default)]
     pub ellipse: bool,
+    /// Smart eraser: where it was started (the colour sampled), kept through resizes.
+    #[serde(default)]
+    pub sample: Option<Pt>,
 }
 
 fn white_text() -> [u8; 4] {
@@ -170,7 +173,7 @@ fn opaque() -> u8 {
 impl Default for Style {
     /// ShareX's rectangle defaults: border #F23C3C, thickness 4, corner radius 4.
     fn default() -> Self {
-        Self { rgb: [0xF2, 0x3C, 0x3C], width: 4.0, size: 48.0, fill: [0, 0, 0, 0], text: white_text(), alpha: 255, radius: 4.0, dash: Dash::Solid, arrow: ArrowHead::Classic, rounded: true, bold: true, italic: false, shadow: false, freehand_arrow: false, strength: 0.0, blur: 0.0, ellipse: false }
+        Self { rgb: [0xF2, 0x3C, 0x3C], width: 4.0, size: 48.0, fill: [0, 0, 0, 0], text: white_text(), alpha: 255, radius: 4.0, dash: Dash::Solid, arrow: ArrowHead::Classic, rounded: true, bold: true, italic: false, shadow: false, freehand_arrow: false, strength: 0.0, blur: 0.0, ellipse: false, sample: None }
     }
 }
 
@@ -761,8 +764,6 @@ pub fn highlight(base: &Bitmap, rect: Rect, rgb: [u8; 3]) -> Bitmap {
     out
 }
 
-/// Block size and blur radius scale with the region, so a small box over one word and
-/// a large box over a paragraph both end up unreadable.
 /// MagnifyAnnotation.cs:67-175: the middle `1/zoom` of the box drawn over the whole box.
 pub fn magnify(base: &Bitmap, rect: Rect, zoom: f32) -> Bitmap {
     let zoom = zoom.max(1.0);
@@ -828,6 +829,8 @@ pub fn smart_erase(base: &Bitmap, rect: Rect, sample: Pt) -> Bitmap {
     out
 }
 
+/// Block size and blur radius scale with the region, so a small box over one word and
+/// a large box over a paragraph both end up unreadable.
 pub fn effect_strength(rect: Rect) -> u32 {
     ((rect.w.min(rect.h) as f32 / 9.0).round() as u32).clamp(6, 28)
 }
