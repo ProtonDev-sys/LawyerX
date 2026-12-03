@@ -103,4 +103,43 @@ mod sheet {
             std::fs::write(std::path::Path::new(&dir).join("icon-sheet.png"), lx_core::encode::png_bytes(&out, lx_core::encode::PngEffort::Fast).unwrap()).unwrap();
         }
     }
+
+    /// Every icon name written in the source next to an icon-taking call must exist, so a
+    /// typo or a name ShareX's set does not have shows up here, not as a blank in a menu.
+    #[test]
+    fn every_icon_named_in_the_source_exists() {
+        let calls = ["icons::paint(", "M::item(", "M::sub(", "Entry::item(", "Entry::sub(", "self.item(", "self.keyed(", "B::Act(", "icon: \"", "tray_icon_image(", "paint(ui.painter(), \""];
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut checked = 0;
+        let mut missing = Vec::new();
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for line in text.lines() {
+                for call in calls {
+                    let mut rest = line;
+                    while let Some(at) = rest.find(call) {
+                        rest = &rest[at + call.len()..];
+                        // The first string literal after the call is the icon name.
+                        let Some(open) = rest.find('"') else { break };
+                        let after = &rest[open + 1..];
+                        let Some(close) = after.find('"') else { break };
+                        let name = &after[..close];
+                        let looks_like_icon = !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') && name.chars().any(|c| c.is_ascii_lowercase());
+                        if looks_like_icon && open < 40 {
+                            checked += 1;
+                            if !super::exists(name) {
+                                missing.push(format!("{}: {name}", path.file_name().unwrap().to_string_lossy()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 80, "the scan found only {checked} icon names; the patterns are stale");
+        assert!(missing.is_empty(), "icons missing from the set: {missing:?}");
+    }
 }
