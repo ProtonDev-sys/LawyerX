@@ -46,6 +46,11 @@ pub enum Purpose {
     ColorPicker,
     /// Drag to measure; the measurement stays until the next drag, Enter or C copies it.
     Ruler,
+    /// ShareX's transparent region window: only a white and black outline over the screen; the
+    /// area is captured live afterwards.
+    Transparent,
+    /// Picks the task settings' pre-configured region.
+    PickCustomRegion,
 }
 
 /// ShareX's RegionCaptureAction: what a right, middle, X1 or X2 click does.
@@ -441,6 +446,11 @@ impl Session {
         self.monitors.iter().find(|m| m.rect.contains(p))
     }
 
+    /// The transparent window's own test: more than 5 pixels each way.
+    fn transparent_valid(r: &Rect) -> bool {
+        r.w > 5 && r.h > 5
+    }
+
     fn capturable(r: &Rect) -> bool {
         r.w >= MIN_SIZE && r.h >= MIN_SIZE
     }
@@ -522,7 +532,7 @@ impl Session {
     }
 
     fn update_hover(&mut self) {
-        let hover = if matches!(self.purpose, Purpose::ColorPicker | Purpose::Ruler) {
+        let hover = if matches!(self.purpose, Purpose::ColorPicker | Purpose::Ruler | Purpose::Transparent) {
             None
         } else if self.interaction == Interaction::None && (if self.multi() { !self.in_any_region(self.cursor) } else { self.valid_selection().is_none() }) {
             self.hover_at(self.cursor)
@@ -550,6 +560,8 @@ impl Session {
             Purpose::Ruler => {
                 if self.interaction == Interaction::Creating { self.selection } else { self.measured.map(|(a, b)| Rect::from_corners(a, b)) }
             }
+            // Shown once it would be captured (larger than 5 x 5).
+            Purpose::Transparent => self.selection.filter(Self::transparent_valid),
             _ => self.selection.filter(|r| r.w > 0 && r.h > 0).or(self.hover),
         }
     }
@@ -577,7 +589,7 @@ impl Session {
     }
 
     fn nodes_visible(&self) -> bool {
-        self.interaction == Interaction::None && !self.quick() && self.valid_selection().is_some() && self.purpose != Purpose::Ruler
+        self.interaction == Interaction::None && !self.quick() && self.valid_selection().is_some() && !matches!(self.purpose, Purpose::Ruler | Purpose::Transparent)
     }
 
     fn node_at(&self, p: Point) -> Option<Node> {
@@ -675,6 +687,8 @@ impl Session {
     /// The area being drawn: anchor to pointer, both end pixels included; Shift makes a
     /// square; Ctrl moves the whole area (SelectionCreating).
     fn create(&mut self, p: Point, ctrl: bool, shift: bool) {
+        // The transparent window knows no Ctrl or Shift.
+        let (ctrl, shift) = if self.purpose == Purpose::Transparent { (false, false) } else { (ctrl, shift) };
         let d = self.desktop();
         if let Some(sel) = self.selection.filter(|r| r.w > 0 && r.h > 0) {
             if ctrl && (self.ctrl_moving || !self.ctrl_was) {
@@ -718,7 +732,7 @@ impl Session {
             self.pick = Some((p, self.pixel_at(p)));
             return;
         }
-        if self.purpose == Purpose::Ruler {
+        if matches!(self.purpose, Purpose::Ruler | Purpose::Transparent) {
             self.interaction = Interaction::Creating;
             self.anchor = p;
             self.press = p;
@@ -783,6 +797,13 @@ impl Session {
         }
         self.interaction = Interaction::None;
         self.ctrl_moving = false;
+        if self.purpose == Purpose::Transparent {
+            match self.selection.take().filter(Self::transparent_valid) {
+                Some(r) => self.complete(r),
+                None => self.revision += 1,
+            }
+            return;
+        }
         if self.purpose == Purpose::Ruler {
             if let Some(r) = self.selection.take() {
                 if r.w > 1 || r.h > 1 {
@@ -818,6 +839,10 @@ impl Session {
 
     fn right_release(&mut self) {
         if std::mem::take(&mut self.swallow_right) {
+            return;
+        }
+        if self.purpose == Purpose::Transparent {
+            self.outcome = Some(Outcome::Cancelled);
             return;
         }
         self.run(self.opts.right);
@@ -1089,7 +1114,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
             (pressed(egui::PointerButton::Secondary), released(egui::PointerButton::Secondary)),
             (pressed(egui::PointerButton::Middle), pressed(egui::PointerButton::Extra1), pressed(egui::PointerButton::Extra2)),
             (wheel, i.focused, i.modifiers.ctrl, i.modifiers.shift),
-            (i.key_released(egui::Key::Escape) || i.key_pressed(egui::Key::Escape) && s.purpose == Purpose::ColorPicker, i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Space), i.key_pressed(egui::Key::Backtick), i.key_pressed(egui::Key::Delete), i.key_pressed(egui::Key::C), nudge),
+            (i.key_released(egui::Key::Escape) || i.key_pressed(egui::Key::Escape) && matches!(s.purpose, Purpose::ColorPicker | Purpose::Transparent), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Space), i.key_pressed(egui::Key::Backtick), i.key_pressed(egui::Key::Delete), i.key_pressed(egui::Key::C), nudge),
         )
     });
     let (pos, (l_down, l_up), (r_down, r_up), (m_down, x1_down, x2_down), (scroll, focused, ctrl, shift), (escape, enter, space, tilde, delete, key_c, nudge)) = input;
@@ -1103,7 +1128,8 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
             s.create(p, ctrl, shift);
         }
     }
-    let (ctrl, shift) = (s.ctrl, s.shift);
+    // The transparent window knows no Ctrl or Shift.
+    let (ctrl, shift) = if s.purpose == Purpose::Transparent { (false, false) } else { (s.ctrl, s.shift) };
     if let Some(pos) = pos {
         let p = Point::new(origin.x + (pos.x * ppp).floor() as i32, origin.y + (pos.y * ppp).floor() as i32);
         s.set_cursor(p, ctrl, shift);
@@ -1126,7 +1152,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
         s.right_release();
     }
     // The colour picker and ruler have no area for these to act on.
-    if !matches!(s.purpose, Purpose::ColorPicker | Purpose::Ruler) {
+    if !matches!(s.purpose, Purpose::ColorPicker | Purpose::Ruler | Purpose::Transparent) {
         if m_down {
             s.run(s.opts.middle);
         }
@@ -1153,6 +1179,8 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
                     }
                 }
             }
+            // No other keys in the transparent window.
+            Purpose::Transparent => {}
             Purpose::ColorPicker => {
                 // LawyerX also takes Enter or C, copying the colour under the pointer.
                 if enter || key_c {
@@ -1202,7 +1230,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
     let alpha = s.opts.dim_alpha();
     let active = s.active();
     // The screen colour picker is a clear window over the desktop: no dim.
-    if alpha > 0 && s.purpose != Purpose::ColorPicker {
+    if alpha > 0 && !matches!(s.purpose, Purpose::ColorPicker | Purpose::Transparent) {
         let dim = Color32::from_black_alpha(alpha);
         let pending = matches!(s.interaction, Interaction::PendingHover) || s.valid_selection().is_none() && s.interaction == Interaction::None;
         // Picked areas are never dimmed; the extra hover only without "dim all except selection".
@@ -1221,7 +1249,10 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
     // The "ant" outline through the outermost pixels: accent, then the halo's dashes.
     // Lines are level or upright, from `a` to `b` (desktop pixels, `a` first). Only the part on
     // this monitor is drawn, with the dashes still counted from `a`.
-    let dash_stroke = Stroke::new(px, ink.halo.gamma_multiply(230.0 / 255.0));
+    // The transparent window's outline is white with black dashes.
+    let transparent = s.purpose == Purpose::Transparent;
+    let solid = if transparent { Color32::WHITE } else { ink.accent };
+    let dash_stroke = Stroke::new(px, if transparent { Color32::BLACK } else { ink.halo.gamma_multiply(230.0 / 255.0) });
     let ant = |a: (f32, f32), b: (f32, f32)| {
         let (ol, ot, or, ob) = (origin.x as f32, origin.y as f32, origin.right() as f32, origin.bottom() as f32);
         let level = a.1 == b.1;
@@ -1231,7 +1262,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
             return;
         }
         let pt = |t: f32| if level { to_local((t, fixed)) } else { to_local((fixed, t)) };
-        painter.line_segment([pt(c0), pt(c1)], Stroke::new(px, ink.accent));
+        painter.line_segment([pt(c0), pt(c1)], Stroke::new(px, solid));
         let mut d0 = s0 + ((c0 - s0) / 10.0).floor() * 10.0;
         while d0 <= c1 {
             let (x0, x1) = (d0.max(c0), (d0 + 5.0).min(c1));
@@ -1267,7 +1298,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
         }
     }
     // The centre crosshair of a selection: a 21 px pixel cross, halo then accent.
-    if let Some(sel) = s.selection.filter(|r| r.w > 0 && r.h > 0 && s.opts.center_crosshair && s.purpose != Purpose::Ruler) {
+    if let Some(sel) = s.selection.filter(|r| r.w > 0 && r.h > 0 && s.opts.center_crosshair && !matches!(s.purpose, Purpose::Ruler | Purpose::Transparent)) {
         let (cx, cy) = (((sel.x as f32 + sel.right() as f32) / 2.0).floor(), ((sel.y as f32 + sel.bottom() as f32) / 2.0).floor());
         for (dx, colour) in [(-1.0, ink.halo), (0.0, ink.accent)] {
             let (x, y) = (cx + dx, cy + dx);
@@ -1276,7 +1307,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
         }
     }
     // The screen crosshair: across every monitor, with a 5 px gap around the pointer.
-    if s.opts.screen_crosshair && !matches!(s.purpose, Purpose::ColorPicker) {
+    if s.opts.screen_crosshair && !matches!(s.purpose, Purpose::ColorPicker | Purpose::Transparent) {
         let d = s.desktop();
         let (x, y) = (s.cursor.x as f32 + 0.5, s.cursor.y as f32 + 0.5);
         let (l, t, r, b) = (d.x as f32, d.y as f32, d.right() as f32, d.bottom() as f32);
@@ -1304,7 +1335,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
     let _ = busy;
     if cursor_here && s.purpose == Purpose::ColorPicker {
         draw_picker_card(&painter, s, monitor, tex, to_local((s.cursor.x as f32, s.cursor.y as f32)), full, ppp);
-    } else if cursor_here {
+    } else if cursor_here && !transparent {
         let info = s.opts.show_info.then(|| match (&s.opts.custom_info, s.shown_pixel()) {
             (Some(f), Some(c)) if !f.is_empty() => pixel_info(f, c, s.cursor.x, s.cursor.y),
             (Some(_), Some(c)) => format!("RGB: {}, {}, {}\nHex: {}\nX: {} Y: {}", c[2], c[1], c[0], &hex(c)[1..], s.cursor.x, s.cursor.y),
@@ -1319,7 +1350,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
         let c = to_local((s.cursor.x as f32, s.cursor.y as f32));
         draw_hud(&painter, s, monitor, tex.filter(|_| magnifier), c, full, ppp, info.as_deref(), &ink);
     }
-    if s.opts.show_info && s.purpose != Purpose::ColorPicker {
+    if s.opts.show_info && !matches!(s.purpose, Purpose::ColorPicker | Purpose::Transparent) {
         if let Some(a) = active {
             let text = match ruler_line {
                 Some((p, q)) => ruler_text(p, q),
@@ -1725,6 +1756,28 @@ mod tests {
         s.press();
         s.release();
         assert_eq!(s.window_for(&Rect::new(100, 100, 800, 600)), Some(1));
+    }
+
+    #[test]
+    fn the_transparent_window_needs_more_than_five_pixels() {
+        let mut s = session(Point::new(10, 10), vec![window(0, 0, 500, 500)]);
+        s.purpose = Purpose::Transparent;
+        s.update_hover();
+        assert_eq!(s.active(), None, "no window detection");
+        s.press();
+        at(&mut s, 14, 14);
+        assert_eq!(s.active(), None, "6 x 6 is the smallest shown");
+        s.release();
+        assert_eq!(s.outcome, None);
+        s.press();
+        s.set_cursor(Point::new(30, 40), true, true);
+        assert_eq!(s.active(), Some(Rect::new(14, 14, 17, 27)), "no square, no Ctrl move");
+        s.release();
+        assert_eq!(s.outcome, Some(Outcome::Region(Rect::new(14, 14, 17, 27))));
+        let mut s = session(Point::new(10, 10), vec![]);
+        s.purpose = Purpose::Transparent;
+        s.right_release();
+        assert_eq!(s.outcome, Some(Outcome::Cancelled));
     }
 
     #[test]

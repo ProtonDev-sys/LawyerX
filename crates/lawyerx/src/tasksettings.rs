@@ -242,6 +242,7 @@ pub const HONOURED: &[&str] = &[
     "ImageSettings.ThumbnailCheckSize",
     "CaptureSettings.ShowCursor",
     "CaptureSettings.ScreenshotDelay",
+    "CaptureSettings.CaptureCustomRegion",
     "CaptureSettings.ScreenRecordFPS",
     "CaptureSettings.GIFFPS",
     "CaptureSettings.ScreenRecordShowCursor",
@@ -254,6 +255,18 @@ pub fn honoured(path: &str) -> bool {
     HONOURED.contains(&path)
         || path.strip_prefix("CaptureSettings.RegionCaptureOptions.").is_some_and(|k| crate::overlay::RegionOpts::PATHS.contains(&k))
         || path.strip_prefix("ToolsSettings.ScreenColorPickerOptions.").is_some_and(|k| crate::overlay::PickerOpts::PATHS.contains(&k))
+}
+
+/// A System.Drawing.Rectangle as ShareX's JSON writes it: "X, Y, Width, Height".
+pub fn parse_rect(s: &str) -> lx_core::Rect {
+    let mut v = s.split(',').map(|x| x.trim().parse::<i32>().unwrap_or(0));
+    let mut n = || v.next().unwrap_or(0);
+    let (x, y, w, h) = (n(), n(), n(), n());
+    lx_core::Rect::new(x, y, w, h)
+}
+
+pub fn rect_text(r: lx_core::Rect) -> String {
+    format!("{}, {}, {}, {}", r.x, r.y, r.w, r.h)
 }
 
 /// What LawyerX does with one task's settings, read once from its document.
@@ -295,6 +308,8 @@ pub struct TaskView {
     pub region: crate::overlay::RegionOpts,
     /// The screen colour picker's options.
     pub picker: crate::overlay::PickerOpts,
+    /// The pre-configured region ("X, Y, Width, Height").
+    pub custom_region: lx_core::Rect,
 }
 
 impl TaskView {
@@ -341,6 +356,7 @@ impl TaskView {
             name_pattern_window: doc.str("UploadSettings.NameFormatPatternActiveWindow").to_string(),
             region: crate::overlay::RegionOpts::of(doc),
             picker: crate::overlay::PickerOpts::of(doc),
+            custom_region: parse_rect(doc.str("CaptureSettings.CaptureCustomRegion")),
         }
     }
 }

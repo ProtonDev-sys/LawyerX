@@ -273,6 +273,7 @@ impl Dialogs {
                     match r {
                         crate::taskwin::TaskRequest::Save => self.requests.push(Request::SaveSettings),
                         crate::taskwin::TaskRequest::PickScreenshotsFolder => {}
+                        crate::taskwin::TaskRequest::SelectRegion => self.requests.push(Request::SelectCustomRegion(self.taskwin.row)),
                     }
                 }
             }

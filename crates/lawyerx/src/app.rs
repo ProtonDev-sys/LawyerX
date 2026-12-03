@@ -303,6 +303,8 @@ pub struct App {
     last_region: Option<Rect>,
     /// Each area of the last region capture (several in multi-region mode).
     last_regions: Vec<Rect>,
+    /// Where a picked pre-configured region goes: a hotkey row, or the defaults (None).
+    custom_region_for: Option<Option<usize>>,
     /// The next direct capture keeps only these areas (repeating a multi-region capture).
     direct_mask: Vec<Rect>,
     /// Screen area of the most recent capture, kept after its pixels are released.
@@ -370,6 +372,10 @@ enum Delayed {
     Region,
     /// A capture command from a menu or a hotkey.
     Capture(Cmd),
+    /// Capture this area of the live screen, for this hotkey row (after the transparent window).
+    Live(Rect, Option<usize>),
+    /// Pick the pre-configured region on screen (Task settings > Capture).
+    PickCustomRegion,
 }
 
 /// Commands that capture the screen, so the main window must leave it first.
@@ -377,7 +383,7 @@ fn takes_screen(cmd: &Cmd, s: &Settings) -> bool {
     match cmd {
         Cmd::Workflow(i) => s.workflows.get(*i).is_some_and(row_takes_screen),
         Cmd::Capture(Action::Palette | Action::Workflow(_)) => false,
-        _ => matches!(cmd, Cmd::Capture(_) | Cmd::CaptureMonitor(_) | Cmd::CaptureWindow(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::ScrollingCapture),
+        _ => matches!(cmd, Cmd::Capture(_) | Cmd::CaptureMonitor(_) | Cmd::CaptureWindow(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::ScrollingCapture | Cmd::RegionTransparent | Cmd::CustomRegion),
     }
 }
 
@@ -516,6 +522,7 @@ impl App {
             pending_text_notice: None,
             last_region: None,
             last_regions: Vec::new(),
+            custom_region_for: None,
             direct_mask: Vec::new(),
             last_capture_rect: None,
             pin_rect_pending: None,
@@ -1002,6 +1009,8 @@ impl App {
                     CaptureKind::Window => Cmd::Capture(Action::ActiveWindow),
                     CaptureKind::Fullscreen => Cmd::Capture(Action::Fullscreen),
                     CaptureKind::LastRegion => Cmd::Capture(Action::LastRegion),
+                    CaptureKind::RegionTransparent => Cmd::RegionTransparent,
+                    CaptureKind::CustomRegion => Cmd::CustomRegion,
                 };
                 self.run_cmd(el, cmd);
             }
@@ -1538,6 +1547,23 @@ impl App {
         let t = Instant::now();
         let mut capture = None;
         match &outcome {
+            // The transparent window: the area is captured from the live screen once the
+            // overlay is gone (ShareX waits 50 ms).
+            Outcome::Region(rect) if ov.session.purpose == Purpose::Transparent => {
+                self.last_region = Some(*rect);
+                self.last_regions = vec![*rect];
+                self.pending_delayed = Some((Delayed::Live(*rect, self.active_workflow), Instant::now() + Duration::from_millis(50)));
+            }
+            Outcome::Region(rect) if ov.session.purpose == Purpose::PickCustomRegion => {
+                let text = crate::tasksettings::rect_text(*rect);
+                let path = "CaptureSettings.CaptureCustomRegion";
+                match self.custom_region_for.take() {
+                    Some(Some(i)) if i < self.settings.workflows.len() => self.settings.workflows[i].task.set(path, text),
+                    Some(_) => self.settings.task_mut().set(path, text),
+                    None => {}
+                }
+                self.settings_changed();
+            }
             Outcome::Region(rect) => {
                 if let Some(gfx) = self.gfx.as_ref() {
                     let frames: Vec<&Frame> = ov.frames.iter().map(|(_, f)| f).collect();
@@ -1596,7 +1622,7 @@ impl App {
                     self.last_regions = completed;
                     self.deliver(c, t)
                 }
-                Purpose::ColorPicker | Purpose::Ruler => {}
+                Purpose::ColorPicker | Purpose::Ruler | Purpose::Transparent | Purpose::PickCustomRegion => {}
                 Purpose::Scroll => {
                     // The overlay has to be gone before the first grab; start on the next turn.
                     self.pending_scroll = Some(c.rect);
@@ -1837,6 +1863,11 @@ impl App {
                 self.active_workflow = None;
                 self.begin_region(el, Purpose::Pin);
             }
+            CaptureKind::RegionTransparent => self.begin_region(el, Purpose::Transparent),
+            CaptureKind::CustomRegion => {
+                self.capture_custom_region();
+                return;
+            }
             CaptureKind::UploadClipboard => {
                 self.active_workflow = None;
                 self.upload_clipboard(el);
@@ -1855,7 +1886,29 @@ impl App {
             Delayed::Workflow(i) => self.run_workflow_now(el, i),
             Delayed::Region => self.begin_region(el, Purpose::Screenshot),
             Delayed::Capture(cmd) => self.capture_now(el, cmd),
+            Delayed::PickCustomRegion => {
+                self.begin_region(el, Purpose::PickCustomRegion);
+                if self.overlay.is_none() {
+                    self.custom_region_for = None;
+                }
+            }
+            Delayed::Live(rect, row) => {
+                self.active_workflow = row;
+                self.capture_direct(Some(rect));
+                self.active_workflow = None;
+            }
         }
+    }
+
+    /// Captures the task settings' pre-configured region (CaptureCustomRegion).
+    fn capture_custom_region(&mut self) {
+        let r = self.capture_view().custom_region;
+        if r.w > 0 && r.h > 0 {
+            self.capture_direct(Some(r));
+        } else {
+            log::warn!("no pre-configured region is set (Task settings > Capture)");
+        }
+        self.active_workflow = None;
     }
 
     // ---- menu commands ----
@@ -1865,7 +1918,7 @@ impl App {
         match cmd {
             Cmd::Capture(a @ (Action::Region | Action::Fullscreen | Action::ActiveWindow | Action::LastRegion)) => self.schedule_capture(Cmd::Capture(a), Duration::ZERO),
             Cmd::Capture(a) => self.run_action(el, a),
-            Cmd::CaptureMonitor(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::ScrollingCapture => self.schedule_capture(cmd, Duration::ZERO),
+            Cmd::CaptureMonitor(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::ScrollingCapture | Cmd::RegionTransparent | Cmd::CustomRegion => self.schedule_capture(cmd, Duration::ZERO),
             Cmd::CaptureWindow(id) => {
                 // As ShareX: bring the window forward, give it a moment to draw, then capture it.
                 wins::bring_to_front(id as isize);
@@ -1991,6 +2044,8 @@ impl App {
             Cmd::ScreenColorPicker => self.begin_region(el, Purpose::ColorPicker),
             Cmd::Ruler => self.begin_region(el, Purpose::Ruler),
             Cmd::ScrollingCapture => self.begin_region(el, Purpose::Scroll),
+            Cmd::RegionTransparent => self.begin_region(el, Purpose::Transparent),
+            Cmd::CustomRegion => self.capture_custom_region(),
             other => self.run_cmd(el, other),
         }
     }
@@ -3079,6 +3134,11 @@ impl App {
                     self.dialogs.appwin.integration.autostart = self.dialogs.autostart;
                 }
                 R::Combine(ids, vertical) => self.service(Job::Combine { ids, vertical }),
+                R::SelectCustomRegion(row) => {
+                    self.custom_region_for = Some(row);
+                    self.pending_delayed = Some((Delayed::PickCustomRegion, Instant::now()));
+                    let _ = self.proxy.send_event(UserEvent::Wake);
+                }
                 R::PickFolder(recordings) => {
                     let current = if recordings { self.settings.video_dir() } else { self.settings.save_dir() };
                     let title = if recordings { "Recordings folder" } else { "Screenshots folder" };

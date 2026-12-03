@@ -43,6 +43,10 @@ pub enum Cmd {
     /// A QR code of the clipboard's text, pinned to the screen.
     QrFromClipboard,
     ScreenColorPicker,
+    /// Region capture over the live screen (ShareX's transparent region window).
+    RegionTransparent,
+    /// The task settings' pre-configured region.
+    CustomRegion,
     /// Measure on screen.
     Ruler,
     ScrollingCapture,
@@ -128,7 +132,7 @@ impl Builder {
             Entry::sub("window", "Window", window_items),
             Entry::sub("monitor", "Monitor", monitor_items),
             self.item("region", "Region...", Cmd::Capture(Action::Region)),
-            Self::soon("region-transparent", "Region (Transparent)..."),
+            self.item("region-transparent", "Region (Transparent)...", Cmd::RegionTransparent),
             self.item("last-region", "Last region", Cmd::Capture(Action::LastRegion)),
             self.item("screen-recording", "Screen recording...", Cmd::Capture(Action::Record)),
             self.item("film", "Screen recording (GIF)...", Cmd::Capture(Action::RecordGif)),

@@ -37,6 +37,8 @@ pub enum Request {
     Combine(Vec<i64>, bool),
     /// Choose the screenshots folder (false) or the recordings folder (true).
     PickFolder(bool),
+    /// Select the pre-configured region on screen, for this hotkey row (or the defaults).
+    SelectCustomRegion(Option<usize>),
     /// Add or remove Explorer's right-click entries.
     SetExplorerMenu(bool),
     ThemeChanged,

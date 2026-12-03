@@ -266,6 +266,10 @@ pub enum CaptureKind {
     LastRegion,
     /// The monitor the pointer is on.
     ActiveMonitor,
+    /// Region capture over the live screen.
+    RegionTransparent,
+    /// The task settings' pre-configured region.
+    CustomRegion,
     // Tools a hotkey can start, as in ShareX's hotkey task list. Their after-capture steps
     // are their own (copy the text, copy the colour, ...).
     ScrollingCapture,
@@ -280,7 +284,7 @@ pub enum CaptureKind {
 impl CaptureKind {
     /// A capture whose after-capture steps apply (the others are tools with their own result).
     pub fn is_capture(self) -> bool {
-        matches!(self, CaptureKind::Region | CaptureKind::Window | CaptureKind::Fullscreen | CaptureKind::LastRegion | CaptureKind::ActiveMonitor | CaptureKind::ScrollingCapture)
+        matches!(self, CaptureKind::Region | CaptureKind::Window | CaptureKind::Fullscreen | CaptureKind::LastRegion | CaptureKind::ActiveMonitor | CaptureKind::ScrollingCapture | CaptureKind::RegionTransparent | CaptureKind::CustomRegion)
     }
 }
 

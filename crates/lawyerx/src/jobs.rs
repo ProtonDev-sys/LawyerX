@@ -136,6 +136,8 @@ impl Job {
             Job::ActiveWindow => CaptureKind::Window,
             Job::ActiveMonitor => CaptureKind::ActiveMonitor,
             Job::LastRegion => CaptureKind::LastRegion,
+            Job::RectangleTransparent => CaptureKind::RegionTransparent,
+            Job::CustomRegion => CaptureKind::CustomRegion,
             Job::ScrollingCapture => CaptureKind::ScrollingCapture,
             Job::OCR => CaptureKind::Ocr,
             Job::QRCodeScanRegion => CaptureKind::QrScan,

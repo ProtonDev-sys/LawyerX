@@ -25,6 +25,8 @@ pub enum TaskRequest {
     Save,
     /// Pick the screenshots folder for this hotkey.
     PickScreenshotsFolder,
+    /// Select the pre-configured region on screen (for this hotkey, or the defaults).
+    SelectRegion,
 }
 
 pub struct TaskWin {
@@ -86,6 +88,7 @@ impl TaskWin {
         let mut wf = row.map(|i| s.workflows[i].clone());
         let destinations: Vec<String> = s.destinations.iter().map(|d| d.name.clone()).collect();
         let mut pick_folder = false;
+        let mut select_region = false;
         let mut goto: Option<&'static str> = None;
         let items = nav(row.is_some());
         let is_row = row.is_some();
@@ -104,7 +107,7 @@ impl TaskWin {
                 "image" => image_page(p, &mut c),
                 "image-effects" => effects_page(p, &mut c),
                 "image-thumbnail" => thumbnail_page(p, &mut c),
-                "capture" => capture_page(p, &mut c),
+                "capture" => capture_page(p, &mut c, &mut select_region),
                 "capture-region" => region_page(p, &mut c),
                 "capture-screen-recorder" => {
                     if recorder_page(p, &mut c) {
@@ -132,6 +135,9 @@ impl TaskWin {
         }
         if pick_folder {
             self.requests.push(TaskRequest::PickScreenshotsFolder);
+        }
+        if select_region {
+            self.requests.push(TaskRequest::SelectRegion);
         }
         let mut changed = false;
         if let (Some(i), Some(w)) = (row, wf) {
@@ -409,7 +415,7 @@ fn thumbnail_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     });
 }
 
-fn capture_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
+fn capture_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>, select_region: &mut bool) {
     let live = c.override_card(p, "UseDefaultCaptureSettings", "Override capture settings");
     p.card_enabled(live, "Screenshots", |p| {
         c.check(p, "Show cursor in screenshots", "CaptureSettings.ShowCursor");
@@ -426,21 +432,25 @@ fn capture_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
         c.check(p, "HDR screenshot color corrector", "CaptureSettings.HDRScreenshotColorCorrection");
     });
     p.card_enabled(live, "Preconfigured region", |p| {
-        let rect = c.doc.str("CaptureSettings.CaptureCustomRegion").to_string();
-        let mut v: Vec<f64> = rect.split(',').map(|x| x.trim().parse().unwrap_or(0.0)).collect();
-        v.resize(4, 0.0);
-        p.enabled(false, |p| {
-            for (pair, labels) in [(0usize, ["X:", "Y:"]), (2, ["Width:", "Height:"])] {
-                p.line(|p| {
-                    for k in 0..2 {
-                        p.label(labels[k]);
-                        let mut x = v[pair + k];
-                        p.number(&mut x, -100000.0, 100000.0, 1.0, 0);
-                    }
-                });
-            }
-            p.button_soon("Select region...");
-        });
+        let path = "CaptureSettings.CaptureCustomRegion";
+        let r = ts::parse_rect(c.doc.str(path));
+        let mut v = [r.x as f64, r.y as f64, r.w as f64, r.h as f64];
+        let mut changed = false;
+        for (pair, labels) in [(0usize, ["X:", "Y:"]), (2, ["Width:", "Height:"])] {
+            p.line(|p| {
+                for k in 0..2 {
+                    p.label(labels[k]);
+                    let min = if pair == 0 { -100000.0 } else { 0.0 };
+                    changed |= p.number(&mut v[pair + k], min, 100000.0, 1.0, 0);
+                }
+            });
+        }
+        if changed {
+            c.doc.set(path, ts::rect_text(lx_core::Rect::new(v[0] as i32, v[1] as i32, v[2] as i32, v[3] as i32)));
+        }
+        if p.button("Select region...") {
+            *select_region = true;
+        }
     });
     p.card_enabled(live, "Preconfigured window", |p| {
         c.text(p, "Window title:", "CaptureSettings.CaptureCustomWindow");
@@ -841,7 +851,7 @@ mod tests {
                     "image" => image_page(&mut p, &mut c),
                     "image-effects" => effects_page(&mut p, &mut c),
                     "image-thumbnail" => thumbnail_page(&mut p, &mut c),
-                    "capture" => capture_page(&mut p, &mut c),
+                    "capture" => capture_page(&mut p, &mut c, &mut false),
                     "capture-region" => region_page(&mut p, &mut c),
                     "capture-screen-recorder" => {
                         recorder_page(&mut p, &mut c);
