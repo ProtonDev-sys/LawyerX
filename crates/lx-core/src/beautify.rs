@@ -55,8 +55,8 @@ fn box_rows(buf: &[f32], out: &mut [f32], w: usize, h: usize, r: usize) {
         let dst = &mut out[y * w..(y + 1) * w];
         let at = |i: isize| -> f32 { if i < 0 || i >= w as isize { 0.0 } else { row[i as usize] } };
         let mut sum: f32 = (-(r as isize)..=r as isize).map(at).sum();
-        for x in 0..w {
-            dst[x] = sum * norm;
+        for (x, d) in dst.iter_mut().enumerate() {
+            *d = sum * norm;
             sum += at(x as isize + r as isize + 1) - at(x as isize - r as isize);
         }
     }
