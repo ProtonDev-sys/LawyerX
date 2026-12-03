@@ -2,6 +2,7 @@
 
 pub mod capture;
 pub mod clipboard;
+pub mod dragdrop;
 pub mod gfx;
 pub mod ipc;
 pub mod ocr;

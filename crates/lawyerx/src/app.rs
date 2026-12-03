@@ -1167,6 +1167,23 @@ impl App {
     fn toast_action(&mut self, action: toast::Action) {
         match action {
             toast::Action::Close => self.hide_toast(),
+            toast::Action::DragOut => {
+                let Some(t) = self.toast.as_ref() else { return };
+                // Drop targets want a file. Use the saved one, or write a temporary copy.
+                let path = t.video.as_ref().map(|v| v.0.clone()).or_else(|| t.saved.clone()).or_else(|| {
+                    let dir = std::env::temp_dir().join("LawyerX");
+                    let _ = std::fs::create_dir_all(&dir);
+                    let path = dir.join(pipeline::file_name(chrono::Local::now()));
+                    let png = lx_core::encode::png_bytes(&t.capture.bitmap, lx_core::encode::PngEffort::Fast).ok()?;
+                    std::fs::write(&path, png).ok().map(|_| path)
+                });
+                if let Some(path) = path {
+                    if os::dragdrop::drag_file(&path) {
+                        log::info!("capture dropped into another application");
+                        self.hide_toast();
+                    }
+                }
+            }
             toast::Action::Pin => {
                 if let Some(t) = self.toast.as_ref() {
                     self.pending_pin = Some(t.capture.clone());

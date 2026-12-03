@@ -41,6 +41,8 @@ pub struct Toast {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Edit,
+    /// Drag the capture into another application.
+    DragOut,
     Reveal,
     Pin,
     Close,
@@ -81,7 +83,7 @@ pub fn ui(ui: &mut egui::Ui, toast: &mut Toast, gpu: &mut Gpu, dark: bool) -> Op
 
     let mut action = None;
     let area = ERect::from_min_size(full.min + vec2(PAD, PAD), vec2(WIDTH - PAD * 2.0, thumb_height(&toast.capture)));
-    let resp = ui.interact(area, ui.scope_id().with("toast-thumb"), Sense::click());
+    let resp = ui.interact(area, ui.scope_id().with("toast-thumb"), Sense::click_and_drag());
     ui.painter().rect_filled(area, CornerRadius::same(5), p.bg0);
     if let Some(tex) = toast.tex {
         let (w, h) = (toast.capture.bitmap.width() as f32, toast.capture.bitmap.height() as f32);
@@ -94,9 +96,11 @@ pub fn ui(ui: &mut egui::Ui, toast: &mut Toast, gpu: &mut Gpu, dark: bool) -> Op
         let (icon, label) = if toast.video.is_some() { (Icon::Play, "Play") } else { (Icon::Pencil, "Edit") };
         ui.painter().text(area.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, theme::icon(icon), theme::ui(18.0), Color32::WHITE);
         ui.painter().text(area.center() + vec2(0.0, 12.0), Align2::CENTER_CENTER, label, theme::semibold(12.0), Color32::WHITE);
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
-    if resp.clicked() {
+    if resp.drag_started() {
+        action = Some(Action::DragOut);
+    } else if resp.clicked() {
         action = Some(Action::Edit);
     }
 
