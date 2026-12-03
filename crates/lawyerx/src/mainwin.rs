@@ -85,6 +85,14 @@ pub enum Request {
     /// Send these captures' files to the Recycle Bin, after asking, and take them all off the
     /// list (Delete selected file...).
     DeleteFiles(Vec<(i64, String)>),
+    /// From the Pin to screen window.
+    PinStart(crate::pinstart::StartRequest),
+    /// From a pin's options window.
+    PinOptions(u64, crate::pinopts::OptsRequest),
+    /// From the Background remover window.
+    BgRemover(crate::bgremove::BgRequest),
+    /// From the Scrolling capture window.
+    Scroll(crate::scrollwin::ScrollRequest),
 }
 
 /// What the main window's title bar and edges ask of its window.

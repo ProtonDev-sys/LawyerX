@@ -41,6 +41,10 @@ pub fn title(d: Dialog) -> &'static str {
         d @ (Dialog::VideoConverter | Dialog::VideoThumbnailer | Dialog::FFmpegOptions | Dialog::GifMaker | Dialog::GifTrimmer | Dialog::VideoPlayer | Dialog::VideoTrimmer) => crate::videotools::title(d),
         Dialog::QuickTaskEditor => "LawyerX - Quick task menu editor",
         Dialog::StartScreen => crate::startscreen::TITLE,
+        Dialog::PinToScreen => "LawyerX - Pin to Screen",
+        Dialog::PinOptions(_) => "LawyerX - Pin to Screen options",
+        Dialog::BackgroundRemover => "LawyerX - Background Remover",
+        Dialog::ScrollingCapture => "LawyerX - Scrolling capture",
     }
 }
 
@@ -58,6 +62,11 @@ pub fn min_size(d: Dialog) -> (f32, f32) {
         Dialog::QuickTaskEditor => (620.0, 500.0),
         // Not resizable in ShareX.
         Dialog::StartScreen => size(d),
+        Dialog::PinOptions(_) => crate::pinopts::MIN_SIZE,
+        Dialog::BackgroundRemover => crate::bgremove::MIN_SIZE,
+        Dialog::ScrollingCapture => crate::scrollwin::MIN_SIZE,
+        // Not resizable in ShareX.
+        Dialog::PinToScreen => size(d),
         _ => {
             let (w, h) = size(d);
             (w * 0.75, h * 0.75)
@@ -84,6 +93,10 @@ pub fn size(d: Dialog) -> (f32, f32) {
         d @ (Dialog::VideoConverter | Dialog::VideoThumbnailer | Dialog::FFmpegOptions | Dialog::GifMaker | Dialog::GifTrimmer | Dialog::VideoPlayer | Dialog::VideoTrimmer) => crate::videotools::size(d),
         Dialog::QuickTaskEditor => (760.0, 640.0),
         Dialog::StartScreen => (crate::startscreen::WIDTH, crate::startscreen::height()),
+        Dialog::PinToScreen => (crate::pinstart::WIDTH, 16.0 + 67.0 + 12.0 + 88.0 + 16.0),
+        Dialog::PinOptions(_) => crate::pinopts::SIZE,
+        Dialog::BackgroundRemover => crate::bgremove::SIZE,
+        Dialog::ScrollingCapture => crate::scrollwin::SIZE,
     }
 }
 
@@ -124,6 +137,15 @@ pub struct Dialogs {
     debuglog: crate::debuglog::DebugLogWin,
     aboutwin: crate::about::AboutWin,
     autocapture: crate::autocapture::AutoCaptureWin,
+    /// The Pin to screen window.
+    pub pinstart: crate::pinstart::PinStartWin,
+    /// The open pin options window and its pin.
+    pub pinopts: Option<(u64, crate::pinopts::PinOptsWin)>,
+    /// The Background remover window.
+    pub bgremove: crate::bgremove::BgRemoverWin,
+    /// The Scrolling capture window and the options it shows.
+    pub scrollwin: crate::scrollwin::ScrollWin,
+    pub scroll_opts: crate::scrollwin::ScrollOpts,
     atb_editor: crate::actionsbar::EditorWin,
     /// The auto capture run as the window shows it, its count, and the virtual screen.
     pub auto_running: Option<crate::autocapture::Running>,
@@ -210,6 +232,11 @@ impl Dialogs {
             debuglog: Default::default(),
             aboutwin: Default::default(),
             autocapture: Default::default(),
+            pinstart: Default::default(),
+            pinopts: None,
+            bgremove: Default::default(),
+            scrollwin: Default::default(),
+            scroll_opts: Default::default(),
             atb_editor: Default::default(),
             auto_running: None,
             auto_total: 0,
@@ -267,6 +294,15 @@ impl Dialogs {
             Dialog::AutoCapture => self.autocapture = Default::default(),
             Dialog::QuickTaskEditor => self.quick_editor = Default::default(),
             Dialog::StartScreen => self.start_screen = Default::default(),
+            Dialog::PinToScreen => self.pinstart = Default::default(),
+            // A new window each time (its textures went with its surface; the worker ends).
+            Dialog::BackgroundRemover => self.bgremove = Default::default(),
+            Dialog::ScrollingCapture => self.scrollwin = Default::default(),
+            Dialog::PinOptions(pid) => {
+                if self.pinopts.as_ref().is_some_and(|(p, _)| *p == pid) {
+                    self.pinopts = None;
+                }
+            }
             Dialog::ActionsToolbarEditor => self.atb_editor = Default::default(),
             Dialog::History => {
                 // A new window each time, as ShareX.
@@ -425,6 +461,38 @@ impl Dialogs {
                         S::SetAutostart(on) => Request::SetAutostart(on),
                         S::Close => Request::CloseDialog(d),
                     });
+                }
+            }
+            Dialog::PinToScreen => {
+                self.pinstart.show(ui, dark);
+                for r in std::mem::take(&mut self.pinstart.requests) {
+                    self.requests.push(Request::PinStart(r));
+                }
+            }
+            Dialog::ScrollingCapture => {
+                let opts = self.scroll_opts.clone();
+                self.scrollwin.show(ui, gpu, &opts, dark);
+                for r in std::mem::take(&mut self.scrollwin.requests) {
+                    self.requests.push(Request::Scroll(r));
+                }
+            }
+            Dialog::BackgroundRemover => {
+                self.bgremove.show(ui, gpu, s, dark);
+                for r in std::mem::take(&mut self.bgremove.requests) {
+                    use crate::bgremove::BgRequest as B;
+                    self.requests.push(match r {
+                        B::OpenPath(p) => Request::OpenPath(p),
+                        B::SaveSettings => Request::SaveSettings,
+                        r => Request::BgRemover(r),
+                    });
+                }
+            }
+            Dialog::PinOptions(pid) => {
+                if let Some((p, w)) = self.pinopts.as_mut().filter(|(p, _)| *p == pid) {
+                    w.show(ui, dark);
+                    for r in std::mem::take(&mut w.requests) {
+                        self.requests.push(Request::PinOptions(*p, r));
+                    }
                 }
             }
         }

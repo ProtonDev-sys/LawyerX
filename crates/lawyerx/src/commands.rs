@@ -42,6 +42,14 @@ pub enum Dialog {
     QuickTaskEditor,
     /// ShareX's first-run start screen.
     StartScreen,
+    /// ShareX's Pin to screen window (the PinToScreen hotkey).
+    PinToScreen,
+    /// ShareX's Pin to screen options window, for the pin with this number.
+    PinOptions(u64),
+    /// ShareX's Background remover window.
+    BackgroundRemover,
+    /// ShareX's Scrolling capture window.
+    ScrollingCapture,
 }
 
 /// A flag in "After capture tasks" or "After upload tasks" (ShareX's flag name), or Capture >

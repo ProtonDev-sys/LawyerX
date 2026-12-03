@@ -23,6 +23,7 @@ version = "0.61"
 features = [
     "Win32_System_SystemServices",
     "Win32_System_Ole",
+    "AI_MachineLearning",
     "Foundation",
     "Foundation_Collections",
     "Globalization",

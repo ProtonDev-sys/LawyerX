@@ -6,6 +6,7 @@
 
 pub mod annotate;
 pub mod beautify;
+pub mod bgremove;
 pub mod bitmap;
 pub mod fastpng;
 pub mod qr;
@@ -19,6 +20,7 @@ pub mod history;
 pub mod imagetools;
 pub mod ocr;
 pub mod redact;
+pub mod scrollstitch;
 pub mod sharex;
 pub mod upload;
 

@@ -17,6 +17,7 @@ pub mod record;
 #[cfg(feature = "record")]
 pub mod video;
 pub mod wins;
+pub mod winml;
 
 pub use capture::{capture_all, capture_area, compose, gdi_compose, CaptureJob, Frame};
 pub use gfx::{list_monitors, Device, Gfx, Output};

@@ -566,6 +566,36 @@ pub fn set_background_mode(on: bool) {
     }
 }
 
+/// Presses and releases one key (a virtual-key code), as ShareX's InputHelpers.SendKeyPress.
+/// Used by scrolling capture (Home, Down, Page Down).
+pub fn key_press(vk: u16) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY};
+    let key = |flags: KEYBD_EVENT_FLAGS| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } };
+    let inputs = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+    unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) == 2 }
+}
+
+/// Sends WM_VSCROLL with a scroll bar command (SB_LINEDOWN 1, SB_TOP 6) to a window.
+pub fn send_vscroll(hwnd: isize, command: usize) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_VSCROLL};
+    unsafe {
+        SendMessageW(HWND(hwnd as *mut _), WM_VSCROLL, Some(WPARAM(command)), Some(LPARAM(0)));
+    }
+}
+
+/// The top-level window under a screen point (not LawyerX's own overlay, which is gone by then).
+pub fn top_level_at(p: lx_core::Point) -> Option<isize> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, WindowFromPoint, GA_ROOT};
+    let h = unsafe { WindowFromPoint(POINT { x: p.x, y: p.y }) };
+    if h.0.is_null() {
+        return None;
+    }
+    let root = unsafe { GetAncestor(h, GA_ROOT) };
+    Some(if root.0.is_null() { h.0 as isize } else { root.0 as isize })
+}
+
 /// Turns the mouse wheel by `notches` (positive scrolls down) over the window at the
 /// pointer. Used by scrolling capture, which moves the pointer there first.
 pub fn scroll_wheel(notches: i32) -> bool {

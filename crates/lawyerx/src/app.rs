@@ -207,6 +207,8 @@ enum WinKind {
     Palette,
     /// A settings or history window.
     Dialog(Dialog),
+    /// ShareX's Measure window on the monitor with this index in `App::ruler`.
+    Ruler(usize),
 }
 
 struct Win {
@@ -337,12 +339,38 @@ pub struct App {
     pins: HashMap<u64, Pin>,
     next_pin: u64,
     pending_pin: Option<Capture>,
+    /// Where the pending pin's image was on screen (a region pinned from the screen).
+    pending_pin_at: Option<lx_core::Point>,
+    /// The Pin to screen window is waiting on its "Select region..." capture.
+    pin_start_region: bool,
+    /// The hotkey row (by name: rows move) whose task the next pin belongs to (ShareX's
+    /// ToolsSettingsReference); its own Tools settings are used when it has them.
+    pin_row: Option<String>,
+    /// The same for the Pin to screen window that is open.
+    pin_start_row: Option<String>,
+    /// When the Pin to screen window's region capture starts (200 ms after it hides).
+    pin_start_at: Option<Instant>,
+    /// When the Scrolling capture window's selection starts (250 ms after it minimises).
+    scroll_select_at: Option<Instant>,
+    /// Pin to screen window choices, run where the event loop is at hand.
+    pending_pin_start: Vec<crate::pinstart::StartRequest>,
+    /// The Measure windows (the Ruler hotkey).
+    ruler: Option<crate::ruler::Session>,
     /// The area of a Tools > OCR request, shown with the text once it is read.
     pending_ocr: Option<Capture>,
     /// A message to show in the toast on the next turn (no image to go with it).
     pending_text_notice: Option<String>,
     /// An area chosen for scrolling capture, started once the overlay is hidden.
-    pending_scroll: Option<Rect>,
+    pending_scroll: Option<(Rect, Option<isize>)>,
+    /// The Scrolling capture window is waiting on its window selection.
+    scroll_selecting: bool,
+    /// Close the Scrolling capture window once the running capture has stopped.
+    scroll_close_after: bool,
+    /// The hotkey row (by name) the Scrolling capture window was opened for: its capture settings
+    /// when it has its own, and its after capture steps for Upload / Save.
+    scroll_row: Option<String>,
+    /// Where the last scrolling capture came from (area, program, window title).
+    scroll_source: Option<(Rect, String, String)>,
     /// Area of the last region screenshot, for "capture last region again".
     last_region: Option<Rect>,
     /// A transparent capture's area, captured live once the overlay is gone (for this row).
@@ -404,24 +432,25 @@ mod apptools;
 /// The tallest scrolling capture: the largest texture side Direct3D 11 guarantees.
 const MAX_STITCHED: u32 = 16_384;
 
-/// A scrolling capture in progress.
+/// A scrolling capture in progress (ScrollingCaptureManager.StartCapture).
 struct Scrolling {
     area: Rect,
-    /// Where the pointer was put; moving it away stops the capture.
-    centre: lx_core::Point,
-    stitcher: Option<lx_core::stitch::Stitcher>,
-    /// Wheel notches per step, tuned after the first scroll.
-    notches: i32,
-    per_notch: Option<f32>,
-    /// Consecutive steps in which nothing moved.
-    still: u32,
-    /// A grab waiting to be confirmed by an identical one (smooth scrolling has settled).
-    candidate: Option<lx_core::Bitmap>,
-    /// Grabs taken since the last scroll.
-    tries: u32,
-    started: Instant,
+    /// The window being scrolled.
+    hwnd: isize,
+    opts: crate::scrollwin::ScrollOpts,
+    /// Waiting the start delay (0), scrolled to the top (1), grabbing (2).
+    step: u8,
     next_at: Instant,
-    foreground: Option<lx_platform::WindowInfo>,
+    result: Option<lx_core::Bitmap>,
+    prev: Option<lx_core::Bitmap>,
+    combiner: lx_core::scrollstitch::Combiner,
+    /// Stop at the next step (the hotkey again, or the window activated).
+    stop: bool,
+    /// The region frame (ScrollingCaptureRegionWindow) as four 1 px sides.
+    frame: Vec<(WindowId, Rect)>,
+    started: Instant,
+    app: String,
+    title: String,
 }
 
 /// A capture waiting out its delay.
@@ -442,7 +471,7 @@ fn takes_screen(cmd: &Cmd, s: &Settings) -> bool {
     match cmd {
         Cmd::Workflow(i) => s.workflows.get(*i).is_some_and(row_takes_screen),
         Cmd::Capture(Action::Palette | Action::Workflow(_)) => false,
-        _ => matches!(cmd, Cmd::Capture(_) | Cmd::CaptureMonitor(_) | Cmd::CaptureWindow(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::ScrollingCapture | Cmd::RegionTransparent | Cmd::CustomRegion),
+        _ => matches!(cmd, Cmd::Capture(_) | Cmd::CaptureMonitor(_) | Cmd::CaptureWindow(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::RegionTransparent | Cmd::CustomRegion),
     }
 }
 
@@ -592,8 +621,20 @@ impl App {
             pins: HashMap::new(),
             next_pin: 1,
             pending_pin: None,
+            pending_pin_at: None,
+            pin_start_region: false,
+            pin_row: None,
+            pin_start_row: None,
+            pin_start_at: None,
+            scroll_select_at: None,
+            pending_pin_start: Vec::new(),
+            ruler: None,
             pending_ocr: None,
             pending_scroll: None,
+            scroll_selecting: false,
+            scroll_close_after: false,
+            scroll_row: None,
+            scroll_source: None,
             pending_text_notice: None,
             last_region: None,
             last_regions: Vec::new(),
@@ -1414,94 +1455,220 @@ impl App {
 
     // ---- scrolling capture ----
 
-    /// Starts scrolling capture of `area`: the pointer is put in its middle, and each step
-    /// grabs the area, stitches it, and turns the wheel.
-    fn start_scrolling(&mut self, area: Rect) {
-        wins::set_cursor_pos(area.center());
-        // Where the pointer really landed (rounding across monitors can move it a pixel).
-        let centre = wins::cursor_pos();
-        self.scrolling = Some(Scrolling { area, centre, stitcher: None, notches: 1, per_notch: None, still: 0, candidate: None, tries: 0, started: Instant::now(), next_at: Instant::now() + Duration::from_millis(150), foreground: wins::foreground_window() });
+    /// The Scrolling capture window's options: its hotkey row's capture settings, else the defaults.
+    fn scroll_opts(&self) -> crate::scrollwin::ScrollOpts {
+        let path = crate::scrollwin::PATH;
+        let v = match self.scroll_options_row() {
+            Some(i) => self.settings.workflows[i].task.get(path).cloned(),
+            None => self.settings.task_doc().get(path).cloned(),
+        };
+        crate::scrollwin::ScrollOpts::from_value(v.as_ref())
+    }
+
+    /// The row whose own capture settings hold the scrolling options, if it keeps its own.
+    fn scroll_options_row(&self) -> Option<usize> {
+        self.row_named(self.scroll_row.as_deref()).filter(|i| self.own_section(*i, "UseDefaultCaptureSettings"))
+    }
+
+    /// The ScrollingCapture hotkey (ScrollingCaptureWindowIntegration.StartStopAsync): opens the
+    /// window, which starts selecting at once; with the window open, starts or stops.
+    fn scroll_hotkey(&mut self, el: &ActiveEventLoop) {
+        if self.dialog_window(Dialog::ScrollingCapture).is_some() {
+            self.active_workflow = None;
+            return self.scroll_start_stop();
+        }
+        let row = self.active_workflow.take();
+        self.scroll_row = self.row_name(row);
+        self.dialogs.scroll_opts = self.scroll_opts();
+        self.open_dialog(el, Dialog::ScrollingCapture);
+        self.scroll_select();
+    }
+
+    /// Capture... (SCW.cs StartStopAsync): stops a running capture, else selects a window.
+    fn scroll_start_stop(&mut self) {
+        if let Some(s) = self.scrolling.as_mut() {
+            s.stop = true;
+            self.dialogs.scrollwin.status = Some(crate::scrollwin::Status::Stopping);
+            self.redraw_dialogs();
+            return;
+        }
+        if !self.scroll_selecting && self.overlay.is_none() {
+            self.scroll_select();
+        }
+    }
+
+    /// SelectWindowAsync: the window minimises, and the region capture starts 250 ms later.
+    fn scroll_select(&mut self) {
+        self.scroll_selecting = true;
+        self.dialogs.scrollwin.close_options();
+        self.dialogs.scrollwin.busy = true;
+        if let Some(w) = self.dialog_window(Dialog::ScrollingCapture).and_then(|id| self.wins.get(&id)) {
+            w.window.set_minimized(true);
+        }
+        // Its own timer: a capture waiting out its delay is not replaced, nor replaces this.
+        self.scroll_select_at = Some(Instant::now() + Duration::from_millis(250));
+    }
+
+    /// The Scrolling capture window comes back (RestoreAndActivate).
+    fn scroll_restore(&mut self) {
+        self.dialogs.scrollwin.busy = self.scrolling.is_some();
+        if let Some(w) = self.dialog_window(Dialog::ScrollingCapture).and_then(|id| self.wins.get(&id)) {
+            w.window.set_minimized(false);
+            w.window.set_visible(true);
+            if std::env::var_os("LAWYERX_TEST_NOFOCUS").is_none() {
+                focus(&w.window);
+            }
+            w.window.request_redraw();
+        }
+    }
+
+    /// Starts scrolling `hwnd` in `area` (SCM StartCapture): the region frame, the window
+    /// activated, then the start delay.
+    fn start_scrolling(&mut self, el: &ActiveEventLoop, area: Rect, hwnd: Option<isize>) {
+        self.scroll_selecting = false;
+        let Some(hwnd) = hwnd.or_else(|| wins::top_level_at(area.center())) else {
+            self.dialogs.scrollwin.status = Some(crate::scrollwin::Status::Cancelled);
+            return self.scroll_restore();
+        };
+        let opts = self.scroll_opts();
+        let info = wins::window_info(hwnd as u64);
+        self.dialogs.scrollwin.clear();
+        self.dialogs.scrollwin.status = Some(crate::scrollwin::Status::Capturing);
+        let mut frame = Vec::new();
+        if opts.show_region {
+            let found = self.gfx.as_ref().and_then(|g| {
+                let m = g.monitors().iter().find(|m| m.rect.contains(area.center())).cloned()?;
+                Some((g.device_index_for_monitor(&m.id), m))
+            });
+            if let Some((device, m)) = found {
+                frame = self.create_record_frame(el, area, &m, device);
+            }
+        }
+        wins::bring_to_front(hwnd);
+        let now = Instant::now();
+        self.scrolling = Some(Scrolling {
+            area,
+            hwnd,
+            step: 0,
+            next_at: now + Duration::from_millis(opts.start_delay.max(0) as u64),
+            result: None,
+            prev: None,
+            combiner: lx_core::scrollstitch::Combiner::new(opts.auto_ignore_bottom),
+            stop: false,
+            frame,
+            started: now,
+            app: info.as_ref().map(|w| w.app.clone()).unwrap_or_default(),
+            title: info.map(|w| w.title).unwrap_or_default(),
+            opts,
+        });
+        // The frame was drawn before the capture existed: draw it again in Lime.
+        if let Some(s) = self.scrolling.as_ref() {
+            for (id, _) in &s.frame {
+                if let Some(w) = self.wins.get(id) {
+                    w.window.request_redraw();
+                }
+            }
+        }
+        self.dialogs.scrollwin.busy = true;
+        self.redraw_dialogs();
         log::info!("scrolling capture of {area:?} started");
     }
 
-    /// One step of scrolling capture; called when its time comes.
+    /// One turn of the capture loop (SCM:110-190); called when its time comes.
     fn scrolling_step(&mut self) {
         let Some(mut job) = self.scrolling.take() else { return };
-        // Moving the mouse is how to stop (the app has no keyboard focus to take Esc).
-        let now_at = wins::cursor_pos();
-        if (now_at.x - job.centre.x).abs() > 3 || (now_at.y - job.centre.y).abs() > 3 {
-            log::info!("scrolling capture stopped: the pointer moved");
+        if job.stop {
             return self.finish_scrolling(job);
         }
-        let Some(Ok(frame)) = self.grab(job.area) else {
-            log::warn!("scrolling capture: the area could not be read");
-            return self.finish_scrolling(job);
-        };
-        // Smooth scrolling keeps moving after the wheel; a frame counts once two grabs in a
-        // row agree (or after a second of trying), so the step is measured at rest.
-        job.tries += 1;
-        let settled = job.candidate.as_ref() == Some(&frame) || job.tries >= 8 || job.stitcher.is_none();
-        if !settled {
-            job.candidate = Some(frame);
-            job.next_at = Instant::now() + Duration::from_millis(120);
-            self.scrolling = Some(job);
-            return;
-        }
-        job.candidate = None;
-        job.tries = 0;
-        let done = match job.stitcher.as_mut() {
-            None => {
-                job.stitcher = Some(lx_core::stitch::Stitcher::new(frame));
-                false
+        if job.step == 0 {
+            job.step = 2;
+            if job.opts.auto_scroll_top {
+                // Home, and SB_TOP to the window, then the scroll delay.
+                wins::key_press(0x24);
+                wins::send_vscroll(job.hwnd, 6);
+                job.next_at = Instant::now() + Duration::from_millis(job.opts.scroll_delay.max(0) as u64);
+                self.scrolling = Some(job);
+                return;
             }
-            Some(s) => match s.push(frame) {
-                None => {
-                    log::info!("scrolling capture: the content jumped; stopping with what was stitched");
-                    true
-                }
-                Some(m) if m.scrolled == 0 => {
-                    // Smooth scrolling can still be moving; only a second still frame is the end.
-                    job.still += 1;
-                    job.still >= 2
-                }
-                Some(m) => {
-                    job.still = 0;
-                    // Aim each step at about 60% of the moving part, so frames overlap well.
-                    let per = job.per_notch.get_or_insert(m.scrolled as f32 / job.notches as f32);
-                    let body = (job.area.h as u32).saturating_sub(m.header + m.footer) as f32;
-                    job.notches = ((body * 0.6 / per.max(1.0)).floor() as i32).clamp(1, 15);
-                    false
-                }
-            },
+        }
+        let Some(Ok(last)) = self.grab(job.area) else {
+            log::warn!("scrolling capture: the area could not be read");
+            self.finish_scrolling(job);
+            self.dialogs.scrollwin.status = Some(crate::scrollwin::Status::Error("The screen could not be read.".into()));
+            return;
         };
-        // Textures stop at 16,384 px a side; a taller image could not be edited or pinned.
-        let tall = job.stitcher.as_ref().map(|s| s.frames >= 120 || s.height() >= MAX_STITCHED).unwrap_or(false);
-        if done || tall || job.started.elapsed() > Duration::from_secs(120) {
+        // The same picture twice: the bottom was reached.
+        if job.prev.as_ref() == Some(&last) {
             return self.finish_scrolling(job);
         }
-        wins::scroll_wheel(job.notches);
-        job.next_at = Instant::now() + Duration::from_millis(if job.still > 0 { 400 } else { 220 });
+        let amount = job.opts.amount.max(1);
+        match job.opts.method {
+            0 => {
+                wins::scroll_wheel(amount);
+            }
+            1 => (0..amount).for_each(|_| {
+                wins::key_press(0x28);
+            }),
+            2 => {
+                wins::key_press(0x22);
+            }
+            _ => (0..amount).for_each(|_| wins::send_vscroll(job.hwnd, 1)),
+        }
+        let t = Instant::now();
+        match job.combiner.combine(job.result.as_ref(), &last) {
+            Some(r) => job.result = Some(r),
+            None => return self.finish_scrolling(job),
+        }
+        // Textures stop at 16,384 px a side; a taller image could not be shown or edited.
+        if job.stop || job.result.as_ref().is_some_and(|r| r.height() >= MAX_STITCHED) {
+            return self.finish_scrolling(job);
+        }
+        job.prev = Some(last);
+        job.next_at = t + Duration::from_millis(job.opts.scroll_delay.max(0) as u64);
         self.scrolling = Some(job);
     }
 
+    /// The capture ended (SCW.cs:150-184): status, the result shown, the window back, and
+    /// Upload / Save when set to happen automatically.
     fn finish_scrolling(&mut self, job: Scrolling) {
-        let Some(s) = job.stitcher else {
-            log::info!("scrolling capture ended before the first frame");
-            self.pending_text_notice = Some("Scrolling capture stopped before it began (the mouse moved)".into());
-            let _ = self.proxy.send_event(UserEvent::Wake);
-            return;
-        };
-        let frames = s.frames;
-        let bitmap = s.finish_within(MAX_STITCHED);
-        log::info!("scrolling capture: {frames} frames stitched into {}x{} in {:.1} s", bitmap.width(), bitmap.height(), job.started.elapsed().as_secs_f32());
-        let rect = Rect::new(job.area.x, job.area.y, bitmap.width() as i32, bitmap.height() as i32);
-        let capture = Capture {
-            bitmap: Arc::new(bitmap),
-            rect,
-            app: job.foreground.as_ref().map(|w| w.app.clone()).unwrap_or_default(),
-            title: job.foreground.as_ref().map(|w| w.title.clone()).unwrap_or_default(),
-        };
-        self.deliver(capture, Instant::now());
+        for (id, _) in &job.frame {
+            self.close_window(*id);
+        }
+        let status = if job.result.is_some() { job.combiner.status } else { lx_core::scrollstitch::Status::Failed };
+        self.dialogs.scrollwin.status = Some(crate::scrollwin::Status::Done(status));
+        if let Some(mut r) = job.result {
+            if r.height() > MAX_STITCHED {
+                r = r.crop(Rect::new(0, 0, r.width() as i32, MAX_STITCHED as i32));
+            }
+            log::info!("scrolling capture: {}x{} in {:.1} s ({status:?})", r.width(), r.height(), job.started.elapsed().as_secs_f32());
+            self.dialogs.scrollwin.set_result(Arc::new(r));
+            self.scroll_source = Some((job.area, job.app, job.title));
+        }
+        self.scroll_restore();
+        if job.opts.auto_upload {
+            self.scroll_upload();
+        }
+        if std::mem::take(&mut self.scroll_close_after) {
+            if let Some(id) = self.dialog_window(Dialog::ScrollingCapture) {
+                self.close_window(id);
+            }
+        }
+    }
+
+    /// A side of the scrolling capture's region frame: dashed, in Lime (SCRW.axaml AccentBrush).
+    fn scroll_frame_info(&self, id: WindowId) -> Option<(Rect, lx_core::Point, egui::Color32)> {
+        let s = self.scrolling.as_ref()?;
+        let strip = s.frame.iter().find(|f| f.0 == id)?.1;
+        Some((strip, lx_core::Point::new(s.area.x - 1, s.area.y - 1), egui::Color32::from_rgb(0, 255, 0)))
+    }
+
+    /// Upload / Save: the result through the task's after capture steps (UploadManager.RunImageTask).
+    fn scroll_upload(&mut self) {
+        let Some(bitmap) = self.dialogs.scrollwin.result() else { return };
+        let (area, app, title) = self.scroll_source.clone().unwrap_or_default();
+        let rect = Rect::new(area.x, area.y, bitmap.width() as i32, bitmap.height() as i32);
+        self.active_workflow = self.row_named(self.scroll_row.as_deref());
+        self.deliver(Capture { bitmap, rect, app, title }, Instant::now());
     }
 
     fn begin_region(&mut self, el: &ActiveEventLoop, purpose: Purpose) {
@@ -1536,7 +1703,17 @@ impl App {
         self.sync_painters();
         // ShareX's region capture options: the capture's task settings; Pin to screen uses the
         // defaults (as ShareX's PinToScreenFromScreen does).
-        let opts = if purpose == Purpose::Pin { crate::overlay::RegionOpts::default() } else { self.capture_view().region };
+        let opts = match purpose {
+            Purpose::Pin => crate::overlay::RegionOpts::default(),
+            // ShareX's scrolling selection: window detection on, only the active monitor setting
+            // taken from the task's region options (SCM SelectWindowAsync).
+            Purpose::Scroll => {
+                let row = self.row_named(self.scroll_row.as_deref());
+                let active = self.settings.view_for(row.and_then(|i| self.settings.workflows.get(i))).region.active_monitor;
+                crate::overlay::RegionOpts { active_monitor: active, ..Default::default() }
+            }
+            _ => self.capture_view().region,
+        };
         let cursor_monitor = monitors.iter().position(|m| m.rect.contains(cursor)).unwrap_or(0);
         // Active monitor mode: only the monitor under the pointer gets an overlay.
         let only = (opts.active_monitor && purpose != Purpose::ColorPicker).then_some(cursor_monitor);
@@ -1749,6 +1926,13 @@ impl App {
             }
             Outcome::Color(_) | Outcome::Text(_) => {}
             Outcome::Cancelled => {
+                if ov.session.purpose == Purpose::Pin {
+                    self.pin_row = None;
+                }
+                if ov.session.purpose == Purpose::PickCustomRegion {
+                    // A cancelled pick must not reach the next one.
+                    self.custom_region_for = None;
+                }
                 self.active_workflow = None;
                 self.pick_for_auto = false;
                 // A recording's row settings must not reach the next one.
@@ -1757,9 +1941,33 @@ impl App {
             }
         }
         let completed = std::mem::take(&mut ov.session.completed);
+        if capture.is_none() && ov.session.purpose == Purpose::Scroll && std::mem::take(&mut self.scroll_selecting) {
+            // SCW.cs:126-130: the selection was cancelled.
+            self.dialogs.scrollwin.status = Some(crate::scrollwin::Status::Cancelled);
+            self.scroll_restore();
+        }
+        if capture.is_none() && ov.session.purpose == Purpose::Pin && std::mem::take(&mut self.pin_start_region) {
+            // The Pin to screen window's region was cancelled: it shows again with why (PTSVM:54-66).
+            self.dialogs.pinstart.busy = false;
+            self.dialogs.pinstart.error = crate::pinstart::NO_REGION.into();
+            if let Some(w) = self.dialog_window(Dialog::PinToScreen).and_then(|id| self.wins.get(&id)) {
+                w.window.set_visible(true);
+                focus(&w.window);
+            }
+            self.fit_pin_start();
+        }
         if let Some(c) = capture {
             match ov.session.purpose {
                 Purpose::Pin => {
+                    if std::mem::take(&mut self.pin_start_region) {
+                        self.pin_row = self.pin_start_row.clone();
+                        // The Pin to screen window's job is done.
+                        if let Some(id) = self.dialog_window(Dialog::PinToScreen) {
+                            self.close_window(id);
+                        }
+                    }
+                    // ShareX's PinToScreenFromScreen pins it where it was taken.
+                    self.pending_pin_at = Some(lx_core::Point::new(c.rect.x, c.rect.y));
                     self.pending_pin = Some(c);
                     let _ = self.proxy.send_event(UserEvent::Wake);
                 }
@@ -1784,7 +1992,8 @@ impl App {
                 Purpose::ColorPicker | Purpose::Ruler | Purpose::Transparent | Purpose::PickCustomRegion => {}
                 Purpose::Scroll => {
                     // The overlay has to be gone before the first grab; start on the next turn.
-                    self.pending_scroll = Some(c.rect);
+                    let hwnd = ov.session.window_for(&c.rect).map(|h| h as isize);
+                    self.pending_scroll = Some((c.rect, hwnd));
                     let _ = self.proxy.send_event(UserEvent::Wake);
                 }
                 // Recording needs the event loop to make its windows; start it next turn.
@@ -1951,6 +2160,7 @@ impl App {
             }
         }
         if tasks.pin {
+            self.pin_row = self.row_name(row);
             self.pending_pin = Some(capture.clone());
         }
         if tasks.open_editor {
@@ -1986,13 +2196,23 @@ impl App {
                 self.active_workflow = None;
                 return;
             }
-            Some(crate::jobs::Run::Cmd(c)) => return self.run_cmd(el, c),
+            Some(crate::jobs::Run::Cmd(c)) => {
+                // Pin to screen from the clipboard, a file or its window: this row's pin options.
+                self.pin_row = Some(w.name.clone());
+                self.run_cmd(el, c);
+                self.pin_row = None;
+                return;
+            }
             None => {
                 log::info!("hotkey task {:?} is not in LawyerX yet", w.job);
                 return;
             }
         };
-        // The row's own screenshot delay, or the default one for screenshots.
+        // Scrolling capture has no screenshot delay (ShareX's OpenScrollingCapture runs at once).
+        if kind == crate::settings::CaptureKind::ScrollingCapture {
+            self.active_workflow = Some(i);
+            return self.scroll_hotkey(el);
+        }
         // The row's own screenshot delay, or the default one, for screenshots.
         let delay = if kind.is_capture() || w.custom() { self.settings.view_for(Some(&w)).delay_s } else { 0.0 };
         if delay > 0.0 {
@@ -2067,7 +2287,7 @@ impl App {
                 let rect = self.gfx.as_ref().and_then(|g| g.monitors().into_iter().find(|m| m.rect.contains(cursor)).map(|m| m.rect));
                 self.capture_direct(rect);
             }
-            CaptureKind::ScrollingCapture => self.begin_region(el, Purpose::Scroll),
+            CaptureKind::ScrollingCapture => self.scroll_hotkey(el),
             // Tools: their result is their own, so the workflow's steps do not apply.
             CaptureKind::Ocr => {
                 self.active_workflow = None;
@@ -2082,9 +2302,10 @@ impl App {
             CaptureKind::ColorPicker => self.begin_region(el, Purpose::ColorPicker),
             CaptureKind::Ruler => {
                 self.active_workflow = None;
-                self.begin_region(el, Purpose::Ruler);
+                self.open_ruler(el);
             }
             CaptureKind::PinRegion => {
+                self.pin_row = Some(w.name.clone());
                 self.active_workflow = None;
                 self.begin_region(el, Purpose::Pin);
             }
@@ -2172,7 +2393,11 @@ impl App {
         match cmd {
             Cmd::Capture(a @ (Action::Region | Action::Fullscreen | Action::ActiveWindow | Action::LastRegion)) => self.schedule_capture(Cmd::Capture(a), Duration::ZERO),
             Cmd::Capture(a) => self.run_action(el, a),
-            Cmd::CaptureMonitor(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::ScrollingCapture | Cmd::RegionTransparent | Cmd::CustomRegion => self.schedule_capture(cmd, Duration::ZERO),
+            Cmd::CaptureMonitor(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::RegionTransparent | Cmd::CustomRegion => self.schedule_capture(cmd, Duration::ZERO),
+            // Measure opens at once, as ShareX's (no screenshot delay).
+            Cmd::Ruler => self.open_ruler(el),
+            // The Scrolling capture window minimises itself and selects (SCW.cs SelectWindowAsync).
+            Cmd::ScrollingCapture => self.scroll_hotkey(el),
             Cmd::CaptureWindow(id) => {
                 // As ShareX: bring the window forward, give it a moment to draw, then capture it.
                 wins::bring_to_front(id as isize);
@@ -2197,7 +2422,7 @@ impl App {
                 match (text, code) {
                     (Some(text), Some(qr)) => {
                         let rect = Rect::new(i32::MIN, i32::MIN, qr.width() as i32, qr.height() as i32);
-                        self.open_pin(el, Capture { bitmap: Arc::new(qr), rect, app: String::new(), title: text });
+                        self.open_pin(el, Capture { bitmap: Arc::new(qr), rect, app: String::new(), title: text }, None);
                     }
                     (text, _) => {
                         let why = if text.is_none() { "The clipboard has no text to turn into a QR code" } else { "The text is too long for a QR code" };
@@ -2277,16 +2502,16 @@ impl App {
                 os::clipboard::get_files().into_iter().filter(|p| p.is_file()).find_map(|p| crate::services::load_file(&p).ok())
             }) {
                 Some(bitmap) => {
-                    // Not from the screen, so it opens under the pointer.
-                    let rect = Rect::new(i32::MIN / 2, i32::MIN / 2, bitmap.width() as i32, bitmap.height() as i32);
-                    self.open_pin(el, Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: "Clipboard".into() });
+                    // Not from the screen, so it goes where the options place it.
+                    let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
+                    self.open_pin(el, Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: "Clipboard".into() }, None);
                 }
-                None => self.show_notice(el, "Clipboard does not contain an image.".into()),
+                None => self.show_notice(el, "The clipboard does not contain an image.".into()),
             },
             Cmd::PinCloseAll => {
-                let pins: Vec<(WindowId, u64)> = self.wins.iter().filter_map(|(id, w)| if let WinKind::Pin(pid) = w.kind { Some((*id, pid)) } else { None }).collect();
-                for (id, pid) in pins {
-                    self.pin_action(id, pid, pin::Action::Close);
+                let pins: Vec<WindowId> = self.wins.iter().filter(|(_, w)| matches!(w.kind, WinKind::Pin(_))).map(|(id, _)| *id).collect();
+                for id in pins {
+                    self.close_window(id);
                 }
             }
             Cmd::ToggleTopMost => wins::toggle_topmost_foreground(),
@@ -2340,12 +2565,30 @@ impl App {
                     self.active_workflow = None;
                 }
             },
-            Cmd::PinRegion => self.begin_region(el, Purpose::Pin),
+            Cmd::PinRegion => {
+                self.begin_region(el, Purpose::Pin);
+                if self.overlay.is_none() && std::mem::take(&mut self.pin_start_region) {
+                    // The region capture could not start: the Pin to screen window comes back.
+                    self.dialogs.pinstart.busy = false;
+                    self.dialogs.pinstart.error = crate::pinstart::NO_REGION.into();
+                    if let Some(w) = self.dialog_window(Dialog::PinToScreen).and_then(|id| self.wins.get(&id)) {
+                        w.window.set_visible(true);
+                    }
+                    self.fit_pin_start();
+                }
+            }
             Cmd::OcrRegion => self.begin_region(el, Purpose::Ocr),
             Cmd::QrScan => self.begin_region(el, Purpose::QrCode),
             Cmd::ScreenColorPicker => self.begin_region(el, Purpose::ColorPicker),
-            Cmd::Ruler => self.begin_region(el, Purpose::Ruler),
-            Cmd::ScrollingCapture => self.begin_region(el, Purpose::Scroll),
+            Cmd::Ruler => self.open_ruler(el),
+            Cmd::ScrollingCapture => {
+                self.begin_region(el, Purpose::Scroll);
+                if self.overlay.is_none() && self.pending_scroll.is_none() && std::mem::take(&mut self.scroll_selecting) {
+                    // The selection could not start: the window comes back.
+                    self.dialogs.scrollwin.status = Some(crate::scrollwin::Status::Cancelled);
+                    self.scroll_restore();
+                }
+            }
             Cmd::RegionTransparent => self.begin_region(el, Purpose::Transparent),
             Cmd::CustomRegion => self.capture_custom_region(),
             Cmd::CustomWindow => self.capture_custom_window(el),
@@ -2482,7 +2725,7 @@ impl App {
                 let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let capture = Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title };
                 if pin {
-                    self.open_pin(el, capture);
+                    self.open_pin(el, capture, None);
                 } else {
                     self.open_editor(el, &capture);
                 }
@@ -2501,7 +2744,7 @@ impl App {
                 let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let capture = Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title };
                 if pin {
-                    self.open_pin(el, capture);
+                    self.open_pin(el, capture, None);
                 } else {
                     self.open_editor(el, &capture);
                 }
@@ -2519,11 +2762,12 @@ impl App {
         let mut toast_action = None;
         let mut recbar_action = None;
         let mut setup_action = None;
+        let mut pin_actions = Vec::new();
+        let mut ruler_out = (Vec::new(), false);
         let mut atb_out: Option<(Option<crate::actionsbar::BarAction>, f32)> = None;
-        let mut pin_action = None;
         let kind = win.kind.clone();
         let recbar_view = if kind == WinKind::RecBar { self.recbar_view() } else { None };
-        let frame_info = if kind == WinKind::RecFrame { self.record_frame_info(id) } else { None };
+        let frame_info = if kind == WinKind::RecFrame { self.scroll_frame_info(id).or_else(|| self.record_frame_info(id)) } else { None };
         let Some(win) = self.wins.get_mut(&id) else { return };
         let t_frame = Instant::now();
         let mut output = match &kind {
@@ -2620,6 +2864,19 @@ impl App {
                     palette.ui(ui, &mut gpu, settings, dark);
                 })
             }
+            WinKind::Ruler(i) => {
+                let painter = &self.painters[win.device];
+                let surface = &mut win.surface;
+                let mut session = self.ruler.as_mut();
+                let dark = self.dark;
+                let i = *i;
+                win.egui.run_ui(raw, |ui| {
+                    if let Some(s) = session.as_deref_mut() {
+                        let mut gpu = Gpu { painter, surface: &mut *surface };
+                        ruler_out = s.ui(i, ui, &mut gpu, dark);
+                    }
+                })
+            }
             WinKind::RecFrame => win.egui.run_ui(raw, |ui| {
                 if let Some((strip, origin, accent)) = frame_info {
                     recbar::paint_frame(ui, strip, origin, accent);
@@ -2638,10 +2895,11 @@ impl App {
                 let painter = &self.painters[win.device];
                 let surface = &mut win.surface;
                 let mut state = self.pins.get_mut(pid);
+                let dark = self.dark;
                 win.egui.run_ui(raw, |ui| {
                     if let Some(pin) = state.as_deref_mut() {
                         let mut gpu = Gpu { painter, surface: &mut *surface };
-                        pin_action = pin.ui(ui, &mut gpu);
+                        pin_actions = pin.ui(ui, &mut gpu, dark);
                     }
                 })
             }
@@ -2787,8 +3045,26 @@ impl App {
         if kind == WinKind::RecSetup {
             self.setup_after_frame(id, setup_action);
         }
-        if let (WinKind::Pin(pid), Some(action)) = (&kind, pin_action) {
-            self.pin_action(id, *pid, action);
+        if let WinKind::Pin(pid) = &kind {
+            for action in pin_actions {
+                self.pin_action(id, *pid, action);
+            }
+        }
+        if matches!(kind, WinKind::Ruler(_)) {
+            let (actions, changed) = ruler_out;
+            if changed {
+                for w in self.wins.values().filter(|w| matches!(w.kind, WinKind::Ruler(_))) {
+                    w.window.request_redraw();
+                }
+            }
+            for a in actions {
+                match a {
+                    crate::ruler::RulerAction::CopyText(t) => {
+                        os::clipboard::set_text(&t);
+                    }
+                    crate::ruler::RulerAction::Close => self.close_ruler(),
+                }
+            }
         }
         if kind == WinKind::Main {
             let requests = self.main.as_mut().map(|m| std::mem::take(&mut m.requests)).unwrap_or_default();
@@ -3212,33 +3488,162 @@ impl App {
 
     // ---- pins ----
 
-    /// Pins a capture to the screen. A capture from the screen is pinned exactly where
-    /// it was taken, so it appears to stay in place; others open under the pointer.
-    fn open_pin(&mut self, el: &ActiveEventLoop, capture: Capture) {
+    /// ShareX's Measure window (RulerWindow): one screenshot of every monitor, measured in
+    /// windows that show it (RW.cs:52-82).
+    fn open_ruler(&mut self, el: &ActiveEventLoop) {
+        if self.ruler.is_some() {
+            if let Some(w) = self.wins.values().find(|w| matches!(w.kind, WinKind::Ruler(_))) {
+                focus(&w.window);
+                return;
+            }
+            self.ruler = None;
+        }
+        self.sync_painters();
+        let Some(monitors) = self.gfx.as_ref().map(|g| g.monitors().to_vec()) else { return };
+        if monitors.is_empty() {
+            return;
+        }
+        let desktop = monitors.iter().skip(1).fold(monitors[0].rect, |a, m| {
+            let (l, t) = (a.x.min(m.rect.x), a.y.min(m.rect.y));
+            let (r, b) = ((a.x + a.w).max(m.rect.x + m.rect.w), (a.y + a.h).max(m.rect.y + m.rect.h));
+            Rect::new(l, t, r - l, b - t)
+        });
+        let bitmap = match self.grab(desktop) {
+            Some(Ok(b)) => b,
+            Some(Err(e)) => {
+                log::error!("Measure: the screen could not be read: {e}");
+                return;
+            }
+            None => return,
+        };
+        self.ruler = Some(crate::ruler::Session::new(desktop, &bitmap, monitors.iter().map(|m| m.rect).collect()));
+        let cursor = wins::cursor_pos();
+        let mut first = None;
+        for (i, m) in monitors.iter().enumerate() {
+            let Some(device) = self.gfx.as_ref().map(|g| g.device_index_for_monitor(&m.id)) else { return };
+            if device >= self.painters.len() {
+                continue;
+            }
+            let attrs = Window::default_attributes()
+                .with_title("LawyerX - Measure")
+                .with_decorations(false)
+                .with_resizable(false)
+                .with_visible(false)
+                .with_position(PhysicalPosition::new(m.rect.x, m.rect.y))
+                .with_inner_size(PhysicalSize::new(m.rect.w as u32, m.rect.h as u32))
+                .with_window_level(WindowLevel::AlwaysOnTop)
+                .with_skip_taskbar(true)
+                .with_undecorated_shadow(false)
+                .with_corner_preference(CornerPreference::DoNotRound);
+            let window = match el.create_window(attrs) {
+                Ok(w) => Arc::new(w),
+                Err(e) => {
+                    log::error!("could not create a Measure window: {e}");
+                    continue;
+                }
+            };
+            os::wins::prepare_overlay_window(hwnd_of(&window).0 as isize);
+            let surface = match self.painters[device].create_surface(hwnd_of(&window), m.rect.w as u32, m.rect.h as u32) {
+                Ok(s) => s,
+                Err(e) => {
+                    log::error!("could not create a Measure surface: {e}");
+                    continue;
+                }
+            };
+            let id = window.id();
+            let (egui, input) = self.new_egui(&window, id);
+            self.wins.insert(id, Win { window, kind: WinKind::Ruler(i), egui, input, surface, device, repaint_at: None, last_present: Instant::now(), frame_tex: None, monitor: Some(m.clone()) });
+            self.render(id);
+            if let Some(w) = self.wins.get(&id) {
+                w.window.set_visible(true);
+            }
+            if m.rect.contains(cursor) || first.is_none() {
+                first = Some(id);
+            }
+        }
+        if first.is_none() {
+            self.ruler = None;
+            return;
+        }
+        if let Some(w) = first.and_then(|id| self.wins.get(&id)) {
+            if std::env::var_os("LAWYERX_TEST_NOFOCUS").is_none() {
+                focus(&w.window);
+            }
+        }
+        log::info!("Measure opened over {}x{}", desktop.w, desktop.h);
+    }
+
+    fn close_ruler(&mut self) {
+        let ids: Vec<WindowId> = self.wins.iter().filter(|(_, w)| matches!(w.kind, WinKind::Ruler(_))).map(|(id, _)| *id).collect();
+        for id in ids {
+            self.close_window(id);
+        }
+        self.ruler = None;
+    }
+
+    /// The hotkey row whose own Tools settings hold the pin options, else the defaults
+    /// (ShareX's ToolsSettingsReference.PinToScreenOptions).
+    /// A hotkey row by name.
+    fn row_named(&self, name: Option<&str>) -> Option<usize> {
+        let name = name?;
+        self.settings.workflows.iter().position(|w| w.name == name)
+    }
+
+    /// The row's name, for keeping it across reorders.
+    fn row_name(&self, i: Option<usize>) -> Option<String> {
+        i.and_then(|i| self.settings.workflows.get(i)).map(|w| w.name.clone())
+    }
+
+    /// The row keeps this section of its own (TaskSettings.UseDefault... off; a missing flag
+    /// means the defaults, as the task settings read it).
+    fn own_section(&self, i: usize, flag: &str) -> bool {
+        self.settings.workflows.get(i).is_some_and(|w| w.custom() && w.task.get(flag).and_then(serde_json::Value::as_bool) == Some(false))
+    }
+
+    fn pin_options(&mut self) -> (pin::PinOptions, Option<String>) {
+        let name = self.pin_row.take();
+        let row = self.row_named(name.as_deref()).filter(|i| self.own_section(*i, "UseDefaultToolsSettings"));
+        let v = match row {
+            Some(i) => self.settings.workflows[i].task.get(pin::PATH).cloned(),
+            None => self.settings.task_doc().get(pin::PATH).cloned(),
+        };
+        (pin::PinOptions::from_value(v.as_ref()), row.map(|i| self.settings.workflows[i].name.clone()))
+    }
+
+    /// Pins an image (ShareX's PinToScreenManager.Pin). `at` is where the image was on screen
+    /// (a region pinned from the screen); without it the options' placement decides, in the
+    /// working area of the screen under the pointer (PTW.cs:91-120).
+    fn open_pin(&mut self, el: &ActiveEventLoop, capture: Capture, at: Option<lx_core::Point>) {
+        let (options, owner) = self.pin_options();
         let Some(gfx) = self.gfx.as_ref() else { return };
         let monitors = gfx.monitors();
-        let pin = Pin::new(capture);
-        let (w, h) = pin.physical_size();
-        let on_screen = monitors.iter().any(|m| m.rect.contains(lx_core::Point::new(pin.capture.rect.x, pin.capture.rect.y)));
-        let anchor = if on_screen { lx_core::Point::new(pin.capture.rect.x, pin.capture.rect.y) } else { wins::cursor_pos() };
-        let Some(m) = monitors.iter().find(|m| m.rect.contains(anchor)).or(monitors.first()).cloned() else { return };
+        let pin = Pin::new(capture, options, owner);
+        let anchor = at.unwrap_or_else(wins::cursor_pos);
+        let Some(m) = monitors.iter().find(|m| m.rect.contains(anchor)).or_else(|| monitors.iter().find(|m| m.primary)).or(monitors.first()).cloned() else { return };
         let device = gfx.device_index_for_monitor(&m.id);
-        let pos = if on_screen {
-            PhysicalPosition::new(anchor.x, anchor.y)
-        } else {
-            let r = Rect::new(anchor.x - w as i32 / 2, anchor.y - h as i32 / 2, w as i32, h as i32).clamp_inside(&m.rect);
-            PhysicalPosition::new(r.x, r.y)
+        let (w, h) = pin.window_px(m.scale);
+        let pos = match at {
+            Some(p) => {
+                let inset = pin.border_px(m.scale) as i32;
+                PhysicalPosition::new(p.x - inset, p.y - inset)
+            }
+            None => {
+                let area = wins::work_area_at(anchor).unwrap_or(m.rect);
+                let p = pin::position(pin.options.placement, pin.options.placement_offset, area, (w as i32, h as i32));
+                PhysicalPosition::new(p.x, p.y)
+            }
         };
         let attrs = Window::default_attributes()
-            .with_title("LawyerX pin")
+            .with_title("Pinned image")
             .with_decorations(false)
             .with_resizable(false)
             .with_visible(false)
             .with_position(pos)
             .with_inner_size(PhysicalSize::new(w, h))
-            .with_window_level(WindowLevel::AlwaysOnTop)
+            .with_window_level(if pin.options.top_most { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal })
             .with_skip_taskbar(true)
-            .with_undecorated_shadow(true)
+            // ShareX's 10 px drop shadow; here the system's (no per-pixel transparency).
+            .with_undecorated_shadow(pin.options.shadow)
             .with_corner_preference(CornerPreference::DoNotRound);
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
@@ -3256,20 +3661,44 @@ impl App {
                 return;
             }
         };
+        let alpha = pin.alpha();
         let id = window.id();
         let (egui, input) = self.new_egui(&window, id);
+        // Ctrl + / Ctrl - change the pin's opacity, not egui's zoom.
+        egui.options_mut(|o| o.zoom_with_keyboard = false);
         let pid = self.next_pin;
         self.next_pin += 1;
         self.pins.insert(pid, pin);
         self.wins.insert(id, Win { window, kind: WinKind::Pin(pid), egui, input, surface, device, repaint_at: None, last_present: Instant::now(), frame_tex: None, monitor: Some(m) });
         self.render(id);
         if let Some(w) = self.wins.get(&id) {
+            if alpha < 1.0 {
+                wins::set_window_alpha(hwnd_of(&w.window).0 as isize, alpha);
+            }
             w.window.set_visible(true);
             if std::env::var_os("LAWYERX_TEST_NOFOCUS").is_none() {
                 focus(&w.window);
             }
         }
-        log::info!("pinned a {w}x{h} capture");
+        log::info!("pinned a {w}x{h} image");
+    }
+
+    /// Sizes a pin's window for its scale, border and minimised state, around its centre when
+    /// asked (ShareX's ResizeWindow).
+    fn pin_resize(&mut self, id: WindowId, pid: u64, keep_center: bool) {
+        let (Some(pin), Some(w)) = (self.pins.get(&pid), self.wins.get(&id)) else { return };
+        let (pw, ph) = pin.window_px(w.window.scale_factor() as f32);
+        let old = w.window.inner_size();
+        if old.width == pw && old.height == ph {
+            return;
+        }
+        if keep_center {
+            if let Ok(pos) = w.window.outer_position() {
+                w.window.set_outer_position(PhysicalPosition::new(pos.x + (old.width as i32 - pw as i32) / 2, pos.y + (old.height as i32 - ph as i32) / 2));
+            }
+        }
+        let _ = w.window.request_inner_size(PhysicalSize::new(pw, ph));
+        w.window.request_redraw();
     }
 
     fn pin_action(&mut self, id: WindowId, pid: u64, action: pin::Action) {
@@ -3279,36 +3708,14 @@ impl App {
                     let _ = w.window.drag_window();
                 }
             }
-            pin::Action::Zoom => {
-                if let (Some(pin), Some(w)) = (self.pins.get(&pid), self.wins.get(&id)) {
-                    let (pw, ph) = pin.physical_size();
-                    let _ = w.window.request_inner_size(PhysicalSize::new(pw, ph));
-                    w.window.request_redraw();
-                }
+            pin::Action::Resize => {
+                let keep = self.pins.get(&pid).is_some_and(|p| p.options.keep_center);
+                self.pin_resize(id, pid, keep);
             }
-            pin::Action::Menu => {
-                let Some(hwnd) = self.wins.get(&id).map(|w| hwnd_of(&w.window).0 as isize) else { return };
-                use tray_icon::menu::ContextMenu;
-                let menu = Menu::new();
-                let items: [(&str, &'static str, &str); 7] = [
-                    ("copy", "clipboard-copy", "Copy image"),
-                    ("save", "save", "Save image"),
-                    ("edit", "image-editor", "Edit image..."),
-                    ("upload", "upload", "Upload image"),
-                    ("ocr", "text-recognition", "OCR"),
-                    ("original", "zoom", "Original size"),
-                    ("close", "caption-close", "Close"),
-                ];
-                for (n, (what, icon, label)) in items.iter().enumerate() {
-                    if n == 5 || n == 6 {
-                        let _ = menu.append(&PredefinedMenuItem::separator());
-                    }
-                    let image = self.tray_icon_image(icon);
-                    let _ = menu.append(&IconMenuItem::with_id(format!("pin:{pid}:{what}"), *label, true, image, None));
-                }
-                // Shows at the pointer; the choice arrives as a menu event.
-                unsafe {
-                    menu.show_context_menu_for_hwnd(hwnd, None);
+            pin::Action::Opacity => {
+                if let (Some(pin), Some(w)) = (self.pins.get(&pid), self.wins.get(&id)) {
+                    wins::set_window_alpha(hwnd_of(&w.window).0 as isize, pin.alpha());
+                    w.window.request_redraw();
                 }
             }
             pin::Action::Copy => {
@@ -3316,50 +3723,47 @@ impl App {
                     os::clipboard::set_image(pin.capture.bitmap.clone());
                 }
             }
-            pin::Action::Edit => {
-                if let Some(capture) = self.pins.get(&pid).map(|p| p.capture.clone()) {
-                    self.close_window(id);
-                    self.pending_edit = Some(capture);
-                    let _ = self.proxy.send_event(UserEvent::Wake);
+            pin::Action::Options => {
+                self.pending_cmds.push(Cmd::Dialog(Dialog::PinOptions(pid)));
+                let _ = self.proxy.send_event(UserEvent::Wake);
+            }
+            pin::Action::Move(dx, dy) => {
+                if let Some(w) = self.wins.get(&id) {
+                    if let Ok(pos) = w.window.outer_position() {
+                        w.window.set_outer_position(PhysicalPosition::new(pos.x + dx, pos.y + dy));
+                    }
                 }
             }
             pin::Action::Close => self.close_window(id),
         }
     }
 
-    /// A choice from a pin's right-click menu.
-    fn pin_menu(&mut self, el: &ActiveEventLoop, pid: u64, what: &str) {
+    /// The pin options window's Save: the pin takes them at once, and they are kept where they
+    /// came from (PTOVM Save, PTW.cs:133-151).
+    fn apply_pin_options(&mut self, pid: u64, options: pin::PinOptions) {
         let Some(id) = self.wins.iter().find(|(_, w)| w.kind == WinKind::Pin(pid)).map(|(id, _)| *id) else { return };
-        let Some(capture) = self.pins.get(&pid).map(|p| p.capture.clone()) else { return };
-        match what {
-            "copy" => self.pin_action(id, pid, pin::Action::Copy),
-            "edit" => self.pin_action(id, pid, pin::Action::Edit),
-            "close" => self.pin_action(id, pid, pin::Action::Close),
-            "original" => {
-                if let Some(p) = self.pins.get_mut(&pid) {
-                    p.zoom = 1.0;
-                }
-                self.pin_action(id, pid, pin::Action::Zoom);
-            }
-            "save" => {
-                self.capture_seq += 1;
-                self.service(Job::Add { seq: self.capture_seq, capture, save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: None, format: self.settings.save_format(), actions: Vec::new(), save_as: None });
-            }
-            "upload" => match self.settings.upload_destination().cloned() {
-                Some(dest) => {
-                    self.capture_seq += 1;
-                    self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir: self.settings.task().save.then(|| self.settings.save_dir()), clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: Some(dest), format: self.settings.save_format(), actions: Vec::new(), save_as: None });
-                    self.pending_upload = true;
-                    self.pending_toast = Some((capture, false));
-                    let _ = self.proxy.send_event(UserEvent::Wake);
-                }
-                None => self.open_dialog(el, Dialog::CustomUploaders),
-            },
-            "ocr" => {
-                self.pending_ocr = Some(capture.clone());
-                self.service(Job::Recognize { tag: COPY_TEXT_TAG, bitmap: capture.bitmap.clone() });
-            }
-            _ => {}
+        let owner = self.pins.get(&pid).and_then(|p| p.owner.clone());
+        let row = self.row_by_name(owner.as_deref());
+        match row {
+            Some(i) => self.settings.workflows[i].task.set(pin::PATH, options.to_value()),
+            None => self.settings.task_mut().set(pin::PATH, options.to_value()),
+        }
+        if let Err(e) = self.settings.save() {
+            log::error!("could not save the pin options: {e}");
+        }
+        let Some(pin) = self.pins.get_mut(&pid) else { return };
+        pin.options = options;
+        let (top, shadow, alpha) = (pin.options.top_most, pin.options.shadow, pin.alpha());
+        if let Some(w) = self.wins.get(&id) {
+            use winit::platform::windows::WindowExtWindows;
+            w.window.set_window_level(if top { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal });
+            w.window.set_undecorated_shadow(shadow);
+            wins::set_window_alpha(hwnd_of(&w.window).0 as isize, alpha);
+        }
+        let keep = self.pins.get(&pid).is_some_and(|p| p.options.keep_center);
+        self.pin_resize(id, pid, keep);
+        if let Some(w) = self.wins.get(&id) {
+            w.window.request_redraw();
         }
     }
 
@@ -3562,6 +3966,8 @@ impl App {
     fn raise(&self, id: Option<WindowId>) -> bool {
         let Some(w) = id.and_then(|id| self.wins.get(&id)) else { return false };
         w.window.set_minimized(false);
+        // A window hidden while it waits on a capture (Pin to screen) comes back too.
+        w.window.set_visible(true);
         if std::env::var_os("LAWYERX_TEST_NOFOCUS").is_none() {
             focus(&w.window);
         }
@@ -3685,10 +4091,112 @@ impl App {
         if matches!(d, Dialog::History | Dialog::ImageHistory) {
             self.dialogs.refresh();
         }
+        if d == Dialog::PinToScreen {
+            self.pin_start_row = self.pin_row.take();
+            self.pin_start_region = false;
+        }
+        if let Dialog::PinOptions(pid) = d {
+            // A modal of its pin (PTW.cs:360-368): a copy of the pin's options. One at a time.
+            let others: Vec<WindowId> = self.wins.iter().filter(|(_, w)| matches!(w.kind, WinKind::Dialog(Dialog::PinOptions(p)) if p != pid)).map(|(id, _)| *id).collect();
+            for id in others {
+                self.close_window(id);
+            }
+            let Some(options) = self.pins.get(&pid).map(|p| p.options.clone()) else { return };
+            self.dialogs.pinopts = Some((pid, crate::pinopts::PinOptsWin::new(options)));
+        }
         self.dialogs.hotkey_errors = self.hotkey_errors.clone();
         let (w, h) = dialogs::size(d);
         if let Some(id) = self.open_app_window(el, WinKind::Dialog(d), dialogs::title(d), (w, h), dialogs::min_size(d)) {
+            if d == Dialog::PinToScreen {
+                // CanResize="False", centred on the screen.
+                if let Some(win) = self.wins.get(&id) {
+                    win.window.set_resizable(false);
+                }
+            }
+            if let Dialog::PinOptions(pid) = d {
+                // WindowStartupLocation="CenterOwner": over its pin.
+                let pin_win = self.wins.values().find(|w| w.kind == WinKind::Pin(pid)).and_then(|w| Some((w.window.outer_position().ok()?, w.window.outer_size())));
+                if let (Some((pos, size)), Some(win)) = (pin_win, self.wins.get(&id)) {
+                    let own = win.window.outer_size();
+                    win.window.set_outer_position(PhysicalPosition::new(pos.x + (size.width as i32 - own.width as i32) / 2, pos.y + (size.height as i32 - own.height as i32) / 2));
+                }
+            }
             self.show_new(id);
+        }
+    }
+
+    /// The Pin to screen window's height follows its content (SizeToContent="Height").
+    fn fit_pin_start(&mut self) {
+        let Some(id) = self.dialog_window(Dialog::PinToScreen) else { return };
+        let Some(win) = self.wins.get(&id) else { return };
+        let h = self.dialogs.pinstart.height(&win.egui);
+        let scale = win.window.scale_factor() as f32;
+        let size = PhysicalSize::new((crate::pinstart::WIDTH * scale).round() as u32, (h * scale).round() as u32);
+        win.window.set_min_inner_size(Some(size));
+        let _ = win.window.request_inner_size(size);
+        win.window.request_redraw();
+    }
+
+    /// A choice in the Pin to screen window (PTSVM:54-105).
+    fn pin_start(&mut self, el: &ActiveEventLoop, r: crate::pinstart::StartRequest) {
+        use crate::pinstart::{self as ps, StartRequest as S};
+        let win = self.dialog_window(Dialog::PinToScreen);
+        let mut pinned = None;
+        match r {
+            S::Close => {
+                if let Some(id) = win {
+                    self.close_window(id);
+                }
+                return;
+            }
+            S::Region => {
+                if self.overlay.is_some() || self.scrolling.is_some() || self.pin_start_region {
+                    return;
+                }
+                // The window hides, and the region capture starts 200 ms later.
+                self.dialogs.pinstart.error.clear();
+                self.dialogs.pinstart.busy = true;
+                if let Some(w) = win.and_then(|id| self.wins.get(&id)) {
+                    w.window.set_visible(false);
+                }
+                self.pin_start_region = true;
+                // Its own timer: a capture waiting out its delay is not replaced.
+                self.pin_start_at = Some(Instant::now() + Duration::from_millis(200));
+                return;
+            }
+            S::Clipboard => {
+                let image = os::clipboard::get_image().or_else(|| os::clipboard::get_files().into_iter().filter(|p| p.is_file()).find_map(|p| crate::services::load_file(&p).ok()));
+                match image {
+                    Some(b) => pinned = Some(Capture { rect: Rect::new(0, 0, b.width() as i32, b.height() as i32), bitmap: Arc::new(b), app: String::new(), title: "Clipboard".into() }),
+                    None => self.dialogs.pinstart.error = ps::NO_CLIPBOARD_IMAGE.into(),
+                }
+            }
+            S::File => {
+                let owner = win.and_then(|id| self.wins.get(&id)).map(|w| hwnd_of(&w.window).0 as isize).unwrap_or(0);
+                match wins::pick_file(owner, "Select image", "Images", "*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp;*.tif;*.tiff;*.ico") {
+                    None => self.dialogs.pinstart.error = ps::NO_IMAGE.into(),
+                    Some(path) => match os::image::load(&path) {
+                        Ok(b) => {
+                            let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            pinned = Some(Capture { rect: Rect::new(0, 0, b.width() as i32, b.height() as i32), bitmap: Arc::new(b), app: String::new(), title });
+                        }
+                        Err(e) => {
+                            log::warn!("Pin to screen: could not load {}: {e}", path.display());
+                            self.dialogs.pinstart.error = ps::unable_to_load(&e.to_string());
+                        }
+                    },
+                }
+            }
+        }
+        match pinned {
+            Some(capture) => {
+                if let Some(id) = win {
+                    self.close_window(id);
+                }
+                self.pin_row = self.pin_start_row.clone();
+                self.open_pin(el, capture, None);
+            }
+            None => self.fit_pin_start(),
         }
     }
 
@@ -3705,7 +4213,7 @@ impl App {
                     if let Some(w) = self.main_window().and_then(|id| self.wins.get(&id)) {
                         w.window.set_minimized(true);
                     }
-                    let screenshot = !matches!(cmd, Cmd::Capture(Action::Record | Action::RecordGif));
+                    let screenshot = !matches!(cmd, Cmd::Capture(Action::Record | Action::RecordGif) | Cmd::Ruler);
                     let delay = if screenshot { Duration::from_secs_f32(self.settings.task().delay_s) } else { Duration::ZERO };
                     if let Cmd::CaptureWindow(id) = cmd {
                         wins::bring_to_front(id as isize);
@@ -3823,6 +4331,67 @@ impl App {
                     }
                 }
                 R::Upload(r) => self.upload_request(r),
+                R::PinStart(r) => {
+                    self.pending_pin_start.push(r);
+                    let _ = self.proxy.send_event(UserEvent::Wake);
+                }
+                R::Scroll(r) => {
+                    use crate::scrollwin::ScrollRequest as S;
+                    match r {
+                        S::Capture => self.scroll_start_stop(),
+                        S::Upload => self.scroll_upload(),
+                        S::Copy => {
+                            if let Some(b) = self.dialogs.scrollwin.result() {
+                                os::clipboard::set_image(b);
+                            }
+                        }
+                        S::OpenUrl(u) => wins::shell_open(std::path::Path::new(&u)),
+                        S::SaveOptions(o) => {
+                            let path = crate::scrollwin::PATH;
+                            match self.scroll_options_row() {
+                                Some(i) => self.settings.workflows[i].task.set(path, o.to_value()),
+                                None => self.settings.task_mut().set(path, o.to_value()),
+                            }
+                            self.dialogs.scroll_opts = o;
+                            if let Err(e) = self.settings.save() {
+                                log::error!("could not save the scrolling capture options: {e}");
+                            }
+                        }
+                    }
+                    self.redraw_dialogs();
+                }
+                R::BgRemover(r) => {
+                    use crate::bgremove::BgRequest as B;
+                    let owner = self.dialog_window(Dialog::BackgroundRemover).and_then(|id| self.wins.get(&id)).map(|w| hwnd_of(&w.window).0 as isize).unwrap_or(0);
+                    match r {
+                        B::Browse => {
+                            if let Some(path) = wins::pick_file(owner, "Select image", "Images", "*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp;*.tif;*.tiff;*.ico") {
+                                self.dialogs.bgremove.load_image(&path);
+                            }
+                        }
+                        B::SaveAs(name, dir) => {
+                            // PNG only: WebP is not in LawyerX yet.
+                            if let Some(path) = wins::save_file(owner, "Save image as", &name, dir.as_deref(), &[("PNG", "*.png")], 0, "png") {
+                                self.dialogs.bgremove.save_to(&path);
+                            }
+                        }
+                        B::OpenPath(p) => wins::shell_open(std::path::Path::new(&p)),
+                        B::SaveSettings => {
+                            if let Err(e) = self.settings.save() {
+                                log::error!("could not save settings: {e}");
+                            }
+                        }
+                    }
+                    self.redraw_dialogs();
+                }
+                R::PinOptions(pid, r) => {
+                    if let crate::pinopts::OptsRequest::Save(o) = r {
+                        self.apply_pin_options(pid, o);
+                    }
+                    if let Some(id) = self.dialog_window(Dialog::PinOptions(pid)) {
+                        self.close_window(id);
+                    }
+                }
                 R::SetAutostart(on) => {
                     if !wins::set_autostart(on) {
                         log::warn!("could not change the start-with-Windows setting");
@@ -3936,7 +4505,7 @@ impl App {
     /// Pins the most recent capture, from memory or from its file.
     fn pin_last(&mut self, el: &ActiveEventLoop) {
         if let Some(c) = self.last_capture.clone() {
-            self.open_pin(el, c);
+            self.open_pin(el, c, None);
         } else if let Some(id) = self.last_saved {
             self.pin_rect_pending = self.last_capture_rect;
             self.service(Job::Load { id, purpose: LoadPurpose::Pin });
@@ -4202,9 +4771,9 @@ impl App {
                         }
                         LoadPurpose::Preview(_) => {}
                         LoadPurpose::Pin => {
-                            // Back where it was taken if this is the last capture; else under the pointer.
-                            let rect = self.pin_rect_pending.take().filter(|r| r.w == capture.rect.w && r.h == capture.rect.h).unwrap_or(Rect::new(i32::MIN, i32::MIN, capture.rect.w, capture.rect.h));
-                            self.open_pin(el, Capture { rect, ..capture })
+                            // ShareX's PinToScreen(filePath): placed by the options, not where it was taken.
+                            self.pin_rect_pending = None;
+                            self.open_pin(el, capture, None)
                         }
                     }
                 }
@@ -4540,6 +5109,10 @@ impl App {
             self.tool_window_closed(id, &win.kind);
             if let WinKind::Pin(pid) = win.kind {
                 self.pins.remove(&pid);
+                // Its options window goes with it (a modal of the pin in ShareX).
+                if let Some(opts) = self.dialog_window(Dialog::PinOptions(pid)) {
+                    self.close_window(opts);
+                }
             }
             // Release the swap chain before its window goes away.
             let Win { surface, window, .. } = win;
@@ -4566,12 +5139,6 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Menu(id) if id.starts_with("atb:") => self.actions_bar_menu(el, &id[4..]),
-            UserEvent::Menu(id) if id.starts_with("pin:") => {
-                let mut parts = id.splitn(3, ':').skip(1);
-                if let (Some(pid), Some(what)) = (parts.next().and_then(|p| p.parse::<u64>().ok()), parts.next()) {
-                    self.pin_menu(el, pid, what);
-                }
-            }
             UserEvent::Menu(id) => {
                 let cmd = id.strip_prefix("cmd:").and_then(|n| n.parse::<usize>().ok()).and_then(|n| self.tray_cmds.get(n).cloned());
                 if let Some(cmd) = cmd {
@@ -4655,7 +5222,11 @@ impl ApplicationHandler<UserEvent> for App {
                     self.open_editor_for(el, &capture, row);
                 }
                 if let Some(capture) = self.pending_pin.take() {
-                    self.open_pin(el, capture);
+                    let at = self.pending_pin_at.take();
+                    self.open_pin(el, capture, at);
+                }
+                for r in std::mem::take(&mut self.pending_pin_start) {
+                    self.pin_start(el, r);
                 }
                 if self.pending_live.is_some_and(|(_, _, at)| Instant::now() >= at) && self.overlay.is_none() {
                     if let Some((rect, row, _)) = self.pending_live.take() {
@@ -4677,8 +5248,16 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(msg) = self.pending_text_notice.take() {
                     self.show_notice(el, msg);
                 }
-                if let Some(area) = self.pending_scroll.take() {
-                    self.start_scrolling(area);
+                if self.scroll_select_at.is_some_and(|at| Instant::now() >= at) && self.overlay.is_none() {
+                    self.scroll_select_at = None;
+                    self.capture_now(el, Cmd::ScrollingCapture);
+                }
+                if self.pin_start_at.is_some_and(|at| Instant::now() >= at) && self.overlay.is_none() {
+                    self.pin_start_at = None;
+                    self.capture_now(el, Cmd::PinRegion);
+                }
+                if let Some((area, hwnd)) = self.pending_scroll.take() {
+                    self.start_scrolling(el, area, hwnd);
                 }
                 if self.scrolling.as_ref().is_some_and(|s| Instant::now() >= s.next_at) {
                     self.scrolling_step();
@@ -4773,6 +5352,20 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 win.window.request_redraw();
             }
+            // Closing while capturing stops first (SCW.cs OnClosing).
+            WindowEvent::CloseRequested if win.kind == WinKind::Dialog(Dialog::ScrollingCapture) && self.scrolling.is_some() => {
+                self.scroll_close_after = true;
+                self.scroll_start_stop();
+                return;
+            }
+            // Activating the window stops a running capture (SCW.cs OnActivated).
+            WindowEvent::Focused(true) if win.kind == WinKind::Dialog(Dialog::ScrollingCapture) && self.scrolling.as_ref().is_some_and(|s| !s.stop) => {
+                self.scroll_start_stop();
+            }
+            WindowEvent::CloseRequested if matches!(win.kind, WinKind::Ruler(_)) => {
+                self.close_ruler();
+                return;
+            }
             WindowEvent::CloseRequested => {
                 if matches!(win.kind, WinKind::Overlay(_)) {
                     if self.overlay.is_some() {
@@ -4784,6 +5377,12 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
             WindowEvent::Resized(_) => win.window.request_redraw(),
+            // An image dropped on the Background remover (BRW.cs:144-176).
+            WindowEvent::DroppedFile(path) if win.kind == WinKind::Dialog(Dialog::BackgroundRemover) => {
+                self.dialogs.bgremove.load_image(path);
+                win.window.request_redraw();
+                return;
+            }
             WindowEvent::DroppedFile(path) => {
                 let path = path.clone();
                 self.dropped_file(id, path);
@@ -4830,6 +5429,14 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::ScaleFactorChanged { .. } => {
                 if let Some(gfx) = self.gfx.as_mut() {
                     gfx.invalidate_outputs();
+                }
+                // A pin stays pixel for pixel on a monitor with another scale (PTW.cs:122-131):
+                // its size goes through winit's writer, which would otherwise scale it.
+                if let (WindowEvent::ScaleFactorChanged { scale_factor, inner_size_writer }, WinKind::Pin(pid)) = (&event, &win.kind) {
+                    if let Some(pin) = self.pins.get(pid) {
+                        let (w, h) = pin.window_px(*scale_factor as f32);
+                        let _ = inner_size_writer.clone().request_inner_size(PhysicalSize::new(w, h));
+                    }
                 }
             }
             _ => {}
@@ -4923,6 +5530,14 @@ impl ApplicationHandler<UserEvent> for App {
             // Otherwise an overlay is open; finish_overlay sends the wake when it closes.
         }
         if let Some(at) = self.auto_next {
+            if at <= now {
+                let _ = self.proxy.send_event(UserEvent::Wake);
+            } else {
+                next = Some(next.map_or(at, |n: Instant| n.min(at)));
+            }
+        }
+        // Waiting while a capture overlay is open; its end wakes the loop.
+        for at in [self.scroll_select_at, self.pin_start_at].into_iter().flatten().filter(|_| self.overlay.is_none()) {
             if at <= now {
                 let _ = self.proxy.send_event(UserEvent::Wake);
             } else {
