@@ -6,6 +6,12 @@
 //! tile follows all text of an earlier one; a token wider than the tile overlap
 //! (512 px) that sits on a seam can come back as two pieces. Words of a line joined
 //! across a seam are ordered left to right.
+//!
+//! The engine uses one core, so `recognize` reads large images in up to four horizontal
+//! bands on separate threads (a full 2560x1440 screen: 100 ms against 240-257 ms) and puts
+//! the lines back in the order one pass gives (`reading_order`, checked against one pass
+//! on several layouts). A line taller than the band overlap (200 px) that sits on a band
+//! seam can come back as two pieces.
 
 use std::cell::Cell;
 use std::fmt;
@@ -67,7 +73,18 @@ pub fn available_languages() -> Vec<String> {
 /// Recognises text. `language` is a BCP-47 tag; `None` means the user's profile languages
 /// (falling back to the first installed OCR language when none of those has a pack).
 /// Blocking; call it from a worker thread, never the UI thread.
+/// Large images are read in bands on up to four cores, for someone waiting on the text.
 pub fn recognize(bitmap: &Bitmap, language: Option<&str>) -> Result<OcrResult, OcrError> {
+    recognize_on(bitmap, language, true)
+}
+
+/// The same result on one core: for work nobody waits on (indexing history), where the
+/// bands' extra work (about 60% more CPU in all for a full screen) buys nothing.
+pub fn recognize_in_background(bitmap: &Bitmap, language: Option<&str>) -> Result<OcrResult, OcrError> {
+    recognize_on(bitmap, language, false)
+}
+
+fn recognize_on(bitmap: &Bitmap, language: Option<&str>, parallel: bool) -> Result<OcrResult, OcrError> {
     if bitmap.width() == 0 || bitmap.height() == 0 {
         return Err(OcrError::Empty);
     }
@@ -75,7 +92,8 @@ pub fn recognize(bitmap: &Bitmap, language: Option<&str>) -> Result<OcrResult, O
     let engine = create_engine(language)?;
     let max = OcrEngine::MaxImageDimension()?;
     let upscale = choose_upscale(bitmap);
-    recognize_with(&engine, bitmap, max, upscale)
+    let bands = if parallel { parallel_bands(bitmap.width(), bitmap.height(), upscale.factor()) } else { 1 };
+    recognize_tiles(&engine, bitmap, max, upscale, bands)
 }
 
 /// Whether the pixels are enlarged before recognition.
@@ -209,9 +227,43 @@ fn plan_spans(len: u32, max: u32, overlap: u32) -> Vec<(u32, u32)> {
         .collect()
 }
 
-fn plan_tiles(width: u32, height: u32, max_side: u32) -> Vec<Tile> {
+/// Overlap between bands that exist only to spread the work over cores. Only lines cross
+/// these seams sideways, so it has to exceed the tallest line, not the widest word: 200
+/// input pixels covers headings up to about 150 px text.
+const BAND_OVERLAP: u32 = 200;
+
+/// How many horizontal bands to recognise on separate threads. The engine uses one core
+/// (`ocr_parallel_probe`: CPU time equals wall time), and four bands of a 2560x1440
+/// screen take 100 ms against 232 ms in one pass; more bands gained little. Each band
+/// gets at least ~0.9 MP of engine pixels and is at least twice the overlap tall, so
+/// small selections stay in one pass.
+fn parallel_bands(width: u32, height: u32, scale: u32) -> u32 {
+    let engine_px = width as u64 * height as u64 * (scale * scale) as u64;
+    let by_work = (engine_px / 900_000) as u32;
+    let by_height = height.saturating_sub(BAND_OVERLAP) / BAND_OVERLAP;
+    let cores = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(4);
+    by_work.min(by_height).min(cores).clamp(1, 4)
+}
+
+/// `n` spans of equal length covering `len` and overlapping by `overlap`.
+fn even_spans(len: u32, n: u32, overlap: u32) -> Vec<(u32, u32)> {
+    if n <= 1 {
+        return vec![(0, len)];
+    }
+    let span = (len + (n - 1) * overlap).div_ceil(n).min(len);
+    (0..n).map(|i| (((len - span) as u64 * i as u64 / (n - 1) as u64) as u32, span)).collect()
+}
+
+fn plan_tiles(width: u32, height: u32, max_side: u32, bands: u32) -> Vec<Tile> {
     let cols = plan_spans(width, max_side, OVERLAP);
-    let rows = plan_spans(height, max_side, OVERLAP);
+    let rows = if bands > 1 {
+        // At least as many rows as the size limit needs; with the smaller overlap each
+        // is then no taller than a size-limited row would be.
+        let n = bands.max(plan_spans(height, max_side, OVERLAP).len() as u32);
+        even_spans(height, n, BAND_OVERLAP)
+    } else {
+        plan_spans(height, max_side, OVERLAP)
+    };
     let mut tiles = Vec::with_capacity(cols.len() * rows.len());
     for (row, &(y, h)) in rows.iter().enumerate() {
         for (col, &(x, w)) in cols.iter().enumerate() {
@@ -233,6 +285,8 @@ struct TileWord {
     line: usize,
 }
 
+/// `recognize` on a given engine, as the tests and benchmarks use it.
+#[cfg(test)]
 fn recognize_with(
     engine: &OcrEngine,
     bitmap: &Bitmap,
@@ -240,12 +294,25 @@ fn recognize_with(
     upscale: Upscale,
 ) -> Result<OcrResult, OcrError> {
     let s = upscale.factor();
-    let tiles = plan_tiles(bitmap.width(), bitmap.height(), max_dim / s);
-    let mut words = Vec::new();
-    for (ti, tile) in tiles.iter().enumerate() {
+    let bands = parallel_bands(bitmap.width(), bitmap.height(), s);
+    recognize_tiles(engine, bitmap, max_dim, upscale, bands)
+}
+
+fn recognize_tiles(
+    engine: &OcrEngine,
+    bitmap: &Bitmap,
+    max_dim: u32,
+    upscale: Upscale,
+    bands: u32,
+) -> Result<OcrResult, OcrError> {
+    let s = upscale.factor();
+    let tiles = plan_tiles(bitmap.width(), bitmap.height(), max_dim / s, bands);
+    let read = |engine: &OcrEngine, ti: usize| -> Result<Vec<TileWord>, OcrError> {
+        let tile = &tiles[ti];
         let sb = fill_software_bitmap(bitmap, tile.src, upscale)?;
         let result = engine.RecognizeAsync(&sb)?.get()?;
         let lines = result.Lines()?;
+        let mut words = Vec::new();
         for li in 0..lines.Size()? {
             let line = lines.GetAt(li)?;
             let ws = line.Words()?;
@@ -263,14 +330,122 @@ fn recognize_with(
                 });
             }
         }
+        Ok(words)
+    };
+    type Read = Result<Vec<TileWord>, OcrError>;
+    let language_of = engine.RecognizerLanguage()?;
+    let workers = (bands as usize).min(tiles.len());
+    let per_tile: Vec<Read> = if workers <= 1 {
+        (0..tiles.len()).map(|ti| read(engine, ti)).collect()
+    } else {
+        // One engine per thread (creating one costs about 0.4 ms); tiles are handed out
+        // in order and results put back in tile order, which `stitch` relies on.
+        let tag = language_of.LanguageTag()?;
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let count = tiles.len();
+        let mut slots: Vec<Option<Read>> = (0..count).map(|_| None).collect();
+        let done: Vec<Vec<(usize, Read)>> = std::thread::scope(|sc| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    let (tag, next, read) = (tag.clone(), &next, &read);
+                    sc.spawn(move || {
+                        ensure_apartment();
+                        let mut out = Vec::new();
+                        let engine = Language::CreateLanguage(&tag).and_then(|l| OcrEngine::TryCreateFromLanguage(&l));
+                        loop {
+                            let ti = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if ti >= count {
+                                break;
+                            }
+                            out.push((ti, engine.as_ref().map_err(|e| OcrError::Engine(e.to_string())).and_then(|e| read(e, ti))));
+                        }
+                        out
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().expect("OCR worker panicked")).collect()
+        });
+        for (ti, r) in done.into_iter().flatten() {
+            slots[ti] = Some(r);
+        }
+        slots.into_iter().map(|r| r.expect("every tile read")).collect()
+    };
+    let mut words = Vec::new();
+    for r in per_tile {
+        words.extend(r?);
     }
-    let language = engine.RecognizerLanguage()?.LanguageTag()?.to_string();
+    let language = language_of.LanguageTag()?.to_string();
     let lines = if tiles.len() == 1 {
         single_tile_lines(words)
+    } else if bands > 1 && tiles.iter().all(|t| t.col == 0) {
+        reading_order(&tiles, stitch(&tiles, words))
     } else {
         stitch(&tiles, words)
     };
     Ok(OcrResult { lines, language })
+}
+
+/// Puts lines read in horizontal bands back into the order one pass over the whole image
+/// gives. The engine reads a page block by block (a column, a paragraph), each top to
+/// bottom; bands cut every block at each seam, so band-by-band order would interleave
+/// columns. Within a band the engine's order is kept and split into blocks (runs of lines
+/// that follow one another down the page); a block that reaches the seam is chained to the
+/// block that continues it in the next band; chains are then read in the order they first
+/// appear.
+fn reading_order(tiles: &[Tile], lines: Vec<OcrLine>) -> Vec<OcrLine> {
+    let rect = |l: &OcrLine| l.words.iter().fold(Rect::default(), |a, w| a.union(&w.rect));
+    let n = tiles.len();
+    // The core of band k (the half of each overlap nearest to it) decides which band a
+    // line belongs to. `stitch` keeps lines in band, then engine, order.
+    let core_top = |k: usize| if k == 0 { i32::MIN } else { (tiles[k - 1].src.bottom() + tiles[k].src.y) / 2 };
+    let band_of = |r: &Rect| (0..n).rev().find(|&k| r.center().y >= core_top(k)).unwrap_or(0);
+    let x_overlap = |a: &Rect, b: &Rect| a.right().min(b.right()) - a.x.max(b.x);
+
+    // Blocks: (band, rect of the block, first line rect, last line rect, line indices).
+    struct Block {
+        band: usize,
+        span: Rect,
+        first: Rect,
+        last: Rect,
+        lines: Vec<usize>,
+    }
+    let mut blocks: Vec<Block> = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        let r = rect(l);
+        let band = band_of(&r);
+        // The engine's next line in the same band, further down, in the same column.
+        let follows = blocks.last().is_some_and(|b| b.band == band && r.y >= b.last.y && x_overlap(&b.span, &r) > 0);
+        if follows {
+            let b = blocks.last_mut().unwrap();
+            b.span = b.span.union(&r);
+            b.last = r;
+            b.lines.push(i);
+        } else {
+            blocks.push(Block { band, span: r, first: r, last: r, lines: vec![i] });
+        }
+    }
+    // Each block continues the most recent earlier block that is still open, lies above it
+    // and overlaps it sideways: the same column, cut by a seam or interrupted by a line
+    // of another column.
+    let mut next: Vec<Option<usize>> = vec![None; blocks.len()];
+    let mut has_prev = vec![false; blocks.len()];
+    for b in 0..blocks.len() {
+        let continues = (0..b).rev().find(|&a| next[a].is_none() && blocks[a].last.y <= blocks[b].first.y && x_overlap(&blocks[a].span, &blocks[b].span) > 0);
+        if let Some(a) = continues {
+            next[a] = Some(b);
+            has_prev[b] = true;
+        }
+    }
+    let mut slots: Vec<Option<OcrLine>> = lines.into_iter().map(Some).collect();
+    let mut out = Vec::with_capacity(slots.len());
+    for (start, _) in has_prev.iter().enumerate().filter(|(_, &p)| !p) {
+        let mut at = Some(start);
+        while let Some(b) = at {
+            out.extend(blocks[b].lines.iter().filter_map(|&i| slots[i].take()));
+            at = next[b];
+        }
+    }
+    out
 }
 
 /// Rounds outward so the rectangle covers every pixel the engine's box touches, then
@@ -1071,6 +1246,157 @@ mod tests {
             for w in s.windows(2) {
                 assert!(w[0].1 <= max && w[0].0 + w[0].1 >= w[1].0 + 512, "{s:?}");
             }
+        }
+    }
+
+    #[test]
+    fn bands_on_threads_read_the_same_text_as_one_pass() {
+        let Some(lang) = test_language() else { return };
+        ensure_apartment();
+        let mut items = Vec::new();
+        for row in 0..58 {
+            for col in 0..4 {
+                let y = 6 + row as i32 * 24;
+                // Room for the heading below.
+                if col == 0 && (290..520).contains(&y) {
+                    continue;
+                }
+                items.push(Item { x: 10 + col as i32 * 640, y, px: 14, text: SENTENCES[(row + col) % SENTENCES.len()] });
+            }
+        }
+        // A heading far taller than ordinary lines, across where the first band seam falls
+        // (bands start at 0, 310, 620, 930; the first overlap is 310-510).
+        items.push(Item { x: 40, y: 340, px: 96, text: "Quarterly" });
+        let (bmp, _) = render(2560, 1440, &items);
+        assert_eq!(parallel_bands(2560, 1440, 1), 4);
+        let engine = create_engine(Some(&lang)).unwrap();
+        let max = OcrEngine::MaxImageDimension().unwrap();
+        let words = |r: &OcrResult| r.lines.iter().flat_map(|l| l.words.iter().map(|w| w.text.clone())).collect::<Vec<_>>();
+        let one = words(&recognize_tiles(&engine, &bmp, max, Upscale::None, 1).unwrap());
+        let four = words(&recognize_tiles(&engine, &bmp, max, Upscale::None, 4).unwrap());
+        assert!(one.len() > 1000, "{} words", one.len());
+        let near = |v: &[String]| v.iter().filter(|w| w.to_lowercase().contains("quart")).cloned().collect::<Vec<_>>();
+        assert!(one.contains(&"Quarterly".to_string()), "one pass did not read the heading: {:?}", near(&one));
+        assert!(four.contains(&"Quarterly".to_string()), "heading on a seam was lost: {:?}", near(&four));
+        let mut a = one.clone();
+        let mut b = four.clone();
+        a.sort();
+        b.sort();
+        assert_eq!(a, b, "same words");
+        assert_eq!(one, four, "same order");
+    }
+
+    #[test]
+    fn bands_keep_reading_order_on_other_layouts() {
+        let Some(lang) = test_language() else { return };
+        ensure_apartment();
+        let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+        // One column of full-width lines.
+        let mut single = Vec::new();
+        for row in 0..58 {
+            let text = leak(format!("{} {} {}", SENTENCES[row % SENTENCES.len()], SENTENCES[(row + 3) % SENTENCES.len()], SENTENCES[(row + 5) % SENTENCES.len()]));
+            single.push(Item { x: 12, y: 6 + row as i32 * 24, px: 14, text });
+        }
+        // A sidebar of short entries beside headed paragraphs.
+        let mut app = Vec::new();
+        for (i, entry) in ["General", "Privacy", "Updates", "Network", "Display", "Sound", "Storage", "Accounts", "Language", "Gaming"].iter().enumerate() {
+            app.push(Item { x: 20, y: 30 + i as i32 * 44, px: 16, text: entry });
+        }
+        let mut y = 20;
+        for section in 0..5 {
+            app.push(Item { x: 420, y, px: 30, text: leak(format!("Section {} overview", section + 1)) });
+            y += 50;
+            for row in 0..9 {
+                app.push(Item { x: 420, y, px: 14, text: SENTENCES[(section * 3 + row) % SENTENCES.len()] });
+                y += 22;
+            }
+            y += 30;
+        }
+        // A long column, a short one beside it, and a full-width footer under both.
+        let mut footer = Vec::new();
+        for row in 0..50 {
+            footer.push(Item { x: 20, y: 10 + row * 22, px: 14, text: SENTENCES[row as usize % SENTENCES.len()] });
+            if row < 12 {
+                footer.push(Item { x: 1300, y: 10 + row * 22, px: 14, text: SENTENCES[(row as usize + 4) % SENTENCES.len()] });
+            }
+        }
+        for row in 0..6usize {
+            footer.push(Item { x: 20, y: 1150 + row as i32 * 24, px: 15, text: leak(format!("{} {} {}", SENTENCES[row % SENTENCES.len()], SENTENCES[(row + 2) % SENTENCES.len()], SENTENCES[(row + 6) % SENTENCES.len()])) });
+        }
+        let engine = create_engine(Some(&lang)).unwrap();
+        let max = OcrEngine::MaxImageDimension().unwrap();
+        let words = |r: &OcrResult| r.lines.iter().flat_map(|l| l.words.iter().map(|w| w.text.clone())).collect::<Vec<_>>();
+        for (name, w, h, items, up) in [
+            ("one column", 2560, 1440, &single, Upscale::None),
+            ("sidebar and sections", 2560, 1440, &app, Upscale::None),
+            ("1280x720 selection at 2x", 1280, 720, &app, Upscale::Bilinear2x),
+            ("two columns and a footer", 2560, 1440, &footer, Upscale::None),
+        ] {
+            let (bmp, _) = render(w, h, items);
+            let bands = parallel_bands(w, h, up.factor());
+            assert!(bands > 1, "{name}: {bands} bands");
+            let one = words(&recognize_tiles(&engine, &bmp, max, up, 1).unwrap());
+            let split = words(&recognize_tiles(&engine, &bmp, max, up, bands).unwrap());
+            assert!(one.len() > 100, "{name}: {} words", one.len());
+            assert_eq!(one, split, "{name}, {bands} bands");
+        }
+    }
+
+    /// Does the engine already use several cores? Wall time against process CPU time for
+    /// one full-screen recognition, then the same image in bands on parallel threads.
+    /// `cargo test -p lx-platform --release ocr_parallel_probe -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn ocr_parallel_probe() {
+        use windows::Win32::Foundation::FILETIME;
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+        let Some(lang) = test_language() else { return };
+        ensure_apartment();
+        let cpu = || {
+            let (mut a, mut b, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+            unsafe { GetProcessTimes(GetCurrentProcess(), &mut a, &mut b, &mut k, &mut u).unwrap() };
+            let t = |f: FILETIME| ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) as f64 / 10_000.0;
+            t(k) + t(u)
+        };
+        let mut items = Vec::new();
+        for row in 0..58 {
+            for col in 0..4 {
+                items.push(Item { x: 10 + col as i32 * 640, y: 6 + row as i32 * 24, px: 14, text: SENTENCES[(row + col) % SENTENCES.len()] });
+            }
+        }
+        let (bmp, _) = render(2560, 1440, &items);
+        let engine = create_engine(Some(&lang)).unwrap();
+        let max = OcrEngine::MaxImageDimension().unwrap();
+        let _ = recognize_with(&engine, &bmp, max, Upscale::None).unwrap();
+        for _ in 0..3 {
+            let (t, c) = (Instant::now(), cpu());
+            let r = recognize_with(&engine, &bmp, max, Upscale::None).unwrap();
+            let n: usize = r.lines.iter().map(|l| l.words.len()).sum();
+            eprintln!("one pass: wall {:.0} ms, CPU {:.0} ms, {n} words", t.elapsed().as_secs_f64() * 1000.0, cpu() - c);
+        }
+        for bands in [2u32, 4, 6, 8] {
+            let h = bmp.height();
+            let overlap = 160;
+            let band = (h + (bands - 1) * overlap).div_ceil(bands);
+            let (t, c) = (Instant::now(), cpu());
+            let counts: Vec<usize> = std::thread::scope(|s| {
+                let hs: Vec<_> = (0..bands)
+                    .map(|i| {
+                        let (lang, bmp) = (lang.clone(), &bmp);
+                        s.spawn(move || {
+                            ensure_apartment();
+                            let y = ((h - band) as u64 * i as u64 / (bands - 1) as u64) as i32;
+                            let e = create_engine(Some(&lang)).unwrap();
+                            let sb = fill_software_bitmap(bmp, Rect::new(0, y, bmp.width() as i32, band as i32), Upscale::None).unwrap();
+                            let r = e.RecognizeAsync(&sb).unwrap().get().unwrap();
+                            let lines = r.Lines().unwrap();
+                            (0..lines.Size().unwrap()).map(|i| lines.GetAt(i).unwrap().Words().unwrap().Size().unwrap() as usize).sum::<usize>()
+                        })
+                    })
+                    .collect();
+                hs.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            eprintln!("{bands} bands of {band} px on threads: wall {:.0} ms, CPU {:.0} ms, {} words (with overlap copies)", t.elapsed().as_secs_f64() * 1000.0, cpu() - c, counts.iter().sum::<usize>());
         }
     }
 

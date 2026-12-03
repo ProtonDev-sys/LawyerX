@@ -72,7 +72,7 @@ machine was in use. Measured 2026-12-03 with `tools/dev.ps1 -Release`.
 | Command palette shown | 16.5 ms first time, 0.8 ms after | 2 |
 | Editor window opened and drawn | 22-30 ms | 4 |
 | PNG encode and write, 2560x1440 | 28-76 ms (off the interface thread) | 8 |
-| Text recognition of a 2560x1440 capture | 111-216 ms (off the interface thread) | 6 |
+| Text recognition of a 2560x1440 capture | 111-216 ms (off the interface thread; before bands, see Text recognition below) | 6 |
 | Upload to a local server, 650 KB | 21 ms | 1 |
 | Recording finalised after stop | 41-55 ms | 2 |
 | GIF conversion, 2.4 s of 800x450 at 15 fps | 471 ms, 349 KB | 1 |
@@ -155,6 +155,24 @@ palettised and LZW-compressed in parallel batches; the change detection stays in
 `cargo test -p lx-core --release beautify_speed -- --ignored --nocapture`: 2560x1440 to 2688x1568
 with shadow. First version 108.2 ms (float buffer, full-resolution blur); now 16.1 ms (shadow blurred
 at quarter resolution and sampled back, 8-bit output, interior rows copied, rows across cores).
+
+### Text recognition (headless)
+
+`cargo test -p lx-platform --release timing_full_screen -- --nocapture` (2560x1440, 1543 words
+rendered in four columns) and `ocr_parallel_probe -- --ignored`, 2026-12-03. Windows' OCR engine
+uses one core: one full-screen pass took 228-239 ms of wall time and 203-250 ms of CPU time.
+
+| Image | One pass | Bands on threads (now) |
+|---|---|---|
+| 2560x1440, read at 1x | 240-257 ms | 99-103 ms (4 bands) |
+| 2560x1440, forced 2x | 554 ms | 243 ms |
+| 900x200 selection, 2x | 17.7-18.3 ms | same (stays one pass) |
+
+Probe, wall time by band count: 2 bands 145 ms, 4 bands 100 ms, 6 bands 96 ms, 8 bands 90 ms; so at
+most 4. The bands cost about 60% more CPU in all, so history indexing, which nobody waits on, stays
+one pass (`recognize_in_background`). Lines are put back in one pass's reading order; tests compare
+word for word against one pass on four layouts (four columns with a heading on a seam, one column,
+sidebar beside headed sections, two columns with a full-width footer) at 1x and 2x.
 
 ### Rotated monitors (`rotated_capture`, headless)
 

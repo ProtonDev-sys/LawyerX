@@ -151,7 +151,7 @@ impl Services {
                     }
                     let t = Instant::now();
                     match job {
-                        OcrJob::Index(id, bitmap) => match lx_platform::os::ocr::recognize(&bitmap, None) {
+                        OcrJob::Index(id, bitmap) => match lx_platform::os::ocr::recognize_in_background(&bitmap, None) {
                             Ok(result) => {
                                 let text = result.text();
                                 log::info!("indexed text of capture {id}: {} characters in {:.0} ms", text.len(), t.elapsed().as_secs_f64() * 1000.0);
