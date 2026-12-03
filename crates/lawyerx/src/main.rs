@@ -40,6 +40,7 @@ mod pipeline;
 mod recbar;
 mod recsetup;
 mod ruler;
+mod scrollwin;
 mod services;
 mod settings;
 mod settingsui;

@@ -265,7 +265,7 @@ impl App {
     }
 
     /// The frame 1 px outside the recorded area (RecordingRegionBorder), as four 1 px sides.
-    fn create_record_frame(&mut self, el: &ActiveEventLoop, area: Rect, monitor: &MonitorInfo, device: usize) -> Vec<(WindowId, Rect)> {
+    pub(super) fn create_record_frame(&mut self, el: &ActiveEventLoop, area: Rect, monitor: &MonitorInfo, device: usize) -> Vec<(WindowId, Rect)> {
         let strips = [
             Rect::new(area.x - 1, area.y - 1, area.w + 2, 1),
             Rect::new(area.x - 1, area.bottom(), area.w + 2, 1),

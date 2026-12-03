@@ -29,6 +29,8 @@ pub enum Dialog {
     PinOptions(u64),
     /// ShareX's Background remover window.
     BackgroundRemover,
+    /// ShareX's Scrolling capture window.
+    ScrollingCapture,
 }
 
 /// A flag in "After capture tasks" or "After upload tasks" (ShareX's flag name), or Capture >

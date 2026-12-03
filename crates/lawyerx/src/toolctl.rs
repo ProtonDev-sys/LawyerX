@@ -8,8 +8,6 @@ use crate::sx::Sx;
 use crate::theme;
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, Id, Rect, Sense, Stroke, StrokeKind};
 
-pub const NOT_YET: &str = "Not in LawyerX yet";
-
 pub fn dim(c: Color32) -> Color32 {
     c.gamma_multiply(0.45)
 }

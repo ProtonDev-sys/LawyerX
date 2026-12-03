@@ -1209,3 +1209,38 @@ fn shots_background_remover_window() {
     rig.save("bg-remover-result.png");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The Scrolling capture window: ready, with a stitched result, and its options.
+#[test]
+#[ignore]
+fn shots_scrolling_capture_window() {
+    use crate::scrollwin::{ScrollOpts, ScrollWin, Status};
+    let (w, h) = crate::scrollwin::SIZE;
+    let mut win = ScrollWin::default();
+    let opts = ScrollOpts::default();
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| win.show(ui, gpu, &opts, true));
+    }
+    rig.save("scrolling-capture.png");
+    let mut page = Bitmap::filled(700, 2400, [0xFA, 0xFA, 0xFA, 255]);
+    for y in (40..2400u32).step_by(60) {
+        for x in 40..660u32 {
+            for k in 0..14 {
+                page.set_pixel(x, y + k, if x < 300 { [0x30, 0x30, 0x30, 255] } else { [0xC0, 0xC0, 0xC0, 255] });
+            }
+        }
+    }
+    win.set_result(std::sync::Arc::new(page));
+    win.status = Some(Status::Done(lx_core::scrollstitch::Status::Successful));
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| win.show(ui, gpu, &opts, true));
+    }
+    rig.save("scrolling-capture-result.png");
+    win.open_options(opts.clone());
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| win.show(ui, gpu, &opts, true));
+    }
+    rig.save("scrolling-capture-options.png");
+}

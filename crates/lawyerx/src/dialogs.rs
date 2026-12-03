@@ -37,6 +37,7 @@ pub fn title(d: Dialog) -> &'static str {
         Dialog::PinToScreen => "LawyerX - Pin to Screen",
         Dialog::PinOptions(_) => "LawyerX - Pin to Screen options",
         Dialog::BackgroundRemover => "LawyerX - Background Remover",
+        Dialog::ScrollingCapture => "LawyerX - Scrolling capture",
     }
 }
 
@@ -51,6 +52,7 @@ pub fn min_size(d: Dialog) -> (f32, f32) {
         Dialog::ImageHistory => (720.0, 500.0),
         Dialog::PinOptions(_) => crate::pinopts::MIN_SIZE,
         Dialog::BackgroundRemover => crate::bgremove::MIN_SIZE,
+        Dialog::ScrollingCapture => crate::scrollwin::MIN_SIZE,
         // Not resizable in ShareX.
         Dialog::PinToScreen => size(d),
         _ => {
@@ -75,6 +77,7 @@ pub fn size(d: Dialog) -> (f32, f32) {
         Dialog::PinToScreen => (crate::pinstart::WIDTH, 16.0 + 67.0 + 12.0 + 88.0 + 16.0),
         Dialog::PinOptions(_) => crate::pinopts::SIZE,
         Dialog::BackgroundRemover => crate::bgremove::SIZE,
+        Dialog::ScrollingCapture => crate::scrollwin::SIZE,
     }
 }
 
@@ -121,6 +124,9 @@ pub struct Dialogs {
     pub pinopts: Option<(u64, crate::pinopts::PinOptsWin)>,
     /// The Background remover window.
     pub bgremove: crate::bgremove::BgRemoverWin,
+    /// The Scrolling capture window and the options it shows.
+    pub scrollwin: crate::scrollwin::ScrollWin,
+    pub scroll_opts: crate::scrollwin::ScrollOpts,
     /// The auto capture run as the window shows it, its count, and the virtual screen.
     pub auto_running: Option<crate::autocapture::Running>,
     pub auto_total: u64,
@@ -201,6 +207,8 @@ impl Dialogs {
             pinstart: Default::default(),
             pinopts: None,
             bgremove: Default::default(),
+            scrollwin: Default::default(),
+            scroll_opts: Default::default(),
             auto_running: None,
             auto_total: 0,
             desktop: lx_core::Rect::default(),
@@ -253,6 +261,7 @@ impl Dialogs {
             Dialog::PinToScreen => self.pinstart = Default::default(),
             // A new window each time (its textures went with its surface; the worker ends).
             Dialog::BackgroundRemover => self.bgremove = Default::default(),
+            Dialog::ScrollingCapture => self.scrollwin = Default::default(),
             Dialog::PinOptions(pid) => {
                 if self.pinopts.as_ref().is_some_and(|(p, _)| *p == pid) {
                     self.pinopts = None;
@@ -350,6 +359,13 @@ impl Dialogs {
                 self.pinstart.show(ui, dark);
                 for r in std::mem::take(&mut self.pinstart.requests) {
                     self.requests.push(Request::PinStart(r));
+                }
+            }
+            Dialog::ScrollingCapture => {
+                let opts = self.scroll_opts.clone();
+                self.scrollwin.show(ui, gpu, &opts, dark);
+                for r in std::mem::take(&mut self.scrollwin.requests) {
+                    self.requests.push(Request::Scroll(r));
                 }
             }
             Dialog::BackgroundRemover => {

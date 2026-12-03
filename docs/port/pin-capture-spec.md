@@ -370,6 +370,16 @@ match (PartiallySuccessful). Append the rows below the match after cutting the i
 
 Upload / Save: the result goes through the task's after capture tasks (`UploadManager.RunImageTask`). Copy: to the clipboard.
 
+### 6.7 LawyerX
+
+- Stitching is ShareX's CombineImages (`lx_core::scrollstitch`), so Auto ignore bottom edge and the three statuses match.
+  Every option is honoured: start delay, scroll to top (Home + WM_VSCROLL SB_TOP), scroll delay, the four scroll
+  methods and the amount, the region frame (the recording frame's 1 px sides in Lime), automatic upload / save.
+- The window to scroll is the one the region capture snapped to, else the top-level window at the area's centre.
+- A result stops at 16,384 px high (the largest texture Direct3D 11 guarantees, so it can still be shown and edited).
+- The old LawyerX scrolling capture (pointer moved to the area, adaptive wheel steps, stop by moving the mouse) is
+  replaced by this.
+
 ---
 
 ## 7. Scrolling capture region (`ScrollingCaptureRegionWindow`)

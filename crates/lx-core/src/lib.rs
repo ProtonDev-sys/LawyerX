@@ -18,6 +18,7 @@ pub mod gifenc;
 pub mod history;
 pub mod ocr;
 pub mod redact;
+pub mod scrollstitch;
 pub mod sharex;
 pub mod upload;
 

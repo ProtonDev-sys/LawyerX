@@ -79,6 +79,8 @@ pub enum Request {
     PinOptions(u64, crate::pinopts::OptsRequest),
     /// From the Background remover window.
     BgRemover(crate::bgremove::BgRequest),
+    /// From the Scrolling capture window.
+    Scroll(crate::scrollwin::ScrollRequest),
 }
 
 /// What the main window's title bar and edges ask of its window.

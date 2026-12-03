@@ -336,7 +336,15 @@ pub struct App {
     /// A message to show in the toast on the next turn (no image to go with it).
     pending_text_notice: Option<String>,
     /// An area chosen for scrolling capture, started once the overlay is hidden.
-    pending_scroll: Option<Rect>,
+    pending_scroll: Option<(Rect, Option<isize>)>,
+    /// The Scrolling capture window is waiting on its window selection.
+    scroll_selecting: bool,
+    /// Close the Scrolling capture window once the running capture has stopped.
+    scroll_close_after: bool,
+    /// The hotkey row whose capture settings the Scrolling capture window uses, else the defaults.
+    scroll_row: Option<usize>,
+    /// Where the last scrolling capture came from (area, program, window title).
+    scroll_source: Option<(Rect, String, String)>,
     /// Area of the last region screenshot, for "capture last region again".
     last_region: Option<Rect>,
     /// A transparent capture's area, captured live once the overlay is gone (for this row).
@@ -396,24 +404,25 @@ mod recording;
 /// The tallest scrolling capture: the largest texture side Direct3D 11 guarantees.
 const MAX_STITCHED: u32 = 16_384;
 
-/// A scrolling capture in progress.
+/// A scrolling capture in progress (ScrollingCaptureManager.StartCapture).
 struct Scrolling {
     area: Rect,
-    /// Where the pointer was put; moving it away stops the capture.
-    centre: lx_core::Point,
-    stitcher: Option<lx_core::stitch::Stitcher>,
-    /// Wheel notches per step, tuned after the first scroll.
-    notches: i32,
-    per_notch: Option<f32>,
-    /// Consecutive steps in which nothing moved.
-    still: u32,
-    /// A grab waiting to be confirmed by an identical one (smooth scrolling has settled).
-    candidate: Option<lx_core::Bitmap>,
-    /// Grabs taken since the last scroll.
-    tries: u32,
-    started: Instant,
+    /// The window being scrolled.
+    hwnd: isize,
+    opts: crate::scrollwin::ScrollOpts,
+    /// Waiting the start delay (0), scrolled to the top (1), grabbing (2).
+    step: u8,
     next_at: Instant,
-    foreground: Option<lx_platform::WindowInfo>,
+    result: Option<lx_core::Bitmap>,
+    prev: Option<lx_core::Bitmap>,
+    combiner: lx_core::scrollstitch::Combiner,
+    /// Stop at the next step (the hotkey again, or the window activated).
+    stop: bool,
+    /// The region frame (ScrollingCaptureRegionWindow) as four 1 px sides.
+    frame: Vec<(WindowId, Rect)>,
+    started: Instant,
+    app: String,
+    title: String,
 }
 
 /// A capture waiting out its delay.
@@ -434,7 +443,7 @@ fn takes_screen(cmd: &Cmd, s: &Settings) -> bool {
     match cmd {
         Cmd::Workflow(i) => s.workflows.get(*i).is_some_and(row_takes_screen),
         Cmd::Capture(Action::Palette | Action::Workflow(_)) => false,
-        _ => matches!(cmd, Cmd::Capture(_) | Cmd::CaptureMonitor(_) | Cmd::CaptureWindow(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::ScrollingCapture | Cmd::RegionTransparent | Cmd::CustomRegion),
+        _ => matches!(cmd, Cmd::Capture(_) | Cmd::CaptureMonitor(_) | Cmd::CaptureWindow(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::RegionTransparent | Cmd::CustomRegion),
     }
 }
 
@@ -585,6 +594,10 @@ impl App {
             ruler: None,
             pending_ocr: None,
             pending_scroll: None,
+            scroll_selecting: false,
+            scroll_close_after: false,
+            scroll_row: None,
+            scroll_source: None,
             pending_text_notice: None,
             last_region: None,
             last_regions: Vec::new(),
@@ -1399,94 +1412,198 @@ impl App {
 
     // ---- scrolling capture ----
 
-    /// Starts scrolling capture of `area`: the pointer is put in its middle, and each step
-    /// grabs the area, stitches it, and turns the wheel.
-    fn start_scrolling(&mut self, area: Rect) {
-        wins::set_cursor_pos(area.center());
-        // Where the pointer really landed (rounding across monitors can move it a pixel).
-        let centre = wins::cursor_pos();
-        self.scrolling = Some(Scrolling { area, centre, stitcher: None, notches: 1, per_notch: None, still: 0, candidate: None, tries: 0, started: Instant::now(), next_at: Instant::now() + Duration::from_millis(150), foreground: wins::foreground_window() });
+    /// The Scrolling capture window's options: its hotkey row's capture settings, else the defaults.
+    fn scroll_opts(&self) -> crate::scrollwin::ScrollOpts {
+        let path = crate::scrollwin::PATH;
+        let v = match self.scroll_row.and_then(|i| self.settings.workflows.get(i)) {
+            Some(w) => w.task.get(path).cloned(),
+            None => self.settings.task_doc().get(path).cloned(),
+        };
+        crate::scrollwin::ScrollOpts::from_value(v.as_ref())
+    }
+
+    /// The ScrollingCapture hotkey (ScrollingCaptureWindowIntegration.StartStopAsync): opens the
+    /// window, which starts selecting at once; with the window open, starts or stops.
+    fn scroll_hotkey(&mut self, el: &ActiveEventLoop) {
+        if self.dialog_window(Dialog::ScrollingCapture).is_some() {
+            self.active_workflow = None;
+            return self.scroll_start_stop();
+        }
+        self.scroll_row = self.active_workflow.take().filter(|i| self.settings.workflows.get(*i).is_some_and(|w| w.custom() && !w.task.bool("UseDefaultCaptureSettings")));
+        self.dialogs.scroll_opts = self.scroll_opts();
+        self.open_dialog(el, Dialog::ScrollingCapture);
+        self.scroll_select();
+    }
+
+    /// Capture... (SCW.cs StartStopAsync): stops a running capture, else selects a window.
+    fn scroll_start_stop(&mut self) {
+        if let Some(s) = self.scrolling.as_mut() {
+            s.stop = true;
+            self.dialogs.scrollwin.status = Some(crate::scrollwin::Status::Stopping);
+            self.redraw_dialogs();
+            return;
+        }
+        if !self.scroll_selecting && self.overlay.is_none() {
+            self.scroll_select();
+        }
+    }
+
+    /// SelectWindowAsync: the window minimises, and the region capture starts 250 ms later.
+    fn scroll_select(&mut self) {
+        self.scroll_selecting = true;
+        self.dialogs.scrollwin.close_options();
+        self.dialogs.scrollwin.busy = true;
+        if let Some(w) = self.dialog_window(Dialog::ScrollingCapture).and_then(|id| self.wins.get(&id)) {
+            w.window.set_minimized(true);
+        }
+        self.pending_delayed = Some((Delayed::Capture(Cmd::ScrollingCapture), Instant::now() + Duration::from_millis(250)));
+    }
+
+    /// The Scrolling capture window comes back (RestoreAndActivate).
+    fn scroll_restore(&mut self) {
+        self.dialogs.scrollwin.busy = self.scrolling.is_some();
+        if let Some(w) = self.dialog_window(Dialog::ScrollingCapture).and_then(|id| self.wins.get(&id)) {
+            w.window.set_minimized(false);
+            w.window.set_visible(true);
+            if std::env::var_os("LAWYERX_TEST_NOFOCUS").is_none() {
+                focus(&w.window);
+            }
+            w.window.request_redraw();
+        }
+    }
+
+    /// Starts scrolling `hwnd` in `area` (SCM StartCapture): the region frame, the window
+    /// activated, then the start delay.
+    fn start_scrolling(&mut self, el: &ActiveEventLoop, area: Rect, hwnd: Option<isize>) {
+        self.scroll_selecting = false;
+        let Some(hwnd) = hwnd.or_else(|| wins::top_level_at(area.center())) else {
+            self.dialogs.scrollwin.status = Some(crate::scrollwin::Status::Cancelled);
+            return self.scroll_restore();
+        };
+        let opts = self.scroll_opts();
+        let info = wins::window_info(hwnd as u64);
+        self.dialogs.scrollwin.clear();
+        self.dialogs.scrollwin.status = Some(crate::scrollwin::Status::Capturing);
+        let mut frame = Vec::new();
+        if opts.show_region {
+            let found = self.gfx.as_ref().and_then(|g| {
+                let m = g.monitors().iter().find(|m| m.rect.contains(area.center())).cloned()?;
+                Some((g.device_index_for_monitor(&m.id), m))
+            });
+            if let Some((device, m)) = found {
+                frame = self.create_record_frame(el, area, &m, device);
+            }
+        }
+        wins::bring_to_front(hwnd);
+        let now = Instant::now();
+        self.scrolling = Some(Scrolling {
+            area,
+            hwnd,
+            step: 0,
+            next_at: now + Duration::from_millis(opts.start_delay.max(0) as u64),
+            result: None,
+            prev: None,
+            combiner: lx_core::scrollstitch::Combiner::new(opts.auto_ignore_bottom),
+            stop: false,
+            frame,
+            started: now,
+            app: info.as_ref().map(|w| w.app.clone()).unwrap_or_default(),
+            title: info.map(|w| w.title).unwrap_or_default(),
+            opts,
+        });
+        self.dialogs.scrollwin.busy = true;
+        self.redraw_dialogs();
         log::info!("scrolling capture of {area:?} started");
     }
 
-    /// One step of scrolling capture; called when its time comes.
+    /// One turn of the capture loop (SCM:110-190); called when its time comes.
     fn scrolling_step(&mut self) {
         let Some(mut job) = self.scrolling.take() else { return };
-        // Moving the mouse is how to stop (the app has no keyboard focus to take Esc).
-        let now_at = wins::cursor_pos();
-        if (now_at.x - job.centre.x).abs() > 3 || (now_at.y - job.centre.y).abs() > 3 {
-            log::info!("scrolling capture stopped: the pointer moved");
+        if job.stop {
             return self.finish_scrolling(job);
         }
-        let Some(Ok(frame)) = self.grab(job.area) else {
-            log::warn!("scrolling capture: the area could not be read");
-            return self.finish_scrolling(job);
-        };
-        // Smooth scrolling keeps moving after the wheel; a frame counts once two grabs in a
-        // row agree (or after a second of trying), so the step is measured at rest.
-        job.tries += 1;
-        let settled = job.candidate.as_ref() == Some(&frame) || job.tries >= 8 || job.stitcher.is_none();
-        if !settled {
-            job.candidate = Some(frame);
-            job.next_at = Instant::now() + Duration::from_millis(120);
-            self.scrolling = Some(job);
-            return;
-        }
-        job.candidate = None;
-        job.tries = 0;
-        let done = match job.stitcher.as_mut() {
-            None => {
-                job.stitcher = Some(lx_core::stitch::Stitcher::new(frame));
-                false
+        if job.step == 0 {
+            job.step = 2;
+            if job.opts.auto_scroll_top {
+                // Home, and SB_TOP to the window, then the scroll delay.
+                wins::key_press(0x24);
+                wins::send_vscroll(job.hwnd, 6);
+                job.next_at = Instant::now() + Duration::from_millis(job.opts.scroll_delay.max(0) as u64);
+                self.scrolling = Some(job);
+                return;
             }
-            Some(s) => match s.push(frame) {
-                None => {
-                    log::info!("scrolling capture: the content jumped; stopping with what was stitched");
-                    true
-                }
-                Some(m) if m.scrolled == 0 => {
-                    // Smooth scrolling can still be moving; only a second still frame is the end.
-                    job.still += 1;
-                    job.still >= 2
-                }
-                Some(m) => {
-                    job.still = 0;
-                    // Aim each step at about 60% of the moving part, so frames overlap well.
-                    let per = job.per_notch.get_or_insert(m.scrolled as f32 / job.notches as f32);
-                    let body = (job.area.h as u32).saturating_sub(m.header + m.footer) as f32;
-                    job.notches = ((body * 0.6 / per.max(1.0)).floor() as i32).clamp(1, 15);
-                    false
-                }
-            },
+        }
+        let Some(Ok(last)) = self.grab(job.area) else {
+            log::warn!("scrolling capture: the area could not be read");
+            self.finish_scrolling(job);
+            self.dialogs.scrollwin.status = Some(crate::scrollwin::Status::Error("The screen could not be read.".into()));
+            return;
         };
-        // Textures stop at 16,384 px a side; a taller image could not be edited or pinned.
-        let tall = job.stitcher.as_ref().map(|s| s.frames >= 120 || s.height() >= MAX_STITCHED).unwrap_or(false);
-        if done || tall || job.started.elapsed() > Duration::from_secs(120) {
+        // The same picture twice: the bottom was reached.
+        if job.prev.as_ref() == Some(&last) {
             return self.finish_scrolling(job);
         }
-        wins::scroll_wheel(job.notches);
-        job.next_at = Instant::now() + Duration::from_millis(if job.still > 0 { 400 } else { 220 });
+        let amount = job.opts.amount.max(1);
+        match job.opts.method {
+            0 => {
+                wins::scroll_wheel(amount);
+            }
+            1 => (0..amount).for_each(|_| {
+                wins::key_press(0x28);
+            }),
+            2 => {
+                wins::key_press(0x22);
+            }
+            _ => (0..amount).for_each(|_| wins::send_vscroll(job.hwnd, 1)),
+        }
+        let t = Instant::now();
+        match job.combiner.combine(job.result.as_ref(), &last) {
+            Some(r) => job.result = Some(r),
+            None => return self.finish_scrolling(job),
+        }
+        // Textures stop at 16,384 px a side; a taller image could not be shown or edited.
+        if job.stop || job.result.as_ref().is_some_and(|r| r.height() >= MAX_STITCHED) {
+            return self.finish_scrolling(job);
+        }
+        job.prev = Some(last);
+        job.next_at = t + Duration::from_millis(job.opts.scroll_delay.max(0) as u64);
         self.scrolling = Some(job);
     }
 
+    /// The capture ended (SCW.cs:150-184): status, the result shown, the window back, and
+    /// Upload / Save when set to happen automatically.
     fn finish_scrolling(&mut self, job: Scrolling) {
-        let Some(s) = job.stitcher else {
-            log::info!("scrolling capture ended before the first frame");
-            self.pending_text_notice = Some("Scrolling capture stopped before it began (the mouse moved)".into());
-            let _ = self.proxy.send_event(UserEvent::Wake);
-            return;
-        };
-        let frames = s.frames;
-        let bitmap = s.finish_within(MAX_STITCHED);
-        log::info!("scrolling capture: {frames} frames stitched into {}x{} in {:.1} s", bitmap.width(), bitmap.height(), job.started.elapsed().as_secs_f32());
-        let rect = Rect::new(job.area.x, job.area.y, bitmap.width() as i32, bitmap.height() as i32);
-        let capture = Capture {
-            bitmap: Arc::new(bitmap),
-            rect,
-            app: job.foreground.as_ref().map(|w| w.app.clone()).unwrap_or_default(),
-            title: job.foreground.as_ref().map(|w| w.title.clone()).unwrap_or_default(),
-        };
-        self.deliver(capture, Instant::now());
+        for (id, _) in &job.frame {
+            self.close_window(*id);
+        }
+        let status = if job.result.is_some() { job.combiner.status } else { lx_core::scrollstitch::Status::Failed };
+        self.dialogs.scrollwin.status = Some(crate::scrollwin::Status::Done(status));
+        if let Some(mut r) = job.result {
+            if r.height() > MAX_STITCHED {
+                r = r.crop(Rect::new(0, 0, r.width() as i32, MAX_STITCHED as i32));
+            }
+            log::info!("scrolling capture: {}x{} in {:.1} s ({status:?})", r.width(), r.height(), job.started.elapsed().as_secs_f32());
+            self.dialogs.scrollwin.set_result(Arc::new(r));
+            self.scroll_source = Some((job.area, job.app, job.title));
+        }
+        self.scroll_restore();
+        if job.opts.auto_upload {
+            self.scroll_upload();
+        }
+        if std::mem::take(&mut self.scroll_close_after) {
+            if let Some(id) = self.dialog_window(Dialog::ScrollingCapture) {
+                self.close_window(id);
+            }
+        }
+    }
+
+    /// Upload / Save: the result through the task's after capture steps (UploadManager.RunImageTask).
+    fn scroll_upload(&mut self) {
+        let Some(bitmap) = self.dialogs.scrollwin.result() else { return };
+        let (area, app, title) = self.scroll_source.clone().unwrap_or_default();
+        let rect = Rect::new(area.x, area.y, bitmap.width() as i32, bitmap.height() as i32);
+        self.active_workflow = self.scroll_row;
+        self.deliver(Capture { bitmap, rect, app, title }, Instant::now());
     }
 
     fn begin_region(&mut self, el: &ActiveEventLoop, purpose: Purpose) {
@@ -1741,6 +1858,11 @@ impl App {
             }
         }
         let completed = std::mem::take(&mut ov.session.completed);
+        if capture.is_none() && ov.session.purpose == Purpose::Scroll && std::mem::take(&mut self.scroll_selecting) {
+            // SCW.cs:126-130: the selection was cancelled.
+            self.dialogs.scrollwin.status = Some(crate::scrollwin::Status::Cancelled);
+            self.scroll_restore();
+        }
         if capture.is_none() && ov.session.purpose == Purpose::Pin && std::mem::take(&mut self.pin_start_region) {
             // The Pin to screen window's region was cancelled: it shows again with why (PTSVM:54-66).
             self.dialogs.pinstart.busy = false;
@@ -1786,7 +1908,8 @@ impl App {
                 Purpose::ColorPicker | Purpose::Ruler | Purpose::Transparent | Purpose::PickCustomRegion => {}
                 Purpose::Scroll => {
                     // The overlay has to be gone before the first grab; start on the next turn.
-                    self.pending_scroll = Some(c.rect);
+                    let hwnd = ov.session.window_for(&c.rect).map(|h| h as isize);
+                    self.pending_scroll = Some((c.rect, hwnd));
                     let _ = self.proxy.send_event(UserEvent::Wake);
                 }
                 // Recording needs the event loop to make its windows; start it next turn.
@@ -2046,7 +2169,7 @@ impl App {
                 let rect = self.gfx.as_ref().and_then(|g| g.monitors().into_iter().find(|m| m.rect.contains(cursor)).map(|m| m.rect));
                 self.capture_direct(rect);
             }
-            CaptureKind::ScrollingCapture => self.begin_region(el, Purpose::Scroll),
+            CaptureKind::ScrollingCapture => self.scroll_hotkey(el),
             // Tools: their result is their own, so the workflow's steps do not apply.
             CaptureKind::Ocr => {
                 self.active_workflow = None;
@@ -2151,7 +2274,9 @@ impl App {
         match cmd {
             Cmd::Capture(a @ (Action::Region | Action::Fullscreen | Action::ActiveWindow | Action::LastRegion)) => self.schedule_capture(Cmd::Capture(a), Duration::ZERO),
             Cmd::Capture(a) => self.run_action(el, a),
-            Cmd::CaptureMonitor(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::ScrollingCapture | Cmd::RegionTransparent | Cmd::CustomRegion => self.schedule_capture(cmd, Duration::ZERO),
+            Cmd::CaptureMonitor(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::RegionTransparent | Cmd::CustomRegion => self.schedule_capture(cmd, Duration::ZERO),
+            // The Scrolling capture window minimises itself and selects (SCW.cs SelectWindowAsync).
+            Cmd::ScrollingCapture => self.scroll_hotkey(el),
             Cmd::CaptureWindow(id) => {
                 // As ShareX: bring the window forward, give it a moment to draw, then capture it.
                 wins::bring_to_front(id as isize);
@@ -3949,6 +4074,31 @@ impl App {
                     }
                 }
                 R::PinStart(r) => self.pending_pin_start.push(r),
+                R::Scroll(r) => {
+                    use crate::scrollwin::ScrollRequest as S;
+                    match r {
+                        S::Capture => self.scroll_start_stop(),
+                        S::Upload => self.scroll_upload(),
+                        S::Copy => {
+                            if let Some(b) = self.dialogs.scrollwin.result() {
+                                os::clipboard::set_image(b);
+                            }
+                        }
+                        S::OpenUrl(u) => wins::shell_open(std::path::Path::new(&u)),
+                        S::SaveOptions(o) => {
+                            let path = crate::scrollwin::PATH;
+                            match self.scroll_row.filter(|i| *i < self.settings.workflows.len()) {
+                                Some(i) => self.settings.workflows[i].task.set(path, o.to_value()),
+                                None => self.settings.task_mut().set(path, o.to_value()),
+                            }
+                            self.dialogs.scroll_opts = o;
+                            if let Err(e) = self.settings.save() {
+                                log::error!("could not save the scrolling capture options: {e}");
+                            }
+                        }
+                    }
+                    self.redraw_dialogs();
+                }
                 R::BgRemover(r) => {
                     use crate::bgremove::BgRequest as B;
                     let owner = self.dialog_window(Dialog::BackgroundRemover).and_then(|id| self.wins.get(&id)).map(|w| hwnd_of(&w.window).0 as isize).unwrap_or(0);
@@ -4793,8 +4943,8 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(msg) = self.pending_text_notice.take() {
                     self.show_notice(el, msg);
                 }
-                if let Some(area) = self.pending_scroll.take() {
-                    self.start_scrolling(area);
+                if let Some((area, hwnd)) = self.pending_scroll.take() {
+                    self.start_scrolling(el, area, hwnd);
                 }
                 if self.scrolling.as_ref().is_some_and(|s| Instant::now() >= s.next_at) {
                     self.scrolling_step();
@@ -4863,6 +5013,16 @@ impl ApplicationHandler<UserEvent> for App {
                     s.ui.close_panel();
                 }
                 win.window.request_redraw();
+            }
+            // Closing while capturing stops first (SCW.cs OnClosing).
+            WindowEvent::CloseRequested if win.kind == WinKind::Dialog(Dialog::ScrollingCapture) && self.scrolling.is_some() => {
+                self.scroll_close_after = true;
+                self.scroll_start_stop();
+                return;
+            }
+            // Activating the window stops a running capture (SCW.cs OnActivated).
+            WindowEvent::Focused(true) if win.kind == WinKind::Dialog(Dialog::ScrollingCapture) && self.scrolling.as_ref().is_some_and(|s| !s.stop) => {
+                self.scroll_start_stop();
             }
             WindowEvent::CloseRequested => {
                 if matches!(win.kind, WinKind::Overlay(_)) {
