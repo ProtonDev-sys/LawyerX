@@ -966,3 +966,37 @@ fn shots_about_window() {
     }
     rig.save("about-clicker.png");
 }
+
+/// ShareX's screen recorder setup bar: icons only, with labels, the Options panel and the
+/// start delay menu.
+#[test]
+#[ignore]
+fn shots_record_setup_bar() {
+    use crate::recsetup::{Draft, RecSetup};
+    let doc = crate::tasksettings::TaskDoc::default();
+    let shoot = |name: &str, labels: bool, options: Option<usize>, delay: bool| {
+        let mut d = Draft::of(&doc);
+        d.labels = labels;
+        d.start_delay_on = delay;
+        let mut bar = RecSetup::new(d, false);
+        bar.open_for_test(options, delay);
+        // Measure, then draw at the measured size.
+        let Some(mut rig) = Rig::new(900.0, 500.0, true) else { return };
+        rig.frame(vec![], |ui, _| {
+            bar.ui(ui, true);
+        });
+        let (w, h) = bar.want;
+        let Some(mut rig) = Rig::new(w, h, true) else { return };
+        for _ in 0..2 {
+            rig.frame(vec![], |ui, _| {
+                bar.ui(ui, true);
+            });
+        }
+        rig.save(name);
+    };
+    shoot("record-bar.png", false, None, false);
+    shoot("record-bar-labels.png", true, None, false);
+    shoot("record-bar-options.png", false, Some(0), false);
+    shoot("record-bar-delay.png", false, None, true);
+}
+

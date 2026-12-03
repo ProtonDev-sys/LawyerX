@@ -261,6 +261,14 @@ pub const HONOURED: &[&str] = &[
     "CaptureSettings.GIFFPS",
     "CaptureSettings.ScreenRecordShowCursor",
     "CaptureSettings.ScreenRecordSystemAudio",
+    "CaptureSettings.ScreenRecordShowBar",
+    "CaptureSettings.ScreenRecordStartDelayEnabled",
+    "CaptureSettings.ScreenRecordStartDelay",
+    "CaptureSettings.ScreenRecordFixedDuration",
+    "CaptureSettings.ScreenRecordDuration",
+    "CaptureSettings.ScreenRecordVideoBitrate",
+    "CaptureSettings.ScreenRecordShowTimer",
+    "CaptureSettings.ScreenRecordShowButtonLabels",
     "UploadSettings.NameFormatPattern",
     "UploadSettings.NameFormatPatternActiveWindow",
 ];
@@ -305,6 +313,14 @@ pub struct TaskView {
     /// The card shown after a capture (ShareX's toast notification).
     pub show_card: bool,
     pub card_seconds: f32,
+    /// The screen recorder setup bar shows before recording.
+    pub record_bar: bool,
+    /// Seconds to wait before recording starts, when on.
+    pub start_delay: Option<f32>,
+    /// Recording stops by itself after this many seconds, when on.
+    pub fixed_duration: Option<f32>,
+    pub bitrate_kbps: u32,
+    pub show_timer: bool,
     /// The toast's look and behaviour (ShareX's ToastWindow* settings).
     pub toast: crate::toast::ToastConfig,
     pub jpeg: bool,
@@ -363,6 +379,11 @@ impl TaskView {
             show_card: doc.bool("GeneralSettings.ShowToastNotificationAfterTaskCompleted"),
             card_seconds: doc.num("GeneralSettings.ToastWindowDuration").clamp(0.0, 60.0) as f32,
             toast: crate::toast::ToastConfig::of(doc),
+            record_bar: doc.bool("CaptureSettings.ScreenRecordShowBar"),
+            start_delay: doc.bool("CaptureSettings.ScreenRecordStartDelayEnabled").then(|| doc.num("CaptureSettings.ScreenRecordStartDelay").clamp(0.0, 3600.0) as f32).filter(|d| *d > 0.0),
+            fixed_duration: doc.bool("CaptureSettings.ScreenRecordFixedDuration").then(|| doc.num("CaptureSettings.ScreenRecordDuration").clamp(0.1, 86400.0) as f32),
+            bitrate_kbps: doc.num("CaptureSettings.ScreenRecordVideoBitrate").clamp(100.0, 200000.0) as u32,
+            show_timer: doc.bool("CaptureSettings.ScreenRecordShowTimer"),
             jpeg: format.eq_ignore_ascii_case("JPEG"),
             auto_jpeg: format.eq_ignore_ascii_case("PNG") && doc.bool("ImageSettings.ImageAutoUseJPEG"),
             jpeg_quality: doc.num("ImageSettings.ImageJPEGQuality").clamp(1.0, 100.0) as u8,

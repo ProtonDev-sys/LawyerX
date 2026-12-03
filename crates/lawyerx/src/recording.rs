@@ -15,6 +15,22 @@ use crate::overlay::Purpose;
 use crate::recbar;
 use std::path::PathBuf;
 
+/// The screen recorder setup bar while it is open (ShareX's ScreenRecorderBar).
+pub(super) struct SetupBar {
+    win: WindowId,
+    frame: Vec<WindowId>,
+    capture: Capture,
+    gif: bool,
+    row: Option<usize>,
+    area: Rect,
+    work: Rect,
+    scale: f32,
+    /// The size the window was last given, in pixels.
+    size: (u32, u32),
+    placed: bool,
+    pub(super) ui: crate::recsetup::RecSetup,
+}
+
 /// A finished recording, as reported back to the event loop.
 #[derive(Debug)]
 pub struct Recorded {
@@ -47,6 +63,16 @@ impl App {
 
     /// The record shortcut: start choosing an area, or stop the running recording.
     pub(super) fn toggle_recording(&mut self, el: &ActiveEventLoop, gif: bool) {
+        // While the setup bar is open the record shortcut means Record.
+        if self.rec_setup.is_some() {
+            self.setup_action(el, crate::recsetup::SetupAction::Record);
+            return;
+        }
+        // A recording waiting out its start delay: the shortcut calls it off.
+        if self.pending_record_at.take().is_some() {
+            self.setup_passed = false;
+            return;
+        }
         if self.recording.is_some() {
             self.stop_recording();
         } else if self.overlay.is_none() {
@@ -58,6 +84,10 @@ impl App {
     /// (ShareX's Start/Stop screen recording using active window / pre configured / last region).
     pub(super) fn record_from(&mut self, el: &ActiveEventLoop, from: crate::commands::RecordArea, gif: bool) {
         use crate::commands::RecordArea;
+        if self.rec_setup.is_some() {
+            self.setup_action(el, crate::recsetup::SetupAction::Record);
+            return;
+        }
         if self.recording.is_some() {
             self.stop_recording();
             return;
@@ -77,12 +107,22 @@ impl App {
         };
         let Some(Ok(bitmap)) = self.grab(area) else { return };
         self.record_view = Some(self.capture_view());
+        self.record_row = self.active_workflow;
         let capture = Capture { bitmap: Arc::new(bitmap), rect: area, app: String::new(), title: String::new() };
         self.start_recording(el, capture, gif);
     }
 
     /// Stops recording and deletes what was recorded (ShareX's Abort screen recording).
     pub(super) fn abort_recording(&mut self) {
+        // The abort shortcut cancels the setup bar or a pending delayed start.
+        if self.rec_setup.is_some() {
+            self.setup_cancel();
+            return;
+        }
+        if self.pending_record_at.take().is_some() {
+            self.setup_passed = false;
+            return;
+        }
         let Some(mut active) = self.recording.take() else { return };
         for id in active.bar.take().into_iter().chain(active.frame.drain(..)) {
             self.close_window(id);
@@ -115,6 +155,13 @@ impl App {
         let Some(monitor) = monitors.iter().max_by_key(|m| m.rect.intersect(&capture.rect).map(|r| r.area()).unwrap_or(0)).cloned() else { return };
         let Some(area) = capture.rect.intersect(&monitor.rect) else { return };
         let view = self.record_view.take().unwrap_or_else(|| self.settings.task().clone());
+        // ShareX's setup bar comes first, unless it was just confirmed.
+        if view.record_bar && !std::mem::take(&mut self.setup_passed) {
+            let row = self.record_row.take();
+            self.open_record_setup(el, Capture { rect: area, ..capture }, gif, row, &monitor);
+            return;
+        }
+        self.record_row = None;
         let now = chrono::Local::now();
         let stem = pipeline::file_name(now).trim_end_matches(".png").to_string();
         let path = if gif {
@@ -133,7 +180,7 @@ impl App {
             use os::record::{Options, Recorder, Target};
             let target = if area == monitor.rect { Target::Monitor(monitor.id.clone()) } else { Target::Region(area) };
             let t = &view;
-            let options = Options { fps: if gif { t.gif_fps.max(10) * 2 } else { t.fps }, bitrate_kbps: None, cursor: t.record_cursor, system_audio: t.system_audio && !gif, path: path.clone() };
+            let options = Options { fps: if gif { t.gif_fps.max(10) * 2 } else { t.fps }, bitrate_kbps: (!gif).then_some(t.bitrate_kbps), cursor: t.record_cursor, system_audio: t.system_audio && !gif, path: path.clone() };
             match Recorder::start(target, options) {
                 Ok(r) => Some(r),
                 Err(e) => {
@@ -234,10 +281,10 @@ impl App {
         {
             let rec = r.recorder.as_ref()?;
             let starting = matches!(rec.status(), os::record::Status::Starting);
-            Some(recbar::View { elapsed: rec.elapsed(), paused: rec.is_paused(), starting, gif: r.gif, clock: r.shown_at.elapsed().as_secs_f64() })
+            Some(recbar::View { elapsed: rec.elapsed(), paused: rec.is_paused(), starting, gif: r.gif, clock: r.shown_at.elapsed().as_secs_f64(), show_timer: r.view.show_timer })
         }
         #[cfg(not(feature = "record"))]
-        Some(recbar::View { elapsed: Duration::ZERO, paused: false, starting: true, gif: r.gif, clock: r.shown_at.elapsed().as_secs_f64() })
+        Some(recbar::View { elapsed: Duration::ZERO, paused: false, starting: true, gif: r.gif, clock: r.shown_at.elapsed().as_secs_f64(), show_timer: r.view.show_timer })
     }
 
     /// Checked on every bar redraw: a recorder that failed on its own is stopped, so the
@@ -246,7 +293,9 @@ impl App {
         #[cfg(feature = "record")]
         {
             let failed = self.recording.as_ref().and_then(|r| r.recorder.as_ref()).map(|rec| matches!(rec.status(), os::record::Status::Failed(_))).unwrap_or(false);
-            if failed {
+            // "Use fixed duration": stop once the recording is that long.
+            let done = self.recording.as_ref().is_some_and(|r| r.view.fixed_duration.zip(r.recorder.as_ref()).is_some_and(|(d, rec)| rec.elapsed().as_secs_f32() >= d));
+            if failed || done {
                 self.stop_recording();
             }
         }
@@ -271,6 +320,10 @@ impl App {
     /// Stops and finalises on a worker thread: writing the file index (and, for a GIF,
     /// the conversion) must not freeze the interface.
     pub(super) fn stop_recording(&mut self) {
+        if self.rec_setup.is_some() {
+            self.setup_cancel();
+            return;
+        }
         let Some(mut active) = self.recording.take() else { return };
         for id in active.bar.take().into_iter().chain(active.frame.drain(..)) {
             self.close_window(id);
@@ -409,3 +462,139 @@ fn to_gif(done: &os::record::Finished, settings: &crate::settings::RecordingSett
     log::info!("GIF made from {frames} frames in {:.0} ms ({} KB)", t.elapsed().as_secs_f64() * 1000.0, bytes / 1024);
     Ok(Recorded { path, duration, width: w, height: h, bytes, gif: true })
 }
+
+impl App {
+    // ---- the setup bar (ShareX's ScreenRecorderBar) ----
+
+    /// Opens the bar for this area (ScreenRecordManager.StartRecording), with the area outlined.
+    fn open_record_setup(&mut self, el: &ActiveEventLoop, capture: Capture, gif: bool, row: Option<usize>, monitor: &MonitorInfo) {
+        let doc = match row.and_then(|i| self.settings.workflows.get(i)).filter(|w| w.custom()) {
+            Some(w) => self.settings.row_doc(w),
+            None => self.settings.task_doc().clone(),
+        };
+        let draft = crate::recsetup::Draft::of(&doc);
+        let Some(gfx) = self.gfx.as_ref() else { return };
+        let device = gfx.device_index_for_monitor(&monitor.id);
+        let area = capture.rect;
+        let work = wins::work_area_at(monitor.rect.center()).and_then(|r| r.intersect(&monitor.rect)).unwrap_or(monitor.rect);
+        let size = PhysicalSize::new((520.0 * monitor.scale).round() as u32, (46.0 * monitor.scale).round() as u32);
+        let attrs = Window::default_attributes()
+            .with_title("Built-in screen recorder")
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_visible(false)
+            .with_position(PhysicalPosition::new(work.x, work.y))
+            .with_inner_size(size)
+            .with_window_level(WindowLevel::AlwaysOnTop)
+            .with_skip_taskbar(true)
+            .with_undecorated_shadow(true)
+            .with_corner_preference(CornerPreference::Round);
+        let window = match el.create_window(attrs) {
+            Ok(w) => Arc::new(w),
+            Err(e) => {
+                log::error!("could not create the recorder bar: {e}");
+                return;
+            }
+        };
+        let hwnd = hwnd_of(&window);
+        // A tool window (not in Alt+Tab), kept out of captures; it does take focus.
+        wins::make_tool_window(hwnd.0 as isize, std::env::var_os("LAWYERX_TEST_CAPTURABLE").is_none());
+        let Some(surface) = self.painters.get(device).and_then(|p| p.create_surface(hwnd, size.width, size.height).map_err(|e| log::error!("could not create the recorder bar surface: {e}")).ok()) else { return };
+        let id = window.id();
+        let (egui, input) = self.new_egui(&window, id);
+        self.wins.insert(id, Win { window, kind: WinKind::RecSetup, egui, input, surface, device, repaint_at: None, last_present: Instant::now(), frame_tex: None, monitor: Some(monitor.clone()) });
+        let frame = self.create_record_frame(el, area, monitor, device);
+        self.rec_setup = Some(SetupBar { win: id, frame, capture, gif, row, area, work, scale: monitor.scale, size: (size.width, size.height), placed: false, ui: crate::recsetup::RecSetup::new(draft, gif) });
+        // The first frame measures the bar; it is then sized, placed and shown.
+        self.render(id);
+        if let Some(w) = self.wins.get(&id) {
+            w.window.set_visible(true);
+            w.window.focus_window();
+            w.window.request_redraw();
+        }
+    }
+
+    /// After each frame of the bar: fit the window to its content and act on what it asked.
+    pub(super) fn setup_after_frame(&mut self, id: WindowId, action: Option<crate::recsetup::SetupAction>) {
+        if let Some(s) = self.rec_setup.as_mut() {
+            let (w, h) = s.ui.want;
+            let want = ((w * s.scale).round().max(1.0) as u32, (h * s.scale).round().max(1.0) as u32);
+            if let Some(win) = self.wins.get(&id) {
+                if want != s.size || !s.placed {
+                    s.size = want;
+                    let size = (want.0 as i32, want.1 as i32);
+                    let (x, y) = if s.placed {
+                        // Keep where the user put it, inside the work area.
+                        let p = win.window.outer_position().map(|p| (p.x, p.y)).unwrap_or((s.work.x, s.work.y));
+                        (p.0.clamp(s.work.x, (s.work.right() - size.0).max(s.work.x)), p.1.clamp(s.work.y, (s.work.bottom() - size.1).max(s.work.y)))
+                    } else {
+                        crate::recsetup::place(s.area, s.work, size, s.scale)
+                    };
+                    s.placed = true;
+                    win.window.set_outer_position(PhysicalPosition::new(x, y));
+                    let _ = win.window.request_inner_size(PhysicalSize::new(want.0, want.1));
+                    win.window.request_redraw();
+                }
+            }
+        }
+        match action {
+            Some(crate::recsetup::SetupAction::Drag) => {
+                if let Some(win) = self.wins.get(&id) {
+                    let _ = win.window.drag_window();
+                }
+            }
+            Some(a) => {
+                self.pending_setup_action = Some(a);
+                let _ = self.proxy.send_event(UserEvent::Wake);
+            }
+            None => {}
+        }
+    }
+
+    /// Writes the bar's draft into the settings that own the capture settings (the hotkey
+    /// row's own, or the defaults), on Record and on Cancel alike (SRBS:43-88).
+    fn setup_commit(&mut self) -> Option<SetupBar> {
+        let s = self.rec_setup.take()?;
+        if let Some(d) = s.ui.draft.as_ref() {
+            let own = s.row.filter(|&i| self.settings.workflows.get(i).is_some_and(|w| w.custom() && !w.task.bool("UseDefaultCaptureSettings")));
+            match own {
+                Some(i) => d.write(&mut self.settings.workflows[i].task),
+                None => d.write(self.settings.task_mut()),
+            }
+            if let Err(e) = self.settings.save() {
+                log::error!("could not save settings: {e}");
+            }
+        }
+        for id in std::iter::once(s.win).chain(s.frame.iter().copied()) {
+            self.close_window(id);
+        }
+        Some(s)
+    }
+
+    fn setup_cancel(&mut self) {
+        self.setup_commit();
+    }
+
+    pub(super) fn setup_action(&mut self, el: &ActiveEventLoop, action: crate::recsetup::SetupAction) {
+        use crate::recsetup::SetupAction as A;
+        match action {
+            A::Cancel => self.setup_cancel(),
+            A::Drag => {}
+            A::Record => {
+                let Some(s) = self.setup_commit() else { return };
+                // Record with what was just saved.
+                let view = self.settings.view_for(s.row.and_then(|i| self.settings.workflows.get(i)));
+                let delay = view.start_delay;
+                self.record_view = Some(view);
+                self.setup_passed = true;
+                match delay {
+                    Some(d) => {
+                        self.pending_record_at = Some((s.capture, s.gif, Instant::now() + Duration::from_secs_f32(d)));
+                    }
+                    None => self.start_recording(el, s.capture, s.gif),
+                }
+            }
+        }
+    }
+}
+

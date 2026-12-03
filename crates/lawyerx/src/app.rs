@@ -187,6 +187,8 @@ enum WinKind {
     Main,
     /// Controls shown while recording.
     RecBar,
+    /// The screen recorder setup bar (before recording).
+    RecSetup,
     /// One edge of the frame around the recorded area.
     RecFrame,
     /// A capture pinned to the screen; the number keys into `App::pins`.
@@ -256,6 +258,16 @@ pub struct App {
     toast_config: Option<toast::ToastConfig>,
     /// When the toast's timers look again.
     toast_next: Option<Instant>,
+    /// The screen recorder setup bar, while it is open.
+    rec_setup: Option<recording::SetupBar>,
+    /// The hotkey row a recording runs for (its settings are the ones the bar edits).
+    record_row: Option<usize>,
+    /// The setup bar was just confirmed: the next start records at once.
+    setup_passed: bool,
+    /// A recording waiting out its start delay.
+    pending_record_at: Option<(Capture, bool, Instant)>,
+    /// What the setup bar asked for, carried out on the next turn of the event loop.
+    pending_setup_action: Option<crate::recsetup::SetupAction>,
     /// The settings a recording started from a hotkey with its own settings uses.
     record_view: Option<crate::tasksettings::TaskView>,
     pending_edit: Option<Capture>,
@@ -500,6 +512,11 @@ impl App {
             pending_toast: None,
             toast_config: None,
             toast_next: None,
+            rec_setup: None,
+            record_row: None,
+            setup_passed: false,
+            pending_record_at: None,
+            pending_setup_action: None,
             window_capture: false,
             record_view: None,
             pending_edit: None,
@@ -1808,6 +1825,7 @@ impl App {
                 // A recording hotkey with its own capture settings records with them.
                 if matches!(a, Action::Record | Action::RecordGif) && w.custom() && !self.recording_active() {
                     self.record_view = Some(self.settings.view_for(Some(&w)));
+                    self.record_row = Some(i);
                 }
                 return self.run_action(el, a);
             }
@@ -2296,6 +2314,7 @@ impl App {
         let mut outcome = None;
         let mut toast_action = None;
         let mut recbar_action = None;
+        let mut setup_action = None;
         let mut pin_action = None;
         let kind = win.kind.clone();
         let recbar_view = if kind == WinKind::RecBar { self.recbar_view() } else { None };
@@ -2383,6 +2402,15 @@ impl App {
                 })
             }
             WinKind::RecFrame => win.egui.run_ui(raw, |_| {}),
+            WinKind::RecSetup => {
+                let dark = self.dark;
+                let mut state = self.rec_setup.as_mut();
+                win.egui.run_ui(raw, |ui| {
+                    if let Some(s) = state.as_deref_mut() {
+                        setup_action = s.ui.ui(ui, dark);
+                    }
+                })
+            }
             WinKind::Pin(pid) => {
                 let painter = &self.painters[win.device];
                 let surface = &mut win.surface;
@@ -2485,6 +2513,9 @@ impl App {
         }
         if let Some(action) = recbar_action {
             self.recbar_action(action);
+        }
+        if kind == WinKind::RecSetup {
+            self.setup_after_frame(id, setup_action);
         }
         if let (WinKind::Pin(pid), Some(action)) = (&kind, pin_action) {
             self.pin_action(id, *pid, action);
@@ -4251,6 +4282,14 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some((capture, gif)) = self.pending_recording.take() {
                     self.start_recording(el, capture, gif);
                 }
+                if let Some(a) = self.pending_setup_action.take() {
+                    self.setup_action(el, a);
+                }
+                if self.pending_record_at.as_ref().is_some_and(|(_, _, at)| Instant::now() >= *at) {
+                    if let Some((capture, gif, _)) = self.pending_record_at.take() {
+                        self.start_recording(el, capture, gif);
+                    }
+                }
                 if let Some(command) = self.pending_command.take() {
                     self.run_palette_command(el, command);
                 }
@@ -4285,6 +4324,18 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
             WindowEvent::CloseRequested if matches!(win.kind, WinKind::RecBar | WinKind::RecFrame) => return,
+            WindowEvent::CloseRequested if win.kind == WinKind::RecSetup => {
+                self.pending_setup_action = Some(crate::recsetup::SetupAction::Cancel);
+                let _ = self.proxy.send_event(UserEvent::Wake);
+                return;
+            }
+            WindowEvent::Focused(false) if win.kind == WinKind::RecSetup => {
+                // Losing focus closes the open settings panel.
+                if let Some(s) = self.rec_setup.as_mut() {
+                    s.ui.close_panel();
+                }
+                win.window.request_redraw();
+            }
             WindowEvent::CloseRequested => {
                 if matches!(win.kind, WinKind::Overlay(_)) {
                     if self.overlay.is_some() {
@@ -4374,6 +4425,13 @@ impl ApplicationHandler<UserEvent> for App {
         let mut next: Option<Instant> = None;
         if self.toast_next.is_some_and(|at| at <= now) {
             self.toast_tick();
+        }
+        if let Some((_, _, at)) = &self.pending_record_at {
+            if *at <= now {
+                let _ = self.proxy.send_event(UserEvent::Wake);
+            } else {
+                next = Some(next.map_or(*at, |n: Instant| n.min(*at)));
+            }
         }
         if let Some(at) = self.toast_next {
             next = Some(at);

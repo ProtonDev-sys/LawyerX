@@ -937,3 +937,16 @@ impl EncodeWide for std::ffi::OsStr {
         self.encode_wide().collect()
     }
 }
+
+/// A tool window (out of Alt+Tab and the taskbar) that still takes focus, optionally hidden
+/// from screen capture.
+pub fn make_tool_window(hwnd: isize, hide_from_capture: bool) {
+    let hwnd = HWND(hwnd as *mut _);
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW.0 as isize);
+        if hide_from_capture {
+            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        }
+    }
+}

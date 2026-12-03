@@ -24,6 +24,8 @@ pub struct View {
     pub gif: bool,
     /// Seconds since the bar appeared, for the pulse of the recording dot.
     pub clock: f64,
+    /// "Show recording timer".
+    pub show_timer: bool,
 }
 
 pub fn format_elapsed(d: Duration) -> String {
@@ -64,7 +66,7 @@ pub fn ui(ui: &mut egui::Ui, view: &View) -> Option<Action> {
         let pulse = 0.65 + 0.35 * ((view.clock * std::f64::consts::PI).sin().abs() as f32);
         ui.painter().circle_filled(dot, 5.5, p.danger.gamma_multiply(pulse));
     }
-    let time = if view.starting { "Starting…".to_string() } else { format_elapsed(view.elapsed) };
+    let time = if view.starting { "Starting…".to_string() } else if view.show_timer { format_elapsed(view.elapsed) } else { "Recording".to_string() };
     let font = if view.starting { theme::ui(12.5) } else { theme::mono(13.0) };
     ui.painter().text(pos2(full.min.x + 32.0, y), Align2::LEFT_CENTER, time, font, if view.paused { p.dim } else { p.text });
     let kind = if view.gif { "GIF" } else { "Video" };

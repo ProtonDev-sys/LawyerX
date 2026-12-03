@@ -33,6 +33,7 @@ mod palette;
 mod pin;
 mod pipeline;
 mod recbar;
+mod recsetup;
 mod services;
 mod settings;
 mod settingsui;
