@@ -8,6 +8,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod about;
+mod aftercapture;
 mod actionedit;
 mod app;
 mod autocapture;

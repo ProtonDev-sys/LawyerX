@@ -189,6 +189,8 @@ enum WinKind {
     RecBar,
     /// The screen recorder setup bar (before recording).
     RecSetup,
+    /// ShareX's After capture window for one capture; the number keys into `App::afters`.
+    AfterCapture(u64),
     /// One edge of the frame around the recorded area.
     RecFrame,
     /// A capture pinned to the screen; the number keys into `App::pins`.
@@ -260,6 +262,14 @@ pub struct App {
     toast_next: Option<Instant>,
     /// The screen recorder setup bar, while it is open.
     rec_setup: Option<recording::SetupBar>,
+    /// Captures waiting in their After capture window.
+    afters: HashMap<u64, PendingAfter>,
+    after_seq: u64,
+    /// After capture windows to open on the next turn.
+    pending_after: Vec<u64>,
+    /// The After capture window's choice for the capture delivered next: its hotkey row,
+    /// settings, steps and file name.
+    after_override: Option<(Option<usize>, crate::tasksettings::TaskView, crate::settings::Tasks, String)>,
     /// The hotkey row a recording runs for (its settings are the ones the bar edits).
     record_row: Option<usize>,
     /// The setup bar was just confirmed: the next start records at once.
@@ -519,6 +529,10 @@ impl App {
             toast_config: None,
             toast_next: None,
             rec_setup: None,
+            afters: HashMap::new(),
+            after_seq: 0,
+            pending_after: Vec::new(),
+            after_override: None,
             record_row: None,
             setup_passed: false,
             pending_setup_action: None,
@@ -1788,12 +1802,34 @@ impl App {
         self.last_capture_at = Some(Instant::now());
         self.last_capture_rect = Some(capture.rect);
         // A workflow's own steps, or the defaults from After capture.
-        let row = self.active_workflow;
-        let workflow = self.active_workflow.take().and_then(|i| self.settings.workflows.get(i).cloned());
+        let after = self.after_override.take();
+        let row = match &after {
+            Some(a) => a.0,
+            None => self.active_workflow,
+        };
+        self.active_workflow = None;
+        let workflow = row.and_then(|i| self.settings.workflows.get(i).cloned());
         // The hotkey's own settings (with what it takes from the defaults), or the defaults.
-        let view = self.settings.view_for(workflow.as_ref());
-        let tasks = self.forced_tasks.take().unwrap_or_else(|| crate::settings::Tasks::of(&view, self.settings.upload_to.as_deref()));
+        let view = match &after {
+            Some(a) => a.1.clone(),
+            None => self.settings.view_for(workflow.as_ref()),
+        };
+        // ShareX's After capture window comes first (UploadManager.RunImageTask); never for
+        // auto capture.
+        if after.is_none() && self.forced_tasks.is_none() && view.after_capture_window {
+            self.ask_after_capture(capture, since, row, workflow.as_ref());
+            return;
+        }
+        let (tasks, name) = match after {
+            Some((_, _, tasks, name)) => (tasks, Some(name).filter(|n| !n.is_empty())),
+            None => (self.forced_tasks.take().unwrap_or_else(|| crate::settings::Tasks::of(&view, self.settings.upload_to.as_deref())), None),
+        };
         let mut format = self.settings.format_of(&view);
+        // The name typed in the After capture window.
+        if let Some(n) = name {
+            format.pattern = n;
+            self.window_capture = false;
+        }
         // ShareX names window captures with their own pattern ("%pn_%ra{10}").
         if std::mem::take(&mut self.window_capture) && !view.name_pattern_window.trim().is_empty() {
             format.pattern = view.name_pattern_window.clone();
@@ -2561,6 +2597,23 @@ impl App {
                     }
                 })
             }
+            WinKind::AfterCapture(aid) => {
+                let painter = &self.painters[win.device];
+                let surface = &mut win.surface;
+                let mut state = self.afters.get_mut(aid);
+                let dark = self.dark;
+                win.egui.run_ui(raw, |ui| {
+                    if let Some(a) = state.as_deref_mut() {
+                        if a.ui.tex.is_none() {
+                            if let Some(b) = a.ui.bitmap.clone() {
+                                let mut gpu = Gpu { painter, surface: &mut *surface };
+                                a.ui.tex = gpu.upload(&b.thumbnail(1600, 1200), false);
+                            }
+                        }
+                        a.ui.ui(ui, dark);
+                    }
+                })
+            }
             WinKind::Editor(eid) => {
                 let painter = &self.painters[win.device];
                 let surface = &mut win.surface;
@@ -2632,6 +2685,12 @@ impl App {
         }
         if let Some(action) = recbar_action {
             self.recbar_action(action);
+        }
+        if let WinKind::AfterCapture(aid) = kind {
+            if self.afters.get(&aid).is_some_and(|a| a.ui.result.is_some()) {
+                self.after_capture_done(id, aid);
+                return;
+            }
         }
         if kind == WinKind::RecSetup {
             self.setup_after_frame(id, setup_action);
@@ -4309,6 +4368,10 @@ impl App {
             if win.kind == WinKind::Main {
                 self.main = None;
             }
+            if let WinKind::AfterCapture(aid) = win.kind {
+                // Closed with the title bar: cancelled.
+                self.afters.remove(&aid);
+            }
             if let WinKind::Pin(pid) = win.kind {
                 self.pins.remove(&pid);
             }
@@ -4403,6 +4466,17 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 if let Some((capture, copied)) = self.pending_toast.take() {
                     self.show_toast(el, capture, copied);
+                }
+                for id in std::mem::take(&mut self.pending_after) {
+                    if let Some(w) = self.open_app_window(el, WinKind::AfterCapture(id), "LawyerX - After capture", (1040.0, 680.0), (820.0, 540.0)) {
+                        // Topmost, as ShareX's.
+                        if let Some(win) = self.wins.get(&w) {
+                            win.window.set_window_level(WindowLevel::AlwaysOnTop);
+                        }
+                        self.show_new(w);
+                    } else {
+                        self.afters.remove(&id);
+                    }
                 }
                 if let Some(capture) = self.pending_edit.take() {
                     let row = self.pending_edit_row.take();
@@ -4699,3 +4773,55 @@ impl ToastJob {
         t.can_run(action).then(|| ToastJob { action, capture: t.capture.clone(), file: t.file().cloned(), url: t.url().map(String::from) })
     }
 }
+
+/// A capture waiting in its After capture window.
+struct PendingAfter {
+    ui: crate::aftercapture::AfterWin,
+    capture: Capture,
+    since: Instant,
+    row: Option<usize>,
+    /// The task's settings (the hotkey's own, or the defaults), changed on Continue.
+    doc: crate::tasksettings::TaskDoc,
+}
+
+impl App {
+    /// Opens the After capture window for this capture (TaskHelpers.ShowAfterCaptureWindow).
+    fn ask_after_capture(&mut self, capture: Capture, since: Instant, row: Option<usize>, workflow: Option<&crate::settings::Workflow>) {
+        let doc = workflow.filter(|w| w.custom()).map(|w| self.settings.row_doc(w)).unwrap_or_else(|| self.settings.task_doc().clone());
+        let flags: Vec<String> = doc.flags("AfterCaptureJob").into_iter().map(String::from).collect();
+        let upload: Vec<String> = doc.flags("AfterUploadJob").into_iter().map(String::from).collect();
+        let destinations: Vec<String> = self.settings.destinations.iter().map(|d| d.name.clone()).collect();
+        let view = crate::tasksettings::TaskView::of(&doc);
+        let full = pipeline::name_from_pattern(&self.settings.format_of(&view).pattern, chrono::Local::now(), &capture.app, &capture.title, "x");
+        let name = full.strip_suffix(".x").unwrap_or(&full).to_string();
+        let ui = crate::aftercapture::AfterWin::new(Some(capture.bitmap.clone()), false, flags, upload, destinations, self.settings.upload_to.as_deref(), name);
+        self.after_seq += 1;
+        let id = self.after_seq;
+        self.afters.insert(id, PendingAfter { ui, capture, since, row, doc });
+        self.pending_after.push(id);
+        let _ = self.proxy.send_event(UserEvent::Wake);
+    }
+
+    /// Continue, Copy image or Cancel in an After capture window.
+    fn after_capture_done(&mut self, win: WindowId, id: u64) {
+        let Some(mut a) = self.afters.remove(&id) else { return };
+        self.close_window(win);
+        match a.ui.result.take() {
+            Some(crate::aftercapture::AfterResult::Continue { capture, upload, destination, name }) => {
+                a.doc.set("AfterCaptureJob", if capture.is_empty() { "None".to_string() } else { capture.join(", ") });
+                a.doc.set("AfterUploadJob", if upload.is_empty() { "None".to_string() } else { upload.join(", ") });
+                let view = crate::tasksettings::TaskView::of(&a.doc);
+                let dest = destination.or_else(|| self.settings.upload_to.clone());
+                let tasks = crate::settings::Tasks::of(&view, dest.as_deref());
+                self.after_override = Some((a.row, view, tasks, name));
+                self.deliver(a.capture, a.since);
+            }
+            Some(crate::aftercapture::AfterResult::CopyImage) => {
+                os::clipboard::set_image(a.capture.bitmap.clone());
+                let _ = self.proxy.send_event(UserEvent::Wake);
+            }
+            _ => {}
+        }
+    }
+}
+

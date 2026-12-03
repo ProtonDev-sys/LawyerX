@@ -1047,3 +1047,30 @@ fn shots_auto_capture_window() {
     rig.save("auto-capture-running.png");
 }
 
+/// ShareX's After capture window for a capture (goal Copy image), then with Copy URL.
+#[test]
+#[ignore]
+fn shots_after_capture_window() {
+    use crate::aftercapture::AfterWin;
+    let bitmap = std::sync::Arc::new(fake_window(1280, 720, [0x30, 0x8C, 0xF2, 255]));
+    let flags: Vec<String> = ["CopyImageToClipboard", "SaveImageToFile"].iter().map(|s| s.to_string()).collect();
+    let mut w = AfterWin::new(Some(bitmap.clone()), false, flags, vec!["CopyURLToClipboard".into()], vec!["Imgur".into()], Some("Imgur"), "LawyerX_2026-12-03_14-02-11".into());
+    let Some(mut rig) = Rig::new(1040.0, 680.0, true) else { return };
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, gpu| {
+            if w.tex.is_none() {
+                w.tex = gpu.upload(&bitmap.thumbnail(1600, 1200), false);
+            }
+            w.ui(ui, true);
+        });
+    }
+    rig.save("after-capture.png");
+    // Pick Copy URL (the fifth goal).
+    let at = pos2(18.0 + 4.0 + 8.0 + 40.0, 64.0 + 14.0 + 4.0 + 6.0 + 20.0 + 36.0 + 10.0 + 4.0 * 44.0 + 13.0);
+    for events in click(at) {
+        rig.frame(events, |ui, _| w.ui(ui, true));
+    }
+    rig.frame(vec![], |ui, _| w.ui(ui, true));
+    rig.save("after-capture-url.png");
+}
+
