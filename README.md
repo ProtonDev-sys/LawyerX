@@ -53,6 +53,7 @@ that lives).
 
 | File | What it holds |
 |---|---|
+| [docs/guide.md](docs/guide.md) | Every feature and key, for users |
 | [docs/architecture.md](docs/architecture.md) | Crates, threads, the hotkey path, where things live |
 | [docs/decisions.md](docs/decisions.md) | Why each significant choice was made, with the evidence |
 | [docs/benchmarks.md](docs/benchmarks.md) | Targets, method, and every measured number |
