@@ -100,6 +100,8 @@ pub enum Job {
     /// `save_as` asks where to save it as well (Save image to file as...), owned by that window.
     Add { seq: u64, capture: Capture, save_dir: Option<PathBuf>, clipboard_generation: Option<u64>, remember: bool, index_text: bool, upload: Option<Destination>, format: SaveFormat, actions: Vec<crate::pipeline::ExternalProgram>, save_as: Option<(isize, PathBuf)> },
     SetUrl { id: i64, url: String },
+    /// The file a history entry ended up as (after Save as or actions).
+    SetPath { id: i64, path: Option<PathBuf>, bytes: u64 },
     /// Record a finished screen recording (already on disk).
     /// A file that already exists (a recording, or an image chosen with Upload file): kept in
     /// history and, if asked, uploaded as its own bytes.
@@ -309,32 +311,47 @@ impl Services {
                                 let saved = path.clone();
                                 let default_name = name.clone().unwrap_or_else(|| pipeline::file_name(now));
                                 let screenshots = screenshots.map(|d| pipeline::folder_from_pattern(&format.sub_folder, now, &capture.app, &capture.title).map(|sub| d.join(sub)).unwrap_or(d));
+                                let jpeg_quality = format.jpeg_quality;
                                 let _ = std::thread::Builder::new().name("lx-after-save".into()).spawn(move || {
-                                    let mut file = saved;
+                                    let mut file = saved.clone();
                                     if let (Some(owner), Some((data, ext, _))) = (save_as, encoded.as_ref()) {
-                                        if let Some(p) = save_with_dialog(owner, &bitmap, data, ext, &default_name, screenshots.as_deref()) {
+                                        if let Some(p) = save_with_dialog(owner, &bitmap, data, ext, &default_name, screenshots.as_deref(), jpeg_quality) {
                                             file = Some(p);
                                         }
                                     }
-                                    let done = match file {
-                                        Some(f) if !actions.is_empty() => run_actions(&actions, f),
-                                        other => other,
+                                    // An action that leaves no file stops the task: nothing is uploaded
+                                    // (WorkerTask.DoFileJobs returns false).
+                                    let (done, failed) = match file {
+                                        Some(f) if !actions.is_empty() => match run_actions(&actions, f) {
+                                            Some(p) => (Some(p), false),
+                                            None => (None, true),
+                                        },
+                                        other => (other, false),
+                                    };
+                                    // History points at the file the task ended with.
+                                    if let (Some(id), true) = (id, done != saved) {
+                                        let bytes = done.as_ref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0);
+                                        let _ = store.send(Job::SetPath { id, path: done.clone(), bytes });
+                                    }
+                                    let skip = |why: String| {
+                                        log::warn!("{why}");
+                                        let _ = proxy.send_event(UserEvent::Service(Reply::Uploaded { seq, destination: String::new(), result: Err(why) }));
                                     };
                                     match (upload, done.as_ref()) {
-                                        (Some(dest), Some(p)) => {
-                                            match std::fs::read(p) {
-                                                Ok(bytes) => {
-                                                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| pipeline::file_name(now));
-                                                    spawn_upload(seq, dest, name, Arc::new(bytes), mime_of(p), id, store, proxy.clone());
-                                                }
-                                                Err(e) => log::error!("could not read {} to upload it: {e}", p.display()),
+                                        (Some(_), _) if failed => skip("An action left no file, so nothing was uploaded".into()),
+                                        (Some(dest), Some(p)) => match std::fs::read(p) {
+                                            Ok(bytes) => {
+                                                // The capture's own name, with the extension of the file sent.
+                                                let ext = p.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+                                                let name = Path::new(&default_name).with_extension(ext).to_string_lossy().into_owned();
+                                                spawn_upload(seq, dest, name, Arc::new(bytes), mime_of(p), id, store, proxy.clone());
                                             }
-                                        }
-                                        (Some(dest), None) => {
-                                            if let Some((data, _, mime)) = encoded {
-                                                spawn_upload(seq, dest, default_name, data, mime, id, store, proxy.clone());
-                                            }
-                                        }
+                                            Err(e) => skip(format!("could not read {} to upload it: {e}", p.display())),
+                                        },
+                                        (Some(dest), None) => match encoded {
+                                            Some((data, _, mime)) => spawn_upload(seq, dest, default_name, data, mime, id, store, proxy.clone()),
+                                            None => skip("nothing to upload".into()),
+                                        },
                                         _ => {}
                                     }
                                     let _ = proxy.send_event(UserEvent::Service(Reply::ActionsDone { seq, path: done }));
@@ -395,6 +412,12 @@ impl Services {
                             if id.is_some() {
                                 reply(Reply::Changed);
                             }
+                        }
+                        Job::SetPath { id, path, bytes } => {
+                            if let Some(h) = history.as_ref() {
+                                let _ = h.set_path(id, path.as_ref().map(|p| p.to_string_lossy()).as_deref(), bytes);
+                            }
+                            reply(Reply::Changed);
                         }
                         Job::SetUrl { id, url } => {
                             if let Some(h) = history.as_ref() {
@@ -544,19 +567,25 @@ static LAST_SAVE_DIR: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(
 
 /// Save image to file as...: asks where, until a file is written or the dialog is cancelled
 /// (WorkerTask.DoAfterCaptureJobs). Another format than the task's is encoded on the spot.
-fn save_with_dialog(owner: isize, bitmap: &Bitmap, data: &[u8], ext: &str, name: &str, screenshots: Option<&Path>) -> Option<PathBuf> {
+fn save_with_dialog(owner: isize, bitmap: &Bitmap, data: &[u8], ext: &str, name: &str, screenshots: Option<&Path>, jpeg_quality: u8) -> Option<PathBuf> {
     let filters = [("PNG (*.png)", "*.png"), ("JPEG (*.jpg, *.jpeg, *.jpe, *.jfif)", "*.jpg;*.jpeg;*.jpe;*.jfif"), ("Bitmap (*.bmp)", "*.bmp"), ("All files (*.*)", "*.*")];
     let index = if ext == "jpg" { 1 } else { 0 };
     loop {
         let start = LAST_SAVE_DIR.lock().ok().and_then(|d| d.clone()).filter(|d| d.is_dir()).or_else(|| screenshots.map(Path::to_path_buf));
         let title = format!("Choose a folder to save {name}");
-        let chosen = lx_platform::os::wins::save_file(owner, &title, name, start.as_deref(), &filters, index, ext)?;
+        let mut chosen = lx_platform::os::wins::save_file(owner, &title, name, start.as_deref(), &filters, index, ext)?;
         let picked = chosen.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         let bytes: Option<Vec<u8>> = match picked.as_str() {
             "png" if ext != "png" => encode::png_bytes(bitmap, encode::PngEffort::Fast).ok(),
-            "jpg" | "jpeg" | "jpe" | "jfif" if ext != "jpg" => encode::jpeg_bytes(bitmap, 90).ok(),
+            "jpg" | "jpeg" | "jpe" | "jfif" if ext != "jpg" => encode::jpeg_bytes(bitmap, jpeg_quality).ok(),
             "bmp" => Some(encode::bmp_bytes(bitmap)),
-            _ => None,
+            "png" | "jpg" | "jpeg" | "jpe" | "jfif" => None,
+            _ => {
+                // A format LawyerX cannot write: the file gets the task format's extension
+                // instead of bytes that do not match its name.
+                chosen.set_extension(ext);
+                None
+            }
         };
         if let Ok(mut d) = LAST_SAVE_DIR.lock() {
             *d = chosen.parent().map(Path::to_path_buf);
@@ -687,5 +716,32 @@ mod format_tests {
         assert_eq!(&bytes[..2], &[0xFF, 0xD8]);
         assert_eq!(f(ImageFormat::Jpeg).encode(&flat).unwrap().1, "jpg");
         assert_eq!(f(ImageFormat::Png).encode(&noisy).unwrap().1, "png");
+    }
+}
+
+#[cfg(test)]
+mod action_run_tests {
+    use super::*;
+    use crate::pipeline::ExternalProgram;
+
+    /// Runs real programs, hidden: a copy to a new extension that deletes its input, then one
+    /// that deletes the file (the task must stop: no file).
+    #[test]
+    fn actions_run_in_turn_and_a_missing_result_stops_the_task() {
+        let dir = std::env::temp_dir().join(format!("lx-actions-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("shot one.png");
+        std::fs::write(&input, b"png").unwrap();
+        let copy = ExternalProgram { active: true, name: "copy".into(), path: "%ComSpec%".into(), args: "/c copy \"$input\" \"$output\"".into(), output_ext: "bak".into(), hidden: true, delete_input: true, ..Default::default() };
+        let out = run_actions(std::slice::from_ref(&copy), input.clone()).expect("a file is left");
+        assert_eq!(out, dir.join("shot one.bak"));
+        assert!(out.is_file() && !input.exists(), "the copy exists and its input was deleted");
+        let del = ExternalProgram { active: true, name: "del".into(), path: "%ComSpec%".into(), args: "/c del \"$input\"".into(), hidden: true, ..Default::default() };
+        assert_eq!(run_actions(&[del], out.clone()), None, "no file left: the task stops");
+        // A program that is not there is skipped; the file stays.
+        std::fs::write(&input, b"png").unwrap();
+        let missing = ExternalProgram { active: true, path: "C:\no such\tool.exe".into(), ..Default::default() };
+        assert_eq!(run_actions(&[missing], input.clone()), Some(input.clone()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

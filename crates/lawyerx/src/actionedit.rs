@@ -69,16 +69,18 @@ pub fn page(p: &mut PageUi, doc: &mut TaskDoc, live: bool, st: &mut ActionsUi) {
     p.enabled(live, |p| {
         p.custom(&words, |ui, sx, enabled| {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 230.0), Sense::hover());
-            let painter = ui.painter().clone();
-            painter.rect_filled(r, 0.0, sx.bg_main);
-            painter.rect_stroke(r, 0.0, Stroke::new(1.0, sx.border), StrokeKind::Inside);
+            ui.painter().rect_filled(r, 0.0, sx.bg_main);
+            ui.painter().rect_stroke(r, 0.0, Stroke::new(1.0, sx.border), StrokeKind::Inside);
             let font = sui::label_font();
             let dim = |c: Color32| if enabled { c } else { c.gamma_multiply(0.45) };
+            // The rows scroll inside the box, so a list of any length can be reached.
+            let mut outer = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(2.0)).layout(egui::Layout::top_down(egui::Align::Min)));
+            let rows_h = list.len() as f32 * 34.0 + 4.0;
+            egui::ScrollArea::vertical().id_salt("actions-list").max_height(r.height() - 4.0).auto_shrink([false, false]).show(&mut outer, |ui| {
+            let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), rows_h), Sense::hover());
+            let painter = ui.painter().clone();
             for (i, v) in list.iter_mut().enumerate() {
-                let row = Rect::from_min_size(pos2(r.min.x + 4.0, r.min.y + 4.0 + i as f32 * 34.0), vec2(r.width() - 8.0, 30.0));
-                if row.max.y > r.max.y - 2.0 {
-                    break;
-                }
+                let row = Rect::from_min_size(pos2(area.min.x + 2.0, area.min.y + 2.0 + i as f32 * 34.0), vec2(area.width() - 4.0, 30.0));
                 let resp = ui.interact(row, egui::Id::NULL.with(("action-row", i)), if enabled { Sense::click() } else { Sense::hover() });
                 if resp.clicked() {
                     st.selected = Some(i);
@@ -108,6 +110,7 @@ pub fn page(p: &mut PageUi, doc: &mut TaskDoc, live: bool, st: &mut ActionsUi) {
                     painter.text(pos2(x + nw + 8.0, row.center().y), Align2::LEFT_CENTER, path, font.clone(), dim(sx.text_secondary));
                 }
             }
+            });
         });
         p.line(|p| {
             if p.button("Add...") {
@@ -188,10 +191,9 @@ pub fn editor(ui: &mut egui::Ui, full: Rect, sx: &Sx, st: &mut ActionsUi, doc: &
     };
     let fw = inner.width();
     label(ui, "Name");
-    let name_id = ui.next_auto_id();
-    sui::text_box(ui, sx, &mut e.name, fw, true);
+    let name_resp = sui::text_box_response(ui, sx, &mut e.name, fw, true);
     if std::mem::take(&mut e.focus_name) {
-        ui.memory_mut(|m| m.request_focus(name_id));
+        name_resp.request_focus();
     }
     label(ui, "File path");
     ui.horizontal(|ui| {
@@ -205,8 +207,8 @@ pub fn editor(ui: &mut egui::Ui, full: Rect, sx: &Sx, st: &mut ActionsUi, doc: &
         }
     });
     label(ui, "Arguments");
-    let args_id = ui.next_auto_id();
     let args_resp = sui::text_box_response(ui, sx, &mut e.args, fw, true);
+    let args_id = args_resp.id;
     // Right-click inserts a token at the cursor, replacing the selection.
     args_resp.context_menu(|ui| {
         for (token, what) in [("$input", "File path"), ("$output", "File path with output file name extension")] {

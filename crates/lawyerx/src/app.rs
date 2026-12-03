@@ -271,11 +271,11 @@ pub struct App {
     /// Build the tray menu on the next turn of the event loop, after ready.
     pending_tray_menu: bool,
     /// File steps (copy file, copy path, show in folder) waiting for this capture's save.
-    file_tasks: Option<(u64, crate::settings::Tasks)>,
+    file_tasks: HashMap<u64, crate::settings::Tasks>,
     /// After upload steps of the capture with this number (copy link, open link).
     upload_tasks: Option<(u64, bool, bool)>,
     /// The file to delete when this capture's upload ends ("Delete file locally").
-    delete_after_upload: Option<(u64, std::path::PathBuf)>,
+    delete_after_upload: HashMap<u64, std::path::PathBuf>,
     palette: CommandPalette,
     hotkey_errors: HashMap<Action, String>,
     registered: Vec<HotKey>,
@@ -306,7 +306,7 @@ pub struct App {
     /// "Select region..." was pressed in Task settings.
     pending_pick_region: bool,
     /// The capture whose actions are still running; its file steps wait for them.
-    actions_pending: Option<u64>,
+    actions_pending: std::collections::HashSet<u64>,
     /// Each area of the last region capture (several in multi-region mode).
     last_regions: Vec<Rect>,
     /// Where a picked pre-configured region goes: a hotkey row, or the defaults (None).
@@ -504,9 +504,9 @@ impl App {
             pending_tray_click: None,
             tray_double_at: None,
             pending_tray_menu: false,
-            file_tasks: None,
+            file_tasks: HashMap::new(),
             upload_tasks: None,
-            delete_after_upload: None,
+            delete_after_upload: HashMap::new(),
             palette: CommandPalette::new(),
             hotkey_errors: HashMap::new(),
             keyrec_failed: false,
@@ -528,7 +528,7 @@ impl App {
             pending_text_notice: None,
             last_region: None,
             last_regions: Vec::new(),
-            actions_pending: None,
+            actions_pending: Default::default(),
             pending_live: None,
             pending_pick_region: false,
             custom_region_for: None,
@@ -1656,7 +1656,7 @@ impl App {
         }
         // Whatever the overlay ended with, a workflow's steps apply to this capture only.
         self.active_workflow = None;
-        if self.pending_delayed.is_some() {
+        if self.pending_delayed.is_some() || self.pending_pick_region || self.pending_live.is_some() {
             // A delayed capture was waiting for this overlay to close.
             let _ = self.proxy.send_event(UserEvent::Wake);
         }
@@ -1733,9 +1733,13 @@ impl App {
         let upload = tasks.upload.as_ref().and_then(|name| self.settings.destinations.iter().find(|d| &d.name == name)).cloned();
         self.upload_tasks = Some((seq, tasks.copy_link, tasks.open_link));
         let saved = tasks.save || tasks.save_as;
-        self.file_tasks = (saved && (tasks.copy_file || tasks.copy_path || tasks.copy_folder || tasks.show_in_folder || tasks.delete_file)).then(|| (seq, tasks.clone()));
+        if saved && (tasks.copy_file || tasks.copy_path || tasks.copy_folder || tasks.show_in_folder || tasks.delete_file) {
+            self.file_tasks.insert(seq, tasks.clone());
+        }
         // With a save dialog or actions, the file steps wait for the file those leave.
-        self.actions_pending = (tasks.save_as || tasks.save && !tasks.actions.is_empty()).then_some(seq);
+        if tasks.save_as || tasks.save && !tasks.actions.is_empty() {
+            self.actions_pending.insert(seq);
+        }
         if let Some(services) = &self.services {
             services.send(Job::Add {
                 seq,
@@ -1912,6 +1916,7 @@ impl App {
                 self.begin_region(el, Purpose::PickCustomRegion);
                 if self.overlay.is_none() {
                     self.custom_region_for = None;
+                    self.active_workflow = None;
                 }
             }
             Delayed::Live(rect, row) => {
@@ -3335,7 +3340,7 @@ impl App {
 
     /// The after capture steps that use the saved file (WorkerTask.DoFileJobs), in ShareX's order.
     fn file_steps(&mut self, seq: u64, p: &std::path::Path) {
-        let Some((_, tasks)) = self.file_tasks.take_if(|(s, _)| *s == seq) else { return };
+        let Some(tasks) = self.file_tasks.remove(&seq) else { return };
         // One of these, in this order, as ShareX.
         if tasks.copy_file {
             os::clipboard::set_files(&[p.to_path_buf()]);
@@ -3352,7 +3357,7 @@ impl App {
         // "Delete file locally" runs when the task is done: now, or after the upload.
         if tasks.delete_file {
             if tasks.upload.is_some() {
-                self.delete_after_upload = Some((seq, p.to_path_buf()));
+                self.delete_after_upload.insert(seq, p.to_path_buf());
             } else if let Err(e) = std::fs::remove_file(p) {
                 log::warn!("could not delete {}: {e}", p.display());
             }
@@ -3362,9 +3367,7 @@ impl App {
     fn service_reply(&mut self, el: &ActiveEventLoop, reply: Reply) {
         match reply {
             Reply::ActionsDone { seq, path } => {
-                if self.actions_pending == Some(seq) {
-                    self.actions_pending = None;
-                }
+                self.actions_pending.remove(&seq);
                 match path {
                     Some(p) => {
                         log::info!("actions done: {}", p.display());
@@ -3374,7 +3377,7 @@ impl App {
                         }
                     }
                     None => {
-                        self.file_tasks = None;
+                        self.file_tasks.remove(&seq);
                     }
                 }
             }
@@ -3388,7 +3391,7 @@ impl App {
                     log::info!("saved {} ({ms:.1} ms){}", p.display(), id.map(|i| format!(", history entry {i}")).unwrap_or_default());
                     // After capture steps that need the file, in ShareX's order (after the
                     // actions, when there are any).
-                    if self.actions_pending != Some(seq) {
+                    if !self.actions_pending.contains(&seq) {
                         self.file_steps(seq, p);
                     }
                 }
@@ -3460,7 +3463,7 @@ impl App {
             }
             Reply::Uploaded { seq, destination, result } => {
                 let ok = result.is_ok();
-                if let Some((_, p)) = self.delete_after_upload.take_if(|(s, _)| *s == seq) {
+                if let Some(p) = self.delete_after_upload.remove(&seq) {
                     if let Err(e) = std::fs::remove_file(&p) {
                         log::warn!("could not delete {}: {e}", p.display());
                     }
@@ -3872,7 +3875,8 @@ impl ApplicationHandler<UserEvent> for App {
                         self.run_delayed(el, Delayed::Live(rect, row));
                     }
                 }
-                if std::mem::take(&mut self.pending_pick_region) && self.overlay.is_none() {
+                if self.pending_pick_region && self.overlay.is_none() {
+                    self.pending_pick_region = false;
                     self.run_delayed(el, Delayed::PickCustomRegion);
                 }
                 if self.pending_delayed.as_ref().is_some_and(|(_, at)| Instant::now() >= *at) && self.overlay.is_none() {
