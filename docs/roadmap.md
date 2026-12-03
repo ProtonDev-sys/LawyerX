@@ -30,8 +30,9 @@ Updated 2026-12-03.
 - 187 automated tests (39 more ignored ones are benchmarks or need a screen). The editor, palette
   and other windows are driven with synthetic input against a real Direct3D device, rendered
   offscreen, and checked by eye from `shots.rs` renders.
-- Five independent code reviews on 2026-12-03, with 9, 16, 7, 12 and 0 findings (the last covered
-  rotated monitors, `lx` without a device and parallel OCR). Every confirmed defect has been fixed.
+- Six independent code reviews on 2026-12-03, with 9, 16, 7, 12, 0 and 0 defects found (the last two
+  covered this round's speed work: rotated monitors, `lx` without a device, parallel OCR, JPEG, GIF,
+  video decoding, thumbnails, clipboard and readback copies). Every confirmed defect has been fixed.
 - Headless benchmarks: `bench/all.ps1` (see benchmarks.md).
 - **Not yet exercised by hand**, because the machine was in use by other work: everything in
   handtest.md (real mouse and keyboard, the tray, Explorer entries, scrolling capture, recording
