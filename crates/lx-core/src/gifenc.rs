@@ -384,7 +384,9 @@ struct ColorHasher(u64);
 
 impl std::hash::Hasher for ColorHasher {
     fn finish(&self) -> u64 {
-        self.0
+        // The multiply moves entropy upward; fold it back down, since the table indexes by
+        // the low bits.
+        self.0 ^ (self.0 >> 32)
     }
     fn write(&mut self, bytes: &[u8]) {
         for &b in bytes {

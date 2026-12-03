@@ -18,6 +18,7 @@ color_quant = "1.1"
 regex-lite = "0.1"
 rusqlite = { version = "0.43", features = ["bundled"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+rqrr = "0.11.0"
 
 [dev-dependencies]
 miniz_oxide = "0.8"

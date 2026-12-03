@@ -26,6 +26,9 @@ struct Pending {
     generation: u64,
     bitmap: Arc<Bitmap>,
     png: Option<Arc<Vec<u8>>>,
+    /// Which promised formats have been handed over for real.
+    dib_done: bool,
+    png_done: bool,
 }
 
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
@@ -53,8 +56,8 @@ unsafe fn render_png() {
     let (bitmap, ready) = {
         let guard = PENDING.lock().unwrap();
         match guard.as_ref() {
-            Some(p) => (p.bitmap.clone(), p.png.clone()),
-            None => return,
+            Some(p) if !p.png_done => (p.bitmap.clone(), p.png.clone()),
+            _ => return,
         }
     };
     let png = match ready {
@@ -68,6 +71,8 @@ unsafe fn render_png() {
         // The clipboard owns the memory only if it accepted it.
         if SetClipboardData(png_format(), Some(HANDLE(h.0))).is_err() {
             let _ = GlobalFree(Some(h));
+        } else if let Some(p) = PENDING.lock().unwrap().as_mut() {
+            p.png_done = true;
         }
     }
 }
@@ -75,13 +80,24 @@ unsafe fn render_png() {
 /// Hands over the promised CF_DIB, built when something first asks for it.
 unsafe fn render_dib() {
     let bitmap = match PENDING.lock().unwrap().as_ref() {
-        Some(p) => p.bitmap.clone(),
-        None => return,
+        Some(p) if !p.dib_done => p.bitmap.clone(),
+        _ => return,
     };
     if let Some(h) = build_dib(&bitmap) {
         if SetClipboardData(CF_DIB, Some(HANDLE(h.0))).is_err() {
             let _ = GlobalFree(Some(h));
+        } else if let Some(p) = PENDING.lock().unwrap().as_mut() {
+            p.dib_done = true;
         }
+    }
+}
+
+/// `SetClipboardData` with no data (a promise) returns no handle even when it succeeds;
+/// only a real error code counts as failure.
+fn promised(r: windows::core::Result<HANDLE>) -> bool {
+    match r {
+        Ok(_) => true,
+        Err(e) => e.code().is_ok(),
     }
 }
 
@@ -188,15 +204,36 @@ pub fn set_image(bitmap: Arc<Bitmap>) -> Option<u64> {
     unsafe {
         let _ = EmptyClipboard();
         // EmptyClipboard sent WM_DESTROYCLIPBOARD for the previous image; set ours after it.
-        *PENDING.lock().unwrap() = Some(Pending { generation, bitmap: bitmap.clone(), png: None });
+        *PENDING.lock().unwrap() = Some(Pending { generation, bitmap: bitmap.clone(), png: None, dib_done: false, png_done: false });
 
         // Both formats are promised and built only when something asks (a paste, or a
         // clipboard history that copies at once). Copying therefore costs no pixel copy
         // at all; the first paste builds the 32-bit DIB in about 2 ms.
-        let _ = SetClipboardData(CF_DIB, None);
+        let dib = promised(SetClipboardData(CF_DIB, None));
         let _ = SetClipboardData(png_format(), None);
         let _ = CloseClipboard();
-        Some(generation)    }
+        dib.then_some(generation)
+    }
+}
+
+/// Turns the promised CF_DIB into real data. Called a moment after `set_image`, once the
+/// release path is over: copying stays instant, and from then on the image survives even
+/// if LawyerX is killed before anything pastes. The PNG stays a promise (it is encoded on
+/// demand, handed over by the save pipeline, or made real by `flush` at exit).
+pub fn settle() {
+    let Some(owner) = owner() else { return };
+    if !PENDING.lock().unwrap().as_ref().is_some_and(|p| !p.dib_done) {
+        return;
+    }
+    unsafe {
+        if GetClipboardOwner().map(|o| o == owner).unwrap_or(false) && open(owner) {
+            // Ownership may have moved while opening; only our own promise is fulfilled.
+            if GetClipboardOwner().map(|o| o == owner).unwrap_or(false) {
+                render_dib();
+            }
+            let _ = CloseClipboard();
+        }
+    }
 }
 
 /// Hands over an already encoded PNG for the image set with the given generation,
@@ -244,12 +281,13 @@ pub fn flush() {
     }
     unsafe {
         if GetClipboardOwner().map(|o| o == owner).unwrap_or(false) && open(owner) {
+            // Only the formats nothing has asked for yet are built.
             render_dib();
             render_png();
             let _ = CloseClipboard();
+            *PENDING.lock().unwrap() = None;
         }
     }
-    *PENDING.lock().unwrap() = None;
 }
 
 /// Puts files on the clipboard as a file list (CF_HDROP), the way Explorer's Copy does.

@@ -60,7 +60,14 @@ impl Frame {
             return Ok(());
         }
         let dev = gfx.device(self.device_index);
-        let staging = staging_texture(&dev.device, self.width(), self.height())?;
+        // CopyResource needs identical sizes. If the surface does not match the monitor's
+        // rectangle (a driver quirk), keep reading regions instead.
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { self.texture.GetDesc(&mut desc) };
+        if (desc.Width, desc.Height) != (self.width(), self.height()) || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
+            return Ok(());
+        }
+        let staging = staging_texture(&dev.device, desc.Width, desc.Height)?;
         unsafe {
             dev.ctx.CopyResource(&staging, &self.texture);
             dev.ctx.Flush();
@@ -96,11 +103,13 @@ impl Frame {
             let base = (mapped.pData as *const u8).add(origin.1 * pitch + origin.0 * 4);
             // Each row is written once, opaque, straight from the mapped memory: no
             // zero-fill of the destination and no second pass for alpha.
-            let spare = data.spare_capacity_mut();
+            let out = data.spare_capacity_mut().as_mut_ptr() as *mut u8;
             for y in 0..r.h as usize {
-                let src = std::slice::from_raw_parts(base.add(y * pitch), row);
-                let dst = std::slice::from_raw_parts_mut(spare.as_mut_ptr().add(y * row) as *mut u8, row);
-                lx_core::bitmap::copy_opaque(dst, src);
+                // Copy the row into the reserved space, then fix its alpha while it is in
+                // cache; the slice is only formed once its bytes are written.
+                let dst = out.add(y * row);
+                std::ptr::copy_nonoverlapping(base.add(y * pitch), dst, row);
+                lx_core::bitmap::set_opaque(std::slice::from_raw_parts_mut(dst, row));
             }
             data.set_len(row * r.h as usize);
             dev.ctx.Unmap(&tex, 0);
@@ -380,10 +389,15 @@ mod bench {
     #[test]
     #[ignore]
     fn release_path() {
+        // As the app does first thing: physical pixels everywhere.
+        super::super::init_process();
         let mut gfx = Gfx::new().expect("graphics device");
         let mut frames = capture_all(&mut gfx);
         let i = frames.iter().position(|f| f.monitor.primary).unwrap_or(0);
         let mut frame = frames.swap_remove(i);
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { frame.texture.GetDesc(&mut desc) };
+        assert_eq!((desc.Width, desc.Height), (frame.width(), frame.height()), "surface and monitor sizes must agree");
         let full = Rect::new(0, 0, frame.monitor.rect.w, frame.monitor.rect.h);
         let half = Rect::new(frame.monitor.rect.w / 4, frame.monitor.rect.h / 4, frame.monitor.rect.w / 2, frame.monitor.rect.h / 2);
         println!("monitor {} {}x{}", frame.monitor.id, full.w, full.h);
@@ -439,6 +453,7 @@ mod bench {
     #[test]
     #[ignore]
     fn png_speed() {
+        super::super::init_process();
         let mut gfx = Gfx::new().expect("graphics device");
         let frames = capture_all(&mut gfx);
         let refs: Vec<&Frame> = frames.iter().collect();
@@ -476,6 +491,7 @@ mod bench {
     #[test]
     #[ignore]
     fn first_frame() {
+        super::super::init_process();
         use windows::core::w;
         use windows::Win32::Foundation::{COLORREF, HWND};
         use windows::Win32::UI::WindowsAndMessaging::*;

@@ -1075,6 +1075,8 @@ impl App {
         let mut generation = None;
         if tasks.copy_image {
             generation = os::clipboard::set_image(capture.bitmap.clone());
+            // Make the clipboard image real on the next turn, off the release path.
+            let _ = self.proxy.send_event(UserEvent::Wake);
             if generation.is_none() {
                 log::warn!("clipboard was busy; the capture was not copied");
             }
@@ -1276,14 +1278,16 @@ impl App {
         let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         let picture = os::image::load(&path).ok();
         let video = matches!(crate::services::mime_for(&path), "video/mp4" | "video/webm");
+        // Videos and unreadable images get a plain thumbnail, and no size in history.
+        let (w, h) = picture.as_ref().map(|b| (b.width(), b.height())).unwrap_or((0, 0));
         let bitmap = Arc::new(picture.unwrap_or_else(|| lx_core::Bitmap::filled(320, 180, [40, 40, 40, 255])));
-        let (w, h) = (bitmap.width(), bitmap.height());
         let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.capture_seq += 1;
         let kind = if video { lx_core::history::MediaKind::Video } else if crate::services::mime_for(&path) == "image/gif" { lx_core::history::MediaKind::Gif } else { lx_core::history::MediaKind::Image };
         self.service(Job::AddFile { seq: self.capture_seq, path: path.clone(), kind, width: w, height: h, bytes, thumb: bitmap.clone(), app: String::new(), title: title.clone(), remember: self.settings.history, upload: Some(dest) });
         self.pending_upload = true;
-        self.pending_toast = Some((Capture { bitmap, rect: Rect::new(0, 0, w as i32, h as i32), app: String::new(), title }, false));
+        let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
+        self.pending_toast = Some((Capture { bitmap, rect, app: String::new(), title }, false));
         let _ = self.proxy.send_event(UserEvent::Wake);    }
 
     /// "Image editor..." and "Pin image file to screen...".
@@ -2560,6 +2564,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Wake => {
+                os::clipboard::settle();
                 if std::mem::take(&mut self.pending_warm) {
                     self.warm_overlays(el);
                 }
