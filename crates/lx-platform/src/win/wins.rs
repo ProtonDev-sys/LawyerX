@@ -321,6 +321,14 @@ pub fn cursor_pos() -> lx_core::Point {
     lx_core::Point::new(p.x, p.y)
 }
 
+/// Keeps the pointer inside `rect` (None lets it go again).
+pub fn clip_cursor(rect: Option<Rect>) {
+    let r = rect.map(|r| RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() });
+    unsafe {
+        let _ = ClipCursor(r.as_ref().map(|r| r as *const RECT));
+    }
+}
+
 /// Moves the OS cursor. Used for single-pixel keyboard nudging in the overlay.
 pub fn set_cursor_pos(p: lx_core::Point) {
     unsafe {

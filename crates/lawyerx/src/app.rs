@@ -1389,10 +1389,15 @@ impl App {
         let device_of: Vec<usize> = gfx.outputs().iter().map(|o| o.device_index).collect();
         // A dock or external GPU plugged in since startup brings a new device.
         self.sync_painters();
-        let ids: Vec<Option<WindowId>> = monitors.iter().zip(&device_of).map(|(m, d)| self.ensure_overlay_window(el, m, *d)).collect();
+        // ShareX's region capture options: the capture's task settings; Pin to screen uses the
+        // defaults (as ShareX's PinToScreenFromScreen does).
+        let opts = if purpose == Purpose::Pin { crate::overlay::RegionOpts::default() } else { self.capture_view().region };
+        let cursor_monitor = monitors.iter().position(|m| m.rect.contains(cursor)).unwrap_or(0);
+        // Active monitor mode: only the monitor under the pointer gets an overlay.
+        let only = opts.active_monitor.then_some(cursor_monitor);
+        let ids: Vec<Option<WindowId>> = monitors.iter().zip(&device_of).enumerate().map(|(i, (m, d))| if only.is_some_and(|o| o != i) { None } else { self.ensure_overlay_window(el, m, *d) }).collect();
         // ShareX lists the windows and controls on a background thread once the overlay is
         // up; here it runs while the frames are still on their way.
-        let opts = if purpose == Purpose::Pin { crate::overlay::RegionOpts::default() } else { self.capture_view().region };
         self.overlay_serial += 1;
         let serial = self.overlay_serial;
         if opts.detect_windows && !matches!(purpose, Purpose::ColorPicker | Purpose::Ruler) {
@@ -1405,19 +1410,16 @@ impl App {
                 let _ = proxy.send_event(UserEvent::Snaps(serial, snaps));
             });
         }
-        let mut session = Session::new(monitors.clone(), cursor);
+        let mut session = Session::new(match only { Some(o) => vec![monitors[o].clone()], None => monitors.clone() }, cursor);
         session.purpose = purpose;
         session.dark = self.dark;
         session.last_regions = self.last_regions.clone();
-        // ShareX's region capture options (above): the capture's task settings; Pin to screen
-        // uses the defaults (as ShareX's PinToScreenFromScreen does).
         let scale = monitors.iter().find(|m| m.rect.contains(cursor)).map(|m| m.scale).unwrap_or(1.0);
         session.set_opts(opts, scale);
         self.overlay = Some(ActiveOverlay { session, frames: Vec::new(), t_hotkey: t0, seen_revision: 0, serial, cursor: cursor_shot, frames_drawn: 0, draw_total: Duration::ZERO, draw_max: Duration::ZERO });
         let t_prep = t0.elapsed();
 
         let no_focus = std::env::var_os("LAWYERX_TEST_NOFOCUS").is_some();
-        let cursor_monitor = monitors.iter().position(|m| m.rect.contains(cursor)).unwrap_or(0);
         let mut shown: Vec<(usize, Duration)> = Vec::new();
         while job.pending() {
             let ready = match self.gfx.as_ref() {
@@ -1429,6 +1431,9 @@ impl App {
                 continue;
             }
             for (i, frame) in ready {
+                if only.is_some_and(|o| o != i) {
+                    continue;
+                }
                 let window = ids.get(i).copied().flatten();
                 if let Some(win) = window.and_then(|id| self.wins.get_mut(&id)) {
                     let painter = &self.painters[win.device];
@@ -1473,6 +1478,10 @@ impl App {
             self.finish_overlay(Outcome::Cancelled);
             return;
         }
+        if let Some(o) = only {
+            // As ShareX: the pointer stays on that monitor while the overlay is open.
+            wins::clip_cursor(Some(monitors[o].rect));
+        }
         // Everything is on screen; now get the pixels CPU-readable while the user selects,
         // so releasing the mouse only copies rows (measured 4.4 -> 1.9 ms for a full monitor).
         if let (Some(ov), Some(gfx)) = (self.overlay.as_mut(), self.gfx.as_ref()) {
@@ -1506,6 +1515,9 @@ impl App {
     }
     fn finish_overlay(&mut self, outcome: Outcome) {
         let Some(mut ov) = self.overlay.take() else { return };
+        if ov.session.opts.active_monitor {
+            wins::clip_cursor(None);
+        }
         // The magnifier's size and zoom, changed with the wheel, are kept (as ShareX writes
         // them into its options); not for Pin, which uses the defaults.
         if ov.session.opts_changed && ov.session.purpose != Purpose::Pin {

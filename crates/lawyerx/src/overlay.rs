@@ -84,6 +84,9 @@ pub struct RegionOpts {
     pub quick_capture: bool,
     /// Several areas can be picked and are captured together (MultiRegionMode).
     pub multi_region: bool,
+    /// The overlay covers only the monitor under the pointer, which it cannot leave
+    /// (ActiveMonitorMode).
+    pub active_monitor: bool,
     pub detect_windows: bool,
     /// Controls and client areas are snapped to as well (DetectControls).
     pub detect_controls: bool,
@@ -111,6 +114,7 @@ impl Default for RegionOpts {
         Self {
             quick_capture: true,
             multi_region: false,
+            active_monitor: false,
             detect_windows: true,
             detect_controls: true,
             dim_strength: 20.0,
@@ -140,6 +144,7 @@ impl RegionOpts {
         Self {
             quick_capture: doc.bool(&k("QuickCapture")),
             multi_region: doc.bool(&k("MultiRegionMode")),
+            active_monitor: doc.bool(&k("ActiveMonitorMode")),
             detect_windows: doc.bool(&k("DetectWindows")),
             detect_controls: doc.bool(&k("DetectControls")),
             dim_strength: doc.num(&k("BackgroundDimStrength")),
@@ -164,6 +169,7 @@ impl RegionOpts {
     pub const PATHS: &'static [&'static str] = &[
         "QuickCapture",
         "MultiRegionMode",
+        "ActiveMonitorMode",
         "DetectWindows",
         "DetectControls",
         "BackgroundDimStrength",
