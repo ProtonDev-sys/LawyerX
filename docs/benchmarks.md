@@ -23,6 +23,19 @@ Set before measuring.
 | Idle memory (working set) | 40 MB | 25 MB |
 | Idle CPU | 0% | |
 
+## Verdict against the targets (2026-12-03)
+
+| Metric | Target | Measured | Result |
+|---|---|---|---|
+| Hotkey to overlay visible (p95) | 50 ms | 16-32 ms from command arrival, one monitor; key press to compositor not yet measured | **Not yet shown.** Needs `bench/compare.ps1 -Run` |
+| Selection released to image on clipboard | 20 ms | 16-31 ms for a full monitor, in-app timing | **Borderline**, in-app only |
+| Capture to editor window visible | 100 ms | 22-30 ms | **Met** |
+| Cold start to ready | 150 ms | 76 ms in-process, 105 ms timed from outside (three monitors); overlays warm at about 155 ms | **Met** |
+| Idle memory | 40 MB | 36 MB private, 52 MB working set | **Met** for private memory; **missed** for working set |
+| Idle CPU | 0% | 0 ms in 30 s | **Met** |
+
+Working-set misses: about 23 MB is the Direct3D driver, which a GPU-rendered app cannot avoid,
+and about 20 MB is per-window interface state (see roadmap).
 ## Capture paths (`bench/capture-probe`)
 
 `cargo run --release -p capture-probe -- all`. Raw output: `bench/results/`.
@@ -73,10 +86,12 @@ the release build was used.
 
 | Metric | Result | Runs |
 |---|---|---|
-| Launch to ready, timed from outside | first 702 ms (cold file cache), then median 188 ms (161-204) | 11 |
-| Launch to ready, in-process | median 159 ms (137-174) | 10 |
+| Launch to ready, timed from outside | first 702 ms (cold file cache), then median 188 ms (161-204); 105 ms (98-111) after moving overlay windows behind ready | 11 + 10 |
+| Launch to ready, in-process | median 159 ms (137-174); 76 ms (72-79) after that change | 10 + 10 |
+| Overlay windows created, after ready | median 75 ms (three monitors) | 10 |
 | Idle, 5 s after start | 52 MB working set, 36 MB private, 30 threads | 1 |
 | CPU over 30 s idle | 0 ms | 1 |
+| After an all-screens capture (7680x1440), saving off | 80 MB private while the capture is kept for "edit last"; 38 MB once it is released (2 min) | 1 |
 | Executable | 11.1 MB, one file (ShareX 22.5 install: 571 MB in 1,763 files) | |
 
 ### Command-line capture (`lx capture`, nothing on screen)
