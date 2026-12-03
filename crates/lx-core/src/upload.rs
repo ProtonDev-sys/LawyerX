@@ -40,6 +40,23 @@ pub enum Body {
     None,
 }
 
+/// Hosts that need no account or key, offered as one-click presets (ShareX ships Catbox too).
+/// Nothing is uploaded unless the user adds one and chooses it.
+pub fn presets() -> Vec<Destination> {
+    let base = |name: &str, url: &str, args: &[(&str, &str)]| Destination {
+        name: name.into(),
+        url: url.into(),
+        arguments: args.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        body: Body::Multipart { file_field: "fileToUpload".into() },
+        destination_types: vec!["ImageUploader".into(), "TextUploader".into(), "FileUploader".into()],
+        ..Default::default()
+    };
+    vec![
+        base("Catbox (permanent)", "https://catbox.moe/user/api.php", &[("reqtype", "fileupload")]),
+        base("Litterbox (deleted after 24 hours)", "https://litterbox.catbox.moe/resources/internals/api.php", &[("reqtype", "fileupload"), ("time", "24h")]),
+    ]
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Destination {
@@ -2428,5 +2445,17 @@ mod tests {
             "https://i.x.com/"
         );
         assert!(ctx.eval_str("{response}", false).is_err());
+    }
+
+    #[test]
+    fn presets_are_complete_multipart_uploaders() {
+        let p = presets();
+        assert_eq!(p.len(), 2);
+        for d in &p {
+            assert!(d.url.starts_with("https://"));
+            assert!(matches!(&d.body, Body::Multipart { file_field } if file_field == "fileToUpload"));
+            assert!(d.arguments.iter().any(|(k, v)| k == "reqtype" && v == "fileupload"));
+            assert!(d.result_url.is_empty(), "the response body is the link");
+        }
     }
 }

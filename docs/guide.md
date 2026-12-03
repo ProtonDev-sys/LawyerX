@@ -136,7 +136,8 @@ button to give it a key.
 ## Uploads
 
 Nothing is uploaded unless you choose a destination. In **Custom uploader settings**, import a
-ShareX custom uploader (`.sxcu`) file, then choose it under **Destinations > Image uploaders**.
+ShareX custom uploader (`.sxcu`) file, or use **Add a host** for Catbox (permanent) or Litterbox
+(deleted after 24 hours), which need no account (anyone with the link can see the upload), then choose it under **Destinations > Image uploaders**.
 LawyerX then uploads each capture and copies the link (After upload tasks). **Upload > Upload
 file...** sends an image file from disk.
 

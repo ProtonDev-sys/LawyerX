@@ -753,6 +753,18 @@ impl Dialogs {
             self.requests.push(Request::ImportDestination);
         }
         let mut changed = false;
+        // Hosts that need no account (presets); added once each, chosen like any other.
+        egui::ComboBox::from_id_salt("uploader-preset").selected_text("Add a host...").width(170.0).show_ui(&mut b, |ui| {
+            for d in lx_core::upload::presets() {
+                let have = s.destinations.iter().any(|x| x.name == d.name);
+                if ui.add_enabled(!have, egui::Button::selectable(false, &d.name)).clicked() {
+                    self.notice = Some(format!("Added \"{}\". Choose it with \"Use for uploads\". Uploads there are public to anyone with the link.", d.name));
+                    s.destinations.push(d);
+                    self.selected_uploader = Some(s.destinations.len() - 1);
+                    changed = true;
+                }
+            }
+        });
         if b.add_enabled(self.selected_uploader.is_some(), egui::Button::new("Remove").min_size(vec2(90.0, 27.0))).clicked() {
             if let Some(i) = self.selected_uploader.take() {
                 let gone = s.destinations.remove(i);
@@ -790,7 +802,7 @@ impl Dialogs {
                 });
             }
             None => {
-                c.label(RichText::new("Custom uploaders upload your captures to a server you choose. Import a ShareX custom uploader (.sxcu) file to add one.").color(p.dim));
+                c.label(RichText::new("Custom uploaders upload your captures to a server you choose. Import a ShareX custom uploader (.sxcu) file, or add one of the hosts that need no account from Add a host.").color(p.dim));
             }
         }
         if let Some(n) = &self.notice {
