@@ -5,6 +5,7 @@
 #![allow(clippy::chunks_exact_to_as_chunks, clippy::too_many_arguments)]
 
 pub mod annotate;
+pub mod beautify;
 pub mod bitmap;
 pub mod fastpng;
 pub mod qr;

@@ -89,6 +89,13 @@ pub struct Settings {
     pub jpeg_quality: u8,
     /// With `ImageFormat::Auto`: PNG, unless the PNG would be larger than this many KB.
     pub auto_jpeg_kb: u32,
+    /// After capture: put the image on a background with padding, rounded corners and a shadow.
+    pub after_beautify: bool,
+    pub beautify_padding: u32,
+    pub beautify_radius: u32,
+    pub beautify_shadow: bool,
+    /// Index into `lx_core::beautify::BACKGROUNDS`.
+    pub beautify_background: usize,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -139,11 +146,13 @@ pub struct Tasks {
     pub copy_path: bool,
     /// Open the folder with the saved file selected.
     pub show_in_folder: bool,
+    /// Put the image on a background first (see `Settings::beautify_options`).
+    pub beautify: bool,
 }
 
 impl Default for Tasks {
     fn default() -> Self {
-        Self { copy_image: true, save: true, upload: None, open_editor: false, pin: false, copy_text: false, show_card: true, copy_file: false, copy_path: false, show_in_folder: false }
+        Self { copy_image: true, save: true, upload: None, open_editor: false, pin: false, copy_text: false, show_card: true, copy_file: false, copy_path: false, show_in_folder: false, beautify: false }
     }
 }
 
@@ -198,7 +207,7 @@ impl Default for RecordingSettings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { hotkeys: Hotkeys::default(), theme: ThemePref::System, save_dir: None, copy_to_clipboard: true, save_to_disk: true, show_card: true, card_seconds: 5.0, history: true, index_text: true, destinations: Vec::new(), upload_to: None, copy_link: true, recording: RecordingSettings::default(), welcomed: false, workflows: Vec::new(), capture_delay_s: 0, after_open_editor: false, after_pin: false, after_copy_file: false, after_copy_path: false, after_show_in_folder: false, after_ocr: false, open_link: false, hotkeys_enabled: true, tray_left_click: TrayClick::Region, name_pattern: crate::pipeline::DEFAULT_PATTERN.into(), image_format: ImageFormat::Png, jpeg_quality: 90, auto_jpeg_kb: 2048 }
+        Self { hotkeys: Hotkeys::default(), theme: ThemePref::System, save_dir: None, copy_to_clipboard: true, save_to_disk: true, show_card: true, card_seconds: 5.0, history: true, index_text: true, destinations: Vec::new(), upload_to: None, copy_link: true, recording: RecordingSettings::default(), welcomed: false, workflows: Vec::new(), capture_delay_s: 0, after_open_editor: false, after_pin: false, after_copy_file: false, after_copy_path: false, after_show_in_folder: false, after_ocr: false, open_link: false, hotkeys_enabled: true, tray_left_click: TrayClick::Region, name_pattern: crate::pipeline::DEFAULT_PATTERN.into(), image_format: ImageFormat::Png, jpeg_quality: 90, auto_jpeg_kb: 2048, after_beautify: false, beautify_padding: 64, beautify_radius: 12, beautify_shadow: true, beautify_background: 0 }
     }
 }
 
@@ -265,8 +274,14 @@ impl Settings {
                 copy_file: self.after_copy_file,
                 copy_path: self.after_copy_path,
                 show_in_folder: self.after_show_in_folder,
+                beautify: self.after_beautify,
             },
         }
+    }
+
+    pub fn beautify_options(&self) -> lx_core::beautify::Beautify {
+        let (_, from, to) = lx_core::beautify::BACKGROUNDS[self.beautify_background.min(lx_core::beautify::BACKGROUNDS.len() - 1)];
+        lx_core::beautify::Beautify { padding: self.beautify_padding.min(400), radius: self.beautify_radius.min(200), shadow: if self.beautify_shadow { 24 } else { 0 }, from, to }
     }
 
     /// How saved and uploaded captures are named and encoded.

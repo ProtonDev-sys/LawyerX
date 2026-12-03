@@ -1239,6 +1239,13 @@ impl App {
         // A workflow's own steps, or the defaults from After capture.
         let workflow = self.active_workflow.take().and_then(|i| self.settings.workflows.get(i).cloned());
         let tasks = self.settings.tasks_for(workflow.as_ref());
+        let mut capture = capture;
+        if tasks.beautify {
+            let t_b = Instant::now();
+            capture.bitmap = Arc::new(lx_core::beautify::beautify(&capture.bitmap, &self.settings.beautify_options()));
+            log::info!("beautified in {:.1} ms", ms(t_b.elapsed()));
+            self.last_capture = Some(capture.clone());
+        }
         let mut generation = None;
         if tasks.copy_image {
             let t_clip = Instant::now();
@@ -1382,6 +1389,7 @@ impl App {
                     TaskFlag::RecognizeText => flip(&mut s.after_ocr),
                     TaskFlag::UploadImage => s.upload_to = if s.upload_to.is_some() { None } else { s.destinations.first().map(|d| d.name.clone()) },
                     TaskFlag::ShowNotification => flip(&mut s.show_card),
+                    TaskFlag::Beautify => flip(&mut s.after_beautify),
                     TaskFlag::CopyUrl => flip(&mut s.copy_link),
                     TaskFlag::OpenUrl => flip(&mut s.open_link),
                 }
@@ -2660,7 +2668,8 @@ impl App {
         let Some(m) = monitors.iter().find(|m| m.rect.contains(centre)).or_else(|| monitors.iter().find(|m| m.primary)).or(monitors.first()).cloned() else { return };
         let device = gfx.device_index_for_monitor(&m.id);
         let source = if capture.title.is_empty() { capture.app.clone() } else { capture.title.clone() };
-        let editor = Editor::new(capture.bitmap.clone(), source.clone(), self.dark);
+        let mut editor = Editor::new(capture.bitmap.clone(), source.clone(), self.dark);
+        editor.beautify = self.settings.beautify_options();
         let (w, h) = editor.preferred_window(m.rect.w as u32, m.rect.h as u32, m.scale);
         let pos = PhysicalPosition::new(m.rect.x + (m.rect.w - w as i32) / 2, m.rect.y + (m.rect.h - h as i32) / 2);
         let title = if source.is_empty() { "LawyerX".to_string() } else { format!("{source} — LawyerX") };

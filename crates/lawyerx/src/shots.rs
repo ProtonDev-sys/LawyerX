@@ -404,3 +404,13 @@ fn overlay_frame_cost() {
     times.sort_by(|a, b| a.partial_cmp(b).unwrap());
     println!("overlay frame 2560x1440 (CPU: interface, tessellation, draw calls): median {:.2} ms, p95 {:.2} ms", times[times.len() / 2], times[times.len() * 95 / 100]);
 }
+
+#[test]
+#[ignore]
+fn shots_beautify() {
+    if let Some(dir) = std::env::var_os("LAWYERX_TEST_OUT") {
+        let src = fake_window(900, 520, [0x30, 0x8C, 0xF2, 255]);
+        let out = lx_core::beautify::beautify(&src, &settings().beautify_options());
+        std::fs::write(std::path::Path::new(&dir).join("beautify.png"), lx_core::encode::png_bytes(&out, lx_core::encode::PngEffort::Fast).unwrap()).unwrap();
+    }
+}

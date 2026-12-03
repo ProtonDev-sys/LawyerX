@@ -148,6 +148,8 @@ pub enum Transform {
     Rotate180,
     FlipHorizontal,
     FlipVertical,
+    /// Background, padding, rounded corners and shadow.
+    Beautify(lx_core::beautify::Beautify),
 }
 
 impl Transform {
@@ -158,6 +160,7 @@ impl Transform {
             Transform::Rotate180 => b.rotate_180(),
             Transform::FlipHorizontal => b.flip_horizontal(),
             Transform::FlipVertical => b.flip_vertical(),
+            Transform::Beautify(o) => lx_core::beautify::beautify(b, &o),
         }
     }
 }
@@ -241,6 +244,8 @@ pub struct Editor {
     before_transform: Vec<(Arc<Bitmap>, Document)>,
     /// Textures of a replaced image, freed on the next frame (when the GPU is at hand).
     retired: Vec<TextureId>,
+    /// What Image > Beautify does (from Task settings).
+    pub beautify: lx_core::beautify::Beautify,
 }
 
 /// Maps image pixels to interface points.
@@ -402,6 +407,7 @@ impl Editor {
             image_menu: None,
             before_transform: Vec::new(),
             retired: Vec::new(),
+            beautify: lx_core::beautify::Beautify::default(),
         }
     }
 
@@ -866,6 +872,8 @@ impl Editor {
                             Entry::Sep,
                             Entry::item("flip-horizontal", "Flip horizontally", 3),
                             Entry::item("flip-vertical", "Flip vertically", 4),
+                            Entry::Sep,
+                            Entry::item("image-beautifier", "Beautify", 5),
                         ];
                         Some(crate::menus::Popup::new(ui.scope_id().with("image-menu"), image_anchor, entries))
                     }
@@ -879,7 +887,7 @@ impl Editor {
                 crate::menus::Outcome::Dismissed => self.image_menu = None,
                 crate::menus::Outcome::Chose(a) => {
                     self.image_menu = None;
-                    let t = [Transform::RotateCw, Transform::RotateCcw, Transform::Rotate180, Transform::FlipHorizontal, Transform::FlipVertical][a as usize % 5];
+                    let t = [Transform::RotateCw, Transform::RotateCcw, Transform::Rotate180, Transform::FlipHorizontal, Transform::FlipVertical, Transform::Beautify(self.beautify)][a as usize % 6];
                     self.commit_text();
                     self.requests.push(Request::Transform(t));
                 }

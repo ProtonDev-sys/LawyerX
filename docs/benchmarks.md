@@ -140,6 +140,12 @@ ms; Media Foundation's RGB32 conversion added 520-670 ms. LawyerX now converts N
 ms per 720p frame across cores, `yuv_speed`), only for frames the GIF uses. GIF frames are
 palettised and LZW-compressed in parallel batches; the change detection stays in order.
 
+### Beautify (headless)
+
+`cargo test -p lx-core --release beautify_speed -- --ignored --nocapture`: 2560x1440 to 2688x1568
+with shadow. First version 108.2 ms (float buffer, full-resolution blur); now 16.1 ms (shadow blurred
+at quarter resolution and sampled back, 8-bit output, interior rows copied, rows across cores).
+
 ### Hotkey path, other work (`hotkey_path`, `first_frame`)
 
 | Step | Median |

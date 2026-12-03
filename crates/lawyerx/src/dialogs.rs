@@ -566,6 +566,7 @@ impl Dialogs {
             1 => {
                 ui.label(RichText::new("What happens after every capture (workflows can choose their own):").color(p.dim));
                 ui.add_space(6.0);
+                changed |= ui.checkbox(&mut s.after_beautify, "Beautify image (background, padding, rounded corners, shadow)").changed();
                 changed |= ui.checkbox(&mut s.after_open_editor, "Open in image editor").changed();
                 changed |= ui.checkbox(&mut s.copy_to_clipboard, "Copy image to clipboard").changed();
                 changed |= ui.checkbox(&mut s.after_pin, "Pin to screen").changed();
@@ -579,6 +580,26 @@ impl Dialogs {
                     s.upload_to = if upload { s.destinations.first().map(|d| d.name.clone()) } else { None };
                     changed = true;
                 }
+                ui.add_space(8.0);
+                group(ui, p, "Beautify", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Background:");
+                        let names: Vec<&str> = lx_core::beautify::BACKGROUNDS.iter().map(|b| b.0).collect();
+                        egui::ComboBox::from_id_salt("beautify-bg").selected_text(names[s.beautify_background.min(names.len() - 1)]).show_ui(ui, |ui| {
+                            for (i, n) in names.iter().enumerate() {
+                                changed |= ui.selectable_value(&mut s.beautify_background, i, *n).changed();
+                            }
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Padding:");
+                        changed |= ui.add(egui::DragValue::new(&mut s.beautify_padding).range(0..=400).suffix(" px")).changed();
+                        ui.label("Corner radius:");
+                        changed |= ui.add(egui::DragValue::new(&mut s.beautify_radius).range(0..=200).suffix(" px")).changed();
+                        changed |= ui.checkbox(&mut s.beautify_shadow, "Shadow").changed();
+                    });
+                    ui.label(RichText::new("Also in the image editor: Image > Beautify.").color(p.dim));
+                });
             }
             2 => {
                 changed |= ui.checkbox(&mut s.copy_link, "Copy URL to clipboard").changed();
@@ -952,6 +973,7 @@ fn workflow_editor(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, i: usize) -
         ui.label("After capture:");
         ui.vertical(|ui| {
             let t = &mut w.tasks;
+            changed |= ui.checkbox(&mut t.beautify, "Beautify image").changed();
             changed |= ui.checkbox(&mut t.open_editor, "Open in image editor").changed();
             changed |= ui.checkbox(&mut t.copy_image, "Copy image to clipboard").changed();
             changed |= ui.checkbox(&mut t.pin, "Pin to screen").changed();

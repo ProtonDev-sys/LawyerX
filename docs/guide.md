@@ -66,6 +66,9 @@ middle button to pan.
 - `Enter` copies the result and closes. `Ctrl+C` copies and keeps editing. `Ctrl+S` saves.
   `Ctrl+U` uploads.
 - `Ctrl+T` copies the text in the image.
+- Image > Beautify puts the picture on a gradient background with padding, rounded corners and a
+  soft shadow, ready to post. Tick "Beautify image" in After capture tasks to do it to every capture
+  (options in Task settings > After capture).
 - The Image button rotates (90° either way, 180°) and flips. Annotations are drawn into the image
   first so they turn with it; Undo goes back to before the turn, with the annotations editable.
 - `Ctrl+R` finds sensitive information (email addresses, card numbers, keys, tokens, passwords,

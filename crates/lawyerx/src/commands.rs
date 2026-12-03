@@ -32,6 +32,7 @@ pub enum TaskFlag {
     RecognizeText,
     UploadImage,
     ShowNotification,
+    Beautify,
     CopyUrl,
     OpenUrl,
 }
@@ -175,6 +176,7 @@ impl Builder {
     pub fn after_capture(&mut self, s: &Settings) -> Vec<Entry> {
         let t = s.tasks_for(None);
         vec![
+            self.check("Beautify image", t.beautify, Cmd::Toggle(TaskFlag::Beautify)),
             self.check("Open in image editor", t.open_editor, Cmd::Toggle(TaskFlag::OpenInEditor)),
             self.check("Copy image to clipboard", t.copy_image, Cmd::Toggle(TaskFlag::CopyImage)),
             self.check("Pin to screen", t.pin, Cmd::Toggle(TaskFlag::PinToScreen)),
