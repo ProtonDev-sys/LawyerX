@@ -2,71 +2,56 @@
 
 Updated 2026-12-03.
 
-## Works today (Windows, run and checked)
+## Works today (Windows)
 
-- Resident tray process, single instance, command line: `region`, `window`, `fullscreen`, `edit`,
-  `show`, `settings`, `palette`, `cancel`, `quit`.
-- Global hotkeys, recorded in the Shortcuts page, with a warning when a combination is taken.
-- Region capture overlay on every monitor: frozen frame from the GPU, snap to the window under the
-  pointer, drag across monitors, size badge, magnifier with colour readout, guides, key hints.
-- Active-window and all-screens capture without an overlay.
-- Clipboard copy (CF_DIB immediately, PNG on demand) and PNG save to `Pictures/LawyerX/YYYY-MM`.
-- Post-capture card: thumbnail in the corner, never takes focus, hidden from later captures. Drag it
-  into another app to drop the file there.
-- Editor: arrow, line, rectangle, ellipse, pen, highlighter, text, step numbers, blur, pixelate,
-  redact, crop, select and move, undo and redo, zoom and pan. Export is rendered by the same code
-  that draws the screen. Copy text from the image; find sensitive information and redact it.
-- History: every capture gets a row, a thumbnail and its recognised text; search by text, title,
-  app or file name; filter by app.
-- Command palette: commands and captures in one searchable list, preview pane, action panel.
-- Main window: History, After capture, Shortcuts, Settings (theme, start with Windows, privacy).
-- Uploads: Destinations page, ShareX `.sxcu` import, upload after capture, link copied, URL kept in
-  history. Tested end to end against a local server only.
-- Screen recording: record an area to MP4 (hardware H.264, optional system audio) or GIF. The same
-  overlay picks the area. A control bar (time, pause, stop) and a frame mark it, both invisible to
-  capture. The file goes on the clipboard as a file, into history, and to the upload destination.
-- Pin to screen (overlay P, card, editor, palette, `lawyerx pin`): opens where it was taken; drag,
-  wheel zoom, Esc closes. Capture last region again.
-- Workflows: named captures with their own shortcut, delay and steps (copy, save, upload, editor,
-  pin, copy text, card). Delayed region capture (3 or 10 s) from the palette.
-- `lx.exe` console tool: capture to file, OCR, monitor list, app commands. Works with no window.
-- First-run welcome with the shortcuts, and a check of whether Windows owns Print Screen.
-- Executable icon, version info and manifest (per-monitor DPI v2, long paths, UTF-8).
-- GDI fallback when Desktop Duplication is unavailable.
+- **Interface:** ShareX's: main window with its left menu and task list (thumbnails or list with
+  preview), tray menu, Hotkey / Application / Task / Custom uploader settings, History, Image
+  history, About. ShareX's icons throughout. Dark and light themes.
+- **Capture:** region overlay on every monitor (frozen GPU frame, window snapping, round magnifier,
+  ShareX info labels, F1 hotkey list), active window, entire screen, any monitor or window, last
+  region, active monitor, screenshot delay, scrolling capture, auto capture. GDI fallback.
+- **After capture:** copy (promised instantly, made real a moment later), save as PNG, JPEG or
+  automatic, ShareX naming patterns, history with recognised text, upload (ShareX `.sxcu`), open URL,
+  editor, pin, beautify, OCR, copy file or path, show in Explorer, toast.
+- **Editor:** select, rectangle, ellipse, freehand, line, arrow, text, step, blur, pixelate, redact,
+  highlight, crop; colour and thickness; undo and redo (also past rotations); Image menu (rotate,
+  flip, beautify); OCR; find sensitive information; save, copy, upload, pin.
+- **Recording:** MP4 (hardware H.264, optional system audio) and GIF (parallel encoder).
+- **Tools:** screen colour picker, ruler, OCR, scan QR code, QR code from clipboard text, pin region
+  and pin file, image editor on a file, upload file and upload from clipboard.
+- **Pins:** drag, wheel zoom, right-click menu (copy, save, edit, upload, OCR, original size, close).
+- **Hotkeys** for captures and every tool (workflows), and a command palette with every command and
+  every past capture.
+- **Windows integration:** Explorer right-click entries, `lawyerx --edit-file/--upload-file/--pin-file`,
+  start with Windows, single instance, `lx.exe` console tool.
 
 ## How it has been checked
 
-- 142 automated tests (35 more ignored ones need a screen or run as measurements). The editor and palette tests drive the real interface with synthetic
-  input against a real Direct3D device, rendering offscreen, and assert on exported pixels.
-- Every window has been looked at on the left monitor of the reference machine, started through
-  `tools/dev.ps1` so it took no focus and no real input.
-- Two independent code reviews (2026-12-03): 9 and 16 findings. Every confirmed defect is fixed,
-  and so are most of the plausible ones.
-- Every main-window page, the editor and the palette are rendered offscreen in both themes by the
-  tests and checked by eye.
-- **Not yet exercised by hand**, because the machine was in use by other work:
-  - real mouse dragging in the overlay, the editor, pins, and dragging the card out;
-  - keyboard focus in the overlay, and the overlay on three monitors at once;
-  - the real default hotkeys;
-  - recording with audible system sound;
-  - the ShareX comparison (`bench/compare.ps1 -Run`).
+- 176 automated tests (31 more ignored ones are benchmarks or need a screen). The editor, palette
+  and other windows are driven with synthetic input against a real Direct3D device, rendered
+  offscreen, and checked by eye from `shots.rs` renders.
+- Four independent code reviews on 2026-12-03, with 9, 16, 7 and 12 findings. Every confirmed defect
+  has been fixed.
+- Headless benchmarks: `bench/all.ps1` (see benchmarks.md).
+- **Not yet exercised by hand**, because the machine was in use by other work: everything in
+  handtest.md (real mouse and keyboard, the tray, Explorer entries, scrolling capture, recording
+  with sound), and the ShareX comparison (`bench/compare.ps1 -Run`).
 
 ## Next, in order
 
-1. Run `bench/compare.ps1 -Run` (head-to-head with ShareX) when every screen can be used.
+1. The hand test and `bench/compare.ps1 -Run` when every screen can be used.
 2. Share one interface context across windows (about 15-20 MB less memory).
-3. HDR capture path (FP16 duplication, tone-map with the display's SDR white level). Needs an HDR
-   display turned on to verify.
-4. Ruler and measuring tools in the overlay; scrolling capture.
-5. Installer (MSIX or WiX) and signed releases; an update check that is off by default.
-6. macOS and Linux backends (see platforms.md). Neither can be verified on this machine.
+3. HDR capture path (FP16 duplication, tone-mapped with the display's SDR white level). Needs an
+   HDR display turned on to verify.
+4. Installer (MSIX or WiX) and signed releases; an update check that is off by default.
+5. macOS and Linux backends (see platforms.md). Neither can be verified on this machine.
+
 ## Known gaps and debts
 
 - Each window has its own interface context (fonts, glyph atlas): about 20 MB for seven windows.
-  Sharing one context across windows would save most of it.
-- Shaders are compiled at start (5 ms). Could be precompiled.
 - Rotated monitors use the slower GDI path.
 - DRM-protected video captures as black. This is Windows' doing and cannot be worked around.
+- The toast closes without ShareX's fade (window transparency does not mix with the flip-model
+  swap chain).
 - `windows` crate is 0.61; current is 0.101.
-- macOS and Linux backends do not exist. See platforms.md.
-- No head-to-head benchmark has been run yet. See benchmarks.md.
+- No head-to-head benchmark against ShareX has been run yet.
