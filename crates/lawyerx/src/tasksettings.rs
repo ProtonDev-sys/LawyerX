@@ -240,6 +240,7 @@ pub const HONOURED: &[&str] = &[
     "CaptureSettings.ScreenRecordShowCursor",
     "CaptureSettings.ScreenRecordSystemAudio",
     "UploadSettings.NameFormatPattern",
+    "UploadSettings.NameFormatPatternActiveWindow",
 ];
 
 pub fn honoured(path: &str) -> bool {
@@ -279,6 +280,8 @@ pub struct TaskView {
     pub record_cursor: bool,
     pub system_audio: bool,
     pub name_pattern: String,
+    /// The name pattern of window captures.
+    pub name_pattern_window: String,
 }
 
 impl TaskView {
@@ -322,6 +325,7 @@ impl TaskView {
             record_cursor: doc.bool("CaptureSettings.ScreenRecordShowCursor"),
             system_audio: doc.bool("CaptureSettings.ScreenRecordSystemAudio"),
             name_pattern: doc.str("UploadSettings.NameFormatPattern").to_string(),
+            name_pattern_window: doc.str("UploadSettings.NameFormatPatternActiveWindow").to_string(),
         }
     }
 }

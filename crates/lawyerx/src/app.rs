@@ -242,6 +242,8 @@ pub struct App {
     toast: Option<Toast>,
     /// A capture waiting for its card to be shown on the next turn of the event loop.
     pending_toast: Option<(Capture, bool)>,
+    /// The capture under way is of a window: it is named with the window capture pattern.
+    window_capture: bool,
     /// How long the next card stays: the capture's own task settings, else the defaults.
     card_seconds: Option<f32>,
     /// The settings a recording started from a hotkey with its own settings uses.
@@ -466,6 +468,7 @@ impl App {
             toast: None,
             pending_toast: None,
             card_seconds: None,
+            window_capture: false,
             record_view: None,
             pending_edit: None,
             services: None,
@@ -1113,6 +1116,7 @@ impl App {
             Action::Fullscreen => self.capture_direct(None),
             Action::ActiveWindow => {
                 let rect = wins::foreground_window().map(|w| w.rect);
+                self.window_capture = true;
                 self.capture_direct(rect);
             }
             Action::Palette => self.open_palette(el),
@@ -1122,6 +1126,8 @@ impl App {
     /// Captures without an overlay: the given rectangle, or every screen.
     fn capture_direct(&mut self, rect: Option<Rect>) {
         let t = Instant::now();
+        // Only this capture is a window capture, whether or not it succeeds.
+        let window = std::mem::take(&mut self.window_capture);
         let foreground = wins::foreground_window();
         let cursor = if self.capture_view().show_cursor && self.forced_tasks.is_none() { wins::cursor_shot() } else { None };
         let Some(gfx) = self.gfx.as_mut() else { return };
@@ -1156,6 +1162,7 @@ impl App {
                     app: foreground.as_ref().map(|w| w.app.clone()).unwrap_or_default(),
                     title: foreground.as_ref().map(|w| w.title.clone()).unwrap_or_default(),
                 };
+                self.window_capture = window;
                 self.deliver(capture, t);
             }
             Err(e) => log::error!("capture failed: {e}"),
@@ -1528,7 +1535,11 @@ impl App {
         // The hotkey's own settings (with what it takes from the defaults), or the defaults.
         let view = self.settings.view_for(workflow.as_ref());
         let tasks = self.forced_tasks.take().unwrap_or_else(|| crate::settings::Tasks::of(&view, self.settings.upload_to.as_deref()));
-        let format = crate::settings::Settings::format_of(&view);
+        let mut format = crate::settings::Settings::format_of(&view);
+        // ShareX names window captures with their own pattern ("%pn_%ra{10}").
+        if std::mem::take(&mut self.window_capture) && !view.name_pattern_window.trim().is_empty() {
+            format.pattern = view.name_pattern_window.clone();
+        }
         self.card_seconds = Some(view.card_seconds);
         let mut capture = capture;
         if tasks.beautify {
@@ -1666,7 +1677,10 @@ impl App {
         use crate::settings::CaptureKind;
         match kind {
             CaptureKind::Region => self.begin_region(el, Purpose::Screenshot),
-            CaptureKind::Window => self.capture_direct(wins::foreground_window().map(|w| w.rect)),
+            CaptureKind::Window => {
+                self.window_capture = true;
+                self.capture_direct(wins::foreground_window().map(|w| w.rect))
+            }
             CaptureKind::Fullscreen => self.capture_direct(None),
             CaptureKind::LastRegion => match self.last_region {
                 Some(r) => self.capture_direct(Some(r)),
@@ -1840,7 +1854,10 @@ impl App {
                 }
             }
             Cmd::CaptureWindow(id) => match wins::list_windows().into_iter().find(|w| w.id == id) {
-                Some(w) => self.capture_direct(Some(w.rect)),
+                Some(w) => {
+                    self.window_capture = true;
+                    self.capture_direct(Some(w.rect))
+                }
                 None => log::warn!("the window to capture has closed"),
             },
             Cmd::PinRegion => self.begin_region(el, Purpose::Pin),
