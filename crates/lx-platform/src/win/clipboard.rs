@@ -85,7 +85,9 @@ unsafe fn render_dib() {
         Some(p) if !p.dib_done => p.bitmap.clone(),
         _ => return,
     };
-    if let Some(h) = build_dib(&bitmap) {
+    // Transparent parts become white in the plain bitmap (ClipboardHelpers.cs:92); the PNG
+    // keeps them.
+    if let Some(h) = build_dib(&bitmap.on_white()) {
         if SetClipboardData(CF_DIB, Some(HANDLE(h.0))).is_err() {
             let _ = GlobalFree(Some(h));
         } else if let Some(p) = PENDING.lock().unwrap().as_mut() {

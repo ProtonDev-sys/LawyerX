@@ -428,7 +428,7 @@ impl Editor {
                             effects_button = Some(r);
                         }
                         // Image is not a tool: it asks for a file (MVM:1142-1147).
-                        Item::Image if clicked => self.requests.push(Request::PickImage),
+                        Item::Image if clicked => self.ask_for_image(),
                         _ if clicked => chosen = i.tool,
                         _ => {}
                     }
@@ -712,6 +712,13 @@ impl Editor {
             }
         }
         self.tool
+    }
+
+    /// Asks the host for an image file. Escape closing the file dialog lets go of the key in
+    /// the editor, which must not close it.
+    fn ask_for_image(&mut self) {
+        self.requests.push(Request::PickImage);
+        self.chrome.esc_used = true;
     }
 
     /// The Insert image dialog (InsertImageDialogView): the modal scrim, a 380-wide panel with
@@ -1297,6 +1304,10 @@ impl Editor {
             self.chrome.esc_used = false;
         }
         let _ = esc_used;
+        if requests.contains(&Request::PickImage) {
+            requests.retain(|r| *r != Request::PickImage);
+            self.ask_for_image();
+        }
         if toggle_bars {
             self.chrome.hidden = !self.chrome.hidden;
         }

@@ -895,21 +895,24 @@ impl Editor {
     /// Adds the image as a picture at its natural size, selected, with the tool back on Select.
     pub(crate) fn place_image(&mut self, img: Bitmap, how: InsertAt, centre: Option<Pos2>) {
         let (w, h) = (img.width() as f32, img.height() as f32);
-        let (ow, oh) = (self.base.width() as f32, self.base.height() as f32);
+        // The canvas is what the output covers (a crop, else the whole image).
+        let o = self.doc.output_rect();
+        let (ox, oy, ow, oh) = (o.x as f32, o.y as f32, o.w as f32, o.h as f32);
         let at = match how {
             InsertAt::Centre => {
                 // The monitor's centre on the canvas, else the visible canvas's centre;
-                // clamped into the image.
-                let c = self.view.map(|(xf, area)| xf.inv(centre.unwrap_or(area.center()))).unwrap_or(Pt::new(ow / 2.0, oh / 2.0));
-                let c = Pt::new(c.x.clamp(0.0, ow), c.y.clamp(0.0, oh));
+                // clamped into the canvas.
+                let c = self.view.map(|(xf, area)| xf.inv(centre.unwrap_or(area.center()))).unwrap_or(Pt::new(ox + ow / 2.0, oy + oh / 2.0));
+                let c = Pt::new(c.x.clamp(ox, ox + ow), c.y.clamp(oy, oy + oh));
                 Pt::new((c.x - w / 2.0).round(), (c.y - h / 2.0).round())
             }
             InsertAt::Below => {
-                self.grow_canvas((w - ow).max(0.0) as u32, h as u32);
+                // The grown canvas starts at 0,0.
+                self.grow_output((w - ow).max(0.0) as u32, h as u32);
                 Pt::new(0.0, oh)
             }
             InsertAt::Right => {
-                self.grow_canvas(w as u32, (h - oh).max(0.0) as u32);
+                self.grow_output(w as u32, (h - oh).max(0.0) as u32);
                 Pt::new(ow, 0.0)
             }
         };
@@ -921,24 +924,29 @@ impl Editor {
         self.notify("Image inserted.", "image-editor.image");
     }
 
-    /// Grows the canvas right and down with transparent pixels; annotations stay where they
-    /// are. Undo goes back to the smaller canvas.
-    fn grow_canvas(&mut self, right: u32, down: u32) {
+    /// Grows the canvas (the output: a crop, else the whole image) right and down with
+    /// transparent pixels; a crop is applied first. Annotations keep their place on the
+    /// canvas. Undo goes back to the smaller canvas.
+    fn grow_output(&mut self, right: u32, down: u32) {
         if right == 0 && down == 0 {
             return;
         }
-        let (w, h) = (self.base.width() + right, self.base.height() + down);
+        let o = self.doc.output_rect();
+        let (w, h) = (o.w as u32 + right, o.h as u32 + down);
+        let kept = self.base.crop(o);
         let mut bitmap = Bitmap::new(w, h);
-        for y in 0..self.base.height() {
-            let src = &self.base.bgra()[(y * self.base.width() * 4) as usize..((y + 1) * self.base.width() * 4) as usize];
+        for y in 0..kept.height() {
+            let src = &kept.bgra()[(y * kept.width() * 4) as usize..((y + 1) * kept.width() * 4) as usize];
             bitmap.bgra_mut()[(y * w * 4) as usize..(y * w * 4) as usize + src.len()].copy_from_slice(src);
         }
         let mut doc = Document::new(w, h);
         doc.copy_pictures_from(&self.doc);
+        let (dx, dy) = (-(o.x as f32), -(o.y as f32));
         for item in self.doc.items() {
-            doc.add(item.shape.clone(), item.style);
+            let mut shape = item.shape.clone();
+            shape.translate(dx, dy);
+            doc.add(shape, item.style);
         }
-        doc.set_crop(self.doc.crop());
         let old_doc = std::mem::replace(&mut self.doc, doc);
         let old_base = std::mem::replace(&mut self.base, Arc::new(bitmap));
         self.before_transform.push((old_base, old_doc));
@@ -1894,11 +1902,16 @@ Size: {w}x{h}"), "image-editor.cut-out");
         if out.is_empty() {
             return None;
         }
+        // Out as straight alpha (the image is kept premultiplied).
+        let straight = |mut b: Bitmap| {
+            b.unpremultiply();
+            b
+        };
         if !self.doc.is_modified() {
-            return Some((*self.base).clone());
+            return Some(straight((*self.base).clone()));
         }
         if self.doc.items().is_empty() {
-            return Some(self.base.crop(out));
+            return Some(straight(self.base.crop(out)));
         }
         let mut surface = painter.create_offscreen(out.w as u32, out.h as u32).ok()?;
         let cropped = self.base.crop(out);
@@ -2160,6 +2173,14 @@ mod tests {
         let out = rig.export();
         assert!(is_red(out.pixel(550, 20)));
         assert_eq!(out.pixel(450, 200)[3], 0, "the new canvas is transparent");
+        // With a crop, the cropped image is the canvas that grows.
+        let mut rig2 = rig!(white());
+        rig2.editor.doc.set_crop(Some(Rect::new(100, 50, 200, 100)));
+        rig2.editor.place_image(Bitmap::filled(50, 40, [0, 0, 255, 255]), InsertAt::Below, None);
+        assert_eq!((rig2.editor.base.width(), rig2.editor.base.height()), (200, 140));
+        let out2 = rig2.export();
+        assert_eq!((out2.width(), out2.height()), (200, 140));
+        assert!(is_red(out2.pixel(20, 120)));
         // Undo goes back through the canvas growth.
         for _ in 0..4 {
             rig.editor.undo();

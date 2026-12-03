@@ -299,6 +299,23 @@ impl Bitmap {
         out
     }
 
+    /// Straight-alpha pixels laid on white, opaque (what ShareX hands to formats without
+    /// alpha: JPEG and the clipboard's plain bitmap). Opaque images come back as they are.
+    pub fn on_white(&self) -> std::borrow::Cow<'_, Bitmap> {
+        if self.is_opaque() {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut b = self.clone();
+        for px in b.data.chunks_exact_mut(4) {
+            let a = px[3] as u32;
+            for c in &mut px[..3] {
+                *c = ((*c as u32 * a + 255 * (255 - a) + 127) / 255) as u8;
+            }
+            px[3] = 255;
+        }
+        std::borrow::Cow::Owned(b)
+    }
+
     /// Straight alpha to premultiplied (colour times alpha), as textures are drawn.
     pub fn premultiply(&mut self) {
         for px in self.data.chunks_exact_mut(4) {
