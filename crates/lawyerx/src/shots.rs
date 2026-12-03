@@ -414,3 +414,25 @@ fn shots_beautify() {
         std::fs::write(std::path::Path::new(&dir).join("beautify.png"), lx_core::encode::png_bytes(&out, lx_core::encode::PngEffort::Fast).unwrap()).unwrap();
     }
 }
+
+#[test]
+#[ignore]
+fn shots_light_dialogs() {
+    for d in [Dialog::ApplicationSettings, Dialog::TaskSettings, Dialog::History, Dialog::CustomUploaders] {
+        let (w, h) = dialogs::size(d);
+        let Some(mut rig) = Rig::new(w, h, false) else { return };
+        let mut s = settings();
+        let mut dl = Dialogs::new();
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, false));
+        dl.set_results(dialogs::HISTORY_SERIAL + 1, entries(), 7);
+        if d == Dialog::TaskSettings {
+            for events in click(pos2(60.0, 47.0)) {
+                rig.frame(events, |ui, gpu| dl.ui(d, ui, gpu, &mut s, false));
+            }
+        }
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, false));
+        }
+        rig.save(&format!("light-{d:?}.png").to_lowercase());
+    }
+}
