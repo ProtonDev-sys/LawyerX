@@ -336,6 +336,10 @@ impl MainWin {
 
     fn sync(&mut self, gpu: &mut Gpu) {
         for (id, bitmap) in self.pending_thumbs.drain(..) {
+            // Only thumbnails this window asked for (the Image history asks for many more).
+            if !self.thumbs.get(&id).is_some_and(|t| t.requested && t.tex.is_none()) {
+                continue;
+            }
             let tex = bitmap.as_ref().and_then(|b| gpu.upload(b, false));
             let size = bitmap.as_ref().map(|b| vec2(b.width().max(1) as f32, b.height().max(1) as f32)).unwrap_or(vec2(1.0, 1.0));
             if let Some(old) = self.thumbs.insert(id, Thumb { tex, size, requested: true }).and_then(|t| t.tex) {

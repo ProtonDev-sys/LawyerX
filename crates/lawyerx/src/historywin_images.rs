@@ -9,7 +9,7 @@ use super::*;
 use std::collections::{HashMap, HashSet};
 
 /// ShareX's FileHelpers video extensions.
-pub(super) const VIDEO_EXTS: [&str; 22] = ["mp4", "webm", "mkv", "avi", "vob", "ogv", "ogg", "mov", "qt", "wmv", "m4p", "m4v", "mpg", "mp2", "mpeg", "mpe", "mpv", "m2v", "svi", "3gp", "3g2", "nsv"];
+pub(super) const VIDEO_EXTS: [&str; 20] = ["mp4", "webm", "mkv", "avi", "vob", "ogv", "ogg", "mov", "qt", "wmv", "m4p", "m4v", "mpg", "mp2", "mpeg", "mpe", "mpv", "m2v", "flv", "f4v"];
 
 pub(super) const HEADERS: [&str; 3] = ["None", "Top", "Bottom"];
 
@@ -126,7 +126,7 @@ fn refilter(w: &mut HistoryWin) {
             }
             if !text.is_empty() {
                 let name_hit = wildcard(&text, &file_name(e));
-                let tag_hit = [e.app.as_str(), e.title.as_str(), e.text.as_str()].iter().any(|t| !t.is_empty() && wildcard(&text, t)) || e.tags.iter().any(|t| wildcard(&text, t));
+                let tag_hit = [e.app.as_str(), e.title.as_str(), e.text.as_str()].iter().any(|t| !t.is_empty() && wildcard(&text, t)) || tag_values(e).any(|t| wildcard(&text, t));
                 if !name_hit && !tag_hit {
                     return false;
                 }
@@ -385,7 +385,8 @@ fn pointer(w: &mut HistoryWin, ui: &egui::Ui, area: ERect, cards: &[(usize, ERec
                     w.img.focus = Some(i);
                     w.img.press = Some((i, at, !mods.shift && !mods.command, false));
                 }
-                None if !mods.any() && shown > 0 => {
+                // Not on the scroll bar at the right.
+                None if !mods.any() && shown > 0 && at.x < area.max.x - 12.0 => {
                     let c = pos2(at.x, at.y - origin_y);
                     w.img.marquee = Some((c, c, false));
                 }
@@ -490,53 +491,56 @@ fn keys(w: &mut HistoryWin, ui: &mut egui::Ui) {
         w.selected = w.filtered[..shown].iter().map(|&i| w.all[i].id).collect();
     }
     let Some(first) = w.first_selected().cloned() else { return };
-    let path = first.path.clone().filter(|p| std::path::Path::new(p).is_file());
-    if k(Key::Enter) {
+    let ks = super::Keys::read(ui);
+    // Looked at only when a key needs it.
+    let path = || first.path.clone().filter(|p| std::path::Path::new(p).is_file());
+    let image = || path().is_some_and(|p| has_ext(&p, &IMAGE_EXTS));
+    if ks.enter {
         if ctrl {
-            if let Some(p) = path.clone() {
+            if let Some(p) = path() {
                 w.requests.push(HistRequest::OpenPath(p));
             }
         } else if shift {
-            if let Some(p) = path.clone() {
+            if let Some(p) = path() {
                 w.requests.push(HistRequest::Reveal(p));
             }
         } else {
             w.open_image();
         }
     }
-    if k(Key::C) {
-        let sel = w.selected_entries();
-        if ctrl {
-            let v: Vec<String> = sel.iter().filter_map(|e| e.url.clone()).filter(|u| !u.trim().is_empty()).collect();
-            if !v.is_empty() {
-                w.requests.push(HistRequest::CopyText(v.join("\r\n")));
-            }
-        } else if shift {
-            let v: Vec<String> = sel.iter().filter_map(|e| e.path.clone()).filter(|p| std::path::Path::new(p).is_file()).collect();
-            if !v.is_empty() {
-                w.requests.push(HistRequest::CopyFiles(v));
-            }
-        } else if alt && path.as_deref().is_some_and(|p| has_ext(p, &IMAGE_EXTS)) {
-            w.requests.push(HistRequest::CopyImage(first.id));
+    // Only when a key needs the selection (it can be every item).
+    let wanted = ks.copy_url || ks.copy_paths || ks.copy_file || ks.delete || ks.delete_files;
+    let sel: Vec<Entry> = if wanted { w.selected_entries().into_iter().cloned().collect() } else { Vec::new() };
+    // There is no Ctrl+Shift+C here.
+    if ks.copy_url {
+        let v: Vec<String> = sel.iter().filter_map(|e| e.url.clone()).filter(|u| !u.trim().is_empty()).collect();
+        if !v.is_empty() {
+            w.requests.push(HistRequest::CopyText(v.join("\r\n")));
+        }
+    } else if ks.copy_file {
+        let v: Vec<String> = sel.iter().filter_map(|e| e.path.clone()).filter(|p| std::path::Path::new(p).is_file()).collect();
+        if !v.is_empty() {
+            w.requests.push(HistRequest::CopyFiles(v));
+        }
+    } else if ks.copy_image && alt && image() {
+        w.requests.push(HistRequest::CopyImage(first.id));
+    }
+    if ks.delete || ks.delete_files {
+        let ids: Vec<i64> = sel.iter().map(|e| e.id).collect();
+        let has_file = sel.iter().any(|e| e.path.as_deref().is_some_and(|p| std::path::Path::new(p).is_file()));
+        if ks.delete || has_file {
+            w.modal = Some(Modal::Prompt { kind: if ks.delete_files { PromptKind::DeleteFiles } else { PromptKind::Delete }, ids, text: String::new(), focus: false });
         }
     }
-    if k(Key::Delete) {
-        let ids: Vec<i64> = w.selected_entries().iter().map(|e| e.id).collect();
-        let has_file = w.selected_entries().iter().any(|e| e.path.as_deref().is_some_and(|p| std::path::Path::new(p).is_file()));
-        if !shift || has_file {
-            w.modal = Some(Modal::Prompt { kind: if shift { PromptKind::DeleteFiles } else { PromptKind::Delete }, ids, text: String::new(), focus: false });
-        }
-    }
-    let image = path.as_deref().is_some_and(|p| has_ext(p, &IMAGE_EXTS));
-    if ctrl && k(Key::U) {
-        if let Some(p) = path.clone() {
+    if ctrl && ks.u {
+        if let Some(p) = path() {
             w.requests.push(HistRequest::Upload(p));
         }
     }
-    if ctrl && k(Key::E) && image {
+    if ctrl && ks.e && image() {
         w.requests.push(HistRequest::Edit(first.id));
     }
-    if ctrl && k(Key::P) && image {
+    if ctrl && ks.p && image() {
         w.requests.push(HistRequest::Pin(first.id));
     }
 }

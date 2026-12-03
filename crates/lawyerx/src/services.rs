@@ -101,7 +101,8 @@ pub enum Job {
     Add { seq: u64, capture: Capture, save_dir: Option<PathBuf>, clipboard_generation: Option<u64>, remember: bool, index_text: bool, upload: Option<Destination>, format: SaveFormat, actions: Vec<crate::pipeline::ExternalProgram>, save_as: Option<(isize, PathBuf)> },
     SetUrl { id: i64, url: String },
     /// A history entry's tags (ShareX's Favorite and Tag).
-    SetTags { id: i64, tags: Vec<String> },
+    /// New tags for each item; one reply for all of them.
+    SetTags { items: Vec<(i64, Vec<String>)> },
     /// The file a history entry ended up as (after Save as or actions).
     SetPath { id: i64, path: Option<PathBuf>, bytes: u64 },
     /// Record a finished screen recording (already on disk).
@@ -112,7 +113,8 @@ pub enum Job {
     Thumbnail { id: i64 },
     /// Load the full image of a history entry (to edit or copy it).
     Load { id: i64, purpose: LoadPurpose },
-    Delete { id: i64 },
+    /// Removes these items; one reply for all of them.
+    Delete { ids: Vec<i64> },
     /// Empty the history (the History window's port will offer it).
     #[allow(dead_code)]
     Clear,
@@ -417,9 +419,11 @@ impl Services {
                                 reply(Reply::Changed);
                             }
                         }
-                        Job::SetTags { id, tags } => {
+                        Job::SetTags { items } => {
                             if let Some(h) = history.as_ref() {
-                                let _ = h.set_tags(id, &tags);
+                                for (id, tags) in items {
+                                    let _ = h.set_tags(id, &tags);
+                                }
                             }
                             reply(Reply::Changed);
                         }
@@ -506,9 +510,11 @@ impl Services {
                                 Err(error) => reply(Reply::Loaded { purpose, capture: None, error: Some(error) }),
                             }
                         }
-                        Job::Delete { id } => {
+                        Job::Delete { ids } => {
                             if let Some(h) = history.as_ref() {
-                                let _ = h.delete(id);
+                                for id in ids {
+                                    let _ = h.delete(id);
+                                }
                             }
                             reply(Reply::Changed);
                         }

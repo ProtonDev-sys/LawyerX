@@ -2945,7 +2945,7 @@ impl App {
                 palette::Request::Search { query, serial } => self.service(Job::Search { query, serial: serial + PALETTE_SERIAL }),
                 palette::Request::Thumbnail(id) => self.service(Job::Thumbnail { id }),
                 palette::Request::Open(id, purpose) => self.service(Job::Load { id, purpose }),
-                palette::Request::Delete(id) => self.service(Job::Delete { id }),
+                palette::Request::Delete(id) => self.service(Job::Delete { ids: vec![id] }),
                 palette::Request::Reveal(path) => wins::reveal_in_folder(std::path::Path::new(&path)),
                 palette::Request::CopyText(text) => {
                     os::clipboard::set_text(&text);
@@ -3168,6 +3168,10 @@ impl App {
 
     fn handle_requests(&mut self, requests: Vec<mainwin::Request>, from_main: bool) {
         use mainwin::Request as R;
+        // Deletes and tag changes of one frame go to the history together, so the windows
+        // reload once rather than once per item.
+        let mut deletes = Vec::new();
+        let mut tags = Vec::new();
         for request in requests {
             match request {
                 R::Cmd(cmd) if from_main && takes_screen(&cmd, &self.settings) => {
@@ -3189,8 +3193,8 @@ impl App {
                 R::Search { query, serial } => self.service(Job::Search { query, serial }),
                 R::Thumbnail(id) => self.service(Job::Thumbnail { id }),
                 R::Open(id, purpose) => self.service(Job::Load { id, purpose }),
-                R::Delete(id) => self.service(Job::Delete { id }),
-                R::SetTags(id, tags) => self.service(Job::SetTags { id, tags }),
+                R::Delete(id) => deletes.push(id),
+                R::SetTags(id, t) => tags.push((id, t)),
                 R::SetPath(id, path) => {
                     let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                     self.service(Job::SetPath { id, path: Some(std::path::PathBuf::from(path)), bytes });
@@ -3320,6 +3324,12 @@ impl App {
                     self.active_workflow = self.active_workflow.and_then(shift);
                 }
             }
+        }
+        if !deletes.is_empty() {
+            self.service(Job::Delete { ids: deletes });
+        }
+        if !tags.is_empty() {
+            self.service(Job::SetTags { items: tags });
         }
     }
 

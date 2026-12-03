@@ -73,6 +73,8 @@ enum Modal {
     Stats(String),
     Settings { remember_search: bool, remember_window: bool },
     ImageSettings(images::ImageSettings),
+    /// A note with a Close button (a failed rename).
+    Message(String, String),
     Prompt { kind: PromptKind, ids: Vec<i64>, text: String, focus: bool },
 }
 
@@ -136,6 +138,8 @@ pub struct HistoryWin {
     /// The Image history window (thumbnail cards) rather than History (the list).
     images: bool,
     img: images::ImgState,
+    /// A search or filter box had the keyboard this frame (its Enter is not the list's).
+    typed: bool,
 }
 
 fn file_name(e: &Entry) -> String {
@@ -164,7 +168,67 @@ fn has_ext(path: &str, exts: &[&str]) -> bool {
 }
 
 const IMAGE_EXTS: [&str; 7] = ["jpg", "jpeg", "png", "gif", "bmp", "ico", "webp"];
-const TEXT_EXTS: [&str; 6] = ["txt", "log", "nfo", "html", "xml", "json"];
+/// ShareX's FileHelpers lists (FileHelpers.cs:42-46).
+const TEXT_EXTS: [&str; 30] = ["txt", "log", "nfo", "c", "cpp", "cc", "cxx", "h", "hpp", "hxx", "cs", "vb", "html", "htm", "xhtml", "xht", "xml", "css", "js", "php", "bat", "java", "lua", "py", "pl", "cfg", "ini", "dart", "go", "gohtml"];
+
+/// What a search matches among an item's tags: the tag's value (ShareX's Tags dictionary),
+/// not the Favorite flag or the "Tag=" key.
+fn tag_values(e: &Entry) -> impl Iterator<Item = &str> {
+    e.tags.iter().filter(|t| *t != "Favorite").map(|t| t.strip_prefix("Tag=").unwrap_or(t))
+}
+
+/// The keys of one frame. egui-winit turns Ctrl+C into a Copy event and Shift+Delete into a Cut
+/// event (and sends no key press for them), so those count too.
+pub(super) struct Keys {
+    pub enter: bool,
+    pub escape: bool,
+    pub f5: bool,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub a: bool,
+    pub u: bool,
+    pub e: bool,
+    pub p: bool,
+    pub up: bool,
+    pub down: bool,
+    pub copy_url: bool,
+    pub copy_paths: bool,
+    pub copy_file: bool,
+    pub copy_image: bool,
+    pub delete: bool,
+    pub delete_files: bool,
+}
+
+impl Keys {
+    pub(super) fn read(ui: &egui::Ui) -> Self {
+        ui.input(|i| {
+            let m = i.modifiers;
+            let c = i.key_pressed(Key::C);
+            let copy_event = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
+            let cut_event = i.events.iter().any(|e| matches!(e, egui::Event::Cut));
+            let del = i.key_pressed(Key::Delete);
+            Keys {
+                enter: i.key_pressed(Key::Enter),
+                escape: i.key_pressed(Key::Escape),
+                f5: i.key_pressed(Key::F5),
+                ctrl: m.command,
+                shift: m.shift,
+                a: i.key_pressed(Key::A),
+                u: i.key_pressed(Key::U),
+                e: i.key_pressed(Key::E),
+                p: i.key_pressed(Key::P),
+                up: i.key_pressed(Key::ArrowUp),
+                down: i.key_pressed(Key::ArrowDown),
+                copy_url: (c && m.command && !m.shift) || (copy_event && !m.shift),
+                copy_paths: (c || copy_event) && m.command && m.shift,
+                copy_file: c && m.shift && !m.command,
+                copy_image: c && m.alt && !m.command,
+                delete: del && !m.shift,
+                delete_files: (del && m.shift) || cut_event,
+            }
+        })
+    }
+}
 
 /// ShareX's file name pattern: `*` any run, `?` one character, unanchored, any case.
 fn wildcard(pattern: &str, text: &str) -> bool {
@@ -213,6 +277,10 @@ impl HistoryWin {
 
     pub fn set_preview(&mut self, id: i64, bitmap: Option<lx_core::Bitmap>) {
         self.pending_preview = Some((id, bitmap));
+    }
+
+    pub fn show_message(&mut self, title: &str, text: &str) {
+        self.modal = Some(Modal::Message(title.to_string(), text.to_string()));
     }
 
     /// An item's file, for renaming.
@@ -301,7 +369,7 @@ impl HistoryWin {
                 }
                 if !pattern.is_empty() {
                     let name_hit = wildcard(&pattern, &file_name(e));
-                    let tag_hit = [e.app.as_str(), e.title.as_str(), e.text.as_str()].iter().any(|t| !t.is_empty() && wildcard(&pattern, t)) || e.tags.iter().any(|t| wildcard(&pattern, t));
+                    let tag_hit = [e.app.as_str(), e.title.as_str(), e.text.as_str()].iter().any(|t| !t.is_empty() && wildcard(&pattern, t)) || tag_values(e).any(|t| wildcard(&pattern, t));
                     if !name_hit && !tag_hit {
                         return false;
                     }
@@ -314,7 +382,7 @@ impl HistoryWin {
             .map(|(i, _)| i)
             .collect();
         // A new filter selects the first item; a reload keeps what is still there.
-        let text = self.filter_key.as_ref().map(|k| k.0.clone()).unwrap_or_default();
+        let text = self.filter_key.as_ref().map(|k| format!("{}\u{2}{}", k.0, k.1)).unwrap_or_default();
         let kept: BTreeSet<i64> = self.filtered.iter().map(|&i| self.all[i].id).filter(|id| self.selected.contains(id)).collect();
         if text != self.last_text || kept.is_empty() {
             self.selected.clear();
@@ -324,6 +392,9 @@ impl HistoryWin {
             }
         } else {
             self.selected = kept;
+        }
+        if self.anchor.is_some_and(|a| a >= self.filtered.len()) {
+            self.anchor = None;
         }
         self.last_text = text;
     }
@@ -338,6 +409,7 @@ impl HistoryWin {
 
     pub fn show(&mut self, ui: &mut egui::Ui, gpu: &mut crate::editor::Gpu, s: &mut crate::settings::Settings, dark: bool) {
         let sx = Sx::of(dark);
+        self.typed = false;
         if !self.restored {
             self.restored = true;
             if self.images {
@@ -354,7 +426,7 @@ impl HistoryWin {
             images::show(self, ui, gpu, s, &sx, dark);
             return;
         }
-        if let Some((id, bitmap)) = self.pending_preview.take() {
+        if let Some((id, bitmap)) = self.pending_preview.take().filter(|(id, _)| self.preview.as_ref().is_some_and(|p| p.0 == *id && p.1.is_none())) {
             if let Some((_, Some(old), _)) = self.preview.take() {
                 gpu.free(old);
             }
@@ -420,6 +492,7 @@ impl HistoryWin {
         p.rect_filled(search, CornerRadius::same(4), sx.control);
         p.rect_stroke(search, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
         let er = child.add_enabled(!self.advanced, edit);
+        self.typed |= er.has_focus() || er.lost_focus();
         if std::mem::take(&mut self.img.focus_search) {
             er.request_focus();
         }
@@ -596,7 +669,7 @@ impl HistoryWin {
         if let Some((i, m, _)) = clicked {
             let id = self.all[self.filtered[i]].id;
             if m.shift {
-                let a = self.anchor.unwrap_or(i);
+                let a = self.anchor.filter(|&a| a < self.filtered.len()).unwrap_or(i);
                 if !m.ctrl {
                     self.selected.clear();
                 }
@@ -665,10 +738,11 @@ impl HistoryWin {
                 p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
                 let text = if k == 0 { &mut self.adv_name } else { &mut self.adv_url };
                 let before = text.clone();
-                c.add(egui::TextEdit::singleline(text).hint_text(hint).margin(egui::Margin::symmetric(8, 6)).font(theme::ui(13.0)).text_color(sx.text).frame(egui::Frame::NONE).min_size(r.size()).desired_width(r.width()));
+                let tr = c.add(egui::TextEdit::singleline(text).hint_text(hint).margin(egui::Margin::symmetric(8, 6)).font(theme::ui(13.0)).text_color(sx.text).frame(egui::Frame::NONE).min_size(r.size()).desired_width(r.width()));
                 if *text != before {
                     self.filter_key = None;
                 }
+                self.typed |= tr.has_focus() || tr.lost_focus();
                 y += 48.0;
             }
             let r = ERect::from_min_size(pos2(panel.min.x + 12.0, y), vec2(fw, 40.0));
@@ -701,7 +775,9 @@ impl HistoryWin {
                     Some(t) => {
                         let s = (pv.width() / w.max(1.0)).min(pv.height() / h.max(1.0)).min(1.0);
                         p.image(*t, ERect::from_center_size(pv.center(), vec2(w * s, h * s)), ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                        ui.ctx().set_cursor_icon(if resp.hovered() { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
                         if resp.clicked() {
                             let id = *id;
                             if let Some(path) = self.all.iter().find(|e| e.id == id).and_then(|e| e.path.clone()) {
@@ -781,7 +857,7 @@ impl HistoryWin {
             g.push(item("Image", "Alt+C", add(Act::CopyImage(first.id))));
         }
         if let Some(t) = &text_file {
-            if let Ok(text) = std::fs::read_to_string(t) {
+            if let Some(text) = std::fs::metadata(t).ok().filter(|m| m.len() <= 4 << 20).and_then(|_| std::fs::read_to_string(t).ok()) {
                 g.push(item("Text", "", add(Act::Copy(text))));
             }
         }
@@ -976,92 +1052,79 @@ impl HistoryWin {
 
     /// Keys of the list (HistoryWindow's tunnel handler) and the window (F5, Escape).
     fn keys(&mut self, ui: &mut egui::Ui) {
-        if self.modal.is_some() || ui.ctx().text_edit_focused() {
+        // Keys belong to the list: not while a dialog or menu is open, and not the Enter that
+        // just left the search box.
+        if self.modal.is_some() || self.menu.is_some() || self.cols_menu.is_some() || ui.ctx().text_edit_focused() || self.typed {
             return;
         }
-        let (enter, ctrl, shift, alt, c, del, u, e, p, f5, a, up, down) = ui.input(|i| {
-            (
-                i.key_pressed(Key::Enter),
-                i.modifiers.ctrl,
-                i.modifiers.shift,
-                i.modifiers.alt,
-                i.key_pressed(Key::C),
-                i.key_pressed(Key::Delete),
-                i.key_pressed(Key::U),
-                i.key_pressed(Key::E),
-                i.key_pressed(Key::P),
-                i.key_pressed(Key::F5),
-                i.key_pressed(Key::A),
-                i.key_pressed(Key::ArrowUp),
-                i.key_pressed(Key::ArrowDown),
-            )
-        });
-        if f5 {
+        let k = Keys::read(ui);
+        if k.f5 {
             self.reload();
         }
-        if self.menu.is_none() && self.cols_menu.is_none() && ui.input(|i| i.key_pressed(Key::Escape)) {
+        if k.escape {
             self.requests.push(HistRequest::Close);
             return;
         }
         let Some(first) = self.first_selected().cloned() else { return };
-        let path = first.path.clone().filter(|p| std::path::Path::new(p).is_file());
-        if enter {
-            match (ctrl, shift) {
-                (true, _) => {
-                    if let Some(p) = path.clone() {
-                        self.requests.push(HistRequest::OpenPath(p));
-                    }
+        // Looked at only when a key needs it (a disk check every frame would stall on a slow drive).
+        let path = || first.path.clone().filter(|p| std::path::Path::new(p).is_file());
+        let image = || path().filter(|p| has_ext(p, &IMAGE_EXTS));
+        if k.enter {
+            if k.ctrl {
+                if let Some(p) = path() {
+                    self.requests.push(HistRequest::OpenPath(p));
                 }
-                (_, true) => {
-                    if let Some(p) = path.clone() {
-                        self.requests.push(HistRequest::Reveal(p));
-                    }
+            } else if k.shift {
+                if let Some(p) = path() {
+                    self.requests.push(HistRequest::Reveal(p));
                 }
-                _ => {
-                    if let Some(i) = self.all.iter().position(|e| e.id == first.id) {
-                        self.open_item(i);
-                    }
-                }
+            } else if let Some(i) = self.all.iter().position(|e| e.id == first.id) {
+                self.open_item(i);
             }
         }
-        if c {
-            let sel = self.selected_entries();
-            if ctrl && shift {
-                let v: Vec<String> = sel.iter().filter_map(|e| e.path.clone()).collect();
+        // Only when a key needs the selection (it can be every item).
+        let wanted = k.copy_url || k.copy_paths || k.copy_file || k.delete || k.delete_files;
+        let sel: Vec<Entry> = if wanted { self.selected_entries().into_iter().cloned().collect() } else { Vec::new() };
+        if k.copy_paths {
+            let v: Vec<String> = sel.iter().filter_map(|e| e.path.clone()).collect();
+            self.requests.push(HistRequest::CopyText(v.join("\r\n")));
+        } else if k.copy_url {
+            let v: Vec<String> = sel.iter().filter_map(|e| e.url.clone()).filter(|u| !u.trim().is_empty()).collect();
+            if !v.is_empty() {
                 self.requests.push(HistRequest::CopyText(v.join("\r\n")));
-            } else if ctrl {
-                let v: Vec<String> = sel.iter().filter_map(|e| e.url.clone()).collect();
-                if !v.is_empty() {
-                    self.requests.push(HistRequest::CopyText(v.join("\r\n")));
-                }
-            } else if shift {
-                let v: Vec<String> = sel.iter().filter_map(|e| e.path.clone()).filter(|p| std::path::Path::new(p).is_file()).collect();
+            }
+        } else if k.copy_file {
+            let v: Vec<String> = sel.iter().filter_map(|e| e.path.clone()).filter(|p| std::path::Path::new(p).is_file()).collect();
+            if !v.is_empty() {
                 self.requests.push(HistRequest::CopyFiles(v));
-            } else if alt {
-                self.requests.push(HistRequest::CopyImage(first.id));
+            }
+        } else if k.copy_image && image().is_some() {
+            self.requests.push(HistRequest::CopyImage(first.id));
+        }
+        if k.delete || k.delete_files {
+            let ids: Vec<i64> = sel.iter().map(|e| e.id).collect();
+            let has_file = sel.iter().any(|e| e.path.as_deref().is_some_and(|p| std::path::Path::new(p).is_file()));
+            if k.delete || has_file {
+                self.modal = Some(Modal::Prompt { kind: if k.delete_files { PromptKind::DeleteFiles } else { PromptKind::Delete }, ids, text: String::new(), focus: false });
             }
         }
-        if del {
-            let ids: Vec<i64> = self.selected_entries().iter().map(|e| e.id).collect();
-            self.modal = Some(Modal::Prompt { kind: if shift { PromptKind::DeleteFiles } else { PromptKind::Delete }, ids, text: String::new(), focus: false });
-        }
-        if ctrl && u {
-            if let Some(p) = path.clone() {
+        if k.ctrl && k.u {
+            if let Some(p) = path() {
                 self.requests.push(HistRequest::Upload(p));
             }
         }
-        if ctrl && e && path.is_some() {
+        if k.ctrl && k.e && image().is_some() {
             self.requests.push(HistRequest::Edit(first.id));
         }
-        if ctrl && p && path.is_some() {
+        if k.ctrl && k.p && image().is_some() {
             self.requests.push(HistRequest::Pin(first.id));
         }
-        if ctrl && a {
+        if k.ctrl && k.a {
             self.selected = self.filtered.iter().map(|&i| self.all[i].id).collect();
         }
-        if up || down {
+        if k.up || k.down {
             let at = self.filtered.iter().position(|&i| self.all[i].id == first.id).unwrap_or(0);
-            let next = if up { at.saturating_sub(1) } else { (at + 1).min(self.filtered.len().saturating_sub(1)) };
+            let next = if k.up { at.saturating_sub(1) } else { (at + 1).min(self.filtered.len().saturating_sub(1)) };
             self.selected.clear();
             self.selected.insert(self.all[self.filtered[next]].id);
             self.anchor = Some(next);
@@ -1083,6 +1146,7 @@ impl HistoryWin {
                 Modal::Stats(_) => (640.0, 540.0),
                 Modal::Settings { .. } => (440.0, 190.0),
                 Modal::ImageSettings(_) => (480.0, 520.0),
+                Modal::Message(..) => (440.0, 170.0),
                 Modal::Prompt { kind, .. } => (480.0, if matches!(kind, PromptKind::EditTag | PromptKind::Rename | PromptKind::OpenFile) { 210.0 } else { 160.0 }),
             };
             let panel = ERect::from_center_size(full.center(), vec2(w.min(full.width() - 20.0), h.min(full.height() - 20.0)));
@@ -1126,6 +1190,13 @@ impl HistoryWin {
                         d.set("HistorySettings.RememberWindowState", remember_window);
                         d.set("HistorySettings.SearchText", if remember_search { self.search.clone() } else { String::new() });
                         self.requests.push(HistRequest::SaveSettings);
+                        close = true;
+                    }
+                }
+                Modal::Message(title, text) => {
+                    heading(&mut c, &title);
+                    c.label(egui::RichText::new(text).font(theme::ui(13.0)).color(sx.text));
+                    if footer(&mut c, &["Close"]).is_some() {
                         close = true;
                     }
                 }
@@ -1230,7 +1301,11 @@ impl HistoryWin {
             PromptKind::OpenFile => self.requests.push(HistRequest::OpenPath(text.to_string())),
             PromptKind::DeleteFiles => {
                 let files: Vec<(i64, String)> = self.all.iter().filter(|e| ids.contains(&e.id)).filter_map(|e| e.path.clone().map(|p| (e.id, p))).collect();
+                let rest: Vec<i64> = ids.iter().copied().filter(|id| !files.iter().any(|f| f.0 == *id)).collect();
                 self.requests.push(HistRequest::DeleteFiles(files));
+                if !rest.is_empty() {
+                    self.requests.push(HistRequest::Delete(rest));
+                }
                 self.all.retain(|e| !ids.contains(&e.id));
                 self.filter_key = None;
             }

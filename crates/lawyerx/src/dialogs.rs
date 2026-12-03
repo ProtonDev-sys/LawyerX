@@ -320,12 +320,24 @@ impl Dialogs {
                 }
                 H::SetTags(id, tags) => self.requests.push(Request::SetTags(id, tags)),
                 H::Rename(id, name) => {
-                    if let Some(old) = win.path_of(id) {
-                        let p = std::path::Path::new(&old);
-                        let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-                        let new = p.with_file_name(format!("{name}{ext}"));
-                        if new != p && std::fs::rename(p, &new).is_ok() {
-                            self.requests.push(Request::SetPath(id, new.to_string_lossy().into_owned()));
+                    let Some(old) = win.path_of(id) else { continue };
+                    let p = std::path::Path::new(&old);
+                    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+                    let new = p.with_file_name(format!("{name}{ext}"));
+                    // The same name (in any case) is no rename; an existing file is never replaced.
+                    if new.to_string_lossy().eq_ignore_ascii_case(&old) {
+                        continue;
+                    }
+                    let failed = if new.exists() {
+                        Some(format!("A file named {} already exists.", new.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
+                    } else {
+                        std::fs::rename(p, &new).err().map(|e| e.to_string())
+                    };
+                    match failed {
+                        None => self.requests.push(Request::SetPath(id, new.to_string_lossy().into_owned())),
+                        Some(why) => {
+                            let win = if images { &mut self.imagehistorywin } else { &mut self.historywin };
+                            win.show_message("Rename file", &why);
                         }
                     }
                 }
