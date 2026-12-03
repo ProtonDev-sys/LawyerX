@@ -33,13 +33,17 @@ pub(super) struct ToolStyles {
     pub magnify: Style,
     /// Spotlight: darkness, blur, ellipse.
     pub spotlight: Style,
+    /// The cursor type (CursorType), as `annotate::CURSOR_TYPES` lists them.
+    pub cursor: u8,
+    /// Ask where an incoming image goes (ShowInsertImageDialog; read only here).
+    pub show_insert_dialog: bool,
     /// The tool the editor opens with (LastUsedAnnotationTool).
     pub last_tool: Tool,
     /// Something changed that should be written back.
     pub changed: bool,
 }
 
-const TOOL_NAMES: [(Tool, &str); 13] = [
+const TOOL_NAMES: [(Tool, &str); 14] = [
     (Tool::Rect, "Rectangle"),
     (Tool::Ellipse, "Ellipse"),
     (Tool::Line, "Line"),
@@ -53,6 +57,7 @@ const TOOL_NAMES: [(Tool, &str); 13] = [
     (Tool::SmartEraser, "SmartEraser"),
     (Tool::Magnify, "Magnify"),
     (Tool::Spotlight, "Spotlight"),
+    (Tool::Cursor, "Cursor"),
 ];
 
 impl Default for ToolStyles {
@@ -153,7 +158,10 @@ impl ToolStyles {
         let hl = colour("HighlightFillColorHex", [0xFF, 0xFF, 0x00, 0xFF]);
         let last = text("LastUsedAnnotationTool", "Rectangle");
         let last_tool = TOOL_NAMES.iter().find(|(_, n)| *n == last).map(|(t, _)| *t).unwrap_or(Tool::Rect);
-        Self { shape, text: text_style, step, highlight: [hl[0], hl[1], hl[2]], magnify, spotlight, last_tool, changed: false }
+        let cursor_name = text("CursorType", "Default");
+        let cursor = annotate::CURSOR_TYPES.iter().position(|(n, _)| *n == cursor_name).map(|k| k as u8).unwrap_or(annotate::DEFAULT_CURSOR);
+        let show_insert_dialog = flag("ShowInsertImageDialog", true);
+        Self { shape, text: text_style, step, highlight: [hl[0], hl[1], hl[2]], magnify, spotlight, cursor, show_insert_dialog, last_tool, changed: false }
     }
 
     /// Writes the fields back into ImageEditorOptions (other fields are kept).
@@ -198,6 +206,9 @@ impl ToolStyles {
         o.insert("SpotlightStrength".into(), json!(sp.strength.round() as i64));
         o.insert("SpotlightBlur".into(), json!(sp.blur.round() as i64));
         o.insert("SpotlightEllipse".into(), json!(sp.ellipse));
+        if let Some((n, _)) = annotate::CURSOR_TYPES.get(self.cursor as usize) {
+            o.insert("CursorType".into(), json!(n));
+        }
         if let Some((_, n)) = TOOL_NAMES.iter().find(|(t, _)| *t == self.last_tool) {
             o.insert("LastUsedAnnotationTool".into(), json!(n));
         }
@@ -235,6 +246,13 @@ impl ToolStyles {
             }
         }
         if *self != before {
+            self.changed = true;
+        }
+    }
+
+    pub fn set_cursor(&mut self, kind: u8) {
+        if self.cursor != kind {
+            self.cursor = kind;
             self.changed = true;
         }
     }
