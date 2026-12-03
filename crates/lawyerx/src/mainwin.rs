@@ -399,7 +399,79 @@ impl MainWin {
         self.title_bar(ui, bar, &sx);
         ui.painter().rect_stroke(full, 0.0, Stroke::new(1.0, sx.border), StrokeKind::Inside);
         self.resize_edges(ui, full);
+        if self.menu.is_none() && self.grid.is_none() && !ui.ctx().text_edit_focused() {
+            self.task_keys(ui);
+        }
         self.popups(ui, dark);
+    }
+
+    /// The task list's keys (MainWindow.OnWindowKeyDown, MW.cs:2225-2262): the shortcuts the
+    /// task menu shows. Keys for what LawyerX cannot do yet (Ctrl+D) do nothing.
+    fn task_keys(&mut self, ui: &egui::Ui) {
+        let (enter, c, copy_event, v, u, e, p, del, m) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::Enter),
+                i.key_pressed(egui::Key::C),
+                i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
+                i.key_pressed(egui::Key::V) || i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))),
+                i.key_pressed(egui::Key::U),
+                i.key_pressed(egui::Key::E),
+                i.key_pressed(egui::Key::P),
+                i.key_pressed(egui::Key::Delete),
+                i.modifiers,
+            )
+        });
+        // Ctrl+V uploads the clipboard, with or without a selection.
+        if v && m.command && !m.shift && !m.alt {
+            self.requests.push(Request::Cmd(Cmd::UploadClipboard));
+            return;
+        }
+        let sel: Vec<Entry> = self.entries.iter().filter(|x| self.selected.contains(&x.id)).cloned().collect();
+        let Some(first) = sel.first().cloned() else { return };
+        let path = first.path.clone().filter(|p| std::path::Path::new(p).is_file());
+        let image = path.as_deref().is_some_and(is_image);
+        let paths: Vec<String> = sel.iter().filter_map(|x| x.path.clone()).filter(|p| !p.is_empty() && !extension(p).is_empty()).collect();
+        let urls: Vec<String> = sel.iter().filter_map(|x| x.url.clone()).filter(|u| !u.is_empty()).collect();
+        let c_cmd = (c || copy_event) && m.command;
+        let action = if enter && m.command {
+            path.clone().map(TaskAction::OpenFile)
+        } else if enter && m.shift {
+            path.clone().map(TaskAction::Reveal)
+        } else if enter {
+            // TryOpen: the URL, else the file.
+            first.url.clone().filter(|u| !u.is_empty()).map(TaskAction::OpenUrl).or_else(|| path.clone().map(TaskAction::OpenFile))
+        } else if c_cmd && m.shift {
+            (!paths.is_empty()).then(|| TaskAction::CopyText(paths.join("
+")))
+        } else if c && m.shift {
+            path.as_ref().map(|_| TaskAction::CopyFile)
+        } else if c && m.alt {
+            image.then_some(TaskAction::CopyImage(first.id))
+        } else if c_cmd {
+            // TryCopy: the URLs, else the file paths.
+            if first.url.as_deref().is_some_and(|u| !u.is_empty()) {
+                Some(TaskAction::CopyText(urls.join("
+")))
+            } else {
+                (!paths.is_empty()).then(|| TaskAction::CopyText(paths.join("
+")))
+            }
+        } else if u && m.command {
+            path.clone().map(TaskAction::UploadFile)
+        } else if e && m.command {
+            image.then_some(TaskAction::Edit(first.id))
+        } else if p && m.command {
+            image.then_some(TaskAction::Pin(first.id))
+        } else if del && m.shift {
+            path.as_ref().map(|_| TaskAction::DeleteFiles(sel.iter().map(|x| (x.id, x.path.clone().unwrap_or_default())).collect()))
+        } else if del {
+            Some(TaskAction::Hide)
+        } else {
+            None
+        };
+        if let Some(a) = action {
+            self.run_task_action(a);
+        }
     }
 
     // ---- title bar (MainWindow.axaml: TitleBar) ----
@@ -1292,4 +1364,10 @@ mod task_menu_tests {
         assert!(!is_file_url("https://example.com"));
         assert!(is_image("C:\\a\\B.JPG") && is_video("x.webm") && is_text("notes.txt") && !is_image("x"));
     }
+}
+
+/// The task menu's entries, for the screenshot test.
+#[cfg(test)]
+pub(crate) fn task_menu_for_shot(e: &Entry, sel: &[Entry], list_view: bool) -> Vec<MenuEntry> {
+    task_menu_entries(e, sel, list_view, true).0
 }

@@ -3699,7 +3699,11 @@ impl App {
                 }
                 R::UploadPath(path) => match self.settings.upload_destination().cloned() {
                     Some(dest) => self.upload_path(dest, std::path::PathBuf::from(path)),
-                    None => log::warn!("no upload destination is set"),
+                    // Nowhere to upload to yet: show where to add a destination (as Upload file...).
+                    None => {
+                        self.pending_cmds.push(Cmd::Dialog(Dialog::CustomUploaders));
+                        let _ = self.proxy.send_event(UserEvent::Wake);
+                    }
                 },
                 R::ActionsToolbarChanged => {
                     if let Err(e) = self.settings.save() {

@@ -1190,3 +1190,41 @@ fn shots_start_screen() {
         assert!(s.requests.iter().all(|r| !matches!(r, crate::startscreen::StartRequest::SetAutostart(_))));
     }
 }
+
+/// The main window's task right-click menu for a saved image with a URL, with Copy open.
+#[test]
+#[ignore]
+fn shots_task_menu() {
+    let dir = std::env::temp_dir().join(format!("lx-shot-taskmenu-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("LawyerX_001.png");
+    std::fs::write(&f, b"x").unwrap();
+    let mut e = entries().remove(0);
+    e.path = Some(f.display().to_string());
+    e.url = Some("https://i.example.com/u/LawyerX_001.png".into());
+    let items = crate::mainwin::task_menu_for_shot(&e, std::slice::from_ref(&e), false);
+    let Some(mut rig) = Rig::new(640.0, 760.0, true) else { return };
+    let mut popup = crate::menus::Popup::new(egui::Id::NULL.with("shot-task-menu"), pos2(10.0, 10.0), items);
+    // Hover Copy (the second row) to open its submenu.
+    let at = pos2(60.0, 10.0 + 3.0 + 28.0 + 14.0);
+    for events in hover(at).into_iter().chain((0..4).map(|_| vec![egui::Event::PointerMoved(at)])) {
+        rig.frame(events, |ui, _| {
+            crate::menus::show(ui.ctx(), &mut popup, true);
+        });
+    }
+    rig.save("task-menu.png");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The start screen on a short screen: the content scrolls above the footer.
+#[test]
+#[ignore]
+fn shots_start_screen_short() {
+    let mut doc = crate::appsettings::AppDoc::default();
+    let mut s = crate::startscreen::StartScreen::default();
+    let Some(mut rig) = Rig::new(crate::startscreen::WIDTH, 560.0, true) else { return };
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, _| s.show(ui, &mut doc, false, true));
+    }
+    rig.save("start-screen-short.png");
+}

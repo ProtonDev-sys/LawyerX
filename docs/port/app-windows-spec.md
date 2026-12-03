@@ -309,4 +309,6 @@ Where the port differs, and why:
   Toggles close the menu when clicked: native menus cannot stay open.
 - **Task right-click menu**: the list is LawyerX's history, so Show errors, Stop upload and Show response never
   apply. "Delete selected item" takes items off the list (as ShareX); the files stay. "OCR image..." copies the text
-  LawyerX already recognised in the capture. The file delete question has no "Don't remind again" box.
+  LawyerX already recognised in the capture. The file delete question has no "Don't remind again" box. The
+  shortcuts the menu shows work in the main window as in ShareX (MW.cs:2225-2262), except Ctrl+D (no download yet).
+  Separators are kept where ShareX keeps them, even at the top of a submenu (ShareX does not trim them).

@@ -107,6 +107,12 @@ pub enum Cmd {
     ToggleActionsToolbar,
 }
 
+/// A delay in seconds as .NET's "0.#" writes it (1.5, 2, 0.3).
+fn delay_text(seconds: f32) -> String {
+    let t = (seconds * 10.0).round() / 10.0;
+    if t.fract() == 0.0 { format!("{t:.0}") } else { format!("{t:.1}") }
+}
+
 /// Builds menus: entries refer to commands by index into `cmds`.
 #[derive(Default)]
 pub struct Builder {
@@ -153,11 +159,13 @@ impl Builder {
             window_items.push(Entry::item("window", "No windows found", u32::MAX).enabled(false));
         }
         let monitor_items: Vec<Entry> = monitors.iter().enumerate().map(|(i, m)| self.item("monitor", &format!("{}. {}x{}", i + 1, m.rect.w, m.rect.h), Cmd::CaptureMonitor(i))).collect();
-        let delay = s.task().delay_s.round() as u32;
+        // ShareX: the current delay as "0.#", and a tick only on an exact match (within 0.01).
+        let current = s.task().delay_s;
+        let delay = delay_text(current);
         let mut delays: Vec<Entry> = (0..=5u32)
             .map(|d| {
                 let id = self.id(Cmd::SetDelay(d));
-                Entry::Item { icon: Some(if d == 0 { "timer-off" } else { "timer" }), label: format!("Screenshot delay: {d}s"), shortcut: String::new(), checked: Some(delay == d), enabled: true, action: id }
+                Entry::Item { icon: Some(if d == 0 { "timer-off" } else { "timer" }), label: format!("Screenshot delay: {d}s"), shortcut: String::new(), checked: Some((current - d as f32).abs() < 0.01), enabled: true, action: id }
             })
             .collect();
         delays.push(Entry::Sep);
@@ -412,6 +420,13 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    #[test]
+    fn the_delay_reads_as_sharex_writes_it() {
+        assert_eq!(delay_text(0.0), "0");
+        assert_eq!(delay_text(1.5), "1.5");
+        assert_eq!(delay_text(2.04), "2");
     }
 
     #[test]
