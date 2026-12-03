@@ -113,13 +113,14 @@ pub fn run_pick(owner: isize, pick: &Pick) -> Vec<PathBuf> {
 /// The tool windows. Each starts fresh when it opens, as ShareX makes a new window each time.
 #[derive(Default)]
 pub struct Tools {
+    pub combiner: crate::imgcombiner::CombinerWin,
     pub splitter: crate::imgsplitter::SplitterWin,
 }
 
 impl Tools {
     pub fn show(&mut self, t: Tool, ui: &mut egui::Ui, gpu: &mut Gpu, s: &mut Settings, dark: bool) -> Vec<ToolRequest> {
-        let _ = (gpu, s);
         match t {
+            Tool::ImageCombiner => self.combiner.show(ui, gpu, s, dark),
             Tool::ImageSplitter => self.splitter.show(ui, dark),
             _ => Vec::new(),
         }
@@ -128,6 +129,7 @@ impl Tools {
     pub fn picked(&mut self, t: Tool, slot: u8, paths: Vec<PathBuf>) {
         #[allow(clippy::single_match)]
         match t {
+            Tool::ImageCombiner => self.combiner.picked(paths),
             Tool::ImageSplitter => self.splitter.picked(slot, paths),
             _ => {}
         }
@@ -137,6 +139,7 @@ impl Tools {
     pub fn closed(&mut self, t: Tool) {
         #[allow(clippy::single_match)]
         match t {
+            Tool::ImageCombiner => self.combiner = Default::default(),
             Tool::ImageSplitter => self.splitter = Default::default(),
             _ => {}
         }

@@ -20,6 +20,7 @@ mod dialogs;
 mod editor;
 mod gfx;
 mod historywin;
+mod imgcombiner;
 mod imgsplitter;
 mod hotkeys;
 mod icons;

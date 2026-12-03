@@ -994,3 +994,33 @@ fn shots_image_splitter() {
     assert!(dl.requests.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// ShareX's Image combiner: empty, then three images side by side, centred, with a gap.
+#[test]
+#[ignore]
+fn shots_image_combiner() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::ImageCombiner);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-combiner-empty.png");
+    let dir = tool_dir("combiner");
+    let files = vec![tool_image(&dir, "first.png", 320, 200), tool_image(&dir, "second.png", 200, 260), tool_image(&dir, "third.png", 260, 160)];
+    dl.tools.picked(Tool::ImageCombiner, 0, files);
+    dl.tools.combiner.options = Some(crate::imgcombiner::Options { horizontal: true, align: lx_core::imagetools::layout::Align::Center, space: 12, wrap_after: 0, auto_fill: false });
+    dl.tools.combiner.list.selected = vec![1];
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    let (painter, surface) = (&rig.painter, &mut rig.surface);
+    let mut gpu = Gpu { painter, surface };
+    assert!(dl.tools.combiner.wait_preview(&mut gpu));
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-combiner.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}

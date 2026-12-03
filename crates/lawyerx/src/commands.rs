@@ -233,7 +233,7 @@ impl Builder {
                 Self::soon("background-remover", "Background remover..."),
                 Self::soon("icon-converter", "Icon converter..."),
                 Self::soon("image-beautifier", "Image beautifier..."),
-                Self::soon("combine", "Image combiner..."),
+                self.item("combine", "Image combiner...", Cmd::Dialog(Dialog::Tool(Tool::ImageCombiner))),
                 Self::soon("image-comparer", "Image comparer..."),
                 Self::soon("image-converter", "Image converter..."),
                 self.item("image-editor", "Image editor...", Cmd::OpenImageEditor),
