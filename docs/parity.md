@@ -5,18 +5,18 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 
 ## Summary
 
-- Windows: 4 of 89 ported, 11 more exist in the old look
-- Hotkey tasks: 25 of 85
-- After capture tasks: 13 of 23
+- Windows: 5 of 89 ported, 10 more exist in the old look
+- Hotkey tasks: 41 of 85
+- After capture tasks: 14 of 23
 - After upload tasks: 2 of 6
 - Upload destinations: 2 of 71
 
-## Windows (4 of 89 ported)
+## Windows (5 of 89 ported)
 
 | Window | ShareX project | LawyerX |
 |---|---|---|
 | MessageBox | ShareX.Avalonia | Missing |
-| ScreenColorPickerWindow | ShareX.Avalonia | Old |
+| ScreenColorPickerWindow | ShareX.Avalonia | Ported |
 | ColorPickerWindow | ShareX.HelpersLib | Missing |
 | ErrorWindow | ShareX.HelpersLib | Missing |
 | ImageViewerWindow | ShareX.HelpersLib | Missing |
@@ -105,7 +105,7 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 | MultiUploadConfirmationWindow | ShareX | Missing |
 | URLUploadWindow | ShareX | Missing |
 
-## Hotkey tasks (25 of 85)
+## Hotkey tasks (41 of 85)
 
 - [x] FileUpload
 - [ ] FolderUpload
@@ -121,24 +121,24 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 - [ ] CustomWindow
 - [x] ActiveMonitor
 - [x] RectangleRegion
-- [ ] RectangleTransparent
-- [ ] CustomRegion
+- [x] RectangleTransparent
+- [x] CustomRegion
 - [x] LastRegion
 - [x] ScrollingCapture
 - [x] AutoCapture
-- [ ] StartAutoCapture
-- [ ] StopAutoCapture
+- [x] StartAutoCapture
+- [x] StopAutoCapture
 - [x] ScreenRecorder
-- [ ] ScreenRecorderActiveWindow
-- [ ] ScreenRecorderCustomRegion
-- [ ] StartScreenRecorder
+- [x] ScreenRecorderActiveWindow
+- [x] ScreenRecorderCustomRegion
+- [x] StartScreenRecorder
 - [x] ScreenRecorderGIF
-- [ ] ScreenRecorderGIFActiveWindow
-- [ ] ScreenRecorderGIFCustomRegion
-- [ ] StartScreenRecorderGIF
-- [ ] StopScreenRecording
-- [ ] PauseScreenRecording
-- [ ] AbortScreenRecording
+- [x] ScreenRecorderGIFActiveWindow
+- [x] ScreenRecorderGIFCustomRegion
+- [x] StartScreenRecorderGIF
+- [x] StopScreenRecording
+- [x] PauseScreenRecording
+- [x] AbortScreenRecording
 - [ ] ColorPicker
 - [x] ScreenColorPicker
 - [x] Ruler
@@ -146,9 +146,9 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 - [ ] MouseHighlighter
 - [ ] PinToScreen
 - [x] PinToScreenFromScreen
-- [ ] PinToScreenFromClipboard
+- [x] PinToScreenFromClipboard
 - [x] PinToScreenFromFile
-- [ ] PinToScreenCloseAll
+- [x] PinToScreenCloseAll
 - [x] ImageEditor
 - [ ] PhotoEditor
 - [ ] PixelEditor
@@ -179,7 +179,7 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 - [ ] ClipboardViewer
 - [ ] BorderlessWindow
 - [ ] ActiveWindowBorderless
-- [ ] ActiveWindowTopMost
+- [x] ActiveWindowTopMost
 - [ ] InspectWindow
 - [ ] NetworkMonitor
 - [ ] MonitorTest
@@ -193,7 +193,7 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 - [x] ExitShareX
 - [ ] AnimatedGifTrimmer
 
-## After capture tasks (13 of 23)
+## After capture tasks (14 of 23)
 
 - [ ] ShowQuickTaskMenu
 - [ ] ShowAfterCaptureWindow
@@ -207,7 +207,7 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 - [x] SaveImageToFile
 - [ ] SaveImageToFileWithDialog
 - [x] SaveThumbnailImageToFile
-- [ ] PerformActions
+- [x] PerformActions
 - [x] CopyFileToClipboard
 - [x] CopyFilePathToClipboard
 - [x] CopyFolderPathToClipboard
