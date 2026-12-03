@@ -131,7 +131,11 @@ fn uninstall() {
         std::thread::sleep(std::time::Duration::from_millis(800));
     }
     match lx_platform::os::install::uninstall() {
-        Ok(()) => message(&format!("LawyerX has been removed.\n\nYour settings and history are kept in {}.", settings::home().display()), false),
+        Ok(()) => {
+            message(&format!("LawyerX has been removed.\n\nYour settings and history are kept in {}.", settings::home().display()), false);
+            // Last, once the message is closed: the folder goes after this process exits.
+            let _ = lx_platform::os::install::remove_folder_after_exit();
+        }
         Err(e) => message(&format!("LawyerX could not be removed completely: {e}"), true),
     }
 }

@@ -108,8 +108,8 @@ pub fn install(version: &str) -> Result<PathBuf, String> {
     Ok(exe)
 }
 
-/// Removes the shortcut and the registration, start-with-Windows and Explorer entries, and
-/// deletes the install folder once this process has exited. Settings and history are kept.
+/// Removes the shortcut and the registration, start-with-Windows and Explorer entries.
+/// Settings and history are kept. Call `remove_folder_after_exit` last.
 pub fn uninstall() -> Result<(), String> {
     if let Some(link) = shortcut_path() {
         let _ = std::fs::remove_file(link);
@@ -120,6 +120,12 @@ pub fn uninstall() -> Result<(), String> {
     unsafe {
         let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()));
     }
+    Ok(())
+}
+
+/// Deletes the install folder shortly after this process exits (call it just before exiting).
+/// Only the install folder, and only when this is the installed copy.
+pub fn remove_folder_after_exit() -> Result<(), String> {
     // A running program cannot delete itself: a detached command waits a moment, then
     // removes the folder. Only the install folder, and only if this is the installed copy.
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
