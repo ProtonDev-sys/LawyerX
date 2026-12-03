@@ -97,7 +97,8 @@ impl SaveFormat {
 pub enum Job {
     /// Record a new capture: optionally save it, add it to history, index its text.
     /// `actions` run on the saved file (Perform actions) before it is uploaded.
-    Add { seq: u64, capture: Capture, save_dir: Option<PathBuf>, clipboard_generation: Option<u64>, remember: bool, index_text: bool, upload: Option<Destination>, format: SaveFormat, actions: Vec<crate::pipeline::ExternalProgram> },
+    /// `save_as` asks where to save it as well (Save image to file as...), owned by that window.
+    Add { seq: u64, capture: Capture, save_dir: Option<PathBuf>, clipboard_generation: Option<u64>, remember: bool, index_text: bool, upload: Option<Destination>, format: SaveFormat, actions: Vec<crate::pipeline::ExternalProgram>, save_as: Option<(isize, PathBuf)> },
     SetUrl { id: i64, url: String },
     /// Record a finished screen recording (already on disk).
     /// A file that already exists (a recording, or an image chosen with Upload file): kept in
@@ -244,13 +245,15 @@ impl Services {
                 };
                 for job in rx {
                     match job {
-                        Job::Add { seq, capture, save_dir, clipboard_generation, remember, index_text, upload, format, actions } => {
+                        Job::Add { seq, capture, save_dir, clipboard_generation, remember, index_text, upload, format, actions, save_as } => {
                             let t = Instant::now();
                             let mut path = None;
                             let mut error = None;
                             let mut bytes = 0u64;
                             // Encode once; the file, the clipboard and the upload share the bytes.
-                            let encoded = if save_dir.is_some() || upload.is_some() { format.encode(&capture.bitmap).map(|(v, ext, mime)| (Arc::new(v), ext, mime)) } else { None };
+                            let screenshots = save_dir.clone().or_else(|| save_as.as_ref().map(|(_, d)| d.clone()));
+                            let save_as = save_as.map(|(owner, _)| owner);
+                            let encoded = if save_dir.is_some() || upload.is_some() || save_as.is_some() { format.encode(&capture.bitmap).map(|(v, ext, mime)| (Arc::new(v), ext, mime)) } else { None };
                             let now = chrono::Local::now();
                             let name = encoded.as_ref().map(|(_, ext, _)| pipeline::name_from_pattern(&format.pattern, now, &capture.app, &capture.title, ext));
                             if let (Some(dir), Some((data, ext, _)), Some(name)) = (save_dir, encoded.as_ref(), name.as_ref()) {
@@ -296,20 +299,43 @@ impl Services {
                                     Err(e) => log::error!("could not add capture to history: {e}"),
                                 }
                             }
-                            if let (false, Some(saved)) = (actions.is_empty(), path.clone()) {
-                                // ShareX runs the actions on the task's own thread, waiting for each
-                                // program; the upload then sends the file they left.
+                            if save_as.is_some() || (!actions.is_empty() && path.is_some()) {
+                                // ShareX does these on the task's own thread: the save dialog, then
+                                // each action, waiting for each program; the upload then sends the
+                                // file they left.
                                 let (proxy, store) = (proxy.clone(), upload_tx.clone());
-                                let _ = std::thread::Builder::new().name("lx-actions".into()).spawn(move || {
-                                    let done = run_actions(&actions, saved);
-                                    if let (Some(dest), Some(p)) = (upload, done.as_ref()) {
-                                        match std::fs::read(p) {
-                                            Ok(bytes) => {
-                                                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| pipeline::file_name(now));
-                                                spawn_upload(seq, dest, name, Arc::new(bytes), mime_of(p), id, store, proxy.clone());
-                                            }
-                                            Err(e) => log::error!("could not read {} to upload it: {e}", p.display()),
+                                let bitmap = capture.bitmap.clone();
+                                let encoded = encoded.clone();
+                                let saved = path.clone();
+                                let default_name = name.clone().unwrap_or_else(|| pipeline::file_name(now));
+                                let screenshots = screenshots.map(|d| pipeline::folder_from_pattern(&format.sub_folder, now, &capture.app, &capture.title).map(|sub| d.join(sub)).unwrap_or(d));
+                                let _ = std::thread::Builder::new().name("lx-after-save".into()).spawn(move || {
+                                    let mut file = saved;
+                                    if let (Some(owner), Some((data, ext, _))) = (save_as, encoded.as_ref()) {
+                                        if let Some(p) = save_with_dialog(owner, &bitmap, data, ext, &default_name, screenshots.as_deref()) {
+                                            file = Some(p);
                                         }
+                                    }
+                                    let done = match file {
+                                        Some(f) if !actions.is_empty() => run_actions(&actions, f),
+                                        other => other,
+                                    };
+                                    match (upload, done.as_ref()) {
+                                        (Some(dest), Some(p)) => {
+                                            match std::fs::read(p) {
+                                                Ok(bytes) => {
+                                                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| pipeline::file_name(now));
+                                                    spawn_upload(seq, dest, name, Arc::new(bytes), mime_of(p), id, store, proxy.clone());
+                                                }
+                                                Err(e) => log::error!("could not read {} to upload it: {e}", p.display()),
+                                            }
+                                        }
+                                        (Some(dest), None) => {
+                                            if let Some((data, _, mime)) = encoded {
+                                                spawn_upload(seq, dest, default_name, data, mime, id, store, proxy.clone());
+                                            }
+                                        }
+                                        _ => {}
                                     }
                                     let _ = proxy.send_event(UserEvent::Service(Reply::ActionsDone { seq, path: done }));
                                 });
@@ -513,6 +539,38 @@ pub fn mime_for(path: &std::path::Path) -> &'static str {
 }
 
 /// Uploads on its own thread: a slow server must not hold up saving or searching.
+/// The folder "Save image to file as..." opened last (HelpersOptions.LastSaveDirectory).
+static LAST_SAVE_DIR: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Save image to file as...: asks where, until a file is written or the dialog is cancelled
+/// (WorkerTask.DoAfterCaptureJobs). Another format than the task's is encoded on the spot.
+fn save_with_dialog(owner: isize, bitmap: &Bitmap, data: &[u8], ext: &str, name: &str, screenshots: Option<&Path>) -> Option<PathBuf> {
+    let filters = [("PNG (*.png)", "*.png"), ("JPEG (*.jpg, *.jpeg, *.jpe, *.jfif)", "*.jpg;*.jpeg;*.jpe;*.jfif"), ("Bitmap (*.bmp)", "*.bmp"), ("All files (*.*)", "*.*")];
+    let index = if ext == "jpg" { 1 } else { 0 };
+    loop {
+        let start = LAST_SAVE_DIR.lock().ok().and_then(|d| d.clone()).filter(|d| d.is_dir()).or_else(|| screenshots.map(Path::to_path_buf));
+        let title = format!("Choose a folder to save {name}");
+        let chosen = lx_platform::os::wins::save_file(owner, &title, name, start.as_deref(), &filters, index, ext)?;
+        let picked = chosen.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        let bytes: Option<Vec<u8>> = match picked.as_str() {
+            "png" if ext != "png" => encode::png_bytes(bitmap, encode::PngEffort::Fast).ok(),
+            "jpg" | "jpeg" | "jpe" | "jfif" if ext != "jpg" => encode::jpeg_bytes(bitmap, 90).ok(),
+            "bmp" => Some(encode::bmp_bytes(bitmap)),
+            _ => None,
+        };
+        if let Ok(mut d) = LAST_SAVE_DIR.lock() {
+            *d = chosen.parent().map(Path::to_path_buf);
+        }
+        match std::fs::write(&chosen, bytes.as_deref().unwrap_or(data)) {
+            Ok(()) => {
+                log::info!("image saved to file with dialog: {}", chosen.display());
+                return Some(chosen);
+            }
+            Err(e) => log::error!("could not save {}: {e}", chosen.display()),
+        }
+    }
+}
+
 /// Runs each action on the file in turn (WorkerTask.DoFileJobs): each works on the file the
 /// one before it left. None when an action's result file does not exist.
 fn run_actions(actions: &[crate::pipeline::ExternalProgram], mut file: PathBuf) -> Option<PathBuf> {

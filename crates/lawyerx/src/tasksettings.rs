@@ -222,7 +222,7 @@ pub const AFTER_UPLOAD_INFO: &[(&str, &str, &str)] = &[
 
 /// The after capture tasks LawyerX carries out; the others are listed greyed out.
 pub const AFTER_CAPTURE_DONE: &[&str] = &[
-    "BeautifyImage", "AnnotateImage", "CopyImageToClipboard", "PinToScreen", "SaveImageToFile", "SaveThumbnailImageToFile", "PerformActions", "CopyFileToClipboard", "CopyFilePathToClipboard", "CopyFolderPathToClipboard", "ShowInExplorer", "DoOCR", "UploadImageToHost", "DeleteFile",
+    "BeautifyImage", "AnnotateImage", "CopyImageToClipboard", "PinToScreen", "SaveImageToFile", "SaveImageToFileWithDialog", "SaveThumbnailImageToFile", "PerformActions", "CopyFileToClipboard", "CopyFilePathToClipboard", "CopyFolderPathToClipboard", "ShowInExplorer", "DoOCR", "UploadImageToHost", "DeleteFile",
 ];
 pub const AFTER_UPLOAD_DONE: &[&str] = &["CopyURLToClipboard", "OpenURL"];
 
@@ -311,6 +311,8 @@ pub struct TaskView {
     pub picker: crate::overlay::PickerOpts,
     /// The pre-configured region ("X, Y, Width, Height").
     pub custom_region: lx_core::Rect,
+    /// "Save image to file as...".
+    pub save_as: bool,
     /// "Perform actions": the active actions, run on the saved file in order.
     pub actions: Vec<crate::pipeline::ExternalProgram>,
 }
@@ -360,6 +362,7 @@ impl TaskView {
             region: crate::overlay::RegionOpts::of(doc),
             picker: crate::overlay::PickerOpts::of(doc),
             custom_region: parse_rect(doc.str("CaptureSettings.CaptureCustomRegion")),
+            save_as: has("SaveImageToFileWithDialog"),
             actions: if has("PerformActions") {
                 doc.get("ExternalPrograms").and_then(|v| v.as_array()).map(|a| a.iter().map(crate::pipeline::ExternalProgram::of).filter(|p| p.active).collect()).unwrap_or_default()
             } else {

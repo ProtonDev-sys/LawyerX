@@ -614,6 +614,38 @@ pub fn pick_file(owner: isize, title: &str, filter_name: &str, spec: &str) -> Op
     }
 }
 
+/// Shows the system "save file" dialog. `filters` are (name, pattern) pairs; `index` picks
+/// the one selected first (0-based). Blocks; initialises COM on the calling thread if needed.
+pub fn save_file(owner: isize, title: &str, name: &str, dir: Option<&std::path::Path>, filters: &[(&str, &str)], index: usize, ext: &str) -> Option<std::path::PathBuf> {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{FileSaveDialog, IFileSaveDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH};
+    let wide: Vec<(Vec<u16>, Vec<u16>)> = filters.iter().map(|(n, p)| (super::wide(n), super::wide(p))).collect();
+    let specs: Vec<COMDLG_FILTERSPEC> = wide.iter().map(|(n, p)| COMDLG_FILTERSPEC { pszName: PCWSTR(n.as_ptr()), pszSpec: PCWSTR(p.as_ptr()) }).collect();
+    let (title, name, ext) = (super::wide(title), super::wide(name), super::wide(ext));
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let _ = dialog.SetTitle(PCWSTR(title.as_ptr()));
+        let _ = dialog.SetFileTypes(&specs);
+        let _ = dialog.SetFileTypeIndex(index as u32 + 1);
+        let _ = dialog.SetDefaultExtension(PCWSTR(ext.as_ptr()));
+        let _ = dialog.SetFileName(PCWSTR(name.as_ptr()));
+        if let Some(d) = dir.filter(|d| d.is_dir()) {
+            if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(d.as_os_str()), None) {
+                let _ = dialog.SetFolder(&item);
+            }
+        }
+        dialog.Show((owner != 0).then_some(HWND(owner as *mut _))).ok()?;
+        let item = dialog.GetResult().ok()?;
+        let raw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = raw.to_string().ok().map(std::path::PathBuf::from);
+        CoTaskMemFree(Some(raw.0 as *const _));
+        path
+    }
+}
+
 /// Asks for a folder with Windows' own folder picker, starting in `start` if given.
 pub fn pick_folder(owner: isize, title: &str, start: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
     use windows::core::{HSTRING, PCWSTR};

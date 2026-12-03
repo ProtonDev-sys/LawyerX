@@ -181,6 +181,28 @@ pub fn png_bytes(bitmap: &Bitmap, effort: PngEffort) -> Result<Vec<u8>, EncodeEr
     Ok(out)
 }
 
+/// A 32-bit top-down BMP (BITMAPINFOHEADER, BI_RGB), as Windows writes for "Save as BMP".
+pub fn bmp_bytes(bitmap: &Bitmap) -> Vec<u8> {
+    let (w, h) = (bitmap.width(), bitmap.height());
+    let data = bitmap.bgra();
+    let size = 14 + 40 + data.len();
+    let mut out = Vec::with_capacity(size);
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&(size as u32).to_le_bytes());
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&54u32.to_le_bytes());
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(w as i32).to_le_bytes());
+    out.extend_from_slice(&(-(h as i32)).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(&[0; 16]);
+    out.extend_from_slice(data);
+    out
+}
+
 /// Decodes a PNG into a bitmap. Used by history, the editor's "open file" and tests.
 pub fn decode_png(bytes: &[u8]) -> Result<Bitmap, String> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
@@ -201,6 +223,17 @@ pub fn decode_png(bytes: &[u8]) -> Result<Bitmap, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bmp_has_its_header_and_pixels_top_down() {
+        let b = Bitmap::filled(3, 2, [1, 2, 3, 255]);
+        let v = bmp_bytes(&b);
+        assert_eq!(&v[..2], b"BM");
+        assert_eq!(v.len(), 54 + 3 * 2 * 4);
+        assert_eq!(u32::from_le_bytes(v[2..6].try_into().unwrap()) as usize, v.len());
+        assert_eq!(i32::from_le_bytes(v[22..26].try_into().unwrap()), -2, "top-down");
+        assert_eq!(&v[54..58], &[1, 2, 3, 255]);
+    }
 
     #[test]
     fn png_round_trips_opaque() {

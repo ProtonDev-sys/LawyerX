@@ -1278,7 +1278,7 @@ impl App {
             CaptureKind::ActiveMonitor => self.gfx.as_ref().and_then(|g| g.monitors().into_iter().find(|m| m.rect.contains(cursor)).map(|m| m.rect)),
             _ => None,
         };
-        self.forced_tasks = Some(crate::settings::Tasks { copy_image: false, save: true, upload: None, open_editor: false, pin: false, copy_text: false, show_card: false, copy_file: false, copy_path: false, show_in_folder: false, beautify: false, copy_link: false, open_link: false, copy_folder: false, delete_file: false, actions: Vec::new() });
+        self.forced_tasks = Some(crate::settings::Tasks { copy_image: false, save: true, upload: None, open_editor: false, pin: false, copy_text: false, show_card: false, copy_file: false, copy_path: false, show_in_folder: false, beautify: false, copy_link: false, open_link: false, copy_folder: false, delete_file: false, actions: Vec::new(), save_as: false });
         self.capture_direct(area);
         self.forced_tasks = None;
     }
@@ -1729,9 +1729,10 @@ impl App {
         );
         let upload = tasks.upload.as_ref().and_then(|name| self.settings.destinations.iter().find(|d| &d.name == name)).cloned();
         self.upload_tasks = Some((seq, tasks.copy_link, tasks.open_link));
-        self.file_tasks = (tasks.save && (tasks.copy_file || tasks.copy_path || tasks.copy_folder || tasks.show_in_folder || tasks.delete_file)).then(|| (seq, tasks.clone()));
-        // With actions, the file steps wait for the file the actions leave.
-        self.actions_pending = (tasks.save && !tasks.actions.is_empty()).then_some(seq);
+        let saved = tasks.save || tasks.save_as;
+        self.file_tasks = (saved && (tasks.copy_file || tasks.copy_path || tasks.copy_folder || tasks.show_in_folder || tasks.delete_file)).then(|| (seq, tasks.clone()));
+        // With a save dialog or actions, the file steps wait for the file those leave.
+        self.actions_pending = (tasks.save_as || tasks.save && !tasks.actions.is_empty()).then_some(seq);
         if let Some(services) = &self.services {
             services.send(Job::Add {
                 seq,
@@ -1742,7 +1743,8 @@ impl App {
                 index_text: self.settings.app().index_text,
                 upload: upload.clone(),
                 format: format.clone(),
-                actions: if tasks.save { tasks.actions.clone() } else { Vec::new() },
+                actions: if tasks.save || tasks.save_as { tasks.actions.clone() } else { Vec::new() },
+                save_as: tasks.save_as.then(|| (self.owner_hwnd(), self.settings.save_dir())),
             });
             if tasks.copy_text {
                 services.send(Job::Recognize { tag: COPY_TEXT_TAG, bitmap: capture.bitmap.clone() });
@@ -2150,7 +2152,7 @@ impl App {
                 let capture = Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: "Clipboard".into() };
                 self.capture_seq += 1;
                 let save_dir = self.settings.task().save.then(|| self.settings.save_dir());
-                self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir, clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: Some(dest), format: self.settings.save_format(), actions: Vec::new() });
+                self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir, clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: Some(dest), format: self.settings.save_format(), actions: Vec::new(), save_as: None });
                 self.pending_upload = true;
                 self.pending_toast = Some((capture, false));
                 let _ = self.proxy.send_event(UserEvent::Wake);
@@ -2757,12 +2759,12 @@ impl App {
             }
             "save" => {
                 self.capture_seq += 1;
-                self.service(Job::Add { seq: self.capture_seq, capture, save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: None, format: self.settings.save_format(), actions: Vec::new() });
+                self.service(Job::Add { seq: self.capture_seq, capture, save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: None, format: self.settings.save_format(), actions: Vec::new(), save_as: None });
             }
             "upload" => match self.settings.upload_destination().cloned() {
                 Some(dest) => {
                     self.capture_seq += 1;
-                    self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir: self.settings.task().save.then(|| self.settings.save_dir()), clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: Some(dest), format: self.settings.save_format(), actions: Vec::new() });
+                    self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir: self.settings.task().save.then(|| self.settings.save_dir()), clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: Some(dest), format: self.settings.save_format(), actions: Vec::new(), save_as: None });
                     self.pending_upload = true;
                     self.pending_toast = Some((capture, false));
                     let _ = self.proxy.send_event(UserEvent::Wake);
@@ -3707,7 +3709,7 @@ impl App {
                         let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
                         let capture = Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: source };
                         self.capture_seq += 1;
-                        self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: Some(dest), format: self.settings.save_format(), actions: Vec::new() });
+                        self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: Some(dest), format: self.settings.save_format(), actions: Vec::new(), save_as: None });
                         self.pending_upload = true;
                         self.pending_toast = Some((capture, false));
                         let _ = self.proxy.send_event(UserEvent::Wake);
@@ -3719,7 +3721,7 @@ impl App {
                         let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
                         let capture = Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: source };
                         if let Some(services) = &self.services {
-                            services.send(Job::Add { seq: 0, capture, save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: None, format: self.settings.save_format(), actions: Vec::new() });
+                            services.send(Job::Add { seq: 0, capture, save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: None, format: self.settings.save_format(), actions: Vec::new(), save_as: None });
                         }
                     }
                 }

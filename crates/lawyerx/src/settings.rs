@@ -316,6 +316,8 @@ pub struct Tasks {
     pub copy_folder: bool,
     /// Delete the saved file once everything else is done (after the upload, if any).
     pub delete_file: bool,
+    /// "Save image to file as...": ask where to save it as well.
+    pub save_as: bool,
     /// "Perform actions": programs run on the saved file before anything else uses it.
     #[serde(skip)]
     pub actions: Vec<crate::pipeline::ExternalProgram>,
@@ -341,13 +343,14 @@ impl Tasks {
             copy_folder: v.copy_folder,
             delete_file: v.delete_file,
             actions: v.actions.clone(),
+            save_as: v.save_as,
         }
     }
 }
 
 impl Default for Tasks {
     fn default() -> Self {
-        Self { copy_image: true, save: true, upload: None, open_editor: false, pin: false, copy_text: false, show_card: true, copy_file: false, copy_path: false, show_in_folder: false, beautify: false, copy_link: true, open_link: false, copy_folder: false, delete_file: false, actions: Vec::new() }
+        Self { copy_image: true, save: true, upload: None, open_editor: false, pin: false, copy_text: false, show_card: true, copy_file: false, copy_path: false, show_in_folder: false, beautify: false, copy_link: true, open_link: false, copy_folder: false, delete_file: false, actions: Vec::new(), save_as: false }
     }
 }
 
