@@ -676,7 +676,7 @@ fn filters_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
         p.enabled(false, |p| {
             list_box(p, &rows, 180.0);
             let mut i = 0;
-            p.row("Uploader:", Some(NOT_YET), |p| p.combo("filter-uploader", &mut i, &["Imgur"], &[true]));
+            p.row("Uploader:", Some(NOT_YET), |p| p.combo("filter-uploader", &mut i, &["Custom file uploader"], &[true]));
             let mut ext = String::new();
             p.row("Extensions:", Some(NOT_YET), |p| p.text(&mut ext));
         });
