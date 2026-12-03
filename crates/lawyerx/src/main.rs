@@ -37,6 +37,7 @@ mod monitortest;
 mod netmon;
 mod menus;
 mod mainwin;
+mod ocrwin;
 mod overlay;
 mod palette;
 mod pin;

@@ -1182,3 +1182,22 @@ fn shots_qr_code_window() {
         rig.save(name);
     }
 }
+
+/// ShareX's OCR window: what was read from a made-up window, reading, and the service editor.
+#[test]
+#[ignore]
+fn shots_ocr_window() {
+    use lx_core::ocr::TextRegion;
+    let r = |t: &str, l: f32, top: f32, right: f32, b: f32| TextRegion { text: t.into(), bounds: [l, top, right, b] };
+    let regions = vec![r("Build failed", 40.0, 70.0, 300.0, 92.0), r("error[E0308]: mismatched types", 40.0, 110.0, 470.0, 128.0), r("expected u32, found f64", 40.0, 134.0, 400.0, 152.0), r("Run cargo fix to apply", 40.0, 190.0, 380.0, 208.0)];
+    for (name, busy, editing, dark) in [("ocr.png", false, false, true), ("ocr-reading.png", true, false, true), ("ocr-services.png", false, true, false)] {
+        let Some(mut rig) = Rig::new(1100.0, 680.0, dark) else { return };
+        let mut w = crate::ocrwin::OcrWin::sample(fake_window(640, 300, [0x60, 0x40, 0xC0, 255]), regions.clone(), busy, editing);
+        let mut s = settings();
+        let mut out = crate::tools::Out::default();
+        for ev in [vec![], vec![egui::Event::PointerMoved(pos2(300.0, 260.0))], vec![]] {
+            rig.frame(ev, |ui, _| w.show(ui, &mut s, dark, &mut out));
+        }
+        rig.save(name);
+    }
+}

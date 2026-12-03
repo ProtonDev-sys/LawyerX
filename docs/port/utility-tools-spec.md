@@ -598,3 +598,64 @@ code); `QRCodeDecodeFromScreen` (the window, scanning the screen); `QRCodeScanRe
 - The SVG is LawyerX's own markup of the same modules (one rectangle per dark run).
 - LawyerX's earlier QR features change to this window: "QR code from clipboard text" opens it with the text, "Scan
   QR code" scans a region into it.
+
+## 11. OCR
+
+Files: `OCR/OCRWindow.axaml` (`OW.axaml`), `.axaml.cs` (`OW.cs`), `OCRViewModel.cs` (`OVM`), `OCROptions.cs`,
+`ShareX.Tools/Controls/OCRPreview.cs` (`OP`), `ShareX.OCR/OCRResult.cs` (`OR`). Run by `TaskHelpers.OCRImage`
+(`ShareX/TaskHelpers.cs:2061-2193`) for the `OCR` hotkey task and Tools > OCR...: region capture, then (unless OCR
+options > Silent, which only copies the text) the window with the image. Options: `CaptureSettings.OCROptions`.
+
+### 11.1 Window
+
+- Title "ShareX - Optical character recognition"; 1100 x 680, min 820 x 520, centred (size, place, maximized and the
+  result panel's width are remembered in OCROptions). Margin 12, columns `*,12,420` (a splitter between; the sheet at
+  least 300).
+- Left, `ocr-canvas` (#1C1C1C dark / #E9E9EC light, radius 10): the preview (padding 28,28,28,84) and, centred at the
+  bottom (margin 20), a floating toolbar (`Background.Popup`, border, radius 22, padding 4, shadow 0 10 28 -8 #60000000)
+  with borderless round buttons (36 high, padding 14,0, radius 18, hover `Control.Background.Hover`): "Select
+  region..." (`crop`) and "Select image..." (`image`), disabled while reading.
+- Right, `ocr-sheet` (`Background.Panel`, border, radius 10), rows `Auto,*,Auto,Auto`:
+  - margin 18,16,18,8: `text-recognition` 18 in `Accent.Icon` and "Result" (`section-heading`), 10 apart;
+  - the result text: borderless, font 14, padding 18,4,18,12, wrapping, disabled while reading; over it "No text
+    found" (icon 34) or the error (`warning` 34 in #EF4444 over the message);
+  - options (top border `Separator`, padding 18,10,14,6, rows 34 high, spacing 2): Single line, Separate
+    paragraphs (enabled without Single line), Copy recognized text automatically;
+  - margin 16,6,16,16, spacing 16: a combo of services with "Open service..." (`external-link`, 40 wide) and "Edit
+    services" (`settings`, 40 wide), spacing 6; then "Copy all" (`copy`), a `primary` button 42 high across the
+    sheet (accent fill, `Accent.Foreground` ink).
+- The service editor (`OW.axaml:275-335`): over the modal overlay an `ocr-sheet` 620 wide, padding 20, shadow;
+  rows spacing 14: "Edit services" with "New" (`plus`), "Remove" (`trash`), "Reset" (`reset`); a combo of services
+  ("Select a service"); "Name" and "URL" (label column 75; placeholder "Use {0} where the recognized text belongs");
+  "Close after opening" check box and a `primary` "Close" (min 96). Escape closes the editor, else the window.
+
+### 11.2 The preview (`OP`)
+
+- The image fitted to its room (at most 4x), centred, with a soft shadow (blur 24, y 6, #5A000000) and 6 px
+  corners; enlarged pixels stay sharp, shrinking is smoothed.
+- While reading: 20 % black over it and a scan line (2 px accent, a glow of up to 56 px at alpha 110) sweeping down
+  and up, 1.4 s each way, eased.
+- Each piece of text read: a box with a 1.5 px accent outline, filled at 14 % (32 % hovered, 55 % just copied).
+  Hovering shows its text as a tooltip; a click copies it ("Copied to clipboard").
+- The wheel zooms around the pointer (1.25x per step, up to 32 screen pixels per image pixel), a drag moves a zoomed
+  image (kept covering its room), a double click fits it again.
+
+### 11.3 Behaviour (`OVM`, `OR`)
+
+- Reading clears the result and error; the pieces are joined into lines (pieces overlapping by half the shorter
+  height, left to right) and paragraphs start where a line is clearly further from the one above than the usual line
+  spacing (the lower quartile of the gaps), changes size by 1.6x or more, or does not sit under it.
+- Text: one line per line, an empty line before each paragraph when Separate paragraphs is on; Single line joins
+  everything with spaces. Changing either reformats without reading again. Copy automatically copies after reading.
+- Select region minimizes the window, waits 250 ms, uses region capture; Select image reads an image file.
+- Services: `{0}` in the URL is replaced by the URL-encoded result (letters, digits and `-._~` kept); Open service
+  opens it and closes the window when asked. Defaults: Google Translate, Google Search, Google Images, Bing,
+  DuckDuckGo, DeepL.
+
+### 11.4 LawyerX
+
+- Text is read with Windows' OCR (ShareX uses PaddleOCR). Windows gives lines of words; each line is one piece for
+  the boxes and the line and paragraph rules above.
+- The window hides (rather than minimizes) while a region is picked. Its size and place are not remembered yet; the
+  result panel's width is.
+- With OCR options > Silent, the text is copied without a window, as ShareX; LawyerX shows no toast then.

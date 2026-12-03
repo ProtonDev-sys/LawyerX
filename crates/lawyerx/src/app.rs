@@ -1627,6 +1627,11 @@ impl App {
                     self.dialogs.tools.set_waker(self.tool_waker());
                     self.dialogs.tools.qr.region_result(None);
                 }
+                // The OCR window that asked for the region shows again.
+                if ov.session.purpose == Purpose::Ocr && self.dialog_window(Dialog::Tool(crate::tools::Tool::Ocr)).is_some() {
+                    self.dialogs.tools.set_waker(self.tool_waker());
+                    self.dialogs.tools.ocr.region_result(None);
+                }
             }
         }
         let completed = std::mem::take(&mut ov.session.completed);
@@ -1636,10 +1641,16 @@ impl App {
                     self.pending_pin = Some(c);
                     let _ = self.proxy.send_event(UserEvent::Wake);
                 }
+                // TaskHelpers.OCRImage: the OCR window reads the area; with OCR options > Silent the
+                // text is only copied.
                 Purpose::Ocr => {
-                    // The toast shows what was read when the result comes back.
-                    self.pending_ocr = Some(c.clone());
-                    self.service(Job::Recognize { tag: COPY_TEXT_TAG, bitmap: c.bitmap.clone() });
+                    if self.settings.task_doc().bool("CaptureSettings.OCROptions.Silent") {
+                        self.pending_ocr = None;
+                        self.service(Job::Recognize { tag: COPY_TEXT_TAG, bitmap: c.bitmap.clone() });
+                    } else {
+                        self.dialogs.tools.set_waker(self.tool_waker());
+                        self.dialogs.tools.ocr.region_result(Some(c.bitmap.clone()));
+                    }
                 }
                 // The QR code window reads the area and shows what it found.
                 Purpose::QrCode => {

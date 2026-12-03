@@ -20,6 +20,7 @@ pub enum Tool {
     ClassicRuler,
     Metadata,
     QrCode,
+    Ocr,
 }
 
 /// What a borderless, topmost tool window covers.
@@ -53,6 +54,7 @@ impl Tool {
             Tool::ClassicRuler => "LawyerX - Ruler",
             Tool::Metadata => "LawyerX - Metadata",
             Tool::QrCode => "LawyerX - QR Code",
+            Tool::Ocr => "LawyerX - Optical character recognition",
         }
     }
 
@@ -69,6 +71,7 @@ impl Tool {
             Tool::ClassicRuler => (800.0, 600.0),
             Tool::Metadata => (900.0, 650.0),
             Tool::QrCode => (940.0, 610.0),
+            Tool::Ocr => (1100.0, 680.0),
         }
     }
 
@@ -85,6 +88,7 @@ impl Tool {
             Tool::ClassicRuler => (100.0, 100.0),
             Tool::Metadata => (700.0, 500.0),
             Tool::QrCode => (760.0, 520.0),
+            Tool::Ocr => (820.0, 520.0),
         }
     }
 }
@@ -162,6 +166,8 @@ pub struct Tools {
     metadata: crate::metawin::MetaWin,
     /// The QR code window (the app hands it region captures and starts it scanning).
     pub qr: crate::qrwin::QrWin,
+    /// The OCR window (the app hands it region captures).
+    pub ocr: crate::ocrwin::OcrWin,
 }
 
 impl Tools {
@@ -178,6 +184,7 @@ impl Tools {
             Tool::ClassicRuler => self.ruler.show(ui, dark, &mut out),
             Tool::Metadata => self.metadata.show(ui, dark, &mut out),
             Tool::QrCode => self.qr.show(ui, dark, &mut out),
+            Tool::Ocr => self.ocr.show(ui, s, dark, &mut out),
         }
         requests.append(&mut out.requests);
     }
@@ -201,6 +208,11 @@ impl Tools {
                 let waker = self.qr.waker.take();
                 self.qr = Default::default();
                 self.qr.waker = waker;
+            }
+            Tool::Ocr => {
+                let waker = self.ocr.waker.take();
+                self.ocr = Default::default();
+                self.ocr.waker = waker;
             }
         }
     }
@@ -242,12 +254,14 @@ impl Tools {
     pub fn background(&mut self, ctx: Option<&egui::Context>) -> Vec<Request> {
         let mut r = self.inspect.finish_pick(ctx);
         r.extend(self.qr.background());
+        r.extend(self.ocr.background());
         r
     }
 
     /// How a tool's worker wakes the app when its window is hidden or not open.
     pub fn set_waker(&mut self, waker: crate::qrwin::Waker) {
-        self.qr.waker = Some(waker);
+        self.qr.waker = Some(waker.clone());
+        self.ocr.waker = Some(waker);
     }
 
     /// The answer to a `Pick`.
@@ -257,6 +271,7 @@ impl Tools {
             Tool::DirectoryIndexer => self.dirindex.picked(slot, path),
             Tool::Metadata => self.metadata.picked(slot, path),
             Tool::QrCode => self.qr.picked(slot, path),
+            Tool::Ocr => self.ocr.picked(slot, path),
             _ => {}
         }
     }
