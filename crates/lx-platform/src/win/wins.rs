@@ -289,3 +289,11 @@ fn windows_build() -> u32 {
 pub fn open_keyboard_settings() {
     shell_open(std::path::Path::new("ms-settings:easeofaccess-keyboard"));
 }
+
+/// Brings a window to the front and gives it the keyboard, the legitimate way: it works
+/// when this thread has foreground rights (a hotkey was just pressed, or the process
+/// that sent us a command passed its rights on with AllowSetForegroundWindow). It never
+/// fakes input to get those rights. Returns false if Windows refused.
+pub fn bring_to_front(hwnd: isize) -> bool {
+    unsafe { SetForegroundWindow(HWND(hwnd as *mut _)).as_bool() }
+}

@@ -91,7 +91,12 @@ pub fn is_running() -> bool {
 /// Posts a command to the running instance. Returns false if none is running.
 pub fn send(command: u32) -> bool {
     match find() {
-        Some(hwnd) => unsafe { PostMessageW(Some(hwnd), WM_COMMAND_MSG, WPARAM(command as usize), LPARAM(0)).is_ok() },
+        Some(hwnd) => unsafe {
+            // We were probably started from the foreground (a terminal, a shortcut, a Stream
+            // Deck); pass that right on so the resident app may bring its window forward.
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+            PostMessageW(Some(hwnd), WM_COMMAND_MSG, WPARAM(command as usize), LPARAM(0)).is_ok()
+        },
         None => false,
     }
 }

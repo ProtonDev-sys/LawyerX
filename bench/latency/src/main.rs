@@ -301,7 +301,15 @@ mod win {
     fn cmd_overlay(args: &[String]) -> Res<()> {
         let (trigger, default_label) = Trigger::parse(args)?;
         let runs: usize = arg_value(args, "--runs").and_then(|v| v.parse().ok()).unwrap_or(15);
-        let dismiss = parse_combo(&arg_value(args, "--dismiss").unwrap_or_else(|| "Escape".into()))?;
+        let timeout = Duration::from_millis(arg_value(args, "--timeout").and_then(|v| v.parse().ok()).unwrap_or(4000));
+        // Close the overlay with a key, or (better, it needs no keyboard focus) a command.
+        let dismiss = match arg_value(args, "--dismiss-exe") {
+            Some(exe) => {
+                let extra: Vec<String> = args.iter().enumerate().filter(|(i, a)| *a == "--dismiss-arg" && *i + 1 < args.len()).map(|(i, _)| args[i + 1].clone()).collect();
+                Trigger::Launch { exe, args: extra }
+            }
+            None => Trigger::Keys(parse_combo(&arg_value(args, "--dismiss").unwrap_or_else(|| "Escape".into()))?),
+        };
         let label = arg_value(args, "--label").unwrap_or(default_label);
         let ws = watches()?;
         let freq = qpf();
@@ -314,7 +322,7 @@ mod win {
             ws.iter().for_each(|w| w.drain());
             let t0 = trigger.fire()?;
             let mut seen: Vec<Option<i64>> = vec![None; ws.len()];
-            let deadline = Instant::now() + Duration::from_millis(4000);
+            let deadline = Instant::now() + timeout;
             while seen.iter().any(|s| s.is_none()) && Instant::now() < deadline {
                 for (i, w) in ws.iter().enumerate() {
                     if seen[i].is_some() {
@@ -331,10 +339,10 @@ mod win {
             }
             let times: Vec<f64> = seen.iter().flatten().map(|p| (*p - t0) as f64 * 1000.0 / freq).collect();
             std::thread::sleep(Duration::from_millis(150));
-            press(&dismiss);
+            dismiss.fire()?;
             if times.is_empty() {
                 misses += 1;
-                println!("  run {run}: nothing appeared within 4 s");
+                println!("  run {run}: nothing appeared within {} s", timeout.as_secs_f32());
                 continue;
             }
             // The first run includes one-time costs (page faults, caches); report it apart.

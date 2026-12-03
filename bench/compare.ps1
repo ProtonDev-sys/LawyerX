@@ -84,6 +84,10 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { $problems += 'carg
 if (-not (Test-Path $ShareX)) { $problems += "ShareX not found at $ShareX (pass -ShareX <path>)" } else { "ShareX: " + (Get-Item $ShareX).VersionInfo.ProductVersion }
 if (Get-Process ShareX -ErrorAction SilentlyContinue) { $problems += 'ShareX is running. Quit it first, so the benchmark controls its settings' }
 if (Get-Process lawyerx -ErrorAction SilentlyContinue) { $problems += 'LawyerX is running. Quit it first' }
+# ShareX reads its policy values from both hives and the machine-wide one wins. A machine-wide
+# DisableUpload=0 would override the per-user block this script relies on.
+$hklm = (Get-ItemProperty 'HKLM:\SOFTWARE\ShareX' -Name DisableUpload -ErrorAction SilentlyContinue).DisableUpload
+if ($null -ne $hklm -and $hklm -eq 0) { $problems += 'HKLM\SOFTWARE\ShareX\DisableUpload is 0, which would override the upload block; the ShareX part cannot be run safely' }
 # Ask LawyerX's own tool: PowerShell is not DPI-aware and would report scaled sizes.
 $lx = Join-Path $root 'target\release\lx.exe'
 $screens = if (Test-Path $lx) { @(& $lx monitors) } else { @() }
@@ -94,7 +98,7 @@ if ($problems) { $problems | ForEach-Object { Write-Host "  ! $_" -ForegroundCol
 
 Section 'Plan'
 @"
-  LawyerX  cold start x10, idle 10 s, command->overlay x$Runs, hotkey->overlay x$Runs, release->clipboard x$Runs
+  LawyerX  smoke test x2 (aborts before ShareX if the harness sees nothing), cold start x10, idle 10 s, command->overlay x$Runs, hotkey->overlay x$Runs, release->clipboard x$Runs
   ShareX   cold start->overlay x1, idle 10 s, command->overlay x$Runs, release->clipboard x$Runs
   Uploads blocked via HKCU\SOFTWARE\ShareX\DisableUpload during the run, restored after.
 "@
@@ -160,11 +164,15 @@ try {
     $sorted = $starts | Sort-Object
     $lxStart = "launch to ready (external): first $($starts[0]) ms, then median $($sorted[5]) ms (min $($sorted[0]), max $($sorted[-1]))"
     $lxStart
+    # Smoke test: if the harness cannot see LawyerX's overlay, stop before ShareX is touched.
+    $smoke = & $latency overlay --exe $lawyerx --arg region --dismiss-exe $lawyerx --dismiss-arg cancel --runs 2 --label smoke
+    $smoke
+    if (($smoke -join "`n") -match 'nothing appeared|no samples|error') { throw 'smoke test failed: the harness could not see the overlay. Nothing was run against ShareX.' }
     $lxIdle = & $latency proc lawyerx --idle 10
     $lxIdle
-    $lxCmd = & $latency overlay --exe $lawyerx --arg region --runs $Runs --label 'lawyerx region'
+    $lxCmd = & $latency overlay --exe $lawyerx --arg region --dismiss-exe $lawyerx --dismiss-arg cancel --runs $Runs --label 'lawyerx region'
     $lxCmd
-    $lxKey = & $latency overlay $hotkey --runs $Runs --label "LawyerX hotkey $hotkey"
+    $lxKey = & $latency overlay $hotkey --dismiss-exe $lawyerx --dismiss-arg cancel --runs $Runs --label "LawyerX hotkey $hotkey"
     $lxKey
     $lxClip = & $latency clipboard $hotkey --runs $Runs --label 'LawyerX'
     $lxClip
@@ -175,7 +183,7 @@ try {
     # ------------------------------------------------------------ ShareX
     Section 'ShareX'
     # Cold: nothing running, one command that starts ShareX and asks for a region capture.
-    $cold = & $latency overlay --exe $ShareX --arg -sandbox --arg -RectangleRegion --runs 1 --label 'ShareX cold start + region'
+    $cold = & $latency overlay --exe $ShareX --arg -sandbox --arg -RectangleRegion --runs 1 --timeout 15000 --label 'ShareX cold start + region'
     $cold
     Start-Sleep -Seconds 3
     $sxIdle = & $latency proc sharex --idle 10

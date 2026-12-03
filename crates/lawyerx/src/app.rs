@@ -184,6 +184,8 @@ pub struct App {
     next_editor: u64,
     /// The most recent capture, kept so it can be edited or re-sent.
     last_capture: Option<Capture>,
+    /// When `last_capture` was taken; unsaved captures are released after a while.
+    last_capture_at: Option<Instant>,
     /// History entry of the most recent saved capture; lets `last_capture` be dropped.
     last_saved: Option<i64>,
     toast: Option<Toast>,
@@ -219,6 +221,8 @@ pub struct App {
     active_workflow: Option<usize>,
     /// A delayed capture: which workflow (or plain action) and when.
     pending_delayed: Option<(Delayed, Instant)>,
+    /// Create the overlay windows on the next turn of the event loop.
+    pending_warm: bool,
     /// Counts captures, so late replies are matched to the capture they belong to.
     capture_seq: u64,
     system_dark: bool,
@@ -252,6 +256,13 @@ fn hwnd_of(window: &Window) -> HWND {
     }
 }
 
+/// Keyboard focus for one of our windows, without winit's synthetic Alt key press.
+fn focus(window: &Window) {
+    if !wins::bring_to_front(hwnd_of(window).0 as isize) {
+        log::info!("Windows did not allow LawyerX to take the keyboard focus");
+    }
+}
+
 fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
@@ -270,6 +281,7 @@ impl App {
             editors: HashMap::new(),
             next_editor: 1,
             last_capture: None,
+            last_capture_at: None,
             last_saved: None,
             toast: None,
             pending_toast: None,
@@ -295,6 +307,7 @@ impl App {
             pin_rect_pending: None,
             active_workflow: None,
             pending_delayed: None,
+            pending_warm: false,
             capture_seq: 0,
             system_dark: true,
             hotkeys: None,
@@ -339,24 +352,22 @@ impl App {
             ThemePref::System => el.system_theme().map(|t| t == winit::window::Theme::Dark).unwrap_or(true),
         };
         self.system_dark = el.system_theme().map(|t| t == winit::window::Theme::Dark).unwrap_or(true);
-        let monitors = gfx.monitors();
-        let device_of: Vec<usize> = monitors.iter().map(|m| gfx.device_index_for_monitor(&m.id)).collect();
         self.gfx = Some(gfx);
-        // Overlay windows are created now, hidden, so a hotkey never waits for one.
-        for (m, device) in monitors.iter().zip(device_of) {
-            self.ensure_overlay_window(el, m, device);
-        }
+        // Overlay windows are made right after ready (see `warm_overlays`), so a hotkey never
+        // waits for one in practice, and they do not hold up startup.
         let t_windows = t.elapsed();
         self.services = Some(Services::start(&crate::settings::home(), self.proxy.clone()));
         self.register_hotkeys();
         self.create_tray();
         self.ready = true;
+        self.pending_warm = true;
+        let _ = self.proxy.send_event(UserEvent::Wake);
         if !self.settings.welcomed {
             // First run: say hello and show the keys, once.
             self.open_main(el, Page::History);
         }
         log::info!(
-            "ready in {:.1} ms since process start (devices {:.1}, renderer {:.1}, overlay windows {:.1}, hotkeys+tray {:.1})",
+            "ready in {:.1} ms since process start (devices {:.1}, renderer {:.1}, fonts {:.1}, hotkeys+tray {:.1})",
             ms(self.process_start.elapsed()),
             ms(t_gfx),
             ms(t_painter - t_gfx),
@@ -459,6 +470,18 @@ impl App {
             Ok(t) => self._tray = Some(t),
             Err(e) => log::warn!("tray icon unavailable: {e}"),
         }
+    }
+
+    /// Creates the hidden overlay window for every monitor, with fonts and shaders warm.
+    fn warm_overlays(&mut self, el: &ActiveEventLoop) {
+        let t = Instant::now();
+        let Some(gfx) = self.gfx.as_ref() else { return };
+        let monitors = gfx.monitors();
+        let devices: Vec<usize> = monitors.iter().map(|m| gfx.device_index_for_monitor(&m.id)).collect();
+        for (m, d) in monitors.iter().zip(devices) {
+            self.ensure_overlay_window(el, m, d);
+        }
+        log::info!("overlay windows ready {:.1} ms after the app ({} monitors)", ms(t.elapsed()), monitors.len());
     }
 
     /// Makes sure every graphics device has a painter. Devices can appear after startup.
@@ -631,7 +654,12 @@ impl App {
             return;
         }
         let refs: Vec<&Frame> = frames.iter().collect();
-        match os::compose(gfx, &refs, area) {
+        let composed = os::compose(gfx, &refs, area);
+        drop(refs);
+        drop(frames);
+        // The frame textures are gone; hand their memory back now, not at the next overlay.
+        gfx.release_unused();
+        match composed {
             Ok(bitmap) => {
                 let capture = Capture {
                     bitmap: Arc::new(bitmap),
@@ -715,7 +743,7 @@ impl App {
                 if let Some(win) = self.wins.get(&id) {
                     win.window.set_visible(true);
                     if i == cursor_monitor && !no_focus {
-                        win.window.focus_window();
+                        focus(&win.window);
                     }
                 }
                 shown.push((i, t0.elapsed()));
@@ -827,6 +855,7 @@ impl App {
         self.capture_seq += 1;
         let seq = self.capture_seq;
         self.last_capture = Some(capture.clone());
+        self.last_capture_at = Some(Instant::now());
         self.last_capture_rect = Some(capture.rect);
         // A workflow's own steps, or the defaults from After capture.
         let workflow = self.active_workflow.take().and_then(|i| self.settings.workflows.get(i).cloned());
@@ -1311,7 +1340,7 @@ impl App {
         if let Some(w) = self.wins.get(&id) {
             w.window.set_visible(true);
             if std::env::var_os("LAWYERX_TEST_NOFOCUS").is_none() {
-                w.window.focus_window();
+                focus(&w.window);
             }
         }
         log::info!("pinned a {w}x{h} capture");
@@ -1431,7 +1460,7 @@ impl App {
         if let Some(win) = self.wins.get(&id) {
             win.window.set_visible(true);
             if !no_focus {
-                win.window.focus_window();
+                focus(&win.window);
             }
             win.window.request_redraw();
         }
@@ -1506,7 +1535,7 @@ impl App {
             if let Some(w) = self.wins.get(&id) {
                 w.window.set_minimized(false);
                 if !no_focus {
-                    w.window.focus_window();
+                    focus(&w.window);
                 }
                 w.window.request_redraw();
             }
@@ -2073,6 +2102,9 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Wake => {
+                if std::mem::take(&mut self.pending_warm) {
+                    self.warm_overlays(el);
+                }
                 if let Some((capture, copied)) = self.pending_toast.take() {
                     self.show_toast(el, capture, copied);
                 }
@@ -2201,6 +2233,19 @@ impl ApplicationHandler<UserEvent> for App {
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let now = Instant::now();
         let mut next: Option<Instant> = None;
+        // An unsaved last capture is kept for "edit last" and "pin last", but not forever:
+        // a full-desktop image is tens of megabytes. (Saved ones are reloaded from disk.)
+        if let Some(at) = self.last_capture_at.filter(|_| self.last_capture.is_some()) {
+            let keep = std::env::var("LAWYERX_TEST_KEEP_LAST_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(120u64);
+            let until = at + Duration::from_secs(keep);
+            if now >= until {
+                self.last_capture = None;
+                self.last_capture_at = None;
+                log::info!("released the unsaved last capture from memory");
+            } else {
+                next = Some(until);
+            }
+        }
         if let Some(at) = self.focus_check {
             if at <= now {
                 self.focus_check = None;
