@@ -161,23 +161,34 @@ impl Builder {
         ]
     }
 
-    /// Workflows (MainMenuBuilder.BuildWorkflowsMenu): each with its hotkey after four spaces.
-    pub fn workflows(&mut self, s: &Settings) -> Vec<Entry> {
+    /// Workflows (MainMenuBuilder.BuildWorkflowsMenu): every hotkey row, "*" after the name of
+    /// one with its own settings, its keys after four spaces. The tray leaves out the link to
+    /// Hotkey settings.
+    pub fn workflows(&mut self, s: &Settings, tray: bool) -> Vec<Entry> {
         let mut v: Vec<Entry> = s
             .workflows
             .iter()
             .enumerate()
+            .filter(|(_, w)| w.job != crate::jobs::Job::None)
             .map(|(i, w)| {
                 let id = self.id(Cmd::Workflow(i));
-                let keys = crate::widgets::pretty_keys(&w.hotkey).join(" + ");
-                let title = if keys.is_empty() { w.name.clone() } else { format!("{}    {keys}", w.name) };
-                Entry::item(workflow_icon(w.capture), title, id)
+                let keys = if w.hotkey.is_empty() { String::new() } else { crate::hotkeys::display(&w.hotkey) };
+                let mut title = w.title();
+                if w.custom {
+                    title.push('*');
+                }
+                if !keys.is_empty() {
+                    title = format!("{title}    {keys}");
+                }
+                Entry::item(w.job.icon(), title, id).enabled(w.job.supported())
             })
             .collect();
-        if !v.is_empty() {
-            v.push(Entry::Sep);
+        if !tray {
+            if !v.is_empty() {
+                v.push(Entry::Sep);
+            }
+            v.push(self.item("keyboard", "Add workflows from Hotkey settings...", Cmd::Dialog(Dialog::HotkeySettings)));
         }
-        v.push(self.item("keyboard", "Add workflows from Hotkey settings...", Cmd::Dialog(Dialog::HotkeySettings)));
         v
     }
 
@@ -338,7 +349,7 @@ impl Builder {
     pub fn tray(&mut self, s: &Settings, monitors: &[MonitorInfo], windows: &[WindowInfo], hotkeys_on: bool) -> Vec<Entry> {
         let capture = self.capture(s, monitors, windows);
         let upload = self.upload();
-        let workflows = self.workflows(s);
+        let workflows = self.workflows(s, true);
         let tools = self.tools(s);
         let after_capture = self.after_capture(s);
         let after_upload = self.after_upload(s);
@@ -372,24 +383,6 @@ impl Builder {
     }
 }
 
-/// The menu icon ShareX uses for a workflow's task (TaskHelpers.FindMenuIcon).
-fn workflow_icon(kind: crate::settings::CaptureKind) -> &'static str {
-    use crate::settings::CaptureKind as K;
-    match kind {
-        K::Region => "region",
-        K::Window => "window",
-        K::Fullscreen => "fullscreen",
-        K::LastRegion => "last-region",
-        K::ActiveMonitor => "monitor",
-        K::ScrollingCapture => "scrolling-capture",
-        K::Ocr => "text-recognition",
-        K::QrScan => "qr-code",
-        K::ColorPicker => "screen-color-picker",
-        K::Ruler => "measure",
-        K::PinRegion => "pin",
-        K::UploadClipboard => "upload-clipboard",
-    }
-}
 
 #[cfg(test)]
 mod tests {

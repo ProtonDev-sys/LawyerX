@@ -8,26 +8,70 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Hotkeys {
-    pub region: String,
-    pub fullscreen: String,
-    pub window: String,
-    /// Opens the command palette.
-    pub palette: String,
-    /// Starts (and stops) a video recording of a region.
-    pub record: String,
-    /// Starts (and stops) a GIF recording of a region.
-    pub record_gif: String,
-    /// Captures the same area as the previous region capture, without the overlay.
-    pub last_region: String,
+use crate::jobs::Job;
+
+/// ShareX's default hotkey list (HotkeyManager.GetDefaultHotkeyList), then LawyerX's palette.
+pub fn default_hotkeys() -> Vec<Workflow> {
+    [
+        (Job::RectangleRegion, "ctrl+PrintScreen"),
+        (Job::PrintScreen, "PrintScreen"),
+        (Job::ActiveWindow, "alt+PrintScreen"),
+        (Job::ScreenRecorder, "shift+PrintScreen"),
+        (Job::ScreenRecorderGIF, "ctrl+shift+PrintScreen"),
+        (Job::CommandPalette, "alt+shift+Space"),
+    ]
+    .into_iter()
+    .map(|(job, keys)| Workflow { job, hotkey: keys.into(), ..Default::default() })
+    .collect()
 }
 
-impl Default for Hotkeys {
-    fn default() -> Self {
-        Self { region: "PrintScreen".into(), fullscreen: "ctrl+PrintScreen".into(), window: "alt+PrintScreen".into(), palette: "alt+shift+Space".into(), record: "shift+PrintScreen".into(), record_gif: "ctrl+shift+PrintScreen".into(), last_region: String::new() }
+/// Settings files written before the hotkey list had a fixed set of shortcuts (`hotkeys`, an
+/// object) and workflows with a `capture` kind. Turns them into rows of the list, in place.
+fn migrate(v: &mut serde_json::Value) {
+    let Some(obj) = v.as_object_mut() else { return };
+    let Some(old) = obj.get("hotkeys").and_then(|h| h.as_object()).cloned() else { return };
+    let mut rows = Vec::new();
+    for (key, job) in [("region", "RectangleRegion"), ("fullscreen", "PrintScreen"), ("window", "ActiveWindow"), ("record", "ScreenRecorder"), ("record_gif", "ScreenRecorderGIF"), ("last_region", "LastRegion"), ("palette", "CommandPalette")] {
+        // Keys never saved were the defaults of that time.
+        let default = match key {
+            "region" => "PrintScreen",
+            "fullscreen" => "ctrl+PrintScreen",
+            "window" => "alt+PrintScreen",
+            "record" => "shift+PrintScreen",
+            "record_gif" => "ctrl+shift+PrintScreen",
+            "palette" => "alt+shift+Space",
+            _ => "",
+        };
+        let keys = old.get(key).and_then(|k| k.as_str()).unwrap_or(default);
+        if !keys.is_empty() {
+            rows.push(serde_json::json!({ "job": job, "hotkey": keys, "name": "" }));
+        }
     }
+    let workflows = obj.get("workflows").and_then(|w| w.as_array()).cloned().unwrap_or_default();
+    for mut w in workflows {
+        let Some(wo) = w.as_object_mut() else { continue };
+        let capture = wo.remove("capture").and_then(|c| c.as_str().map(str::to_string)).unwrap_or_else(|| "region".into());
+        let job = match capture.as_str() {
+            "window" => "ActiveWindow",
+            "fullscreen" => "PrintScreen",
+            "last_region" => "LastRegion",
+            "active_monitor" => "ActiveMonitor",
+            "scrolling_capture" => "ScrollingCapture",
+            "ocr" => "OCR",
+            "qr_scan" => "QRCodeScanRegion",
+            "color_picker" => "ScreenColorPicker",
+            "ruler" => "Ruler",
+            "pin_region" => "PinToScreenFromScreen",
+            "upload_clipboard" => "ClipboardUpload",
+            _ => "RectangleRegion",
+        };
+        wo.insert("job".into(), job.into());
+        // A workflow always had its own steps.
+        wo.insert("custom".into(), true.into());
+        rows.push(w);
+    }
+    obj.remove("hotkeys");
+    obj.insert("workflows".into(), serde_json::Value::Array(rows));
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -42,7 +86,6 @@ pub enum ThemePref {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
-    pub hotkeys: Hotkeys,
     pub theme: ThemePref,
     /// Where captures are saved. `None` means Pictures/LawyerX.
     pub save_dir: Option<PathBuf>,
@@ -66,7 +109,8 @@ pub struct Settings {
     pub recording: RecordingSettings,
     /// The first-run welcome has been dismissed.
     pub welcomed: bool,
-    /// Named captures with their own shortcut and after-capture steps.
+    /// The hotkey list (ShareX's HotkeysConfig.Hotkeys): each row is a task with its keys and,
+    /// when `custom`, its own after-capture steps. Also listed in the Workflows menu.
     pub workflows: Vec<Workflow>,
     /// Seconds to wait before a capture starts (ShareX's "Screenshot delay").
     pub capture_delay_s: u32,
@@ -152,21 +196,6 @@ pub enum CaptureKind {
 }
 
 impl CaptureKind {
-    pub const ALL: [CaptureKind; 12] = [
-        CaptureKind::Region,
-        CaptureKind::Window,
-        CaptureKind::Fullscreen,
-        CaptureKind::LastRegion,
-        CaptureKind::ActiveMonitor,
-        CaptureKind::ScrollingCapture,
-        CaptureKind::Ocr,
-        CaptureKind::QrScan,
-        CaptureKind::ColorPicker,
-        CaptureKind::Ruler,
-        CaptureKind::PinRegion,
-        CaptureKind::UploadClipboard,
-    ];
-
     /// A capture whose after-capture steps apply (the others are tools with their own result).
     pub fn is_capture(self) -> bool {
         matches!(self, CaptureKind::Region | CaptureKind::Window | CaptureKind::Fullscreen | CaptureKind::LastRegion | CaptureKind::ActiveMonitor | CaptureKind::ScrollingCapture)
@@ -205,9 +234,14 @@ impl Default for Tasks {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Workflow {
+    /// ShareX's task description; empty shows the task's own name.
     pub name: String,
     pub hotkey: String,
-    pub capture: CaptureKind,
+    /// What the hotkey runs (ShareX's HotkeyType).
+    pub job: Job,
+    /// Uses its own task settings (`delay_s`, `tasks`) instead of the defaults (ShareX's
+    /// `UseDefaultSettings` turned off).
+    pub custom: bool,
     /// Seconds to wait before capturing, for menus and hover states.
     pub delay_s: u32,
     pub tasks: Tasks,
@@ -215,19 +249,24 @@ pub struct Workflow {
 
 impl Default for Workflow {
     fn default() -> Self {
-        Self { name: "New workflow".into(), hotkey: String::new(), capture: CaptureKind::Region, delay_s: 0, tasks: Tasks::default() }
+        Self { name: String::new(), hotkey: String::new(), job: Job::None, custom: false, delay_s: 0, tasks: Tasks::default() }
     }
 }
 
 impl Workflow {
+    /// The name shown for the row: its description, or the task's name.
+    pub fn title(&self) -> String {
+        if self.name.trim().is_empty() { self.job.name().to_string() } else { self.name.clone() }
+    }
+
     /// Sample workflows for tests.
     #[cfg(test)]
     pub fn templates() -> Vec<Workflow> {
         vec![
-            Workflow { name: "Annotate".into(), tasks: Tasks { copy_image: false, open_editor: true, show_card: false, ..Tasks::default() }, ..Default::default() },
-            Workflow { name: "Reference pin".into(), tasks: Tasks { copy_image: false, save: false, pin: true, show_card: false, ..Tasks::default() }, ..Default::default() },
-            Workflow { name: "Grab text".into(), tasks: Tasks { copy_image: false, save: false, copy_text: true, show_card: false, ..Tasks::default() }, ..Default::default() },
-            Workflow { name: "Menu in 3 seconds".into(), delay_s: 3, ..Default::default() },
+            Workflow { name: "Annotate".into(), job: Job::RectangleRegion, custom: true, tasks: Tasks { copy_image: false, open_editor: true, show_card: false, ..Tasks::default() }, ..Default::default() },
+            Workflow { name: "Reference pin".into(), custom: true, tasks: Tasks { copy_image: false, save: false, pin: true, show_card: false, ..Tasks::default() }, ..Default::default() },
+            Workflow { name: "Grab text".into(), custom: true, tasks: Tasks { copy_image: false, save: false, copy_text: true, show_card: false, ..Tasks::default() }, ..Default::default() },
+            Workflow { name: "Menu in 3 seconds".into(), custom: true, delay_s: 3, ..Default::default() },
         ]
     }
 }
@@ -253,7 +292,7 @@ impl Default for RecordingSettings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { hotkeys: Hotkeys::default(), theme: ThemePref::System, save_dir: None, copy_to_clipboard: true, save_to_disk: true, show_card: true, card_seconds: 5.0, history: true, index_text: true, destinations: Vec::new(), upload_to: None, copy_link: true, recording: RecordingSettings::default(), welcomed: false, workflows: Vec::new(), capture_delay_s: 0, after_open_editor: false, after_pin: false, after_copy_file: false, after_copy_path: false, after_show_in_folder: false, after_ocr: false, open_link: false, hotkeys_enabled: true, tray_left_click: TrayClick::Region, show_tray: true, name_pattern: crate::pipeline::DEFAULT_PATTERN.into(), image_format: ImageFormat::Png, jpeg_quality: 90, auto_jpeg_kb: 2048, after_beautify: false, beautify_padding: 64, beautify_radius: 12, beautify_shadow: true, beautify_background: 0, show_cursor: false, auto_capture_area: CaptureKind::Fullscreen, auto_capture_interval_s: 60, hidden_tools: Vec::new(), auto_capture_running: false }
+        Self { theme: ThemePref::System, save_dir: None, copy_to_clipboard: true, save_to_disk: true, show_card: true, card_seconds: 5.0, history: true, index_text: true, destinations: Vec::new(), upload_to: None, copy_link: true, recording: RecordingSettings::default(), welcomed: false, workflows: default_hotkeys(), capture_delay_s: 0, after_open_editor: false, after_pin: false, after_copy_file: false, after_copy_path: false, after_show_in_folder: false, after_ocr: false, open_link: false, hotkeys_enabled: true, tray_left_click: TrayClick::Region, show_tray: true, name_pattern: crate::pipeline::DEFAULT_PATTERN.into(), image_format: ImageFormat::Png, jpeg_quality: 90, auto_jpeg_kb: 2048, after_beautify: false, beautify_padding: 64, beautify_radius: 12, beautify_shadow: true, beautify_background: 0, show_cursor: false, auto_capture_area: CaptureKind::Fullscreen, auto_capture_interval_s: 60, hidden_tools: Vec::new(), auto_capture_running: false }
     }
 }
 
@@ -284,7 +323,7 @@ impl Settings {
         let Ok(text) = std::fs::read_to_string(&path) else {
             return Self::default();
         };
-        match serde_json::from_str(&text) {
+        match Self::parse(&text) {
             Ok(s) => s,
             Err(e) => {
                 log::error!("settings.json is not valid ({e}); using defaults");
@@ -292,6 +331,13 @@ impl Settings {
                 Self::default()
             }
         }
+    }
+
+    /// Reads settings JSON, older layouts included.
+    pub fn parse(text: &str) -> serde_json::Result<Self> {
+        let mut v: serde_json::Value = serde_json::from_str(text)?;
+        migrate(&mut v);
+        serde_json::from_value(v)
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -308,8 +354,8 @@ impl Settings {
     /// The steps that follow a capture: the workflow's own, or the After capture defaults.
     pub fn tasks_for(&self, workflow: Option<&Workflow>) -> Tasks {
         match workflow {
-            Some(w) => w.tasks.clone(),
-            None => Tasks {
+            Some(w) if w.custom => w.tasks.clone(),
+            _ => Tasks {
                 copy_image: self.copy_to_clipboard,
                 save: self.save_to_disk,
                 upload: self.upload_to.clone(),
@@ -356,31 +402,56 @@ mod tests {
 
     #[test]
     fn unknown_and_missing_fields_are_tolerated() {
-        let s: Settings = serde_json::from_str(r#"{ "hotkeys": { "region": "ctrl+shift+KeyS" }, "future_field": 1 }"#).unwrap();
-        assert_eq!(s.hotkeys.region, "ctrl+shift+KeyS");
-        assert_eq!(s.hotkeys.window, Hotkeys::default().window);
-        assert!(s.copy_to_clipboard);
+        let s = Settings::parse(r#"{ "future_field": 1, "copy_link": false }"#).unwrap();
+        assert!(s.copy_to_clipboard && !s.copy_link);
+        assert_eq!(s.workflows, default_hotkeys(), "a file without a hotkey list gets ShareX's defaults");
     }
 
     #[test]
-    fn workflows_round_trip_and_tolerate_missing_fields() {
+    fn old_hotkeys_and_workflows_become_rows_of_the_list() {
+        let s = Settings::parse(
+            r#"{ "hotkeys": { "region": "ctrl+shift+KeyD", "fullscreen": "", "last_region": "ctrl+KeyL" },
+                 "workflows": [ { "name": "Text", "hotkey": "ctrl+alt+KeyT", "capture": "ocr", "tasks": { "pin": true } } ] }"#,
+        )
+        .unwrap();
+        let rows: Vec<(Job, &str, bool)> = s.workflows.iter().map(|w| (w.job, w.hotkey.as_str(), w.custom)).collect();
+        assert_eq!(
+            rows,
+            [
+                (Job::RectangleRegion, "ctrl+shift+KeyD", false),
+                // Never saved: the default of that time.
+                (Job::ActiveWindow, "alt+PrintScreen", false),
+                (Job::ScreenRecorder, "shift+PrintScreen", false),
+                (Job::ScreenRecorderGIF, "ctrl+shift+PrintScreen", false),
+                (Job::LastRegion, "ctrl+KeyL", false),
+                (Job::CommandPalette, "alt+shift+Space", false),
+                (Job::OCR, "ctrl+alt+KeyT", true),
+            ]
+        );
+        let text = s.workflows.last().unwrap();
+        assert_eq!(text.title(), "Text");
+        assert!(text.tasks.pin && text.tasks.copy_image, "missing steps keep their defaults");
+        assert_eq!(s.workflows[0].title(), "Capture region");
+        // Saved again, it reads back the same and is not migrated twice.
+        assert_eq!(Settings::parse(&serde_json::to_string(&s).unwrap()).unwrap(), s);
+    }
+
+    #[test]
+    fn workflows_round_trip() {
         let s = Settings { workflows: Workflow::templates(), ..Default::default() };
-        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        let back = Settings::parse(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(s, back);
-        let w: Workflow = serde_json::from_str(r#"{ "name": "x", "capture": "last_region", "tasks": { "pin": true } }"#).unwrap();
-        assert_eq!(w.capture, CaptureKind::LastRegion);
-        assert!(w.tasks.pin && w.tasks.copy_image && w.tasks.save);
     }
 
     #[test]
-    fn every_hotkey_task_kind_round_trips() {
-        for k in CaptureKind::ALL {
-            let w = Workflow { capture: k, ..Default::default() };
-            let back: Workflow = serde_json::from_str(&serde_json::to_string(&w).unwrap()).unwrap();
-            assert_eq!(back.capture, k);
+    fn jobs_are_stored_by_sharex_names() {
+        for &job in Job::ALL {
+            let w = Workflow { job, ..Default::default() };
+            let text = serde_json::to_string(&w).unwrap();
+            assert!(text.contains(&format!("\"job\":\"{job:?}\"")), "{text}");
+            let back: Workflow = serde_json::from_str(&text).unwrap();
+            assert_eq!(back.job, job);
         }
-        let w: Workflow = serde_json::from_str(r#"{ "capture": "color_picker" }"#).unwrap();
-        assert_eq!(w.capture, CaptureKind::ColorPicker);
         assert!(!CaptureKind::Ocr.is_capture() && CaptureKind::ActiveMonitor.is_capture());
     }
 
@@ -392,6 +463,8 @@ mod tests {
         let pin = Workflow::templates().into_iter().find(|w| w.tasks.pin).unwrap();
         let t = s.tasks_for(Some(&pin));
         assert!(t.pin && !t.save && !t.copy_image && t.upload.is_none(), "a workflow does not inherit the global upload");
+        let plain = Workflow { custom: false, ..pin };
+        assert_eq!(s.tasks_for(Some(&plain)), defaults, "a row without its own settings uses the defaults");
     }
 
     #[test]

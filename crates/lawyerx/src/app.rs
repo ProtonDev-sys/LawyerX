@@ -124,73 +124,51 @@ pub enum Action {
 }
 
 impl Action {
-    pub fn hotkey(self, s: &Settings) -> &str {
+    /// The hotkey list row that runs it: the row itself for `Workflow`, else the first row
+    /// with the same task (as ShareX shows a task's hotkey in its menus).
+    pub fn row(self, s: &Settings) -> Option<usize> {
         match self {
-            Action::Region => &s.hotkeys.region,
-            Action::Fullscreen => &s.hotkeys.fullscreen,
-            Action::ActiveWindow => &s.hotkeys.window,
-            Action::Palette => &s.hotkeys.palette,
-            Action::Record => &s.hotkeys.record,
-            Action::RecordGif => &s.hotkeys.record_gif,
-            Action::LastRegion => &s.hotkeys.last_region,
-            Action::Workflow(i) => s.workflows.get(i).map(|w| w.hotkey.as_str()).unwrap_or(""),
+            Action::Workflow(i) => (i < s.workflows.len()).then_some(i),
+            a => s.workflows.iter().position(|w| w.job.action() == Some(a) && !w.hotkey.is_empty()),
         }
+    }
+
+    pub fn hotkey(self, s: &Settings) -> &str {
+        self.row(s).map(|i| s.workflows[i].hotkey.as_str()).unwrap_or("")
     }
 
     /// The name shown for it in Hotkey settings.
     pub fn label(self, s: &Settings) -> String {
         match self {
-            Action::Region => "Capture region".into(),
-            Action::Fullscreen => "Capture entire screen".into(),
-            Action::ActiveWindow => "Capture active window".into(),
-            Action::Palette => "Open command palette".into(),
-            Action::Record => "Start/Stop screen recording".into(),
-            Action::RecordGif => "Start/Stop screen recording (GIF)".into(),
-            Action::LastRegion => "Capture last region".into(),
-            Action::Workflow(i) => s.workflows.get(i).map(|w| w.name.clone()).unwrap_or_default(),
-        }
-    }
-
-    /// The shortcut it has out of the box.
-    pub fn default_hotkey(self) -> String {
-        let d = crate::settings::Hotkeys::default();
-        match self {
-            Action::Region => d.region,
-            Action::Fullscreen => d.fullscreen,
-            Action::ActiveWindow => d.window,
-            Action::Palette => d.palette,
-            Action::Record => d.record,
-            Action::RecordGif => d.record_gif,
-            Action::LastRegion => d.last_region,
-            Action::Workflow(_) => String::new(),
+            Action::Workflow(i) => s.workflows.get(i).map(|w| w.title()).unwrap_or_default(),
+            a => crate::jobs::Job::ALL.iter().find(|j| j.action() == Some(a)).map(|j| j.name().to_string()).unwrap_or_default(),
         }
     }
 
     /// Keys worth trying first when looking for a free shortcut (a letter that names it).
-    pub fn preferred_keys(self) -> &'static [&'static str] {
-        match self {
-            Action::Region => &["KeyD", "KeyR", "KeyS", "Digit4"],
-            Action::Fullscreen => &["KeyF", "Digit3"],
-            Action::ActiveWindow => &["KeyW", "Digit2"],
-            Action::Palette => &["Space", "KeyP"],
-            Action::Record => &["KeyV", "Digit5"],
-            Action::RecordGif => &["KeyG", "Digit6"],
-            Action::LastRegion => &["KeyL"],
-            Action::Workflow(_) => &["Digit1", "Digit7", "Digit8", "Digit9"],
+    pub fn preferred_keys(self, s: &Settings) -> &'static [&'static str] {
+        use crate::jobs::Job;
+        let job = match self {
+            Action::Workflow(i) => s.workflows.get(i).map(|w| w.job),
+            a => Job::ALL.iter().copied().find(|j| j.action() == Some(a)),
+        };
+        match job {
+            Some(Job::RectangleRegion) => &["KeyD", "KeyR", "KeyS", "Digit4"],
+            Some(Job::PrintScreen) => &["KeyF", "Digit3"],
+            Some(Job::ActiveWindow) => &["KeyW", "Digit2"],
+            Some(Job::CommandPalette) => &["Space", "KeyP"],
+            Some(Job::ScreenRecorder) => &["KeyV", "Digit5"],
+            Some(Job::ScreenRecorderGIF) => &["KeyG", "Digit6"],
+            Some(Job::LastRegion) => &["KeyL"],
+            Some(Job::OCR) => &["KeyT"],
+            Some(Job::ScreenColorPicker) => &["KeyC"],
+            _ => &["Digit1", "Digit7", "Digit8", "Digit9"],
         }
     }
 
     pub fn hotkey_mut(self, s: &mut Settings) -> Option<&mut String> {
-        Some(match self {
-            Action::Region => &mut s.hotkeys.region,
-            Action::Fullscreen => &mut s.hotkeys.fullscreen,
-            Action::ActiveWindow => &mut s.hotkeys.window,
-            Action::Palette => &mut s.hotkeys.palette,
-            Action::Record => &mut s.hotkeys.record,
-            Action::RecordGif => &mut s.hotkeys.record_gif,
-            Action::LastRegion => &mut s.hotkeys.last_region,
-            Action::Workflow(i) => &mut s.workflows.get_mut(i)?.hotkey,
-        })
+        let i = self.row(s)?;
+        Some(&mut s.workflows[i].hotkey)
     }
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -577,11 +555,9 @@ impl App {
             ms(t.elapsed() - t_waited),
         );    }
 
-    /// Every action that can have a hotkey: the built-in ones, then the workflows.
+    /// Every hotkey: one per row of the hotkey list.
     fn all_actions(&self) -> Vec<Action> {
-        let mut actions = vec![Action::Region, Action::Fullscreen, Action::ActiveWindow, Action::Palette, Action::Record, Action::RecordGif, Action::LastRegion];
-        actions.extend((0..self.settings.workflows.len()).map(Action::Workflow));
-        actions
+        (0..self.settings.workflows.len()).map(Action::Workflow).collect()
     }
 
     /// Lets go of every global shortcut (while one is being recorded), keeping the list of
@@ -706,7 +682,7 @@ impl App {
         let Some(manager) = self.hotkeys.as_ref() else { return };
         let others: HashSet<u32> = self.all_actions().into_iter().filter(|a| *a != action).filter_map(|a| HotKey::from_str(a.hotkey(&self.settings)).ok()).map(|h| h.id()).collect();
         let mut found = None;
-        for text in crate::hotkeys::candidates(action.preferred_keys()) {
+        for text in crate::hotkeys::candidates(action.preferred_keys(&self.settings)) {
             let Ok(hk) = HotKey::from_str(&text) else { continue };
             if others.contains(&hk.id()) || self.registered.iter().any(|r| r.id() == hk.id()) {
                 continue;
@@ -774,6 +750,14 @@ impl App {
         for (action, text) in bindings {
             if text.trim().is_empty() {
                 continue;
+            }
+            // A ShareX task LawyerX cannot run yet keeps its keys, unregistered, so the keys
+            // still work in other programs.
+            if let Action::Workflow(i) = action {
+                if self.settings.workflows.get(i).is_some_and(|w| !w.job.supported()) {
+                    self.hotkey_errors.insert(action, "Not registered: this task is not in LawyerX yet.".to_string());
+                    continue;
+                }
             }
             // A plain letter (or Shift+letter) registered globally would stop that key typing
             // anywhere, so it is never registered, even if settings ask for it.
@@ -1586,9 +1570,20 @@ impl App {
     /// Runs a workflow: waits out its delay, then captures; ``deliver`` applies its steps.
     fn start_workflow(&mut self, el: &ActiveEventLoop, i: usize) {
         let Some(w) = self.settings.workflows.get(i).cloned() else { return };
-        if w.delay_s > 0 {
-            log::info!("workflow {:?} captures in {} s", w.name, w.delay_s);
-            self.pending_delayed = Some((Delayed::Workflow(i), Instant::now() + Duration::from_secs(w.delay_s as u64)));
+        let kind = match w.job.run(w.custom) {
+            Some(crate::jobs::Run::Capture(k)) => k,
+            Some(crate::jobs::Run::Action(a)) => return self.run_action(el, a),
+            Some(crate::jobs::Run::Cmd(c)) => return self.run_cmd(el, c),
+            None => {
+                log::info!("hotkey task {:?} is not in LawyerX yet", w.job);
+                return;
+            }
+        };
+        // The row's own screenshot delay, or the default one for screenshots.
+        let delay = if w.custom { w.delay_s } else if kind.is_capture() { self.settings.capture_delay_s } else { 0 };
+        if delay > 0 {
+            log::info!("hotkey {:?} captures in {delay} s", w.title());
+            self.pending_delayed = Some((Delayed::Workflow(i), Instant::now() + Duration::from_secs(delay as u64)));
             return;
         }
         self.capture_for_workflow(el, i);
@@ -1596,9 +1591,10 @@ impl App {
 
     fn capture_for_workflow(&mut self, el: &ActiveEventLoop, i: usize) {
         let Some(w) = self.settings.workflows.get(i).cloned() else { return };
+        let Some(kind) = w.job.capture_kind() else { return };
         self.active_workflow = Some(i);
         use crate::settings::CaptureKind;
-        match w.capture {
+        match kind {
             CaptureKind::Region => self.begin_region(el, Purpose::Screenshot),
             CaptureKind::Window => self.capture_direct(wins::foreground_window().map(|w| w.rect)),
             CaptureKind::Fullscreen => self.capture_direct(None),
@@ -2811,6 +2807,11 @@ impl App {
                 R::SaveSettings => self.settings_changed(),
                 R::Rebind => self.register_hotkeys(),
                 R::FindFreeHotkey(action) => self.find_free_hotkey(action),
+                R::CloseDialog(d) => {
+                    if let Some(id) = self.dialog_window(d) {
+                        self.close_window(id);
+                    }
+                }
                 R::SetAutostart(on) => {
                     if !wins::set_autostart(on) {
                         log::warn!("could not change the start-with-Windows setting");

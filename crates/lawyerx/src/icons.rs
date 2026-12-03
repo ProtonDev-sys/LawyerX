@@ -54,7 +54,7 @@ pub fn paint(painter: &egui::Painter, name: &'static str, rect: Rect, size_pt: f
 
 /// ShareX 22.5's Modern pack, by its key: "app.camera" (or just "camera" for the app.*
 /// icons). Drawn in `currentColor` in ShareX; here rasterised once in white and tinted.
-fn modern_source(key: &str) -> Option<&'static [u8]> {
+pub(crate) fn modern_source(key: &str) -> Option<&'static [u8]> {
     let full;
     let key = if key.contains('.') {
         key

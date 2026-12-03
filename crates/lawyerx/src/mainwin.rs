@@ -53,6 +53,8 @@ pub enum Request {
     Chrome(ChromeAction),
     /// Hide (true) or show a tool in the Tools grid, by its name.
     SetToolHidden(String, bool),
+    /// Close this dialog window (Escape in Hotkey settings, as ShareX).
+    CloseDialog(crate::commands::Dialog),
 }
 
 /// What the main window's title bar and edges ask of its window.
@@ -487,7 +489,7 @@ impl MainWin {
                         let entries = match which {
                             NavMenu::Capture => b.capture(s, monitors, &lx_platform::os::wins::list_windows()),
                             NavMenu::Upload => b.upload(),
-                            NavMenu::Workflows => b.workflows(s),
+                            NavMenu::Workflows => b.workflows(s, false),
                             NavMenu::Tools => b.tools(s),
                             NavMenu::AfterCapture => b.after_capture(s),
                             NavMenu::AfterUpload => b.after_upload(s),

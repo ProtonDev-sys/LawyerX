@@ -14,6 +14,7 @@ mod editor;
 mod gfx;
 mod hotkeys;
 mod icons;
+mod jobs;
 mod logger;
 mod logo;
 mod memprobe;

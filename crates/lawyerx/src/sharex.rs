@@ -1,21 +1,12 @@
-//! Bringing a ShareX setup over: its hotkeys (as built-in hotkeys or workflows), its
+//! Bringing a ShareX setup over: its hotkey list (row for row, the same tasks), its
 //! after-capture and file settings, its custom uploaders and its history. Everything is
 //! read from ShareX's own files (Documents\ShareX) and nothing there is changed. Each item
 //! is offered on its own, so any part can be left out.
 
-use crate::app::Action;
-use crate::settings::{CaptureKind, ImageFormat, Settings, Tasks, TrayClick, Workflow};
+use crate::jobs::Job;
+use crate::settings::{ImageFormat, Settings, Tasks, TrayClick, Workflow};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-
-/// What a ShareX hotkey becomes here.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Target {
-    Builtin(Action),
-    Workflow(Workflow),
-    /// A ShareX task LawyerX does not have; shown, but cannot be imported.
-    Unsupported,
-}
 
 #[derive(Clone, Debug)]
 pub struct FoundHotkey {
@@ -23,8 +14,16 @@ pub struct FoundHotkey {
     pub label: String,
     /// The keys, as hotkey text (empty when ShareX has none set).
     pub keys: String,
-    pub target: Target,
+    /// The row it becomes; `None` for a task this ShareX has that LawyerX does not know.
+    pub row: Option<Workflow>,
     pub selected: bool,
+}
+
+impl FoundHotkey {
+    /// LawyerX can run it.
+    pub fn usable(&self) -> bool {
+        self.row.as_ref().is_some_and(|w| w.job.supported())
+    }
 }
 
 /// One setting: shown as "label: value", applied only if selected.
@@ -59,7 +58,6 @@ pub struct Found {
 #[derive(Debug, Default, PartialEq)]
 pub struct Applied {
     pub hotkeys: usize,
-    pub workflows: usize,
     pub settings: usize,
     pub uploaders: usize,
 }
@@ -78,25 +76,14 @@ fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
 }
 
-/// The LawyerX target for a ShareX task (its `Job` name).
-fn target_for(job: &str) -> (Option<Action>, Option<CaptureKind>, &'static str) {
-    match job {
-        "RectangleRegion" | "RectangleLight" | "RectangleTransparent" | "CustomRegion" => (Some(Action::Region), Some(CaptureKind::Region), "Capture region"),
-        "PrintScreen" => (Some(Action::Fullscreen), Some(CaptureKind::Fullscreen), "Capture entire screen"),
-        "ActiveWindow" => (Some(Action::ActiveWindow), Some(CaptureKind::Window), "Capture active window"),
-        "LastRegion" => (Some(Action::LastRegion), Some(CaptureKind::LastRegion), "Capture last region"),
-        "ScreenRecorder" | "ScreenRecorderActiveWindow" | "ScreenRecorderCustomRegion" => (Some(Action::Record), None, "Screen recording"),
-        "ScreenRecorderGIF" | "ScreenRecorderGIFActiveWindow" | "ScreenRecorderGIFCustomRegion" => (Some(Action::RecordGif), None, "Screen recording (GIF)"),
-        "ActiveMonitor" => (None, Some(CaptureKind::ActiveMonitor), "Capture active monitor"),
-        "ScrollingCapture" => (None, Some(CaptureKind::ScrollingCapture), "Scrolling capture"),
-        "OCR" => (None, Some(CaptureKind::Ocr), "OCR"),
-        "ScreenColorPicker" | "ColorPicker" => (None, Some(CaptureKind::ColorPicker), "Screen color picker"),
-        "Ruler" => (None, Some(CaptureKind::Ruler), "Ruler"),
-        "QRCodeScanScreen" | "QRCodeDecodeFromScreen" | "QRCodeScanRegion" => (None, Some(CaptureKind::QrScan), "Scan QR code"),
-        "PinToScreen" | "PinToScreenFromScreen" => (None, Some(CaptureKind::PinRegion), "Pin to screen"),
-        "ClipboardUpload" | "ClipboardUploadWithContentViewer" => (None, Some(CaptureKind::UploadClipboard), "Upload from clipboard"),
-        _ => (None, None, ""),
-    }
+/// A ShareX task name as a `Job`, older names included.
+fn job_named(name: &str) -> Option<Job> {
+    let name = match name {
+        "RectangleLight" => "RectangleRegion",
+        "QRCodeScanScreen" => "QRCodeDecodeFromScreen",
+        other => other,
+    };
+    serde_json::from_value(Value::String(name.to_string())).ok()
 }
 
 /// ShareX's after-capture steps ("CopyImageToClipboard, SaveImageToFile") as tasks.
@@ -154,33 +141,31 @@ pub fn load(dir: &Path) -> Found {
     let defaults = app.as_ref().and_then(|a| a.get("DefaultTaskSettings")).cloned().unwrap_or(Value::Null);
     let default_steps = str_of(&defaults, &["AfterCaptureJob"]).unwrap_or("CopyImageToClipboard, SaveImageToFile").to_string();
 
-    // Hotkeys: the first hotkey for each built-in task becomes that hotkey; more of the
-    // same, and the other tools, become workflows.
+    // Hotkeys: ShareX's list, row for row. A row with its own after-capture steps or capture
+    // settings keeps them (a custom row); the rest use the defaults, as in ShareX.
     let mut hotkeys = Vec::new();
-    let mut used_builtin: Vec<Action> = Vec::new();
     if let Some(list) = read_json(&dir.join("HotkeysConfig.json")).and_then(|h| h.get("Hotkeys").and_then(|l| l.as_array()).cloned()) {
         for item in &list {
             let task = item.get("TaskSettings").cloned().unwrap_or(Value::Null);
-            let job = str_of(&task, &["Job"]).unwrap_or("");
+            let job_name = str_of(&task, &["Job"]).unwrap_or("");
             let keys = str_of(item, &["HotkeyInfo", "Hotkey"]).and_then(|k| crate::hotkeys::from_sharex(k, bool_of(item, &["HotkeyInfo", "Win"]).unwrap_or(false))).unwrap_or_default();
-            let description = str_of(&task, &["Description"]).filter(|d| !d.trim().is_empty());
-            let (builtin, capture, name) = target_for(job);
-            let label = description.map(str::to_string).unwrap_or_else(|| if name.is_empty() { format!("{job} (ShareX)") } else { name.to_string() });
-            let target = match (builtin, capture) {
-                (Some(a), _) if !used_builtin.contains(&a) => {
-                    used_builtin.push(a);
-                    Target::Builtin(a)
-                }
-                (_, Some(kind)) => {
-                    let own_steps = !bool_of(&task, &["UseDefaultAfterCaptureJob"]).unwrap_or(true);
-                    let steps = if own_steps { str_of(&task, &["AfterCaptureJob"]).unwrap_or(&default_steps) } else { &default_steps };
-                    let delay = if !bool_of(&task, &["UseDefaultCaptureSettings"]).unwrap_or(true) { num_of(&task, &["CaptureSettings", "ScreenshotDelay"]).unwrap_or(0.0) } else { 0.0 };
-                    Target::Workflow(Workflow { name: label.clone(), hotkey: keys.clone(), capture: kind, delay_s: delay.round().max(0.0) as u32, tasks: tasks_from(steps) })
-                }
-                _ => Target::Unsupported,
+            let description = str_of(&task, &["Description"]).map(str::trim).unwrap_or("").to_string();
+            let job = job_named(job_name);
+            let label = if !description.is_empty() {
+                description.clone()
+            } else {
+                job.map(|j| j.name().to_string()).unwrap_or_else(|| format!("{job_name} (ShareX)"))
             };
-            let selected = !matches!(target, Target::Unsupported) && !keys.is_empty();
-            hotkeys.push(FoundHotkey { label, keys, target, selected });
+            let row = job.map(|job| {
+                let own_steps = !bool_of(&task, &["UseDefaultAfterCaptureJob"]).unwrap_or(true);
+                let own_capture = !bool_of(&task, &["UseDefaultCaptureSettings"]).unwrap_or(true);
+                let steps = if own_steps { str_of(&task, &["AfterCaptureJob"]).unwrap_or(&default_steps) } else { &default_steps };
+                let delay = if own_capture { num_of(&task, &["CaptureSettings", "ScreenshotDelay"]).unwrap_or(0.0) } else { 0.0 };
+                Workflow { name: description.clone(), hotkey: keys.clone(), job, custom: own_steps || own_capture, delay_s: delay.round().max(0.0) as u32, tasks: tasks_from(steps) }
+            });
+            let mut found = FoundHotkey { label, keys, row, selected: false };
+            found.selected = found.row.is_some();
+            hotkeys.push(found);
         }
     }
 
@@ -294,25 +279,21 @@ pub fn load(dir: &Path) -> Found {
 }
 
 /// Applies the selected hotkeys, settings and uploaders (history is imported by the
-/// services thread). A built-in hotkey's keys are replaced; workflows are added, unless
-/// one with the same name and keys exists already.
+/// services thread). The selected ShareX rows replace LawyerX's hotkey list, as ShareX's
+/// own list; rows for tasks only LawyerX has (the command palette) stay, after them.
 pub fn apply(found: &Found, s: &mut Settings) -> Applied {
     let mut done = Applied::default();
-    for h in found.hotkeys.iter().filter(|h| h.selected) {
-        match &h.target {
-            Target::Builtin(a) => {
-                if let Some(slot) = a.hotkey_mut(s) {
-                    *slot = h.keys.clone();
-                    done.hotkeys += 1;
-                }
+    let rows: Vec<Workflow> = found.hotkeys.iter().filter(|h| h.selected).filter_map(|h| h.row.clone()).collect();
+    if !rows.is_empty() {
+        done.hotkeys = rows.len();
+        let own: Vec<Workflow> = s.workflows.drain(..).filter(|w| w.job == Job::CommandPalette && !rows.iter().any(|r| r.job == Job::CommandPalette)).collect();
+        s.workflows = rows;
+        // A kept row loses keys an imported row now uses.
+        for mut w in own {
+            if s.workflows.iter().any(|r| !w.hotkey.is_empty() && r.hotkey.eq_ignore_ascii_case(&w.hotkey)) {
+                w.hotkey.clear();
             }
-            Target::Workflow(w) => {
-                if !s.workflows.iter().any(|x| x.name == w.name && x.hotkey == w.hotkey) {
-                    s.workflows.push(w.clone());
-                    done.workflows += 1;
-                }
-            }
-            Target::Unsupported => {}
+            s.workflows.push(w);
         }
     }
     for setting in found.settings.iter().filter(|x| x.selected) {
@@ -331,6 +312,7 @@ pub fn apply(found: &Found, s: &mut Settings) -> Applied {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::app::Action;
 
     pub(crate) fn sample_dir() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("lx-sharex-import-{}-{}", std::process::id(), std::thread::current().name().unwrap_or("t").replace(':', "_")));
@@ -373,29 +355,29 @@ pub(crate) mod tests {
         let dir = sample_dir();
         let found = load(&dir);
         let by_label = |l: &str| found.hotkeys.iter().find(|h| h.label == l).unwrap();
+        let row = |l: &str| by_label(l).row.clone().unwrap();
         assert_eq!(by_label("Capture region").keys, "shift+super+KeyD");
-        assert_eq!(by_label("Capture region").target, Target::Builtin(Action::Region));
+        assert_eq!((row("Capture region").job, row("Capture region").custom), (Job::RectangleRegion, false));
         assert_eq!(by_label("Capture entire screen").keys, "PrintScreen");
-        assert_eq!(by_label("Screen recording (GIF)").keys, "ctrl+shift+PrintScreen");
-        // A tool becomes a workflow with ShareX's description as its name.
-        match &by_label("Grab text").target {
-            Target::Workflow(w) => assert_eq!((w.capture, w.hotkey.as_str()), (CaptureKind::Ocr, "ctrl+alt+KeyT")),
-            t => panic!("{t:?}"),
-        }
-        // A second region hotkey with its own steps becomes a workflow with those steps.
-        match &by_label("Region, pin it").target {
-            Target::Workflow(w) => assert!(w.tasks.pin && !w.tasks.copy_image),
-            t => panic!("{t:?}"),
-        }
-        assert!(found.hotkeys.iter().any(|h| h.target == Target::Unsupported && !h.selected), "ShareX-only tasks are shown, not imported");
-        assert!(!found.hotkeys.iter().find(|h| h.label == "Scrolling capture").unwrap().selected, "no keys: nothing to import");
+        assert_eq!(by_label("Start/Stop screen recording (GIF)").keys, "ctrl+shift+PrintScreen");
+        // ShareX's description is the row's name.
+        let text = row("Grab text");
+        assert_eq!((text.job, text.hotkey.as_str(), text.title()), (Job::OCR, "ctrl+alt+KeyT", "Grab text".to_string()));
+        // A second region hotkey with its own steps keeps them.
+        let pin = row("Region, pin it");
+        assert!(pin.custom && pin.tasks.pin && !pin.tasks.copy_image);
+        // A ShareX task LawyerX cannot run yet comes over too, greyed out.
+        assert!(!by_label("Hash checker").usable() && by_label("Hash checker").selected);
+        assert_eq!(by_label("Start/Stop scrolling capture").keys, "", "no keys set in ShareX");
         assert_eq!(found.uploaders.len(), 1);
 
         let mut s = Settings::default();
         let done = apply(&found, &mut s);
-        assert_eq!(s.hotkeys.region, "shift+super+KeyD");
-        assert_eq!(s.hotkeys.window, "alt+PrintScreen");
-        assert_eq!(s.hotkeys.record, "shift+PrintScreen");
+        let jobs: Vec<Job> = s.workflows.iter().map(|w| w.job).collect();
+        assert_eq!(jobs, [Job::RectangleRegion, Job::PrintScreen, Job::ActiveWindow, Job::ScreenRecorder, Job::ScreenRecorderGIF, Job::OCR, Job::RectangleRegion, Job::HashCheck, Job::ScrollingCapture, Job::CommandPalette]);
+        assert_eq!(s.workflows[0].hotkey, "shift+super+KeyD");
+        assert_eq!(Action::Region.hotkey(&s), "shift+super+KeyD");
+        assert_eq!(Action::ActiveWindow.hotkey(&s), "alt+PrintScreen");
         assert!(s.after_open_editor && s.copy_to_clipboard && s.save_to_disk);
         assert_eq!(s.name_pattern, "%ra{10}");
         assert_eq!((s.image_format, s.auto_jpeg_kb, s.jpeg_quality), (ImageFormat::Auto, 1500, 85));
@@ -404,10 +386,11 @@ pub(crate) mod tests {
         assert_eq!(s.tray_left_click, TrayClick::MainWindow);
         assert_eq!(s.save_dir, None, "the folder is offered but not chosen by default");
         assert_eq!(s.destinations.len(), 1);
-        assert_eq!(done.workflows, 2);
-        // Importing twice adds nothing new.
+        assert_eq!(done.hotkeys, 9);
+        // Importing twice gives the same list.
+        let before = s.workflows.clone();
         let again = apply(&found, &mut s);
-        assert_eq!((again.workflows, again.uploaders, s.workflows.len()), (0, 0, 2));
+        assert_eq!((again.uploaders, &s.workflows), (0, &before));
         // Every imported hotkey is one LawyerX can register and that does not block typing.
         for h in found.hotkeys.iter().filter(|h| h.selected) {
             assert!(crate::hotkeys::blocks_typing(&h.keys).is_none(), "{}", h.keys);

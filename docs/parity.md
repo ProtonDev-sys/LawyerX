@@ -5,13 +5,13 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 
 ## Summary
 
-- Windows: 1 of 89 ported, 14 more exist in the old look
-- Hotkey tasks: 21 of 85
+- Windows: 2 of 89 ported, 13 more exist in the old look
+- Hotkey tasks: 25 of 85
 - After capture tasks: 10 of 23
 - After upload tasks: 2 of 6
 - Upload destinations: 2 of 71
 
-## Windows (1 of 89 ported)
+## Windows (2 of 89 ported)
 
 | Window | ShareX project | LawyerX |
 |---|---|---|
@@ -92,7 +92,7 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 | DisplayDiagnosticsWindow | ShareX | Missing |
 | DragDropUploadWindow | ShareX | Missing |
 | FileExistWindow | ShareX | Missing |
-| HotkeySettingsWindow | ShareX | Old |
+| HotkeySettingsWindow | ShareX | Ported |
 | IconPackPromptWindow | ShareX | Missing |
 | MainWindow | ShareX | Ported |
 | NotificationWindow | ShareX | Old |
@@ -105,7 +105,7 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 | MultiUploadConfirmationWindow | ShareX | Missing |
 | URLUploadWindow | ShareX | Missing |
 
-## Hotkey tasks (21 of 85)
+## Hotkey tasks (25 of 85)
 
 - [x] FileUpload
 - [ ] FolderUpload
@@ -125,7 +125,7 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 - [ ] CustomRegion
 - [x] LastRegion
 - [x] ScrollingCapture
-- [ ] AutoCapture
+- [x] AutoCapture
 - [ ] StartAutoCapture
 - [ ] StopAutoCapture
 - [x] ScreenRecorder
@@ -147,7 +147,7 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 - [ ] PinToScreen
 - [x] PinToScreenFromScreen
 - [ ] PinToScreenFromClipboard
-- [ ] PinToScreenFromFile
+- [x] PinToScreenFromFile
 - [ ] PinToScreenCloseAll
 - [x] ImageEditor
 - [ ] PhotoEditor
@@ -170,8 +170,8 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 - [ ] AnalyzeImage
 - [x] OCR
 - [x] QRCode
-- [x] QRCodeDecodeFromScreen
-- [ ] QRCodeScanRegion
+- [ ] QRCodeDecodeFromScreen
+- [x] QRCodeScanRegion
 - [ ] HashCheck
 - [ ] Metadata
 - [ ] StripMetadata
@@ -183,14 +183,14 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 - [ ] InspectWindow
 - [ ] NetworkMonitor
 - [ ] MonitorTest
-- [ ] DisableHotkeys
+- [x] DisableHotkeys
 - [x] OpenMainWindow
 - [x] OpenScreenshotsFolder
 - [x] OpenHistory
 - [x] OpenImageHistory
 - [ ] ToggleActionsToolbar
 - [ ] ToggleTrayMenu
-- [ ] ExitShareX
+- [x] ExitShareX
 - [ ] AnimatedGifTrimmer
 
 ## After capture tasks (10 of 23)

@@ -9,7 +9,8 @@ use crate::editor::Gpu;
 use crate::gfx::{Painter, Surface};
 use crate::mainwin::MainWin;
 use crate::overlay::{self, FrameTex, Purpose, Session};
-use crate::settings::{CaptureKind, Settings, Tasks, Workflow};
+use crate::jobs::Job;
+use crate::settings::{Settings, Tasks, Workflow};
 use crate::theme;
 use egui::{pos2, vec2, Rect as ERect};
 use lx_core::history::{Entry, MediaKind};
@@ -111,13 +112,12 @@ fn fake_window(w: u32, h: u32, accent: [u8; 4]) -> Bitmap {
 }
 
 fn settings() -> Settings {
-    Settings {
-        workflows: vec![
-        Workflow { name: "Grab text".into(), hotkey: "ctrl+shift+KeyT".into(), capture: CaptureKind::Region, delay_s: 0, tasks: Tasks { copy_image: false, save: false, copy_text: true, ..Default::default() } },
-        Workflow { name: "Pin region".into(), hotkey: String::new(), capture: CaptureKind::Region, delay_s: 0, tasks: Tasks { pin: true, ..Default::default() } },
-        ],
-        ..Default::default()
-    }
+    let mut workflows = crate::settings::default_hotkeys();
+    workflows[0].hotkey = "shift+super+KeyD".into();
+    workflows.push(Workflow { name: "Grab text".into(), hotkey: "ctrl+shift+KeyT".into(), job: Job::OCR, ..Default::default() });
+    workflows.push(Workflow { name: "Pin region".into(), job: Job::RectangleRegion, custom: true, tasks: Tasks { pin: true, ..Default::default() }, ..Default::default() });
+    workflows.push(Workflow { hotkey: "ctrl+shift+KeyH".into(), job: Job::HashCheck, ..Default::default() });
+    Settings { workflows, ..Default::default() }
 }
 
 fn monitors() -> Vec<MonitorInfo> {
@@ -208,12 +208,6 @@ fn shots_dialogs() {
                 rig.frame(events, |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
             }
         }
-        if d == Dialog::HotkeySettings {
-            // Expand the first workflow's steps.
-            for events in click(pos2(100.0, 330.0)) {
-                rig.frame(events, |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
-            }
-        }
         for _ in 0..3 {
             rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
         }
@@ -231,16 +225,15 @@ fn shots_hotkey_states() {
     let (w, h) = dialogs::size(d);
     let Some(mut rig) = Rig::new(w, h, true) else { return };
     let mut s = settings();
-    s.hotkeys.region = "shift+super+KeyD".into();
     let mut dl = Dialogs::new();
     dl.sharex_running = true;
-    dl.hotkey_errors.insert(Action::Region, "Another program has these keys. ShareX is running and is the likely one: right-click its tray icon > Disable hotkeys, or exit it.".into());
+    dl.hotkey_errors.insert(Action::Workflow(0), "Another program has these keys. ShareX is running and is the likely one: right-click its tray icon > Disable hotkeys, or exit it.".into());
     for _ in 0..3 {
         rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
     }
     rig.save("hotkeys-taken.png");
     dl.hotkey_errors.clear();
-    dl.recording = Some(Action::Fullscreen);
+    dl.recording = Some(Action::Workflow(1));
     dl.recording_held = "Ctrl + Shift".into();
     for _ in 0..3 {
         rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
@@ -252,6 +245,27 @@ fn shots_hotkey_states() {
         rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
     }
     rig.save("hotkeys-refused.png");
+    // The task menu of the first row, with the Screen capture group open.
+    dl.recording = None;
+    dl.recording_note = None;
+    for events in click(pos2(120.0, 108.0)).into_iter().chain(hover(pos2(120.0, 200.0))) {
+        rig.frame(events, |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("hotkeys-task-menu.png");
+    // Hotkeys disabled, and the reset question.
+    dl.task_menu_close();
+    s.hotkeys_enabled = false;
+    dl.ask_reset();
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("hotkeys-reset.png");
+    s.workflows.clear();
+    dl.closed(d);
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("hotkeys-empty.png");
 }
 
 #[test]

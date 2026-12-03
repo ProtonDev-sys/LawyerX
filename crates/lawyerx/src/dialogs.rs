@@ -9,6 +9,9 @@ use crate::app::Action;
 use crate::commands::Dialog;
 use crate::editor::Gpu;
 use crate::icons;
+use crate::jobs::Job;
+use crate::menus::{self, Entry as MenuEntry, Popup};
+use crate::sx::{self, Sx};
 use crate::mainwin::{relative_time, truncate, Request};
 use crate::services::LoadPurpose;
 use crate::settings::{CaptureKind, Settings, ThemePref, TrayClick, Workflow};
@@ -35,7 +38,7 @@ pub fn title(d: Dialog) -> &'static str {
 /// Window size in points, close to ShareX's own.
 pub fn size(d: Dialog) -> (f32, f32) {
     match d {
-        Dialog::HotkeySettings => (760.0, 500.0),
+        Dialog::HotkeySettings => (680.0, 600.0),
         Dialog::ApplicationSettings => (760.0, 440.0),
         Dialog::TaskSettings => (820.0, 520.0),
         Dialog::CustomUploaders => (680.0, 420.0),
@@ -84,6 +87,10 @@ pub struct Dialogs {
     pub notice: Option<String>,
     selected_row: Option<usize>,
     expanded: Option<usize>,
+    /// The task menu of a hotkey row: the popup, the row, and the task each entry picks.
+    task_menu: Option<(Popup, usize, Vec<Job>)>,
+    /// The right-click menu of a hotkey button, and its row.
+    keys_menu: Option<(Popup, usize)>,
     app_tab: usize,
     task_tab: usize,
     confirm_clear: bool,
@@ -95,15 +102,6 @@ pub struct Dialogs {
     selected_uploader: Option<usize>,
     /// The right-click menu of a History or Image history item, while open.
     history_menu: Option<(crate::menus::Popup, Vec<HistAct>)>,
-}
-
-/// What an item of a hotkey's right-click menu does.
-#[derive(Clone, Copy)]
-enum HotkeyMenu {
-    Record,
-    FindFree,
-    Clear,
-    Default,
 }
 
 /// What an item of the history menu does.
@@ -122,50 +120,27 @@ enum HistAct {
 pub const HISTORY_SERIAL: u64 = 1 << 41;
 pub const IMAGE_HISTORY_SERIAL: u64 = 1 << 42;
 
-fn built_in_rows() -> [(Action, &'static str, &'static str); 7] {
-    [
-        (Action::Region, "Capture region", "region"),
-        (Action::Fullscreen, "Capture entire screen", "fullscreen"),
-        (Action::ActiveWindow, "Capture active window", "window"),
-        (Action::LastRegion, "Capture last region", "last-region"),
-        (Action::Record, "Start/Stop screen recording", "screen-recording"),
-        (Action::RecordGif, "Start/Stop screen recording (GIF)", "animated-gif-maker"),
-        (Action::Palette, "Open command palette", "search"),
-    ]
-}
-
-fn capture_label(k: CaptureKind) -> &'static str {
-    match k {
-        CaptureKind::Region => "Capture region",
-        CaptureKind::Window => "Capture active window",
-        CaptureKind::Fullscreen => "Capture entire screen",
-        CaptureKind::LastRegion => "Capture last region",
-        CaptureKind::ActiveMonitor => "Capture active monitor",
-        CaptureKind::ScrollingCapture => "Scrolling capture",
-        CaptureKind::Ocr => "OCR (copy text in a region)",
-        CaptureKind::QrScan => "Scan QR code",
-        CaptureKind::ColorPicker => "Screen color picker",
-        CaptureKind::Ruler => "Ruler",
-        CaptureKind::PinRegion => "Pin region to screen",
-        CaptureKind::UploadClipboard => "Upload from clipboard",
+/// A ShareX button (ControlStyles.axaml): control fill, hover fill, 1 px border, 4 px corners;
+/// an icon and label laid out as its compact toolbar buttons (9 px padding, 7 px gap).
+#[allow(clippy::too_many_arguments)]
+fn sx_button(ui: &mut egui::Ui, sx: &Sx, rect: ERect, id: Id, enabled: bool, icon: Option<&'static str>, label: &str, font: &egui::FontId) -> egui::Response {
+    let r = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(4), if enabled && r.hovered() { sx.control_hover } else { sx.control });
+    painter.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, sx.control_border), StrokeKind::Inside);
+    let ink = if enabled { sx.text } else { sx.text.gamma_multiply(0.45) };
+    match (icon, label.is_empty()) {
+        (Some(i), true) => icons::modern(painter, i, rect, 16.0, ink),
+        (Some(i), false) => {
+            icons::modern(painter, i, ERect::from_min_size(pos2(rect.min.x + 9.0, rect.min.y), vec2(16.0, rect.height())), 16.0, ink);
+            painter.text(pos2(rect.min.x + 9.0 + 16.0 + 7.0, rect.center().y), Align2::LEFT_CENTER, label, font.clone(), ink);
+        }
+        (None, false) => {
+            painter.text(rect.center(), Align2::CENTER_CENTER, label, font.clone(), ink);
+        }
+        (None, true) => {}
     }
-}
-
-fn capture_icon(k: CaptureKind) -> &'static str {
-    match k {
-        CaptureKind::Region => "region",
-        CaptureKind::Window => "window",
-        CaptureKind::Fullscreen => "fullscreen",
-        CaptureKind::LastRegion => "last-region",
-        CaptureKind::ActiveMonitor => "monitor",
-        CaptureKind::ScrollingCapture => "scrolling-capture",
-        CaptureKind::Ocr => "text-recognition",
-        CaptureKind::QrScan => "qr-scan",
-        CaptureKind::ColorPicker => "screen-color-picker",
-        CaptureKind::Ruler => "ruler",
-        CaptureKind::PinRegion => "pin",
-        CaptureKind::UploadClipboard => "upload-clipboard",
-    }
+    r
 }
 
 /// A ShareX-style left tab list. Returns the selected index.
@@ -223,6 +198,8 @@ impl Dialogs {
             notice: None,
             selected_row: None,
             expanded: None,
+            task_menu: None,
+            keys_menu: None,
             app_tab: 0,
             task_tab: 0,
             confirm_clear: false,
@@ -262,6 +239,9 @@ impl Dialogs {
             Dialog::HotkeySettings => {
                 self.recording = None;
                 self.confirm_reset = false;
+                self.task_menu = None;
+                self.keys_menu = None;
+                self.expanded = None;
             }
             Dialog::ImageHistory => {
                 self.thumbs.clear();
@@ -305,283 +285,433 @@ impl Dialogs {
         }
     }
 
-    // ---- Hotkey settings ----
+    // ---- Hotkey settings (ShareX/Presentation/HotkeySettings/HotkeySettingsWindow.axaml) ----
 
-    /// The hotkey cell: status icon and keys, or the keys being held while recording.
-    /// Returns the cell's response (click to record, right-click for more) and whether its
-    /// "Fix" button was clicked.
-    #[allow(clippy::too_many_arguments)]
-    fn hotkey_button(ui: &mut egui::Ui, p: &Palette, rect: ERect, current: &str, recording: bool, held: &str, error: Option<&String>, id: Id) -> (egui::Response, bool) {
-        let fix_rect = ERect::from_min_max(pos2(rect.max.x - 44.0, rect.min.y + 3.0), pos2(rect.max.x - 4.0, rect.max.y - 3.0));
-        let show_fix = error.is_some() && !recording;
-        let r = ui.interact(rect, id, Sense::click());
-        ui.painter().rect_filled(rect, CornerRadius::same(2), if r.hovered() || recording { p.bg3 } else { p.bg2 });
-        ui.painter().rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.0, if recording { theme::ACCENT } else if error.is_some() { p.danger } else { p.line_strong }), StrokeKind::Inside);
-        let status = if recording {
-            "circle-dot"
-        } else if current.is_empty() {
-            "circle-dashed"
-        } else if error.is_some() {
-            "circle-x"
-        } else {
-            "circle-check"
-        };
-        icons::paint(ui.painter(), status, ERect::from_min_size(rect.min, vec2(26.0, rect.height())), 16.0, false);
-        let text = if recording {
-            if held.is_empty() { "Press the new keys...".to_string() } else { format!("{held} + ...") }
-        } else if current.is_empty() {
-            "None".to_string()
-        } else {
-            widgets::pretty_keys(current).join(" + ")
-        };
-        let centre = if show_fix { pos2((rect.min.x + 26.0 + fix_rect.min.x) / 2.0, rect.center().y) } else { rect.center() + vec2(8.0, 0.0) };
-        ui.painter().text(centre, Align2::CENTER_CENTER, text, theme::ui(13.0), if current.is_empty() && !recording { p.dim } else { p.text });
-        let tip = match (recording, error) {
-            (true, _) => "Hold Ctrl, Alt, Shift or Win and press a key. Esc cancels, Backspace clears.".to_string(),
-            (false, Some(e)) => format!("{e}\n\nClick to choose other keys, or right-click for more."),
-            (false, None) if current.is_empty() => "No keys. Click to set some.".into(),
-            _ => "Working. Click to change, right-click for more.".into(),
-        };
-        let r = r.on_hover_text(tip);
-        let mut fix = false;
-        if show_fix {
-            let fr = ui.interact(fix_rect, id.with("fix"), Sense::click());
-            ui.painter().rect_filled(fix_rect, CornerRadius::same(2), if fr.hovered() { p.bg2 } else { p.bg1 });
-            ui.painter().rect_stroke(fix_rect, CornerRadius::same(2), Stroke::new(1.0, p.line_strong), StrokeKind::Inside);
-            ui.painter().text(fix_rect.center(), Align2::CENTER_CENTER, "Fix", theme::ui(12.0), p.text);
-            fix = fr.on_hover_text("Choose keys no other program has taken").clicked();
-        }
-        (r, fix)
-    }
-
+    /// Hotkey settings, laid out as ShareX 22.5's window: a toolbar docked to the top, a
+    /// banner while hotkeys are disabled, then the list (TASK, HOTKEY) of rows, each a task
+    /// selector, an edit button, the hotkey button and its status icon. LawyerX adds, in
+    /// place: held modifiers shown while recording, keys used twice refused, the reason a key
+    /// failed in the status tip (click the red icon to pick free keys), a right-click menu on
+    /// the hotkey, and tasks it cannot run yet greyed out.
     fn hotkeys(&mut self, ui: &mut egui::Ui, full: ERect, s: &mut Settings, p: &Palette) {
-        let rows_builtin = built_in_rows();
-        let n_builtin = rows_builtin.len();
-        let total = n_builtin + s.workflows.len();
+        let sx = Sx::of(p.dark);
+        let painter = ui.painter().clone();
+        let font = theme::ui(sx::FONT);
+        let semi = theme::semibold(sx::FONT);
+        painter.rect_filled(full, 0.0, sx.bg_main);
+        let content = ERect::from_min_max(pos2(full.min.x + 10.0, full.min.y), pos2(full.max.x - 10.0, full.max.y - 10.0));
+        if self.selected_row.is_some_and(|i| i >= s.workflows.len()) {
+            self.selected_row = None;
+        }
+        let sel = self.selected_row;
+        let modal = self.confirm_reset;
+        let live = !modal;
         let mut changed = false;
         let mut rebind = false;
-        // Button bar, as ShareX: Add, Edit, Remove, Duplicate, up, down, Reset.
-        let bar = ERect::from_min_size(full.min + vec2(8.0, 8.0), vec2(full.width() - 16.0, 27.0));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        child.spacing_mut().item_spacing.x = 8.0;
-        let sel = self.selected_row;
-        let sel_wf = sel.and_then(|i| i.checked_sub(n_builtin));
-        if button(&mut child, "Add...").clicked() {
-            s.workflows.push(Workflow { name: format!("Workflow {}", s.workflows.len() + 1), ..Default::default() });
-            self.selected_row = Some(n_builtin + s.workflows.len() - 1);
-            self.expanded = self.selected_row;
-            changed = true;
+        let text_w = |t: &str, f: &egui::FontId| painter.layout_no_wrap(t.to_string(), f.clone(), Color32::WHITE).size().x;
+
+        // Toolbar: Add, Remove, Edit task..., Duplicate, up, down ... Reset...
+        let tb = ERect::from_min_size(content.min, vec2(content.width(), 1.0 + 8.0 + 34.0 + 8.0 + 1.0));
+        painter.rect_filled(tb, CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, sx.bg_panel);
+        painter.rect_stroke(tb.with_min_y(tb.min.y - 6.0), CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, Stroke::new(1.0, sx.border), StrokeKind::Inside);
+        let compact_w = |label: &str| 9.0 + 16.0 + 7.0 + text_w(label, &semi) + 9.0;
+        let y = tb.min.y + 1.0 + 8.0;
+        let mut x = tb.min.x + 1.0 + 8.0;
+        #[derive(Clone, Copy, PartialEq)]
+        enum Tool {
+            Add,
+            Remove,
+            Edit,
+            Duplicate,
+            Up,
+            Down,
+            Reset,
         }
-        if child.add_enabled(sel_wf.is_some(), egui::Button::new(RichText::new("Edit...").font(theme::ui(13.0))).min_size(vec2(90.0, 27.0))).clicked() {
-            self.expanded = if self.expanded == sel { None } else { sel };
+        let mut tool = None;
+        for (t, icon, label, enabled) in [(Tool::Add, "plus", "Add", true), (Tool::Remove, "trash", "Remove", sel.is_some()), (Tool::Edit, "settings", "Edit task...", sel.is_some()), (Tool::Duplicate, "duplicate", "Duplicate", sel.is_some())] {
+            let r = ERect::from_min_size(pos2(x, y), vec2(compact_w(label), 34.0));
+            if sx_button(ui, &sx, r, Id::NULL.with(("hk-tool", label)), enabled && live, Some(icon), label, &semi).clicked() {
+                tool = Some(t);
+            }
+            x = r.max.x + 6.0;
         }
-        if child.add_enabled(sel.is_some(), egui::Button::new(RichText::new("Remove").font(theme::ui(13.0))).min_size(vec2(90.0, 27.0))).clicked() {
-            match sel_wf {
-                Some(i) => {
+        let can_move = sel.is_some() && s.workflows.len() > 1;
+        for (t, icon, tip) in [(Tool::Up, "chevron-up", "Move up"), (Tool::Down, "chevron-down", "Move down")] {
+            let r = ERect::from_min_size(pos2(x, y), vec2(34.0, 34.0));
+            let resp = sx_button(ui, &sx, r, Id::NULL.with(("hk-tool", tip)), can_move && live, Some(icon), "", &semi).on_hover_text(tip);
+            if resp.clicked() {
+                tool = Some(t);
+            }
+            x = r.max.x + 6.0;
+        }
+        let reset_w = compact_w("Reset...");
+        let r = ERect::from_min_size(pos2(tb.max.x - 1.0 - 8.0 - reset_w, y), vec2(reset_w, 34.0));
+        if sx_button(ui, &sx, r, Id::NULL.with("hk-reset"), live, Some("reset"), "Reset...", &semi).clicked() {
+            tool = Some(Tool::Reset);
+        }
+        match tool {
+            Some(Tool::Add) => {
+                s.workflows.push(Workflow::default());
+                self.selected_row = Some(s.workflows.len() - 1);
+                changed = true;
+            }
+            Some(Tool::Remove) => {
+                if let Some(i) = sel {
+                    self.recording = None;
                     s.workflows.remove(i);
                     self.requests.push(Request::WorkflowRemoved(i));
-                    self.selected_row = None;
+                    self.selected_row = if s.workflows.is_empty() { None } else { Some(i.min(s.workflows.len() - 1)) };
                     self.expanded = None;
-                }
-                None => {
-                    if let Some(h) = sel.and_then(|i| rows_builtin.get(i)).and_then(|(a, _, _)| a.hotkey_mut(s)) {
-                        h.clear();
-                    }
+                    changed = true;
+                    rebind = true;
                 }
             }
-            changed = true;
-            rebind = true;
-        }
-        if child.add_enabled(sel.is_some(), egui::Button::new(RichText::new("Duplicate").font(theme::ui(13.0))).min_size(vec2(90.0, 27.0))).clicked() {
-            let copy = match sel_wf {
-                Some(i) => Workflow { name: format!("{} (copy)", s.workflows[i].name), hotkey: String::new(), ..s.workflows[i].clone() },
-                None => {
-                    let capture = match sel.and_then(|i| rows_builtin.get(i)).map(|r| r.0) {
-                        Some(Action::Fullscreen) => CaptureKind::Fullscreen,
-                        Some(Action::ActiveWindow) => CaptureKind::Window,
-                        Some(Action::LastRegion) => CaptureKind::LastRegion,
-                        _ => CaptureKind::Region,
-                    };
-                    Workflow { name: capture_label(capture).to_string(), capture, ..Default::default() }
+            Some(Tool::Edit) => self.expanded = if self.expanded == sel { None } else { sel },
+            Some(Tool::Duplicate) => {
+                if let Some(i) = sel {
+                    // ShareX copies the task settings; the copy has no keys yet.
+                    s.workflows.push(Workflow { hotkey: String::new(), ..s.workflows[i].clone() });
+                    self.selected_row = Some(s.workflows.len() - 1);
+                    changed = true;
                 }
-            };
-            s.workflows.push(copy);
-            self.selected_row = Some(n_builtin + s.workflows.len() - 1);
-            changed = true;
+            }
+            Some(t @ (Tool::Up | Tool::Down)) => {
+                if let Some(i) = sel {
+                    let n = s.workflows.len();
+                    let j = if t == Tool::Up { (i + n - 1) % n } else { (i + 1) % n };
+                    let row = s.workflows.remove(i);
+                    s.workflows.insert(j, row);
+                    self.selected_row = Some(j);
+                    if self.expanded == Some(i) {
+                        self.expanded = Some(j);
+                    }
+                    self.recording = None;
+                    changed = true;
+                    rebind = true;
+                }
+            }
+            Some(Tool::Reset) => self.confirm_reset = true,
+            None => {}
         }
-        let can_move = sel_wf.is_some() && s.workflows.len() > 1;
-        if child.add_enabled(can_move, egui::Button::new("↑").min_size(vec2(32.0, 27.0))).clicked() {
-            let i = sel_wf.unwrap();
-            let j = if i == 0 { s.workflows.len() - 1 } else { i - 1 };
-            s.workflows.swap(i, j);
-            self.selected_row = Some(n_builtin + j);
-            changed = true;
-            rebind = true;
-        }
-        if child.add_enabled(can_move, egui::Button::new("↓").min_size(vec2(32.0, 27.0))).clicked() {
-            let i = sel_wf.unwrap();
-            let j = (i + 1) % s.workflows.len();
-            s.workflows.swap(i, j);
-            self.selected_row = Some(n_builtin + j);
-            changed = true;
-            rebind = true;
-        }
-        if button(&mut child, "Import from ShareX...").on_hover_text("Bring your ShareX hotkeys (and more) over").clicked() {
-            self.requests.push(Request::Cmd(crate::commands::Cmd::Dialog(Dialog::ImportShareX)));
-        }
-        if self.confirm_reset {
-            if child.button(RichText::new("Really reset?").color(p.danger)).clicked() {
-                s.hotkeys = Default::default();
-                s.workflows.clear();
-                self.confirm_reset = false;
-                self.selected_row = None;
+
+        // The banner while global hotkeys are disabled.
+        let mut top = tb.max.y + 5.0;
+        if !s.hotkeys_enabled {
+            const CANCEL: Color32 = Color32::from_rgb(0xEF, 0x44, 0x44);
+            let banner = ERect::from_min_size(pos2(content.min.x, top), vec2(content.width(), 1.0 + 6.0 + 34.0 + 6.0 + 1.0));
+            painter.rect_filled(banner, CornerRadius::same(4), sx.control);
+            painter.rect_stroke(banner, CornerRadius::same(4), Stroke::new(1.0, CANCEL), StrokeKind::Inside);
+            let ix = banner.min.x + 1.0 + 8.0;
+            icons::modern(&painter, "warning", ERect::from_min_size(pos2(ix, banner.min.y), vec2(18.0, banner.height())), 18.0, CANCEL);
+            painter.text(pos2(ix + 18.0 + 9.0, banner.center().y), Align2::LEFT_CENTER, "Global hotkeys are currently disabled.", font.clone(), sx.text);
+            let bw = 9.0 + text_w("Enable hotkeys", &semi) + 9.0;
+            let b = ERect::from_min_size(pos2(banner.max.x - 1.0 - 8.0 - bw, banner.min.y + 1.0 + 6.0), vec2(bw, 34.0));
+            if sx_button(ui, &sx, b, Id::NULL.with("hk-enable"), live, None, "Enable hotkeys", &semi).clicked() {
+                s.hotkeys_enabled = true;
                 changed = true;
                 rebind = true;
             }
-        } else if button(&mut child, "Reset...").clicked() {
-            self.confirm_reset = true;
+            top = banner.max.y + 5.0;
         }
 
-        // Rows, then a line saying what is going on (recording, a refused key, a clash).
-        let footer_h = 30.0;
-        let list = ERect::from_min_max(pos2(full.min.x + 8.0, bar.max.y + 8.0), pos2(full.max.x - 8.0, full.max.y - footer_h - if s.hotkeys_enabled { 8.0 } else { 43.0 }));
-        let mut menu: Option<(Action, HotkeyMenu)> = None;
+        // The list panel.
+        let panel = ERect::from_min_max(pos2(content.min.x, top), content.max);
+        painter.rect_filled(panel, CornerRadius::same(4), sx.bg_panel);
+        painter.rect_stroke(panel, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+        let inner = panel.shrink(1.0 + 8.0);
+        let shown_keys = |i: usize, w: &Workflow| -> String {
+            if self.recording == Some(Action::Workflow(i)) {
+                if self.recording_held.is_empty() { "Press a hotkey...".into() } else { format!("{} + ...", self.recording_held) }
+            } else {
+                crate::hotkeys::display(&w.hotkey)
+            }
+        };
+        // The hotkey column is as wide as its widest button (a shared size group in ShareX).
+        let normal = theme::ui(sx::FONT);
+        let hk_w = s.workflows.iter().enumerate().map(|(i, w)| text_w(&shown_keys(i, w), &normal)).fold(0.0f32, f32::max) + 32.0;
+        let group_w = hk_w + 4.0 + 32.0;
+        let heading = theme::ui(12.0);
+        let head_h = text_w("Ag", &heading).max(16.0);
+        let head_y = inner.min.y + head_h / 2.0;
+        painter.text(pos2(inner.min.x + 4.0, head_y), Align2::LEFT_CENTER, "TASK", heading.clone(), sx.text_secondary);
+        painter.text(pos2(inner.max.x - 4.0 - group_w, head_y), Align2::LEFT_CENTER, "HOTKEY", heading, sx.text_secondary);
+        let note = self.status_note(s, &sx);
+        let note_h = if note.is_some() { 24.0 } else { 0.0 };
+        let list = ERect::from_min_max(pos2(inner.min.x, inner.min.y + head_h + 2.0 + 4.0), pos2(inner.max.x, inner.max.y - note_h));
+        if let Some((text, colour)) = &note {
+            let at = pos2(inner.min.x + 4.0, inner.max.y - note_h / 2.0);
+            let shown = truncate(&painter, text, theme::ui(12.0), inner.width() - 8.0);
+            let r = ui.interact(ERect::from_min_max(pos2(inner.min.x, inner.max.y - note_h), inner.max), Id::NULL.with("hk-note"), Sense::hover());
+            painter.text(at, Align2::LEFT_CENTER, shown, theme::ui(12.0), *colour);
+            if r.hovered() {
+                r.on_hover_text(text);
+            }
+        }
+
+        if s.workflows.is_empty() {
+            let c = list.center();
+            icons::modern(&painter, "keyboard", ERect::from_center_size(pos2(c.x, c.y - 4.0 - 21.0), vec2(42.0, 42.0)), 42.0, sx.text_secondary);
+            painter.text(pos2(c.x, c.y + 4.0 + 8.0), Align2::CENTER_CENTER, "Add a hotkey to create a workflow", font.clone(), sx.text);
+        }
+
+        enum RowAct {
+            Select(usize),
+            TaskMenu(usize, egui::Pos2),
+            Edit(usize),
+            Record(usize),
+            KeysMenu(usize, egui::Pos2),
+            FindFree(usize),
+        }
+        let mut acts: Vec<RowAct> = Vec::new();
         let mut lchild = ui.new_child(egui::UiBuilder::new().max_rect(list));
-        lchild.set_clip_rect(list);
+        lchild.set_clip_rect(list.intersect(ui.clip_rect()));
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut lchild, |ui| {
-            #[allow(clippy::needless_range_loop)] // rows are built-in actions, then workflows
-            for i in 0..total {
-                let w = ui.available_width();
-                let (row, resp) = ui.allocate_exact_size(vec2(w, 27.0), Sense::click());
-                let selected = self.selected_row == Some(i);
-                if resp.clicked() {
-                    self.selected_row = Some(i);
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            for i in 0..s.workflows.len() {
+                let w = &s.workflows[i];
+                let width = ui.available_width();
+                let (row, resp) = ui.allocate_exact_size(vec2(width, 3.0 + 34.0 + 3.0), Sense::click());
+                let painter = ui.painter();
+                let selected = sel == Some(i);
+                if selected || (resp.hovered() && live) {
+                    painter.rect_filled(row, CornerRadius::same(4), sx.control_hover);
                 }
-                if selected {
-                    ui.painter().rect_filled(row.expand2(vec2(2.0, 2.0)), 0.0, theme::ACCENT.gamma_multiply(0.25));
+                if resp.clicked() && live {
+                    acts.push(RowAct::Select(i));
                 }
-                let task_w = (w - 27.0 - 219.0 - 8.0).max(160.0);
-                let task = ERect::from_min_size(row.min, vec2(task_w, 27.0));
-                let gear = ERect::from_min_size(pos2(task.max.x + 4.0, row.min.y), vec2(27.0, 27.0));
-                let hk = ERect::from_min_size(pos2(gear.max.x + 4.0, row.min.y), vec2(row.max.x - gear.max.x - 4.0, 27.0));
-                let (action, label, icon, custom) = if i < n_builtin {
-                    let (a, l, ic) = rows_builtin[i];
-                    (a, l.to_string(), ic, false)
-                } else {
-                    let wf = &s.workflows[i - n_builtin];
-                    (Action::Workflow(i - n_builtin), wf.name.clone(), capture_icon(wf.capture), true)
-                };
-                // Task button.
-                let tr = ui.interact(task, Id::NULL.with(("hk-task", i)), Sense::click());
-                ui.painter().rect_filled(task, CornerRadius::same(2), if tr.hovered() { p.bg3 } else { p.bg2 });
-                ui.painter().rect_stroke(task, CornerRadius::same(2), Stroke::new(1.0, p.line_strong), StrokeKind::Inside);
-                icons::paint(ui.painter(), icon, ERect::from_min_size(task.min, vec2(26.0, 27.0)), 16.0, false);
-                let label = truncate(ui.painter(), &label, theme::ui(13.0), task.width() - 40.0);
-                ui.painter().text(pos2(task.min.x + 28.0, task.center().y), Align2::LEFT_CENTER, label, theme::ui(13.0), p.text);
+                let cell = row.shrink2(vec2(4.0, 3.0));
+                let status = ERect::from_min_size(pos2(cell.max.x - 32.0, cell.min.y), vec2(32.0, 34.0));
+                let hk = ERect::from_min_size(pos2(status.min.x - 4.0 - hk_w, cell.min.y), vec2(hk_w, 34.0));
+                let edit = ERect::from_min_size(pos2(hk.min.x - 4.0 - 34.0, cell.min.y), vec2(34.0, 34.0));
+                let task = ERect::from_min_max(cell.min, pos2(edit.min.x - 4.0, cell.max.y));
+                let supported = w.job.supported();
+
+                // The task selector: icon, name, a pencil when it has its own settings, chevron.
+                let tr = sx_button(ui, &sx, task, Id::NULL.with(("hk-task", i)), live, None, "", &semi);
+                let painter = ui.painter();
+                let mut tx = task.min.x + 8.0;
+                if !w.job.icon().is_empty() {
+                    icons::modern(painter, w.job.icon(), ERect::from_min_size(pos2(tx, task.min.y), vec2(18.0, 34.0)), 16.0, if supported { sx.accent_icon } else { sx.accent_icon.gamma_multiply(0.4) });
+                }
+                tx += 18.0 + 7.0;
+                let mut right = task.max.x - 8.0 - 14.0;
+                icons::modern(painter, "chevron-down", ERect::from_min_size(pos2(right, task.min.y), vec2(14.0, 34.0)), 14.0, sx.text);
+                if w.custom {
+                    right -= 7.0 + 14.0;
+                    icons::modern(painter, "edit", ERect::from_min_size(pos2(right, task.min.y), vec2(14.0, 34.0)), 14.0, sx.accent_icon);
+                }
+                let name = truncate(painter, &w.title(), normal.clone(), right - 7.0 - tx);
+                painter.text(pos2(tx, task.center().y), Align2::LEFT_CENTER, name, normal.clone(), if supported || w.job == Job::None { sx.text } else { sx.text.gamma_multiply(0.5) });
+                let tip = if w.job != Job::None && !supported { "Not in LawyerX yet" } else if w.custom { "This task has custom settings" } else { "" };
+                let tr = if tip.is_empty() { tr } else { tr.on_hover_text(tip) };
                 if tr.clicked() {
-                    self.selected_row = Some(i);
-                    if custom {
-                        self.expanded = if self.expanded == Some(i) { None } else { Some(i) };
-                    }
+                    acts.push(RowAct::TaskMenu(i, task.left_bottom()));
                 }
-                // Gear: task settings for this hotkey.
-                let gr = ui.interact(gear, Id::NULL.with(("hk-gear", i)), if custom { Sense::click() } else { Sense::hover() });
-                ui.painter().rect_filled(gear, CornerRadius::same(2), if gr.hovered() && custom { p.bg3 } else { p.bg2 });
-                ui.painter().rect_stroke(gear, CornerRadius::same(2), Stroke::new(1.0, p.line_strong), StrokeKind::Inside);
-                icons::paint(ui.painter(), "sliders", gear, 16.0, !custom);
-                if gr.clicked() {
-                    self.selected_row = Some(i);
-                    self.expanded = if self.expanded == Some(i) { None } else { Some(i) };
+
+                // Edit task settings.
+                let er = sx_button(ui, &sx, edit, Id::NULL.with(("hk-edit", i)), live, None, "", &semi).on_hover_text("Edit task settings...");
+                icons::modern(ui.painter(), "edit", edit, 17.0, sx.text);
+                if er.clicked() {
+                    acts.push(RowAct::Edit(i));
                 }
-                gr.on_hover_text(if custom { "Edit task settings..." } else { "Uses the task settings" });
-                // Hotkey button.
-                let current = action.hotkey(s).to_string();
-                let recording = self.recording == Some(action);
-                let (r, fix) = Self::hotkey_button(ui, p, hk, &current, recording, &self.recording_held, self.hotkey_errors.get(&action), Id::NULL.with(("hk", i)));
-                if fix {
-                    self.selected_row = Some(i);
-                    self.recording = None;
-                    self.requests.push(Request::FindFreeHotkey(action));
-                } else if r.clicked() {
-                    self.selected_row = Some(i);
-                    self.recording = if recording { None } else { Some(action) };
-                    self.recording_note = None;
+
+                // The hotkey button: click to record, right-click for more.
+                let recording = self.recording == Some(Action::Workflow(i));
+                let kr = sx_button(ui, &sx, hk, Id::NULL.with(("hk-keys", i)), live, None, "", &semi);
+                if recording {
+                    ui.painter().rect_stroke(hk, CornerRadius::same(4), Stroke::new(1.0, sx.accent_border), StrokeKind::Inside);
                 }
-                r.context_menu(|ui| {
-                    if ui.button("Record new keys").clicked() {
-                        menu = Some((action, HotkeyMenu::Record));
-                        ui.close();
-                    }
-                    if ui.button("Find free keys").on_hover_text("Choose keys no other program has taken").clicked() {
-                        menu = Some((action, HotkeyMenu::FindFree));
-                        ui.close();
-                    }
-                    if ui.add_enabled(!current.is_empty(), egui::Button::new("Clear")).clicked() {
-                        menu = Some((action, HotkeyMenu::Clear));
-                        ui.close();
-                    }
-                    let default = action.default_hotkey();
-                    if !default.is_empty() && ui.add_enabled(default != current, egui::Button::new(format!("Restore default ({})", widgets::pretty_keys(&default).join(" + ")))).clicked() {
-                        menu = Some((action, HotkeyMenu::Default));
-                        ui.close();
-                    }
-                });
-                ui.add_space(4.0);
-                if custom && self.expanded == Some(i) {
-                    let wi = i - n_builtin;
-                    egui::Frame::new().fill(p.bg1).stroke(Stroke::new(1.0, p.line_strong)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                let label = truncate(ui.painter(), &shown_keys(i, w), normal.clone(), hk.width() - 32.0);
+                ui.painter().text(hk.center(), Align2::CENTER_CENTER, label, normal.clone(), sx.text);
+                let kr = kr.on_hover_text(if recording { "Hold Ctrl, Alt, Shift or Win and press a key. Esc cancels, Backspace clears." } else { "Click to record new keys; right-click for more." });
+                if kr.clicked() {
+                    acts.push(RowAct::Record(i));
+                }
+                if kr.secondary_clicked() && live {
+                    acts.push(RowAct::KeysMenu(i, ui.input(|x| x.pointer.interact_pos()).unwrap_or(hk.left_bottom())));
+                }
+
+                // Status: registered, registration failed, or not configured.
+                let error = self.hotkey_errors.get(&Action::Workflow(i));
+                let (icon, colour, tip) = if w.hotkey.is_empty() || recording {
+                    ("circle-dashed", sx.text_secondary, "Not configured".to_string())
+                } else if !supported {
+                    ("circle-dashed", sx.text_secondary, "Not configured: this task is not in LawyerX yet, so its keys are left free.".to_string())
+                } else if !s.hotkeys_enabled {
+                    ("circle-dashed", sx.text_secondary, "Not configured: hotkeys are disabled.".to_string())
+                } else if let Some(e) = error {
+                    ("circle-x", Color32::from_rgb(0xEF, 0x44, 0x44), format!("Registration failed\n\n{e}\n\nClick to choose keys no other program has taken."))
+                } else {
+                    ("circle-check", Color32::from_rgb(0x13, 0xDD, 0x9A), "Registered".to_string())
+                };
+                icons::modern(ui.painter(), icon, status, 19.0, colour);
+                let failed = icon == "circle-x";
+                let sr = ui.interact(status, Id::NULL.with(("hk-status", i)), if failed && live { Sense::click() } else { Sense::hover() }).on_hover_text(tip);
+                if sr.clicked() {
+                    acts.push(RowAct::FindFree(i));
+                }
+
+                if self.expanded == Some(i) {
+                    ui.add_space(4.0);
+                    egui::Frame::new().fill(sx.bg_main).stroke(Stroke::new(1.0, sx.border)).corner_radius(CornerRadius::same(4)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        changed |= workflow_editor(ui, p, s, wi);
+                        changed |= workflow_editor(ui, p, s, i);
                     });
                     ui.add_space(6.0);
                 }
             }
         });
-        if let Some((action, what)) = menu {
-            self.recording_note = None;
-            match what {
-                HotkeyMenu::Record => self.recording = Some(action),
-                HotkeyMenu::FindFree => {
-                    self.recording = None;
-                    self.requests.push(Request::FindFreeHotkey(action));
-                }
-                HotkeyMenu::Clear | HotkeyMenu::Default => {
-                    self.recording = None;
-                    if let Some(h) = action.hotkey_mut(s) {
-                        *h = if matches!(what, HotkeyMenu::Default) { action.default_hotkey() } else { String::new() };
+        for act in acts {
+            match act {
+                RowAct::Select(i) => self.selected_row = Some(i),
+                RowAct::TaskMenu(i, at) => {
+                    self.selected_row = Some(i);
+                    let current = s.workflows[i].job;
+                    let mut jobs = Vec::new();
+                    let mut root = Vec::new();
+                    for (cat, list) in Job::groups() {
+                        let items: Vec<MenuEntry> = list
+                            .into_iter()
+                            .map(|job| {
+                                jobs.push(job);
+                                let icon = (!job.icon().is_empty()).then_some(job.icon());
+                                let label = if job.supported() || job == Job::None { job.name().to_string() } else { format!("{}  (not in LawyerX yet)", job.name()) };
+                                MenuEntry::Item { icon, label, shortcut: String::new(), checked: Some(job == current), enabled: job.supported() || job == Job::None, action: (jobs.len() - 1) as u32 }
+                            })
+                            .collect();
+                        if cat.is_empty() {
+                            root.extend(items);
+                        } else {
+                            root.push(MenuEntry::Sub { icon: None, label: cat.to_string(), entries: items });
+                        }
                     }
-                    changed = true;
-                    rebind = true;
+                    self.task_menu = Some((Popup::new(Id::NULL.with("hk-task-menu"), at, root), i, jobs));
+                }
+                RowAct::Edit(i) => {
+                    self.selected_row = Some(i);
+                    self.expanded = if self.expanded == Some(i) { None } else { Some(i) };
+                }
+                RowAct::Record(i) => {
+                    self.selected_row = Some(i);
+                    let a = Action::Workflow(i);
+                    self.recording = if self.recording == Some(a) { None } else { Some(a) };
+                    self.recording_note = None;
+                }
+                RowAct::KeysMenu(i, at) => {
+                    self.selected_row = Some(i);
+                    let has = !s.workflows[i].hotkey.is_empty();
+                    let entries = vec![
+                        MenuEntry::item("keyboard", "Record new keys", 0),
+                        MenuEntry::item("search", "Find free keys", 1),
+                        MenuEntry::item("trash", "Clear", 2).enabled(has),
+                    ];
+                    self.keys_menu = Some((Popup::new(Id::NULL.with("hk-keys-menu"), at, entries), i));
+                }
+                RowAct::FindFree(i) => {
+                    self.selected_row = Some(i);
+                    self.recording = None;
+                    self.requests.push(Request::FindFreeHotkey(Action::Workflow(i)));
                 }
             }
         }
-        // Status line.
-        let footer = ERect::from_min_size(pos2(full.min.x + 10.0, list.max.y + 4.0), vec2(full.width() - 20.0, footer_h - 6.0));
-        let any_error = !self.hotkey_errors.is_empty();
-        let (text, colour) = if let Some(note) = &self.recording_note {
-            (note.clone(), if self.recording.is_some() { p.danger } else { p.text })
-        } else if self.recording.is_some() {
-            ("Hold Ctrl, Alt, Shift or Win and press a key. Esc cancels, Backspace clears.".to_string(), p.text)
-        } else if any_error && self.sharex_running {
-            ("ShareX is running and may hold these keys: right-click its tray icon > Disable hotkeys, or exit it.".to_string(), p.danger)
-        } else if any_error {
-            ("Red keys are not working. Click Fix to choose keys nothing else uses.".to_string(), p.danger)
-        } else {
-            ("Click a hotkey to change it; right-click it for more.".to_string(), p.dim)
-        };
-        let shown = truncate(ui.painter(), &text, theme::ui(12.5), footer.width());
-        let fr = ui.interact(footer, Id::NULL.with("hk-footer"), Sense::hover());
-        ui.painter().text(pos2(footer.min.x, footer.center().y), Align2::LEFT_CENTER, shown, theme::ui(12.5), colour);
-        if fr.hovered() {
-            fr.on_hover_text(text);
+
+        // Menus opened from a row.
+        if let Some((popup, row, jobs)) = self.task_menu.as_mut() {
+            match menus::show(ui.ctx(), popup, p.dark) {
+                menus::Outcome::Open => {}
+                menus::Outcome::Dismissed => self.task_menu = None,
+                menus::Outcome::Chose(a) => {
+                    if let (Some(job), Some(w)) = (jobs.get(a as usize).copied(), s.workflows.get_mut(*row)) {
+                        // As ShareX: only the task changes; its settings and description stay.
+                        if w.job != job {
+                            w.job = job;
+                            changed = true;
+                            rebind = true;
+                        }
+                    }
+                    self.task_menu = None;
+                }
+            }
         }
-        if !s.hotkeys_enabled {
-            let b = ERect::from_min_size(pos2(full.min.x + 8.0, full.max.y - 35.0), vec2(full.width() - 16.0, 27.0));
-            if ui.put(b, egui::Button::new(RichText::new("Hotkeys are disabled. You can click here to enable them.").color(p.danger))).clicked() {
-                s.hotkeys_enabled = true;
+        if let Some((popup, row)) = self.keys_menu.as_mut() {
+            let row = *row;
+            match menus::show(ui.ctx(), popup, p.dark) {
+                menus::Outcome::Open => {}
+                menus::Outcome::Dismissed => self.keys_menu = None,
+                menus::Outcome::Chose(a) => {
+                    self.keys_menu = None;
+                    self.recording_note = None;
+                    match a {
+                        0 => self.recording = Some(Action::Workflow(row)),
+                        1 => {
+                            self.recording = None;
+                            self.requests.push(Request::FindFreeHotkey(Action::Workflow(row)));
+                        }
+                        _ => {
+                            self.recording = None;
+                            if let Some(w) = s.workflows.get_mut(row) {
+                                w.hotkey.clear();
+                            }
+                            changed = true;
+                            rebind = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Reset confirmation, over the whole window.
+        if self.confirm_reset {
+            let over = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::NULL.with("hk-reset-layer")));
+            egui::Area::new(Id::NULL.with("hk-reset-area")).order(egui::Order::Foreground).fixed_pos(full.min).show(ui.ctx(), |ui| {
+                ui.allocate_rect(full, Sense::click());
+            });
+            over.rect_filled(full, 0.0, sx.overlay_modal);
+            let desc = "All hotkeys and their custom task settings will be replaced with the ShareX defaults.";
+            let galley = over.layout(desc.to_string(), font.clone(), sx.text, 390.0 - 2.0 - 36.0);
+            let btn_h = 40.0;
+            let h = 1.0 + 18.0 + 22.0 + 12.0 + galley.size().y + 12.0 + btn_h + 18.0 + 1.0;
+            let card = ERect::from_center_size(full.center(), vec2(390.0, h));
+            over.rect_filled(card, CornerRadius::same(4), sx.bg_panel);
+            over.rect_stroke(card, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+            let ci = card.shrink(1.0 + 18.0);
+            icons::modern(&over, "reset", ERect::from_min_size(ci.min, vec2(20.0, 22.0)), 20.0, sx.accent_icon);
+            over.text(pos2(ci.min.x + 20.0 + 10.0, ci.min.y + 11.0), Align2::LEFT_CENTER, "Reset hotkeys?", theme::semibold(15.0), sx.text);
+            over.galley(pos2(ci.min.x, ci.min.y + 22.0 + 12.0), galley, sx.text);
+            let reset_w = 10.0 + text_w("Reset", &semi) + 10.0;
+            let cancel_w = 10.0 + text_w("Cancel", &semi) + 10.0;
+            let reset = ERect::from_min_size(pos2(ci.max.x - reset_w, ci.max.y - btn_h), vec2(reset_w, btn_h));
+            let cancel = ERect::from_min_size(pos2(reset.min.x - 8.0 - cancel_w, reset.min.y), vec2(cancel_w, btn_h));
+            let mut cancelled = false;
+            let mut confirmed = false;
+            egui::Area::new(Id::NULL.with("hk-reset-buttons")).order(egui::Order::Tooltip).fixed_pos(full.min).show(ui.ctx(), |ui| {
+                cancelled = sx_button(ui, &sx, cancel, Id::NULL.with("hk-reset-cancel"), true, None, "Cancel", &semi).clicked();
+                let danger = Color32::from_rgb(0xEF, 0x44, 0x44);
+                let r = ui.interact(reset, Id::NULL.with("hk-reset-ok"), Sense::click());
+                ui.painter().rect_filled(reset, CornerRadius::same(4), if r.hovered() { danger.gamma_multiply(0.85) } else { danger });
+                ui.painter().text(reset.center(), Align2::CENTER_CENTER, "Reset", semi.clone(), Color32::WHITE);
+                confirmed = r.clicked();
+            });
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                cancelled = true;
+            }
+            if confirmed {
+                self.recording = None;
+                s.workflows = crate::settings::default_hotkeys();
+                self.selected_row = None;
+                self.expanded = None;
+                self.confirm_reset = false;
                 changed = true;
                 rebind = true;
+            } else if cancelled {
+                self.confirm_reset = false;
             }
+        }
+
+        // Escape closes the window, unless it is cancelling something first. (While keys are
+        // being recorded the keyboard hook has Escape, to cancel the recording.)
+        if !modal && self.recording.is_none() && self.task_menu.is_none() && self.keys_menu.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.requests.push(Request::CloseDialog(Dialog::HotkeySettings));
         }
         if changed {
             self.requests.push(Request::SaveSettings);
@@ -589,6 +719,27 @@ impl Dialogs {
         if rebind {
             self.requests.push(Request::Rebind);
         }
+    }
+
+    #[cfg(test)]
+    pub fn task_menu_close(&mut self) {
+        self.task_menu = None;
+    }
+
+    #[cfg(test)]
+    pub fn ask_reset(&mut self) {
+        self.confirm_reset = true;
+    }
+
+    /// The line under the list: why a key was refused, what "Find free keys" chose, or that
+    /// ShareX is running and holds keys LawyerX could not register.
+    fn status_note(&self, s: &Settings, sx: &Sx) -> Option<(String, Color32)> {
+        let red = Color32::from_rgb(0xEF, 0x44, 0x44);
+        if let Some(note) = &self.recording_note {
+            return Some((note.clone(), if self.recording.is_some() { red } else { sx.text_secondary }));
+        }
+        let failed = (0..s.workflows.len()).any(|i| self.hotkey_errors.contains_key(&Action::Workflow(i)) && s.workflows[i].job.supported() && !s.workflows[i].hotkey.is_empty());
+        (failed && self.sharex_running && s.hotkeys_enabled).then(|| ("ShareX is running and may hold these keys: right-click its tray icon > Disable hotkeys, or exit it.".to_string(), red))
     }
 
     // ---- Import from ShareX ----
@@ -618,15 +769,19 @@ impl Dialogs {
                 if found.hotkeys.is_empty() {
                     ui.label(text("None set in ShareX.".into()).color(p.dim));
                 }
+                if !found.hotkeys.is_empty() {
+                    ui.label(RichText::new("The ticked rows replace LawyerX's hotkey list, in ShareX's order.").font(theme::ui(12.0)).color(p.dim));
+                }
                 for h in found.hotkeys.iter_mut() {
                     let keys = if h.keys.is_empty() { "no keys".to_string() } else { widgets::pretty_keys(&h.keys).join(" + ") };
-                    let kind = match &h.target {
-                        crate::sharex::Target::Builtin(_) => String::new(),
-                        crate::sharex::Target::Workflow(_) => "  (as a workflow)".into(),
-                        crate::sharex::Target::Unsupported => "  (not in LawyerX)".into(),
+                    let usable = h.usable();
+                    let kind = match &h.row {
+                        None => "  (unknown task)",
+                        Some(_) if !usable => "  (not in LawyerX yet: kept, greyed out)",
+                        Some(w) if w.custom => "  (its own settings)",
+                        Some(_) => "",
                     };
-                    let usable = !matches!(h.target, crate::sharex::Target::Unsupported) && !h.keys.is_empty();
-                    ui.add_enabled(usable, egui::Checkbox::new(&mut h.selected, text(format!("{}: {keys}{kind}", h.label))));
+                    ui.add_enabled(h.row.is_some(), egui::Checkbox::new(&mut h.selected, text(format!("{}: {keys}{kind}", h.label))));
                 }
             });
             group(ui, p, "Settings", |ui| {
@@ -678,7 +833,7 @@ impl Dialogs {
         }
         if let Some(on) = set_all {
             for h in found.hotkeys.iter_mut() {
-                h.selected = on && !matches!(h.target, crate::sharex::Target::Unsupported) && !h.keys.is_empty();
+                h.selected = on && h.row.is_some();
             }
             found.settings.iter_mut().for_each(|x| x.selected = on);
             found.uploaders.iter_mut().for_each(|x| x.selected = on);
@@ -691,7 +846,7 @@ impl Dialogs {
             if b.add(import).clicked() {
                 let done = crate::sharex::apply(found, s);
                 let mut parts = Vec::new();
-                for (n, what) in [(done.hotkeys, "hotkey"), (done.workflows, "workflow"), (done.settings, "setting"), (done.uploaders, "uploader")] {
+                for (n, what) in [(done.hotkeys, "hotkey"), (done.settings, "setting"), (done.uploaders, "uploader")] {
                     if n > 0 {
                         parts.push(format!("{n} {what}{}", if n == 1 { "" } else { "s" }));
                     }
@@ -701,7 +856,7 @@ impl Dialogs {
                     self.requests.push(Request::ImportShareXHistory(h.db.clone()));
                     note.push_str(&format!(" Adding {} history captures...", h.count));
                 }
-                if done.hotkeys + done.workflows > 0 && self.sharex_running {
+                if done.hotkeys > 0 && self.sharex_running {
                     note.push_str(" ShareX is still running: disable its hotkeys so these keys come here.");
                 }
                 self.import_note = Some(note);
@@ -940,9 +1095,9 @@ impl Dialogs {
                 group(ui, p, "Auto capture", |ui| {
                     ui.horizontal(|ui| {
                         ui.label("Capture");
-                        egui::ComboBox::from_id_salt("auto-area").selected_text(capture_label(s.auto_capture_area)).show_ui(ui, |ui| {
+                        egui::ComboBox::from_id_salt("auto-area").selected_text(area_label(s.auto_capture_area)).show_ui(ui, |ui| {
                             for k in [CaptureKind::Fullscreen, CaptureKind::ActiveMonitor, CaptureKind::Window, CaptureKind::LastRegion] {
-                                changed |= ui.selectable_value(&mut s.auto_capture_area, k, capture_label(k)).changed();
+                                changed |= ui.selectable_value(&mut s.auto_capture_area, k, area_label(k)).changed();
                             }
                         });
                         ui.label("every");
@@ -1297,6 +1452,16 @@ impl Dialogs {
     }
 }
 
+/// What auto capture captures, in ShareX's words.
+fn area_label(k: CaptureKind) -> &'static str {
+    match k {
+        CaptureKind::Fullscreen => "Capture entire screen",
+        CaptureKind::ActiveMonitor => "Capture active monitor",
+        CaptureKind::Window => "Capture active window",
+        _ => "Capture last region",
+    }
+}
+
 fn tray_label(t: TrayClick) -> &'static str {
     match t {
         TrayClick::Region => "Capture region",
@@ -1319,22 +1484,27 @@ fn workflow_editor(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, i: usize) -
     let w = &mut s.workflows[i];
     let mut changed = false;
     egui::Grid::new(("wf", i)).num_columns(2).spacing(vec2(12.0, 8.0)).show(ui, |ui| {
-        ui.label("Name:");
-        changed |= ui.add(egui::TextEdit::singleline(&mut w.name).desired_width(260.0)).changed();
+        ui.label("Description:");
+        changed |= ui.add(egui::TextEdit::singleline(&mut w.name).hint_text(w.job.name()).desired_width(260.0)).changed();
         ui.end_row();
-        ui.label("Task:");
-        egui::ComboBox::from_id_salt(("wf-task", i)).selected_text(capture_label(w.capture)).show_ui(ui, |ui| {
-            for k in CaptureKind::ALL {
-                changed |= ui.selectable_value(&mut w.capture, k, capture_label(k)).changed();
-            }
-        });
+        let Some(kind) = w.job.capture_kind() else {
+            ui.label("Settings:");
+            ui.label(RichText::new(if w.job.supported() { "This task has no settings of its own." } else { "This task is not in LawyerX yet." }).color(p.dim));
+            ui.end_row();
+            return;
+        };
+        ui.label("Settings:");
+        changed |= ui.checkbox(&mut w.custom, "Use its own settings instead of Task settings").changed();
         ui.end_row();
-        ui.label("Delay:");
+        if !w.custom {
+            return;
+        }
+        ui.label("Screenshot delay:");
         changed |= ui.add(egui::DragValue::new(&mut w.delay_s).range(0..=10).suffix(" s")).changed();
         ui.end_row();
-        if !w.capture.is_capture() {
+        if !kind.is_capture() {
             ui.label("Result:");
-            ui.label(RichText::new(match w.capture {
+            ui.label(RichText::new(match kind {
                 CaptureKind::Ocr | CaptureKind::QrScan => "The text is copied and shown in the corner.",
                 CaptureKind::ColorPicker => "The colour's hex value is copied.",
                 CaptureKind::Ruler => "Enter or C copies the measurement.",

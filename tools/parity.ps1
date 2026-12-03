@@ -14,7 +14,7 @@ if (-not (Test-Path $ref)) { throw "ShareX's source is not at reference\sharex (
 # not yet ported), or Missing. Windows not listed are Missing.
 $windows = @{
     'MainWindow' = 'Ported'
-    'HotkeySettingsWindow' = 'Old'
+    'HotkeySettingsWindow' = 'Ported'
     'TaskSettingsWindow' = 'Old'
     'ApplicationSettingsWindow' = 'Old'
     'CustomUploaderSettingsWindow' = 'Old'
@@ -29,8 +29,8 @@ $windows = @{
     'EditorWindow' = 'Old'
     'ScrollingCaptureWindow' = 'Old'
 }
-# Hotkey tasks LawyerX can run (HotkeyType names).
-$jobs = 'RectangleRegion','PrintScreen','ActiveWindow','ActiveMonitor','LastRegion','ScrollingCapture','ScreenRecorder','ScreenRecorderGIF','OCR','ScreenColorPicker','Ruler','PinToScreenFromScreen','ClipboardUpload','FileUpload','ImageEditor','ToggleHotkeys','OpenMainWindow','OpenHistory','OpenImageHistory','OpenScreenshotsFolder','QRCode','QRCodeDecodeFromScreen'
+# Hotkey tasks LawyerX can run (HotkeyType names; jobs.rs Job::supported).
+$jobs = 'FileUpload','ClipboardUpload','PrintScreen','ActiveWindow','ActiveMonitor','RectangleRegion','LastRegion','ScrollingCapture','AutoCapture','ScreenRecorder','ScreenRecorderGIF','ScreenColorPicker','Ruler','PinToScreenFromScreen','PinToScreenFromFile','ImageEditor','OCR','QRCode','QRCodeScanRegion','DisableHotkeys','OpenMainWindow','OpenScreenshotsFolder','OpenHistory','OpenImageHistory','ExitShareX'
 $after_capture = 'BeautifyImage','AnnotateImage','CopyImageToClipboard','PinToScreen','SaveImageToFile','CopyFileToClipboard','CopyFilePathToClipboard','ShowInExplorer','DoOCR','UploadImageToHost'
 $after_upload = 'CopyURLToClipboard','OpenURL'
 $destinations = 'CustomImageUploader','CustomTextUploader','CustomFileUploader'

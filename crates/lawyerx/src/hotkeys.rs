@@ -2,6 +2,57 @@
 //! global-hotkey crate reads), made from a recorded key, read from ShareX's settings,
 //! and checked for keys that would get in the way of typing.
 
+/// Hotkey text as ShareX shows it (HotkeyInfo.ToString): "Ctrl + Shift + Alt + Win + Print
+/// Screen", "None" when there is none.
+pub fn display(text: &str) -> String {
+    if text.trim().is_empty() {
+        return "None".into();
+    }
+    let parts: Vec<&str> = text.split('+').map(str::trim).filter(|p| !p.is_empty()).collect();
+    let has = |m: &[&str]| parts.iter().any(|p| m.iter().any(|x| p.eq_ignore_ascii_case(x)));
+    let mut out = String::new();
+    for (names, shown) in [(&["ctrl", "control"][..], "Ctrl"), (&["shift"][..], "Shift"), (&["alt"][..], "Alt"), (&["super", "win", "meta"][..], "Win")] {
+        if has(names) {
+            out.push_str(shown);
+            out.push_str(" + ");
+        }
+    }
+    let modifiers = ["ctrl", "control", "shift", "alt", "super", "win", "meta"];
+    let Some(key) = parts.iter().find(|p| !modifiers.iter().any(|m| p.eq_ignore_ascii_case(m))) else {
+        out.push_str("...");
+        return out;
+    };
+    let key = if let Some(l) = key.strip_prefix("Key") {
+        l.to_string()
+    } else if let Some(d) = key.strip_prefix("Digit") {
+        d.to_string()
+    } else if let Some(n) = key.strip_prefix("Numpad").filter(|n| n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty()) {
+        format!("Numpad {n}")
+    } else {
+        match *key {
+            "Enter" => "Enter".into(),
+            "Backspace" => "Backspace".into(),
+            "CapsLock" => "Caps lock".into(),
+            "PageDown" => "Page down".into(),
+            "ScrollLock" => "Scroll lock".into(),
+            k => {
+                // ShareX spaces out the key's name at capitals ("PrintScreen" -> "Print Screen").
+                let k = k.strip_prefix("Arrow").unwrap_or(k);
+                let mut s = String::new();
+                for (i, c) in k.chars().enumerate() {
+                    if i > 0 && c.is_ascii_uppercase() {
+                        s.push(' ');
+                    }
+                    s.push(c);
+                }
+                s
+            }
+        }
+    };
+    out.push_str(&key);
+    out
+}
+
 /// The key's name in hotkey text, for a Windows virtual-key code.
 pub fn vk_name(vk: u32) -> Option<String> {
     Some(match vk {
@@ -188,6 +239,17 @@ pub fn candidates(preferred: &[&str]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_read_as_sharex_shows_them() {
+        assert_eq!(display("ctrl+PrintScreen"), "Ctrl + Print Screen");
+        assert_eq!(display("shift+super+KeyD"), "Shift + Win + D");
+        assert_eq!(display("alt+shift+Space"), "Shift + Alt + Space");
+        assert_eq!(display("ctrl+Digit1"), "Ctrl + 1");
+        assert_eq!(display("ctrl+Numpad7"), "Ctrl + Numpad 7");
+        assert_eq!(display("ctrl+ArrowUp"), "Ctrl + Up");
+        assert_eq!(display(""), "None");
+    }
     use global_hotkey::hotkey::HotKey;
     use std::str::FromStr;
 
