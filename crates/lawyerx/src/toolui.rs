@@ -248,10 +248,15 @@ impl Menus {
     }
 }
 
-/// A file dropped on the window this frame, with where the pointer was.
-pub fn dropped_file(ui: &Ui) -> Option<(std::path::PathBuf, Option<Pos2>)> {
+/// Everything dropped on the window this frame.
+pub fn dropped_paths(ui: &Ui) -> Vec<std::path::PathBuf> {
+    ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect())
+}
+
+/// The first dropped path that `want` takes (a file, a folder), with where the pointer was.
+pub fn dropped_file_where(ui: &Ui, want: impl Fn(&std::path::Path) -> bool) -> Option<(std::path::PathBuf, Option<Pos2>)> {
     ui.input(|i| {
-        let path = i.raw.dropped_files.first().map(|f| f.path().to_path_buf())?;
+        let path = i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).find(|p| want(p))?;
         let ppp = i.pixels_per_point;
         let at = lx_platform::os::tools::cursor_in_window_under().map(|(x, y)| pos2(x as f32 / ppp, y as f32 / ppp));
         Some((path, at))

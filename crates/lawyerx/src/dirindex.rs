@@ -74,7 +74,7 @@ pub fn footer() -> indexer::Footer {
 
 /// The index of `folder` (on the calling thread).
 pub fn index(folder: &str, o: &Opts) -> String {
-    indexer::index(folder, o, &footer())
+    indexer::index_with(folder, o, &footer(), lx_platform::os::tools::culture_order)
 }
 
 #[derive(Default)]
@@ -88,6 +88,8 @@ pub struct DirIndexWin {
     busy: Option<Receiver<String>>,
     /// A folder was just picked: index it on the next frame.
     index_next: bool,
+    /// Frames drawn, to ask for a folder once the window shows.
+    frames: u8,
     /// Requests made outside `show` (after a pick), sent with the next frame.
     pending: Vec<Request>,
     menus: tu::Menus,
@@ -177,8 +179,16 @@ impl DirIndexWin {
         self.poll();
         if self.opts.is_none() {
             self.opts = Some(options(s.task_doc(), s.app_doc().bool("BinaryUnits")));
-            // The window asks for a folder as it opens (InitializeAsync).
-            self.browse_folder(out);
+            self.frames = 0;
+        }
+        // The window asks for a folder as it opens (InitializeAsync), once it is on screen.
+        if self.frames < 2 {
+            self.frames += 1;
+            if self.frames == 2 {
+                self.browse_folder(out);
+            } else {
+                ui.ctx().request_repaint();
+            }
         }
         out.requests.append(&mut self.pending);
         if std::mem::take(&mut self.index_next) {
@@ -234,8 +244,13 @@ impl DirIndexWin {
             });
         }
         if tu::button(ui, &sx, up, id.with("upload"), Some("upload"), "Upload", has).clicked() {
-            out.push(Request::UploadTextFile(self.source.clone(), self.output().ext().into()));
-            out.push(Request::CloseDialog(Dialog::Tool(Tool::DirectoryIndexer)));
+            if s.upload_destination().is_some() {
+                out.push(Request::UploadTextFile(self.source.clone(), self.output().ext().into()));
+                out.push(Request::CloseDialog(Dialog::Tool(Tool::DirectoryIndexer)));
+            } else {
+                // Nowhere to upload to yet: show where to add a destination (the index stays).
+                out.push(Request::Cmd(crate::commands::Cmd::Dialog(Dialog::CustomUploaders)));
+            }
         }
 
         // Options at the left (scrolled), output at the right.
@@ -246,8 +261,8 @@ impl DirIndexWin {
         self.output_panel(ui, &sx, right, id);
 
         // A folder dropped on the window (SetFolder: no index until asked).
-        if let Some((path, _)) = tu::dropped_file(ui) {
-            if idle && path.is_dir() {
+        if let Some(path) = tu::dropped_paths(ui).into_iter().find(|p| p.is_dir()) {
+            if idle {
                 self.folder = path.to_string_lossy().into_owned();
             }
         }
@@ -256,7 +271,11 @@ impl DirIndexWin {
                 if let Some((o, _)) = OUTPUTS.get(i as usize) {
                     if self.output() != *o {
                         self.opts().output = *o;
-                        // A new output format re-indexes (OnSelectedOutputChanged).
+                        // Kept at once, and a new output format re-indexes (OnSelectedOutputChanged).
+                        if let Some(o) = &self.opts {
+                            store(s.task_mut(), o);
+                            out.push(Request::SaveSettings);
+                        }
                         self.index(ui.ctx(), s, out);
                     }
                 }
@@ -410,7 +429,7 @@ impl DirIndexWin {
     /// A window with an index made, for the screenshots.
     pub fn sample(output: Output, source: &str) -> Self {
         let opts = Opts { output, ..Default::default() };
-        Self { opts: Some(opts), folder: r"C:\Users\me\Documents\Projects".into(), shown: source.replace("\r\n", "\n"), source: source.into(), ..Default::default() }
+        Self { opts: Some(opts), folder: r"C:\Users\me\Documents\Projects".into(), shown: source.replace("\r\n", "\n"), source: source.into(), frames: 2, ..Default::default() }
     }
 }
 

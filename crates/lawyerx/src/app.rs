@@ -2043,6 +2043,10 @@ impl App {
             Cmd::DebugLog => self.open_dialog(el, Dialog::DebugLog),
             Cmd::IndexFolder => {
                 // As ShareX's UploadManager.IndexFolder: a folder, its index, uploaded.
+                if self.settings.upload_destination().is_none() {
+                    self.open_dialog(el, Dialog::CustomUploaders);
+                    return;
+                }
                 let Some(dir) = wins::pick_folder(self.owner_hwnd(), "Select folder to index", None) else { return };
                 let opts = crate::dirindex::options(self.settings.task_doc(), self.settings.app_doc().bool("BinaryUnits"));
                 let text = crate::dirindex::index(&dir.to_string_lossy(), &opts);
@@ -3296,8 +3300,8 @@ impl App {
                     if let Some(w) = self.dialog_window(d).and_then(|id| self.wins.get(&id)) {
                         let scale = w.window.scale_factor();
                         let width = w.window.inner_size().width;
-                        let (mw, mh) = dialogs::min_size(d);
-                        w.window.set_min_inner_size(Some(PhysicalSize::new((mw as f64 * scale) as u32, ((mh.min(height)) as f64 * scale) as u32)));
+                        let (mw, _) = dialogs::min_size(d);
+                        w.window.set_min_inner_size(Some(PhysicalSize::new((mw as f64 * scale) as u32, (height as f64 * scale) as u32)));
                         let _ = w.window.request_inner_size(PhysicalSize::new(width, (height as f64 * scale) as u32));
                     }
                 }

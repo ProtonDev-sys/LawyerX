@@ -67,9 +67,14 @@ pub struct ClipViewWin {
     /// Why the clipboard could not be read.
     error: Option<String>,
     texture: Option<(usize, TextureHandle)>,
+    /// The chosen format's preview and its details line, made once per choice.
+    preview: Option<(usize, Preview, String)>,
     shown: String,
     shown_for: Option<usize>,
 }
+
+/// The largest side a preview texture is given (the box is far smaller; GPUs stop at 16384).
+const MAX_SIDE: u32 = 4096;
 
 impl ClipViewWin {
     /// A viewer of these formats instead of the clipboard's (screenshots and tests).
@@ -83,6 +88,7 @@ impl ClipViewWin {
     fn refresh(&mut self) {
         let before = self.selected.and_then(|i| self.formats.as_ref()?.get(i)).map(|(n, _)| n.clone());
         self.texture = None;
+        self.preview = None;
         self.shown_for = None;
         match lx_platform::os::tools::clipboard_snapshot() {
             Ok(f) => {
@@ -151,19 +157,30 @@ impl ClipViewWin {
             if clicked.is_some() && clicked != self.selected {
                 self.selected = clicked;
                 self.texture = None;
+                self.preview = None;
                 self.shown_for = None;
             }
         }
 
         // Preview.
         tu::panel(&p, right, &sx);
-        let value = self.selected.and_then(|i| self.formats.as_ref()?.get(i)).cloned();
-        let preview = value.as_ref().map(|(_, v)| preview_of(v));
-        let title = value.as_ref().map(|(n, _)| n.as_str()).unwrap_or("Clipboard content");
-        let details = match &preview {
-            Some(Preview::Image(w, h)) => format!("Image  |  {w} \u{00D7} {h} px"),
-            Some(Preview::Text(t)) => text_details(t),
-            None => "Select a format to inspect its contents".into(),
+        if let Some(i) = self.selected.filter(|i| self.preview.as_ref().map(|p| p.0) != Some(*i)) {
+            if let Some((_, v)) = self.formats.as_ref().and_then(|f| f.get(i)) {
+                let pv = preview_of(v);
+                let details = match &pv {
+                    Preview::Image(w, h) => format!("Image  |  {w} \u{00D7} {h} px"),
+                    Preview::Text(t) => text_details(t),
+                };
+                self.preview = Some((i, pv, details));
+            }
+        }
+        let value = self.selected.and_then(|i| self.formats.as_ref()?.get(i));
+        let preview = self.preview.as_ref().filter(|p| Some(p.0) == self.selected).map(|p| p.1.clone());
+        let title = value.map(|(n, _)| n.clone()).unwrap_or_else(|| "Clipboard content".into());
+        let details = self.preview.as_ref().filter(|p| Some(p.0) == self.selected).map(|p| p.2.clone()).unwrap_or_else(|| "Select a format to inspect its contents".into());
+        let image = match value {
+            Some((_, ClipValue::Image(img))) => Some(img),
+            _ => None,
         };
         let head = Rect::from_min_size(pos2(right.min.x + 12.0, right.min.y + 12.0), vec2(right.width() - 24.0, CONTROL_H));
         let clear_w = tu::button_w(&p, Some("trash"), "Clear");
@@ -171,19 +188,15 @@ impl ClipViewWin {
         let refresh_w = tu::button_w(&p, Some("refresh"), "Refresh");
         let refresh = Rect::from_min_size(pos2(clear.min.x - 8.0 - refresh_w, head.min.y), vec2(refresh_w, CONTROL_H));
         let text_w = refresh.min.x - 8.0 - head.min.x;
-        p.text(pos2(head.min.x, head.center().y - 1.0), Align2::LEFT_BOTTOM, crate::mainwin::truncate(&p, title, crate::theme::semibold(15.0), text_w), crate::theme::semibold(15.0), sx.text);
+        p.text(pos2(head.min.x, head.center().y - 1.0), Align2::LEFT_BOTTOM, crate::mainwin::truncate(&p, &title, crate::theme::semibold(15.0), text_w), crate::theme::semibold(15.0), sx.text);
         p.text(pos2(head.min.x, head.center().y + 1.0), Align2::LEFT_TOP, details, tu::font(), sx.text_secondary);
-        if tu::button(ui, &sx, refresh, id.with("refresh"), Some("refresh"), "Refresh", true).clicked() {
-            self.refresh();
-        }
-        if tu::button(ui, &sx, clear, id.with("clear"), Some("trash"), "Clear", count > 0).clicked() {
-            lx_platform::os::tools::clear_clipboard();
-            self.refresh();
-        }
+        let refresh_now = tu::button(ui, &sx, refresh, id.with("refresh"), Some("refresh"), "Refresh", true).clicked();
+        let clear_now = tu::button(ui, &sx, clear, id.with("clear"), Some("trash"), "Clear", count > 0).clicked();
         let area = Rect::from_min_max(pos2(right.min.x + 12.0, head.max.y + 12.0), pos2(right.max.x - 12.0, right.max.y - 12.0));
         p.rect_stroke(area, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
         let body = area.shrink(1.0);
-        match (&preview, &value) {
+        let has_value = value.is_some();
+        match (&preview, image) {
             (Some(Preview::Text(t)), _) if !t.is_empty() => {
                 if self.shown_for != self.selected {
                     self.shown = t.replace("\r\n", "\n");
@@ -191,10 +204,17 @@ impl ClipViewWin {
                 }
                 tu::text_area(ui, &sx, body, id.with(("text", self.selected)), &self.shown, true, "");
             }
-            (Some(Preview::Image(..)), Some((_, ClipValue::Image(img)))) => {
+            (Some(Preview::Image(..)), Some(img)) => {
                 let i = self.selected.unwrap_or(0);
                 if self.texture.as_ref().map(|(k, _)| *k) != Some(i) {
-                    let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], &img.to_rgba());
+                    let fitted;
+                    let src = if img.width() > MAX_SIDE || img.height() > MAX_SIDE {
+                        fitted = img.thumbnail(MAX_SIDE, MAX_SIDE);
+                        &fitted
+                    } else {
+                        img
+                    };
+                    let ci = egui::ColorImage::from_rgba_unmultiplied([src.width() as usize, src.height() as usize], &src.to_rgba());
                     self.texture = Some((i, ui.ctx().load_texture("clip-viewer-image", ci, egui::TextureOptions::LINEAR)));
                 }
                 let r = fit(body, img.width(), img.height());
@@ -205,7 +225,7 @@ impl ClipViewWin {
                 }
             }
             _ => {
-                let msg = match (&self.error, value.is_some()) {
+                let msg = match (&self.error, has_value) {
                     (Some(e), _) => e.clone(),
                     (None, true) => "This format contains no previewable content".to_string(),
                     (None, false) => "The clipboard is empty".to_string(),
@@ -216,6 +236,12 @@ impl ClipViewWin {
                 crate::icons::modern(&p, "clipboard-list", Rect::from_center_size(pos2(body.center().x, top + 24.0), vec2(48.0, 48.0)), 48.0, sx.text_secondary);
                 tu::wrapped_centred(&p, pos2(body.center().x, top + 58.0), body.width().min(360.0), &msg, sx.text_secondary);
             }
+        }
+        if clear_now {
+            lx_platform::os::tools::clear_clipboard();
+        }
+        if refresh_now || clear_now {
+            self.refresh();
         }
     }
 }

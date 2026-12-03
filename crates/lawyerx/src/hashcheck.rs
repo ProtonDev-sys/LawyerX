@@ -68,7 +68,10 @@ fn hash_file(path: &Path, kind: HashKind, stop: &AtomicBool, progress: impl FnMu
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let len = file.metadata().map(|m| m.len()).unwrap_or(0);
     let digest = lx_platform::os::tools::digest(kind).ok_or_else(|| format!("{} is not available", kind.name()))?;
-    lx_core::hash::hash_reader(file, len, digest, stop, progress).map_err(|e| e.to_string())
+    match lx_core::hash::hash_reader(file, len, digest, stop, progress).map_err(|e| e.to_string())? {
+        HashOutcome::Done(h) if h.is_empty() => Err("Unable to calculate the file hash.".into()),
+        r => Ok(r),
+    }
 }
 
 impl HashWin {
@@ -101,18 +104,23 @@ impl HashWin {
         let (first, second, kind) = (PathBuf::from(&self.first), self.compare.then(|| PathBuf::from(&self.second)), self.kind);
         let (stop2, ctx) = (stop.clone(), ctx.clone());
         let spawned = std::thread::Builder::new().name("lx-hash".into()).spawn(move || {
-            let send = |m: Msg| {
-                let _ = tx.send(m);
-                ctx.request_repaint();
-            };
-            let r = hash_file(&first, kind, &stop2, |p| send(Msg::Progress(p)));
-            let go_on = matches!(r, Ok(HashOutcome::Done(_)));
-            send(Msg::First(r));
-            if let (true, Some(second)) = (go_on, second) {
-                send(Msg::Progress(0.0));
-                let r = hash_file(&second, kind, &stop2, |p| send(Msg::Progress(p)));
-                send(Msg::Second(r));
+            {
+                let send = |m: Msg| {
+                    let _ = tx.send(m);
+                    ctx.request_repaint();
+                };
+                let r = hash_file(&first, kind, &stop2, |p| send(Msg::Progress(p)));
+                let go_on = matches!(r, Ok(HashOutcome::Done(_)));
+                send(Msg::First(r));
+                if let (true, Some(second)) = (go_on, second) {
+                    send(Msg::Progress(0.0));
+                    let r = hash_file(&second, kind, &stop2, |p| send(Msg::Progress(p)));
+                    send(Msg::Second(r));
+                }
             }
+            // The channel closes before the last repaint, so that frame sees the work end.
+            drop(tx);
+            ctx.request_repaint();
         });
         if spawned.is_ok() {
             self.work = Some(Work { stop, rx });
@@ -263,7 +271,7 @@ impl HashWin {
         }
 
         // A file dropped on the window: the second-file row takes it there, else the first file.
-        if let Some((path, at)) = tu::dropped_file(ui) {
+        if let Some((path, at)) = tu::dropped_file_where(ui, |p| p.is_file()) {
             let second = matches!((second_zone, at), (Some(z), Some(at)) if z.contains(at));
             self.picked(second as u32, path);
         }

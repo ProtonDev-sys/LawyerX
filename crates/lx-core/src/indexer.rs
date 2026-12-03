@@ -108,9 +108,12 @@ pub struct Folder {
     pub total_folders: usize,
 }
 
-/// The ordering .NET's String.CompareTo gives names (culture aware: case only breaks ties,
-/// lower case first).
-fn name_order(a: &str, b: &str) -> std::cmp::Ordering {
+/// How names are ordered: .NET's String.CompareTo is the current culture's order, which the
+/// platform supplies (`Order`); without it, an approximation (case only breaks ties, lower case
+/// first).
+pub type Order = fn(&str, &str) -> std::cmp::Ordering;
+
+pub fn name_order(a: &str, b: &str) -> std::cmp::Ordering {
     a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| b.cmp(a))
 }
 
@@ -122,7 +125,7 @@ impl Folder {
     /// Path.GetFileName of the folder path.
     pub fn name(&self) -> &str {
         let p = self.path.as_str();
-        match p.rfind(['\\', '/']) {
+        match p.rfind(['\\', '/', ':']) {
             Some(i) => &p[i + 1..],
             None => p,
         }
@@ -134,10 +137,14 @@ impl Folder {
 
     /// FolderInfo.Update: totals, and the sub folders sorted by name.
     pub fn update(&mut self) {
+        self.update_with(name_order);
+    }
+
+    pub fn update_with(&mut self, order: Order) {
         for f in &mut self.folders {
-            f.update();
+            f.update_with(order);
         }
-        self.folders.sort_by(|a, b| name_order(a.name(), b.name()));
+        self.folders.sort_by(|a, b| order(a.name(), b.name()));
         self.size = self.folders.iter().map(|f| f.size).sum::<u64>() + self.files.iter().map(|f| f.len).sum::<u64>();
         self.total_files = self.files.len() + self.folders.iter().map(|f| f.total_files).sum::<usize>();
         self.total_folders = self.folders.len() + self.folders.iter().map(|f| f.total_folders).sum::<usize>();
@@ -157,30 +164,79 @@ fn hidden(_: &std::fs::Metadata) -> bool {
 
 /// Indexer.GetFolderInfo: reads the folder tree (an unreadable folder is listed empty).
 pub fn scan(path: &str, s: &Settings, level: u32) -> Folder {
+    scan_with(path, s, level, name_order)
+}
+
+/// Junctions and folder links are followed, as .NET's EnumerateDirectories does; a loop of them
+/// stops at this depth.
+const MAX_LEVEL: u32 = 256;
+
+pub fn scan_with(path: &str, s: &Settings, level: u32, order: Order) -> Folder {
     let mut folder = Folder::new(path);
-    if s.max_depth != 0 && level >= s.max_depth {
+    if (s.max_depth != 0 && level >= s.max_depth) || level >= MAX_LEVEL {
         return folder;
     }
     let Ok(read) = std::fs::read_dir(path) else { return folder };
     let mut files = Vec::new();
     for e in read.flatten() {
-        let Ok(m) = e.metadata() else { continue };
         let full: PathBuf = e.path();
-        if m.is_dir() {
-            if s.skip_hidden_folders && hidden(&m) {
+        // A link's own attributes say whether it is hidden; its target says whether it is a folder.
+        let Ok(own) = e.metadata() else { continue };
+        let is_dir = if e.file_type().is_ok_and(|t| t.is_symlink()) { std::fs::metadata(&full).is_ok_and(|m| m.is_dir()) } else { own.is_dir() };
+        if is_dir {
+            if s.skip_hidden_folders && hidden(&own) {
                 continue;
             }
-            folder.folders.push(scan(&full.to_string_lossy(), s, level + 1));
+            folder.folders.push(scan_with(&full.to_string_lossy(), s, level + 1, order));
         } else if !s.skip_files {
-            if s.skip_hidden_files && hidden(&m) {
+            if s.skip_hidden_files && hidden(&own) {
                 continue;
             }
-            files.push(FileEntry { name: e.file_name().to_string_lossy().into_owned(), len: m.len() });
+            let len = if own.file_type().is_symlink() { std::fs::metadata(&full).map(|m| m.len()).unwrap_or(0) } else { own.len() };
+            files.push(FileEntry { name: e.file_name().to_string_lossy().into_owned(), len });
         }
     }
-    files.sort_by(|a, b| name_order(&a.name, &b.name));
+    files.sort_by(|a, b| order(&a.name, &b.name));
     folder.files = files;
     folder
+}
+
+/// .NET's custom "0.00" format of a double: the value to 15 significant digits, then rounded
+/// half away from zero to `decimals` places.
+pub fn dotnet_fixed(v: f64, decimals: usize) -> String {
+    let neg = v < 0.0;
+    let e = format!("{:.14e}", v.abs());
+    let (mant, exp) = e.split_once('e').unwrap_or((&e, "0"));
+    let exp: i32 = exp.parse().unwrap_or(0);
+    let digits: Vec<u8> = mant.bytes().filter(u8::is_ascii_digit).map(|b| b - b'0').collect();
+    // digits[0] is at 10^exp; keep those down to 10^-decimals and round on the next one.
+    let keep = (exp + 1 + decimals as i32).max(0) as usize;
+    let mut kept: Vec<u8> = (0..keep).map(|i| digits.get(i).copied().unwrap_or(0)).collect();
+    if digits.get(keep).is_some_and(|&d| d >= 5) {
+        let mut i = kept.len();
+        loop {
+            if i == 0 {
+                kept.insert(0, 1);
+                break;
+            }
+            i -= 1;
+            if kept[i] == 9 {
+                kept[i] = 0;
+            } else {
+                kept[i] += 1;
+                break;
+            }
+        }
+    }
+    let width = decimals + 1;
+    while kept.len() < width {
+        kept.insert(0, 0);
+    }
+    let int_len = kept.len() - decimals;
+    let int: String = kept[..int_len].iter().map(|d| (b'0' + d) as char).collect();
+    let frac: String = kept[int_len..].iter().map(|d| (b'0' + d) as char).collect();
+    let body = if decimals == 0 { int } else { format!("{int}.{frac}") };
+    if neg && kept.iter().any(|&d| d != 0) { format!("-{body}") } else { body }
 }
 
 /// NumberExtensions.ToSizeString: "512 B", "1.50 KB", "2.00 MiB".
@@ -193,7 +249,7 @@ pub fn size_string(size: u64, binary: bool) -> String {
     const BIN: [&str; 7] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
     let place = ((size as f64).ln() / base.ln()).floor().clamp(0.0, 6.0) as i32;
     let num = size as f64 / base.powi(place);
-    format!("{:.2} {}", num, if binary { BIN[place as usize] } else { DEC[place as usize] })
+    format!("{} {}", dotnet_fixed(num, 2), if binary { BIN[place as usize] } else { DEC[place as usize] })
 }
 
 /// "{0:n0}": thousands separated.
@@ -219,12 +275,8 @@ pub fn html_encode(text: &str) -> String {
             '&' => out.push_str("&amp;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&#39;"),
-            c if (c as u32) > 127 => {
-                let mut units = [0u16; 2];
-                for u in c.encode_utf16(&mut units) {
-                    out.push_str(&format!("&#{u};"));
-                }
-            }
+            // HttpUtility writes a character beyond the BMP as one reference to its code point.
+            c if (c as u32) > 127 => out.push_str(&format!("&#{};", c as u32)),
             c => out.push(c),
         }
     }
@@ -242,22 +294,31 @@ pub const DEFAULT_CSS: &str = include_str!("indexer_default.css");
 
 /// Indexer.Index: the index of the folder at `path` as text in the chosen output.
 pub fn index(path: &str, s: &Settings, footer: &Footer) -> String {
+    index_with(path, s, footer, name_order)
+}
+
+/// File.ReadAllText: a byte order mark dropped, anything that is not UTF-8 read leniently.
+fn read_text(path: &str) -> Option<String> {
+    let b = std::fs::read(path).ok()?;
+    let b = b.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(&b);
+    Some(String::from_utf8_lossy(b).into_owned())
+}
+
+pub fn index_with(path: &str, s: &Settings, footer: &Footer, order: Order) -> String {
     match s.output {
         Output::Html => {
             let full = std::path::absolute(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string());
-            let full = full.trim_end_matches('\\').to_string();
-            let mut root = scan(&full, s, 0);
-            root.update();
-            let css = if s.use_custom_css && !s.custom_css_path.is_empty() {
-                std::fs::read_to_string(&s.custom_css_path).ok()
-            } else {
-                None
-            };
+            // A drive's root keeps its backslash ("C:" alone is the drive's current folder).
+            let trimmed = full.trim_end_matches('\\');
+            let full = if trimmed.ends_with(':') { format!("{trimmed}\\") } else { trimmed.to_string() };
+            let mut root = scan_with(&full, s, 0, order);
+            root.update_with(order);
+            let css = if s.use_custom_css && !s.custom_css_path.is_empty() { read_text(&s.custom_css_path) } else { None };
             html(&root, s, footer, css.as_deref().unwrap_or(DEFAULT_CSS))
         }
         out => {
-            let mut root = scan(path, s, 0);
-            root.update();
+            let mut root = scan_with(path, s, 0, order);
+            root.update_with(order);
             match out {
                 Output::Txt => text(&root, s, footer),
                 Output::Xml => xml(&root, s),
@@ -614,6 +675,19 @@ mod tests {
 
     fn footer() -> Footer {
         Footer { product: "LawyerX".into(), when: "2026-12-03 at 10:00:00 UTC".into() }
+    }
+
+    #[test]
+    fn numbers_round_like_dotnet() {
+        assert_eq!(dotnet_fixed(1.005, 2), "1.01");
+        assert_eq!(dotnet_fixed(1.125, 2), "1.13");
+        assert_eq!(dotnet_fixed(2.625, 2), "2.63");
+        assert_eq!(dotnet_fixed(9.995, 2), "10.00");
+        assert_eq!(dotnet_fixed(0.5, 0), "1");
+        assert_eq!(dotnet_fixed(999.999, 2), "1000.00");
+        assert_eq!(dotnet_fixed(1.5, 2), "1.50");
+        assert_eq!(size_string(1005, false), "1.01 KB");
+        assert_eq!(html_encode("\u{1F600}.png"), "&#128512;.png");
     }
 
     #[test]

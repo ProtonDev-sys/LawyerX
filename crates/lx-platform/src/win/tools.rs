@@ -13,6 +13,8 @@ use windows::Win32::Security::Cryptography::{
 struct Cng {
     handle: BCRYPT_HASH_HANDLE,
     len: usize,
+    /// A call failed: the hash would be wrong, so none is given.
+    failed: bool,
 }
 
 // The handle is only used by the thread that owns the digest.
@@ -22,16 +24,14 @@ impl Digest for Cng {
     fn update(&mut self, data: &[u8]) {
         // CNG takes at most u32::MAX bytes at once.
         for part in data.chunks(1 << 30) {
-            unsafe {
-                let _ = BCryptHashData(self.handle, part, 0);
-            }
+            self.failed |= unsafe { BCryptHashData(self.handle, part, 0) }.is_err();
         }
     }
 
     fn finish(self: Box<Self>) -> Vec<u8> {
         let mut out = vec![0u8; self.len];
-        unsafe {
-            let _ = BCryptFinishHash(self.handle, &mut out, 0);
+        if self.failed || unsafe { BCryptFinishHash(self.handle, &mut out, 0) }.is_err() {
+            return Vec::new();
         }
         out
     }
@@ -57,7 +57,7 @@ pub fn digest(kind: HashKind) -> Option<Box<dyn Digest>> {
     };
     let mut handle = BCRYPT_HASH_HANDLE::default();
     let status = unsafe { BCryptCreateHash(alg, &mut handle, None, None, 0) };
-    status.is_ok().then(|| Box::new(Cng { handle, len: kind.bytes() }) as Box<dyn Digest>)
+    status.is_ok().then(|| Box::new(Cng { handle, len: kind.bytes(), failed: false }) as Box<dyn Digest>)
 }
 
 /// The system "open file" dialog with several filters, starting in `start` when it is a
@@ -202,7 +202,7 @@ pub fn clipboard_snapshot() -> Result<Vec<(String, ClipValue)>, String> {
             }),
             // A GDI bitmap: the same picture Windows also offers as a DIB.
             2 => bytes_of(8, usize::MAX).and_then(|b| super::clipboard::parse_dib(&b)).map(ClipValue::Image).or(Some(ClipValue::Empty)),
-            3 | 9 | 14 | 0x80..=0x8F | 0x200..=0x2FF => Some(ClipValue::Empty),
+            3 | 9 | 14 | 0x80..=0x8F | 0x200..=0x2FF | 0x300..=0x3FF => Some(ClipValue::Empty),
             _ if name.eq_ignore_ascii_case("PNG") || name.eq_ignore_ascii_case("image/png") => bytes_of(id, usize::MAX).map(|b| match lx_core::encode::decode_png(&b) {
                 Ok(img) => ClipValue::Image(img),
                 Err(_) => ClipValue::Bytes(b.into_iter().take(CLIP_BYTES).collect()),
@@ -234,6 +234,20 @@ fn drop_files() -> Vec<String> {
         }
     }
     files
+}
+
+/// The user's culture order of two names (what .NET's String.CompareTo gives): Windows'
+/// linguistic comparison for the user's locale.
+pub fn culture_order(a: &str, b: &str) -> std::cmp::Ordering {
+    use windows::Win32::Globalization::{CompareStringEx, COMPARE_STRING_FLAGS, CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN};
+    let (wa, wb): (Vec<u16>, Vec<u16>) = (a.encode_utf16().collect(), b.encode_utf16().collect());
+    let r = unsafe { CompareStringEx(PCWSTR::null(), COMPARE_STRING_FLAGS(0), &wa, &wb, None, None, None) };
+    match r {
+        CSTR_LESS_THAN => std::cmp::Ordering::Less,
+        CSTR_GREATER_THAN => std::cmp::Ordering::Greater,
+        CSTR_EQUAL => std::cmp::Ordering::Equal,
+        _ => a.cmp(b),
+    }
 }
 
 /// One ICMP echo (ping) of an IPv4 address: the round trip in milliseconds, or why it failed
@@ -292,6 +306,15 @@ mod tests {
         assert_eq!(of(HashKind::Sha256, b"abc"), "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD");
         assert_eq!(of(HashKind::Sha384, b""), "38B060A751AC96384CD9327EB1B1E36A21FDB71114BE07434C0CC7BF63F6E1DA274EDEBFE76F65FBD51AD2F14898B95B");
         assert_eq!(&of(HashKind::Sha512, b"abc")[..32], "DDAF35A193617ABACC417349AE204131");
+    }
+
+    #[test]
+    fn names_sort_in_the_culture_order() {
+        use std::cmp::Ordering::*;
+        assert_eq!(culture_order("_a", "1a"), Less);
+        assert_eq!(culture_order("\u{e9}cole", "zebra"), Less);
+        assert_eq!(culture_order("a", "B"), Less);
+        assert_eq!(culture_order("b", "A"), Greater);
     }
 
     #[test]
