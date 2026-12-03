@@ -380,7 +380,7 @@ impl HistoryWin {
         let search = ERect::from_min_size(pos2(bar.min.x + 8.0, y), vec2(250.0, 40.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(search));
         let before = self.search.clone();
-        let edit = egui::TextEdit::singleline(&mut self.search).hint_text("Search file names and tags").vertical_align(egui::Align::Center).margin(egui::Margin { left: 12, right: 38, top: 7, bottom: 7 }).font(theme::ui(13.0)).text_color(sx.text).frame(egui::Frame::NONE).min_size(search.size()).desired_width(search.width());
+        let edit = egui::TextEdit::singleline(&mut self.search).hint_text("Search file names and tags").align(egui::Align2::LEFT_CENTER).margin(egui::Margin { left: 12, right: 38, top: 7, bottom: 7 }).font(theme::ui(13.0)).text_color(sx.text).frame(egui::Frame::NONE).min_size(search.size()).desired_width(search.width());
         p.rect_filled(search, CornerRadius::same(4), sx.control);
         p.rect_stroke(search, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
         child.add_enabled(!self.advanced, edit);
