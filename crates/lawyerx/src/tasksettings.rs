@@ -61,6 +61,7 @@ impl Default for TaskDoc {
 }
 
 impl TaskDoc {
+    #[cfg(test)]
     /// A full copy of ShareX's defaults.
     pub fn sharex() -> Self {
         TaskDoc(sharex_defaults().clone())
@@ -250,7 +251,7 @@ pub const HONOURED: &[&str] = &[
 ];
 
 pub fn honoured(path: &str) -> bool {
-    HONOURED.contains(&path)
+    HONOURED.contains(&path) || path.strip_prefix("CaptureSettings.RegionCaptureOptions.").is_some_and(|k| crate::overlay::RegionOpts::PATHS.contains(&k))
 }
 
 /// What LawyerX does with one task's settings, read once from its document.
@@ -288,6 +289,8 @@ pub struct TaskView {
     pub name_pattern: String,
     /// The name pattern of window captures.
     pub name_pattern_window: String,
+    /// The region capture options.
+    pub region: crate::overlay::RegionOpts,
 }
 
 impl TaskView {
@@ -332,6 +335,7 @@ impl TaskView {
             system_audio: doc.bool("CaptureSettings.ScreenRecordSystemAudio"),
             name_pattern: doc.str("UploadSettings.NameFormatPattern").to_string(),
             name_pattern_window: doc.str("UploadSettings.NameFormatPatternActiveWindow").to_string(),
+            region: crate::overlay::RegionOpts::of(doc),
         }
     }
 }

@@ -355,6 +355,26 @@ fn shots_overlay() {
         frame(&mut rig, &mut s, vec![]);
         rig.save(name);
     }
+    // Quick capture off: the area stays, with its resize nodes; a square magnifier and the
+    // screen crosshair.
+    let mut s = Session::new(ms.clone(), Point::new(300, 200));
+    s.windows = vec![];
+    let mut o = overlay::RegionOpts { quick_capture: false, square_magnifier: true, screen_crosshair: true, ..Default::default() };
+    o.custom_info = Some("X: $x, Y: $y$nR: $r, G: $g, B: $b$nHex: $hex".into());
+    s.set_opts(o, 1.0);
+    s.pixel = Some((Point::new(620, 430), desktop.pixel(620, 430)));
+    let m = ms[0].clone();
+    let mut fx = overlay::Effects::default();
+    let press = |down| egui::Event::PointerButton { pos: if down { pos2(300.0, 200.0) } else { pos2(620.0, 430.0) }, button: egui::PointerButton::Primary, pressed: down, modifiers: egui::Modifiers::NONE };
+    for events in [vec![egui::Event::PointerMoved(pos2(300.0, 200.0))], vec![press(true)], vec![egui::Event::PointerMoved(pos2(620.0, 430.0))], vec![press(false)], vec![]] {
+        rig.frame(events, |ui, gpu| {
+            if tex.is_none() {
+                tex = gpu.upload_pair(&desktop).map(|[linear, nearest]| FrameTex { linear, nearest });
+            }
+            overlay::draw(ui, &mut s, &m, tex, &mut fx);
+        });
+    }
+    rig.save("overlay-edit.png");
 }
 
 #[test]

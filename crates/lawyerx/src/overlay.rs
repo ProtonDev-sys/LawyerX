@@ -1,14 +1,19 @@
-//! The capture overlay: a frozen image of every monitor, on which the user picks a region.
+//! The capture overlay, ported from ShareX 22.5's region capture (RegionCaptureWindow,
+//! RegionSelectionOverlay, MagnifierPixelGrid; docs/port/region-capture-spec.md): a frozen image
+//! of every monitor on which the user picks a region, with ShareX's dim, outline, centre and
+//! screen crosshairs, resize nodes, magnifier and info labels, and its mouse and keyboard.
 //!
-//! One window per monitor shows that monitor's frame straight from the GPU. All
-//! selection state lives in `Session` in physical virtual-desktop pixels, so a drag can
-//! start on one monitor and end on another, and so the result is pixel-exact whatever
-//! each monitor's scale factor is.
+//! ShareX uses one window over all monitors; LawyerX keeps one per monitor (each shows its own
+//! frame straight from the GPU, so the overlay is up within a frame), which looks the same: all
+//! state lives in `Session` in physical desktop pixels, and each window draws its part. Sizes of
+//! the magnifier and labels are in points of the window they are on, as ShareX's are in [dip]
+//! times the monitor's factor.
 
 use crate::theme;
-use egui::{pos2, vec2, Color32, Pos2, Rect as ERect, Stroke, StrokeKind, TextureId};
+use egui::{pos2, vec2, Color32, CornerRadius, Pos2, Rect as ERect, Stroke, StrokeKind, TextureId};
 use lx_core::{Point, Rect};
 use lx_platform::{MonitorInfo, WindowInfo};
+use std::time::{Duration, Instant};
 
 /// What the user asked the overlay for.
 #[derive(Clone, Debug, PartialEq)]
@@ -17,8 +22,6 @@ pub enum Outcome {
     Region(Rect),
     /// Copy this colour value (already formatted) instead of an image.
     Color(String),
-    /// Capture this area and pin it to the screen.
-    Pin(Rect),
     /// Copy this text (a ruler measurement).
     Text(String),
 }
@@ -44,49 +47,259 @@ pub enum Purpose {
     Ruler,
 }
 
+/// ShareX's RegionCaptureAction: what a right, middle, X1 or X2 click does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegionAction {
+    None,
+    CancelCapture,
+    RemoveShapeCancelCapture,
+    RemoveShape,
+    SwapToolType,
+    CaptureFullscreen,
+    CaptureActiveMonitor,
+    CaptureLastRegion,
+    CaptureSelection,
+}
+
+impl RegionAction {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "CancelCapture" => Self::CancelCapture,
+            "RemoveShapeCancelCapture" => Self::RemoveShapeCancelCapture,
+            "RemoveShape" => Self::RemoveShape,
+            "SwapToolType" => Self::SwapToolType,
+            "CaptureFullscreen" => Self::CaptureFullscreen,
+            "CaptureActiveMonitor" => Self::CaptureActiveMonitor,
+            "CaptureLastRegion" => Self::CaptureLastRegion,
+            "CaptureSelection" => Self::CaptureSelection,
+            _ => Self::None,
+        }
+    }
+}
+
+/// ShareX's RegionCaptureOptions, as the overlay uses them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RegionOpts {
+    pub quick_capture: bool,
+    pub detect_windows: bool,
+    /// Background dim, 0..100 %.
+    pub dim_strength: f64,
+    pub dim_all_except_selection: bool,
+    pub right: RegionAction,
+    pub middle: RegionAction,
+    pub x1: RegionAction,
+    pub x2: RegionAction,
+    /// The wheel zooms the magnifier (else resizes it); Ctrl swaps.
+    pub wheel_zooms: bool,
+    pub show_info: bool,
+    pub custom_info: Option<String>,
+    pub show_magnifier: bool,
+    pub square_magnifier: bool,
+    pub magnifier_size: i32,
+    pub magnifier_count: i32,
+    pub center_crosshair: bool,
+    pub screen_crosshair: bool,
+}
+
+impl Default for RegionOpts {
+    fn default() -> Self {
+        Self {
+            quick_capture: true,
+            detect_windows: true,
+            dim_strength: 20.0,
+            dim_all_except_selection: false,
+            right: RegionAction::RemoveShapeCancelCapture,
+            middle: RegionAction::SwapToolType,
+            x1: RegionAction::CaptureFullscreen,
+            x2: RegionAction::CaptureActiveMonitor,
+            wheel_zooms: false,
+            show_info: true,
+            custom_info: None,
+            show_magnifier: true,
+            square_magnifier: false,
+            magnifier_size: 150,
+            magnifier_count: 15,
+            center_crosshair: true,
+            screen_crosshair: false,
+        }
+    }
+}
+
+impl RegionOpts {
+    /// From a task's CaptureSettings.RegionCaptureOptions.
+    pub fn of(doc: &crate::tasksettings::TaskDoc) -> Self {
+        let k = |x: &str| format!("CaptureSettings.RegionCaptureOptions.{x}");
+        let custom = doc.bool(&k("UseCustomInfoText")).then(|| doc.str(&k("CustomInfoText")).to_string());
+        Self {
+            quick_capture: doc.bool(&k("QuickCapture")),
+            detect_windows: doc.bool(&k("DetectWindows")),
+            dim_strength: doc.num(&k("BackgroundDimStrength")),
+            dim_all_except_selection: doc.bool(&k("DimAllExceptSelection")),
+            right: RegionAction::parse(doc.str(&k("RegionCaptureActionRightClick"))),
+            middle: RegionAction::parse(doc.str(&k("RegionCaptureActionMiddleClick"))),
+            x1: RegionAction::parse(doc.str(&k("RegionCaptureActionX1Click"))),
+            x2: RegionAction::parse(doc.str(&k("RegionCaptureActionX2Click"))),
+            wheel_zooms: doc.str(&k("MagnifierScrollAction")) == "Zoom",
+            show_info: doc.bool(&k("ShowInfo")),
+            custom_info: custom,
+            show_magnifier: doc.bool(&k("ShowMagnifier")),
+            square_magnifier: doc.bool(&k("UseSquareMagnifier")),
+            magnifier_size: doc.num(&k("MagnifierSize")) as i32,
+            magnifier_count: doc.num(&k("MagnifierPixelCount")) as i32,
+            center_crosshair: doc.bool(&k("ShowCenterCrosshair")),
+            screen_crosshair: doc.bool(&k("ShowScreenCrosshair")),
+        }
+    }
+
+    /// The fields above, for the "acted on" list of task settings.
+    pub const PATHS: &'static [&'static str] = &[
+        "QuickCapture",
+        "DetectWindows",
+        "BackgroundDimStrength",
+        "DimAllExceptSelection",
+        "RegionCaptureActionRightClick",
+        "RegionCaptureActionMiddleClick",
+        "RegionCaptureActionX1Click",
+        "RegionCaptureActionX2Click",
+        "MagnifierScrollAction",
+        "ShowInfo",
+        "UseCustomInfoText",
+        "CustomInfoText",
+        "ShowMagnifier",
+        "UseSquareMagnifier",
+        "MagnifierSize",
+        "MagnifierPixelCount",
+        "ShowCenterCrosshair",
+        "ShowScreenCrosshair",
+    ];
+
+    /// The dim's alpha (RegionCaptureWindow: round(strength / 100 * 255)).
+    fn dim_alpha(&self) -> u8 {
+        if self.dim_strength <= 0.0 { 0 } else { (self.dim_strength / 100.0 * 255.0).round_ties_even().clamp(0.0, 255.0) as u8 }
+    }
+}
+
+/// The magnifier's pixel count for a size: odd, 3..35, at most a third of the size in pixels
+/// (NormalizeMagnifierPixelCount).
+pub fn normalize_count(requested: i32, size: i32, scaling: f32) -> i32 {
+    let mut max = ((size as f32 * scaling / 3.0).floor() as i32).clamp(3, 35);
+    if max % 2 == 0 {
+        max -= 1;
+    }
+    let mut count = requested.clamp(3, max);
+    if count % 2 == 0 {
+        count = if count < max { count + 1 } else { count - 1 };
+    }
+    count
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Interaction {
+    None,
+    /// Pressed on a hovered window, not yet dragged 4 px.
+    PendingHover,
+    Creating,
+    Moving { start: Rect, press: Point },
+    Resizing { node: Node, start: Rect, press: Point },
+}
+
+/// The eight resize nodes, clockwise from the top left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Node {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    RightCenter,
+    BottomRight,
+    BottomCenter,
+    BottomLeft,
+    LeftCenter,
+}
+
+const NODES: [Node; 8] = [Node::TopLeft, Node::TopCenter, Node::TopRight, Node::RightCenter, Node::BottomRight, Node::BottomCenter, Node::BottomLeft, Node::LeftCenter];
+
+/// A selection must be at least this big to capture (MinimumSize).
+const MIN_SIZE: i32 = 5;
+/// Keys other than Escape wait this long after the overlay opens (InputDelay).
+const INPUT_DELAY: Duration = Duration::from_millis(500);
+
 pub struct Session {
     pub purpose: Purpose,
     pub monitors: Vec<MonitorInfo>,
     pub windows: Vec<WindowInfo>,
+    pub opts: RegionOpts,
+    /// The overlay follows the dark theme (labels).
+    pub dark: bool,
+    /// The last region captured, for CaptureLastRegion.
+    pub last_region: Option<Rect>,
     /// Colour of the frozen frame under the pointer, with the position it was read at.
     /// The host reads this single pixel from the GPU when the pointer moves, which is
     /// far cheaper than copying whole frames to memory for a readout.
     pub pixel: Option<(Point, [u8; 4])>,
     pub cursor: Point,
-    anchor: Option<Point>,
-    dragged: bool,
     pub selection: Option<Rect>,
+    hover: Option<Rect>,
+    interaction: Interaction,
+    anchor: Point,
+    press: Point,
+    /// Ctrl was held at the last creation update (a Ctrl press while drawing moves the area).
+    ctrl_was: bool,
+    ctrl_moving: bool,
+    last_creation: Point,
+    swallow_right: bool,
+    /// The window hovered when the button went down: captured if the drag stays too small.
+    pressed_hover: Option<Rect>,
+    /// The magnifier was scrolled away for this capture.
+    magnifier_hidden: bool,
+    opened: Instant,
+    /// The magnifier's size or pixel count changed (saved into the options, as ShareX does).
+    pub opts_changed: bool,
     pub outcome: Option<Outcome>,
-    pub zoom: f32,
     /// Bumped whenever something changed that every overlay window must redraw.
     pub revision: u64,
-    /// The hotkey list is shown (F1).
-    pub tips: bool,
     /// The last ruler measurement: from and to, in desktop pixels.
     pub measured: Option<(Point, Point)>,
 }
 
-const DRAG_THRESHOLD: i32 = 3;
-/// ShareX's magnifier: 15 pixels across, each drawn 10 px wide.
-const LOUPE_CELLS: i32 = 15;
-
 impl Session {
     pub fn new(monitors: Vec<MonitorInfo>, cursor: Point) -> Self {
-        Self {
+        let mut s = Self {
             monitors,
             windows: Vec::new(),
+            opts: RegionOpts::default(),
+            dark: true,
+            last_region: None,
             pixel: None,
             cursor,
-            anchor: None,
-            dragged: false,
             selection: None,
+            hover: None,
+            interaction: Interaction::None,
+            anchor: cursor,
+            press: cursor,
+            ctrl_was: false,
+            ctrl_moving: false,
+            last_creation: cursor,
+            swallow_right: false,
+            pressed_hover: None,
+            magnifier_hidden: false,
+            opened: Instant::now(),
+            opts_changed: false,
             outcome: None,
-            zoom: 10.0,
             revision: 0,
             purpose: Purpose::Screenshot,
-            tips: false,
             measured: None,
-        }
+        };
+        s.update_hover();
+        s
+    }
+
+    /// Sets the options, as the overlay opens (the magnifier's count normalised for its size).
+    pub fn set_opts(&mut self, opts: RegionOpts, scaling: f32) {
+        self.opts = opts;
+        self.opts.magnifier_size = self.opts.magnifier_size.clamp(50, 500);
+        self.opts.magnifier_count = normalize_count(self.opts.magnifier_count, self.opts.magnifier_size, scaling);
+        self.update_hover();
+        self.revision += 1;
     }
 
     fn desktop(&self) -> Rect {
@@ -97,28 +310,54 @@ impl Session {
         self.monitors.iter().find(|m| m.rect.contains(p))
     }
 
-    /// The thing a plain click would capture: the topmost window under the cursor,
-    /// clipped to the desktop, or else the monitor under the cursor.
-    pub fn snap_target(&self) -> Option<Rect> {
-        let desktop = self.desktop();
-        if let Some(w) = self.windows.iter().find(|w| w.rect.contains(self.cursor)) {
-            return w.rect.intersect(&desktop);
-        }
-        self.monitor_at(self.cursor).map(|m| m.rect)
+    fn capturable(r: &Rect) -> bool {
+        r.w >= MIN_SIZE && r.h >= MIN_SIZE
     }
 
-    /// The rectangle currently highlighted: the drag selection, or the snap target.
-    pub fn active(&self) -> Option<Rect> {
-        if self.purpose == Purpose::ColorPicker {
+    fn valid_selection(&self) -> Option<Rect> {
+        self.selection.filter(Self::capturable)
+    }
+
+    /// The window under the pointer (the first in z-order), clipped to the desktop, else the
+    /// monitor under it (ShareX's list starts with the desktop window, which spans them).
+    fn hover_at(&self, p: Point) -> Option<Rect> {
+        let desktop = self.desktop();
+        if self.opts.detect_windows {
+            if let Some(w) = self.windows.iter().find(|w| w.rect.contains(p)) {
+                return w.rect.intersect(&desktop);
+            }
+        }
+        self.monitor_at(p).map(|m| m.rect)
+    }
+
+    fn update_hover(&mut self) {
+        let hover = if matches!(self.purpose, Purpose::ColorPicker | Purpose::Ruler) {
             None
-        } else if self.purpose == Purpose::Ruler {
-            if self.dragged { self.selection } else { self.measured.map(|(a, b)| Rect::from_corners(a, b)) }
-        } else if self.dragged {
-            self.selection
-        } else if self.anchor.is_none() {
-            self.snap_target()
+        } else if self.interaction == Interaction::None && self.valid_selection().is_none() {
+            self.hover_at(self.cursor)
         } else {
             None
+        };
+        if hover != self.hover {
+            self.hover = hover;
+            self.revision += 1;
+        }
+    }
+
+    #[cfg(test)]
+    /// The thing a plain click would capture right now.
+    pub fn snap_target(&self) -> Option<Rect> {
+        self.hover_at(self.cursor)
+    }
+
+    /// The rectangle drawn: the selection when it has a size, else the hovered window.
+    pub fn active(&self) -> Option<Rect> {
+        match self.purpose {
+            Purpose::ColorPicker => None,
+            Purpose::Ruler => {
+                if self.interaction == Interaction::Creating { self.selection } else { self.measured.map(|(a, b)| Rect::from_corners(a, b)) }
+            }
+            _ => self.selection.filter(|r| r.w > 0 && r.h > 0).or(self.hover),
         }
     }
 
@@ -126,69 +365,302 @@ impl Session {
         self.pixel.filter(|(at, _)| *at == p).map(|(_, px)| px)
     }
 
-    fn set_cursor(&mut self, p: Point) {
-        if p == self.cursor {
-            return;
-        }
-        // Holding space moves the whole selection instead of resizing it.
-        self.cursor = p;
-        if let Some(a) = self.anchor {
-            if !self.dragged && ((p.x - a.x).abs() > DRAG_THRESHOLD || (p.y - a.y).abs() > DRAG_THRESHOLD) {
-                self.dragged = true;
-            }
-            if self.dragged {
-                self.selection = Rect::from_corners(a, p).intersect(&self.desktop());
-            }
-        }
-        self.revision += 1;
+    fn nodes_visible(&self) -> bool {
+        self.interaction == Interaction::None && !self.opts.quick_capture && self.valid_selection().is_some() && self.purpose != Purpose::Ruler
     }
 
-    fn press(&mut self) {
-        self.anchor = Some(self.cursor);
-        self.dragged = false;
-        self.selection = None;
+    fn node_at(&self, p: Point) -> Option<Node> {
+        let sel = self.valid_selection()?;
+        NODES.into_iter().find(|n| {
+            let c = node_centre(&sel, *n);
+            (p.x as f32 + 0.5 - c.0).abs() <= 7.5 && (p.y as f32 + 0.5 - c.1).abs() <= 7.5
+        })
+    }
+
+    fn set_selection(&mut self, r: Option<Rect>) {
+        let r = r.and_then(|r| r.intersect(&self.desktop()));
+        if r != self.selection {
+            self.selection = r;
+            self.revision += 1;
+        }
+    }
+
+    fn complete(&mut self, r: Rect) {
+        if let Some(r) = r.intersect(&self.desktop()).filter(|r| r.w > 0 && r.h > 0) {
+            self.outcome = Some(Outcome::Region(r));
+        }
+    }
+
+    /// Completes with the selection, or the hovered window when nothing is selected
+    /// (TryCompleteSelection).
+    fn try_complete(&mut self) {
+        if let Some(r) = self.valid_selection().or(self.hover) {
+            self.complete(r);
+        }
+    }
+
+    fn set_cursor(&mut self, p: Point, ctrl: bool, shift: bool) {
+        let d = self.desktop();
+        let p = Point::new(p.x.clamp(d.x, d.right() - 1), p.y.clamp(d.y, d.bottom() - 1));
+        let moved = p != self.cursor;
+        self.cursor = p;
+        match self.interaction {
+            Interaction::None => self.update_hover(),
+            Interaction::PendingHover => {
+                let (dx, dy) = ((p.x - self.press.x) as f64, (p.y - self.press.y) as f64);
+                if (dx * dx + dy * dy).sqrt() >= 4.0 {
+                    self.interaction = Interaction::Creating;
+                    self.create(p, ctrl, shift);
+                }
+            }
+            Interaction::Creating => self.create(p, ctrl, shift),
+            Interaction::Moving { start, press } => {
+                let (mut dx, mut dy) = (p.x - press.x, p.y - press.y);
+                dx = dx.clamp(d.x - start.x, d.right() - start.right());
+                dy = dy.clamp(d.y - start.y, d.bottom() - start.bottom());
+                self.set_selection(Some(Rect::new(start.x + dx, start.y + dy, start.w, start.h)));
+            }
+            Interaction::Resizing { node, start, press } => self.set_selection(Some(resize(start, node, p.x - press.x, p.y - press.y))),
+        }
+        if moved {
+            self.revision += 1;
+        }
+    }
+
+    /// The area being drawn: anchor to pointer, both end pixels included; Shift makes a
+    /// square; Ctrl moves the whole area (SelectionCreating).
+    fn create(&mut self, p: Point, ctrl: bool, shift: bool) {
+        let d = self.desktop();
+        if let Some(sel) = self.selection.filter(|r| r.w > 0 && r.h > 0) {
+            if ctrl && (self.ctrl_moving || !self.ctrl_was) {
+                self.ctrl_moving = true;
+                let (mut dx, mut dy) = (p.x - self.last_creation.x, p.y - self.last_creation.y);
+                dx = dx.clamp(d.x - sel.x, d.right() - sel.right());
+                dy = dy.clamp(d.y - sel.y, d.bottom() - sel.bottom());
+                self.anchor = Point::new(self.anchor.x + dx, self.anchor.y + dy);
+                self.set_selection(Some(Rect::new(sel.x + dx, sel.y + dy, sel.w, sel.h)));
+                self.last_creation = p;
+                self.ctrl_was = ctrl;
+                return;
+            }
+        }
+        if !ctrl {
+            self.ctrl_moving = false;
+        }
+        self.ctrl_was = ctrl;
+        self.last_creation = p;
+        let a = self.anchor;
+        let end = if shift {
+            let (dx, dy) = (p.x - a.x, p.y - a.y);
+            let room_x = if dx < 0 { a.x - d.x } else { d.right() - 1 - a.x };
+            let room_y = if dy < 0 { a.y - d.y } else { d.bottom() - 1 - a.y };
+            let side = dx.abs().max(dy.abs()).min(room_x).min(room_y);
+            Point::new(a.x + side * dx.signum().max(if dx == 0 { 1 } else { -1 }), a.y + side * dy.signum().max(if dy == 0 { 1 } else { -1 }))
+        } else {
+            p
+        };
+        self.set_selection(Some(Rect::from_corners(a, end)));
+    }
+
+    fn press(&mut self, double: bool) {
+        let p = self.cursor;
+        if matches!(self.purpose, Purpose::ColorPicker) {
+            return;
+        }
+        if self.purpose == Purpose::Ruler {
+            self.interaction = Interaction::Creating;
+            self.anchor = p;
+            self.press = p;
+            self.set_selection(Some(Rect::new(p.x, p.y, 1, 1)));
+            return;
+        }
+        if double {
+            if let Some(sel) = self.valid_selection().filter(|r| r.contains(p)) {
+                self.complete(sel);
+                return;
+            }
+        }
+        if self.nodes_visible() {
+            if let Some(node) = self.node_at(p) {
+                self.interaction = Interaction::Resizing { node, start: self.selection.unwrap(), press: p };
+                self.revision += 1;
+                return;
+            }
+        }
+        if let Some(sel) = self.valid_selection().filter(|r| r.contains(p)) {
+            self.interaction = Interaction::Moving { start: sel, press: p };
+            self.revision += 1;
+            return;
+        }
+        self.press = p;
+        self.anchor = p;
+        self.last_creation = p;
+        self.ctrl_moving = false;
+        self.pressed_hover = self.hover;
+        match self.hover {
+            Some(h) => {
+                self.set_selection(Some(h));
+                self.interaction = Interaction::PendingHover;
+            }
+            None => {
+                self.set_selection(None);
+                self.interaction = Interaction::Creating;
+            }
+        }
+        self.hover = None;
         self.revision += 1;
     }
 
     fn release(&mut self) {
-        let Some(anchor) = self.anchor.take() else { return };
+        let was = self.interaction;
+        if was == Interaction::None {
+            return;
+        }
+        self.interaction = Interaction::None;
+        self.ctrl_moving = false;
         if self.purpose == Purpose::Ruler {
-            if self.dragged {
-                self.measured = Some((anchor, self.cursor));
+            if let Some(r) = self.selection.take() {
+                if r.w > 1 || r.h > 1 {
+                    self.measured = Some((self.anchor, self.cursor));
+                }
             }
-        } else if self.purpose == Purpose::ColorPicker {
-            if let Some(c) = self.pixel_at(self.cursor) {
-                self.outcome = Some(Outcome::Color(hex(c)));
-            }
-        } else if self.dragged {
-            if let Some(sel) = self.selection {
-                self.outcome = Some(Outcome::Region(sel));
-            }
-        } else if let Some(t) = self.snap_target() {
-            self.outcome = Some(Outcome::Region(t));
+            self.revision += 1;
+            return;
         }
-        self.dragged = false;
+        if self.valid_selection().is_none() {
+            // A drag too small to count that started on a hovered window: that window.
+            let pick = self.pressed_hover.filter(|_| matches!(was, Interaction::Creating | Interaction::PendingHover));
+            self.set_selection(pick.filter(Self::capturable));
+        }
+        self.pressed_hover = None;
+        match self.valid_selection() {
+            Some(sel) if self.opts.quick_capture => self.complete(sel),
+            Some(_) => {}
+            None => self.update_hover(),
+        }
         self.revision += 1;
     }
 
-    fn cancel_or_back(&mut self) {
-        if self.anchor.is_some() {
-            // First escape abandons the drag, the second closes the overlay.
-            self.anchor = None;
-            self.dragged = false;
-            self.selection = None;
+    /// The right button: cancels an area being drawn on press; its action runs on release.
+    fn right_press(&mut self) {
+        if matches!(self.interaction, Interaction::Creating | Interaction::PendingHover) {
+            self.interaction = Interaction::None;
+            self.set_selection(None);
+            self.swallow_right = true;
+            self.update_hover();
+        }
+    }
+
+    fn right_release(&mut self) {
+        if std::mem::take(&mut self.swallow_right) {
+            return;
+        }
+        self.run(self.opts.right);
+    }
+
+    fn run(&mut self, action: RegionAction) {
+        let p = self.cursor;
+        match action {
+            RegionAction::None | RegionAction::SwapToolType => {}
+            RegionAction::CancelCapture => self.outcome = Some(Outcome::Cancelled),
+            RegionAction::RemoveShapeCancelCapture | RegionAction::RemoveShape => {
+                if self.valid_selection().is_some_and(|r| r.contains(p)) {
+                    self.set_selection(None);
+                    self.update_hover();
+                } else if action == RegionAction::RemoveShapeCancelCapture {
+                    self.outcome = Some(Outcome::Cancelled);
+                }
+            }
+            RegionAction::CaptureFullscreen => self.complete(self.desktop()),
+            RegionAction::CaptureActiveMonitor => {
+                if let Some(m) = self.monitor_at(p).map(|m| m.rect) {
+                    self.complete(m);
+                }
+            }
+            RegionAction::CaptureLastRegion => {
+                if let Some(r) = self.last_region {
+                    self.complete(r);
+                }
+            }
+            RegionAction::CaptureSelection => self.try_complete(),
+        }
+    }
+
+    /// The wheel over the overlay: resize the magnifier (keeping its cell size) or zoom it
+    /// (keeping its size); Ctrl swaps the two.
+    fn wheel(&mut self, up: bool, ctrl: bool, scaling: f32) {
+        if !self.opts.show_magnifier {
+            return;
+        }
+        if self.magnifier_hidden {
+            if up {
+                self.magnifier_hidden = false;
+                self.revision += 1;
+            }
+            return;
+        }
+        let zoom = self.opts.wheel_zooms != ctrl;
+        let size = self.opts.magnifier_size.clamp(50, 500);
+        let n = normalize_count(self.opts.magnifier_count, size, scaling);
+        if zoom {
+            self.opts.magnifier_count = normalize_count(n + if up { -2 } else { 2 }, size, scaling);
         } else {
-            self.outcome = Some(Outcome::Cancelled);
+            let n2 = n + if up { 2 } else { -2 };
+            let new_size = (size as f64 / n as f64 * n2 as f64).round_ties_even() as i32;
+            if new_size < 50 && size == 50 {
+                self.magnifier_hidden = true;
+                self.revision += 1;
+                return;
+            }
+            let new_size = new_size.clamp(50, 500);
+            if new_size == size {
+                return;
+            }
+            self.opts.magnifier_size = new_size;
+            self.opts.magnifier_count = normalize_count(n2.clamp(3, 35), new_size, scaling);
         }
+        self.opts_changed = true;
         self.revision += 1;
     }
+}
 
-    fn move_anchor(&mut self, dx: i32, dy: i32) {
-        if let Some(a) = &mut self.anchor {
-            a.x += dx;
-            a.y += dy;
-        }
+/// The centre of a resize node on a selection (no 0.5 offset), in desktop pixels.
+fn node_centre(r: &Rect, n: Node) -> (f32, f32) {
+    let (l, t, rr, b) = (r.x as f32, r.y as f32, (r.x + r.w) as f32, (r.y + r.h) as f32);
+    let (cx, cy) = ((l + rr) / 2.0, (t + b) / 2.0);
+    match n {
+        Node::TopLeft => (l, t),
+        Node::TopCenter => (cx, t),
+        Node::TopRight => (rr, t),
+        Node::RightCenter => (rr, cy),
+        Node::BottomRight => (rr, b),
+        Node::BottomCenter => (cx, b),
+        Node::BottomLeft => (l, b),
+        Node::LeftCenter => (l, cy),
     }
+}
+
+/// SelectionResizeNode.Resize: right and bottom edges add the delta; left and top move by it,
+/// keeping at least one pixel.
+fn resize(start: Rect, n: Node, dx: i32, dy: i32) -> Rect {
+    let (mut l, mut t, mut r, mut b) = (start.x, start.y, start.x + start.w, start.y + start.h);
+    let left = matches!(n, Node::TopLeft | Node::LeftCenter | Node::BottomLeft);
+    let right = matches!(n, Node::TopRight | Node::RightCenter | Node::BottomRight);
+    let top = matches!(n, Node::TopLeft | Node::TopCenter | Node::TopRight);
+    let bottom = matches!(n, Node::BottomLeft | Node::BottomCenter | Node::BottomRight);
+    if left {
+        l += dx.min(start.w - 1);
+    }
+    if right {
+        r = (r + dx).max(l + 1);
+    }
+    if top {
+        t += dy.min(start.h - 1);
+    }
+    if bottom {
+        b = (b + dy).max(t + 1);
+    }
+    Rect::new(l, t, r - l, b - t)
 }
 
 /// Width, height, length and angle of a ruler line from `a` to `b` (pixels inclusive, angle
@@ -205,6 +677,74 @@ fn hex(c: [u8; 4]) -> String {
     format!("#{:02X}{:02X}{:02X}", c[2], c[1], c[0])
 }
 
+/// ShareX's pixel info codes (CodeMenuEntryPixelInfo.Parse), replaced in its order. `c` is
+/// BGRA.
+pub fn pixel_info(format: &str, c: [u8; 4], x: i32, y: i32) -> String {
+    let (r, g, b) = (c[2], c[1], c[0]);
+    let mut s = format.to_string();
+    fn ci(s: &str, pat: &str, with: &str) -> String {
+        let lower = s.to_lowercase();
+        let p = pat.to_lowercase();
+        let mut out = String::new();
+        let mut i = 0;
+        while let Some(at) = lower[i..].find(&p) {
+            out.push_str(&s[i..i + at]);
+            out.push_str(with);
+            i += at + p.len();
+        }
+        out.push_str(&s[i..]);
+        out
+    }
+    for (code, v) in [("$r255", r), ("$g255", g), ("$b255", b)] {
+        s = ci(&s, code, &v.to_string());
+    }
+    for (code, v) in [("$rHEX", r), ("$gHEX", g), ("$bHEX", b)] {
+        s = s.replace(code, &format!("{v:02X}"));
+    }
+    for (code, v) in [("$rhex", r), ("$ghex", g), ("$bhex", b)] {
+        s = ci(&s, code, &format!("{v:02x}"));
+    }
+    s = s.replace("$HEX", &format!("{r:02X}{g:02X}{b:02X}"));
+    s = ci(&s, "$hex", &format!("{r:02x}{g:02x}{b:02x}"));
+    let (cc, m, yy, k) = if (r, g, b) == (0, 0, 0) {
+        (0.0, 0.0, 0.0, 1.0)
+    } else {
+        let (c1, m1, y1) = (1.0 - r as f64 / 255.0, 1.0 - g as f64 / 255.0, 1.0 - b as f64 / 255.0);
+        let k = c1.min(m1).min(y1);
+        ((c1 - k) / (1.0 - k), (m1 - k) / (1.0 - k), (y1 - k) / (1.0 - k), k)
+    };
+    let pct = |v: f64| {
+        let v = (v * 100.0 * 100.0).round() / 100.0;
+        if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{v}") }
+    };
+    for (code, v) in [("$c100", cc), ("$m100", m), ("$y100", yy), ("$k100", k)] {
+        s = ci(&s, code, &pct(v));
+    }
+    s = ci(&s, "$name", crate::colors::name_of(r, g, b));
+    s = ci(&s, "$x", &x.to_string());
+    s = ci(&s, "$y", &y.to_string());
+    s = ci(&s, "$n", "\n");
+    // $r1{n}: 0..1 with n decimals.
+    for (code, v) in [("$r1{", r), ("$g1{", g), ("$b1{", b)] {
+        loop {
+            let lower = s.to_lowercase();
+            let Some(at) = lower.find(code) else { break };
+            let rest = &s[at + code.len()..];
+            let Some(close) = rest.find('}') else { break };
+            let n: usize = rest[..close].trim().parse::<usize>().unwrap_or(3).min(15);
+            let value = format!("{:.*}", n, v as f64 / 255.0);
+            s = format!("{}{}{}", &s[..at], value, &rest[close + 1..]);
+        }
+    }
+    for (code, v) in [("$r1", r), ("$g1", g), ("$b1", b)] {
+        s = ci(&s, code, &format!("{:.3}", v as f64 / 255.0));
+    }
+    for (code, v) in [("$r", r), ("$g", g), ("$b", b)] {
+        s = ci(&s, code, &v.to_string());
+    }
+    s
+}
+
 /// Textures of one monitor's frozen frame: smooth for the full view, nearest for the loupe.
 #[derive(Clone, Copy)]
 pub struct FrameTex {
@@ -219,287 +759,424 @@ pub struct Effects {
     pub nudge: Option<(i32, i32)>,
 }
 
+/// The overlay's colours: the accent, its halo (black or white, whichever contrasts more),
+/// and the label colours of the theme.
+struct Ink {
+    accent: Color32,
+    halo: Color32,
+    label_bg: Color32,
+    label_border: Color32,
+    label_text: Color32,
+}
+
+fn ink(dark: bool) -> Ink {
+    let sx = crate::sx::Sx::of(dark);
+    let accent = sx.accent;
+    // WCAG contrast of the accent against black and white.
+    let lin = |c: u8| {
+        let c = c as f64 / 255.0;
+        if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let l = 0.2126 * lin(accent.r()) + 0.7152 * lin(accent.g()) + 0.0722 * lin(accent.b());
+    let halo = if (l + 0.05) / 0.05 >= 1.05 / (l + 0.05) { Color32::BLACK } else { Color32::WHITE };
+    Ink { accent, halo, label_bg: sx.bg_main, label_border: sx.border, label_text: sx.text }
+}
+
 /// Draws one monitor's overlay window and feeds its input into the session.
-///
-/// The look follows ShareX's region capture: a light dim, the selection with a black line
-/// under marching white dashes, blue information labels in Verdana, and a round magnifier
-/// beside the pointer.
 pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Option<FrameTex>, fx: &mut Effects) {
     let ppp = ui.ctx().pixels_per_point();
     let origin = monitor.rect;
     let full = ui.max_rect();
-    let to_local = |p: Point| -> Pos2 { pos2((p.x - origin.x) as f32 / ppp, (p.y - origin.y) as f32 / ppp) };
-    let rect_local = |r: Rect| -> ERect { ERect::from_min_max(to_local(Point::new(r.x, r.y)), to_local(Point::new(r.right(), r.bottom()))) };
+    let to_local = |p: (f32, f32)| -> Pos2 { pos2((p.0 - origin.x as f32) / ppp, (p.1 - origin.y as f32) / ppp) };
+    let rect_local = |r: Rect| -> ERect { ERect::from_min_max(to_local((r.x as f32, r.y as f32)), to_local((r.right() as f32, r.bottom() as f32))) };
 
     // ---- input ----
-    let (pos, pressed, released, secondary, scroll, space, keys, time) = ui.input(|i| {
+    let ready = s.opened.elapsed() >= INPUT_DELAY;
+    let input = ui.input(|i| {
         let mut nudge = (0, 0);
         let step = if i.modifiers.shift { 10 } else { 1 };
-        for (key, dx, dy) in [
-            (egui::Key::ArrowLeft, -1, 0),
-            (egui::Key::ArrowRight, 1, 0),
-            (egui::Key::ArrowUp, 0, -1),
-            (egui::Key::ArrowDown, 0, 1),
-        ] {
+        for (key, dx, dy) in [(egui::Key::ArrowLeft, -1, 0), (egui::Key::ArrowRight, 1, 0), (egui::Key::ArrowUp, 0, -1), (egui::Key::ArrowDown, 0, 1)] {
             if i.key_pressed(key) {
                 nudge = (nudge.0 + dx * step, nudge.1 + dy * step);
             }
         }
+        let pressed = |b| i.pointer.button_pressed(b);
+        let released = |b| i.pointer.button_released(b);
+        // One step per wheel notch, as ShareX reads PointerWheelChanged.
+        let wheel: f32 = i.raw.events.iter().filter_map(|e| if let egui::Event::MouseWheel { delta, .. } = e { Some(delta.y) } else { None }).find(|d| *d != 0.0).unwrap_or(0.0);
         (
             i.pointer.latest_pos(),
-            i.pointer.primary_pressed(),
-            i.pointer.primary_released(),
-            i.pointer.secondary_pressed(),
-            i.smooth_scroll_delta.y,
-            i.key_down(egui::Key::Space),
-            (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::C), nudge, i.key_pressed(egui::Key::P), i.key_pressed(egui::Key::F1)),
-            i.time,
+            (pressed(egui::PointerButton::Primary), i.pointer.button_double_clicked(egui::PointerButton::Primary), released(egui::PointerButton::Primary)),
+            (pressed(egui::PointerButton::Secondary), released(egui::PointerButton::Secondary)),
+            (pressed(egui::PointerButton::Middle), pressed(egui::PointerButton::Extra1), pressed(egui::PointerButton::Extra2)),
+            (wheel, i.modifiers.ctrl, i.modifiers.shift),
+            (i.key_released(egui::Key::Escape), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Space), i.key_pressed(egui::Key::Backtick), i.key_pressed(egui::Key::Delete), i.key_pressed(egui::Key::C), nudge),
         )
     });
-    let (escape, enter, copy_colour, nudge, pin, f1) = keys;
+    let (pos, (l_down, l_double, l_up), (r_down, r_up), (m_down, x1_down, x2_down), (scroll, ctrl, shift), (escape, enter, space, tilde, delete, key_c, nudge)) = input;
 
     if let Some(pos) = pos {
-        let p = Point::new(origin.x + (pos.x * ppp).round() as i32, origin.y + (pos.y * ppp).round() as i32);
-        if space && s.anchor.is_some() {
-            s.move_anchor(p.x - s.cursor.x, p.y - s.cursor.y);
-        }
-        s.set_cursor(p);
+        let p = Point::new(origin.x + (pos.x * ppp).floor() as i32, origin.y + (pos.y * ppp).floor() as i32);
+        s.set_cursor(p, ctrl, shift);
+    } else if s.interaction == Interaction::Creating {
+        // Shift or Ctrl pressed or let go while drawing apply at once.
+        let p = s.cursor;
+        s.create(p, ctrl, shift);
     }
-    if pressed {
-        s.press();
+    if l_down {
+        s.press(l_double);
     }
-    if released {
-        s.release();
-    }
-    if secondary || escape {
-        s.cancel_or_back();
-    }
-    // Ruler: Enter or C copies the measurement (the line being drawn, else the last one).
-    let ruler_line = if s.purpose == Purpose::Ruler { s.anchor.filter(|_| s.dragged).map(|a| (a, s.cursor)).or(s.measured) } else { None };
-    if s.purpose == Purpose::Ruler && (enter || copy_colour) {
-        if let Some((a, b)) = ruler_line {
-            s.outcome = Some(Outcome::Text(ruler_text(a, b)));
-        }
-    } else if enter {
-        if let Some(r) = s.active() {
-            s.outcome = Some(Outcome::Region(r));
-        } else if s.purpose == Purpose::ColorPicker {
+    if l_up {
+        if s.purpose == Purpose::ColorPicker {
             if let Some(c) = s.pixel_at(s.cursor) {
                 s.outcome = Some(Outcome::Color(hex(c)));
             }
         }
+        s.release();
     }
-    if pin && s.purpose == Purpose::Screenshot {
-        if let Some(r) = s.active() {
-            s.outcome = Some(Outcome::Pin(r));
-        }
+    if r_down {
+        s.right_press();
     }
-    if copy_colour && s.purpose != Purpose::Ruler {
-        if let Some(c) = s.pixel_at(s.cursor) {
-            s.outcome = Some(Outcome::Color(hex(c)));
-        }
+    if r_up {
+        s.right_release();
     }
-    if f1 {
-        s.tips = !s.tips;
-        s.revision += 1;
+    if m_down {
+        s.run(s.opts.middle);
+    }
+    if x1_down {
+        s.run(s.opts.x1);
+    }
+    if x2_down {
+        s.run(s.opts.x2);
     }
     if scroll != 0.0 {
-        s.zoom = (s.zoom * if scroll > 0.0 { 1.25 } else { 0.8 }).clamp(4.0, 24.0);
-        s.revision += 1;
+        s.wheel(scroll > 0.0, ctrl, ppp);
     }
-    if nudge != (0, 0) {
-        fx.nudge = Some(nudge);
+    if escape {
+        s.outcome = Some(Outcome::Cancelled);
     }
-    ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+    let ruler_line = if s.purpose == Purpose::Ruler { (s.interaction == Interaction::Creating).then_some((s.anchor, s.cursor)).or(s.measured) } else { None };
+    if ready {
+        match s.purpose {
+            Purpose::Ruler => {
+                if enter || key_c {
+                    if let Some((a, b)) = ruler_line {
+                        s.outcome = Some(Outcome::Text(ruler_text(a, b)));
+                    }
+                }
+            }
+            Purpose::ColorPicker => {
+                if enter || key_c {
+                    if let Some(c) = s.pixel_at(s.cursor) {
+                        s.outcome = Some(Outcome::Color(hex(c)));
+                    }
+                }
+            }
+            _ => {
+                if enter {
+                    s.try_complete();
+                }
+                if space {
+                    let d = s.desktop();
+                    s.complete(d);
+                }
+                if tilde {
+                    s.run(RegionAction::CaptureActiveMonitor);
+                }
+                if delete && s.selection.is_some() {
+                    s.set_selection(None);
+                    s.update_hover();
+                }
+            }
+        }
+        if nudge != (0, 0) {
+            fx.nudge = Some(nudge);
+        }
+    }
+    let over_node = s.nodes_visible() && s.node_at(s.cursor).is_some();
+    ui.ctx().set_cursor_icon(match s.interaction {
+        Interaction::Moving { .. } | Interaction::Resizing { .. } => egui::CursorIcon::Grabbing,
+        _ if over_node => egui::CursorIcon::Grab,
+        _ => egui::CursorIcon::Crosshair,
+    });
 
     // ---- paint ----
     let painter = ui.painter().clone();
     if let Some(t) = tex {
         painter.image(t.linear, full, ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     }
+    let ink = ink(s.dark);
+    let px = 1.0 / ppp;
 
-    // ShareX dims the screen by 20 % and leaves the active area clear.
-    let dim = Color32::from_black_alpha(51);
+    // Dim, leaving the active area clear (unless "dim all except selection" and nothing is
+    // selected yet).
+    let alpha = s.opts.dim_alpha();
     let active = s.active();
-    let hole = active.and_then(|a| a.intersect(&origin)).map(rect_local);
-    match hole {
-        Some(h) => {
-            // Four bands around the hole, so the selected pixels are never blended over.
-            painter.rect_filled(ERect::from_min_max(full.min, pos2(full.max.x, h.min.y)), 0.0, dim);
-            painter.rect_filled(ERect::from_min_max(pos2(full.min.x, h.max.y), full.max), 0.0, dim);
-            painter.rect_filled(ERect::from_min_max(pos2(full.min.x, h.min.y), pos2(h.min.x, h.max.y)), 0.0, dim);
-            painter.rect_filled(ERect::from_min_max(pos2(h.max.x, h.min.y), pos2(full.max.x, h.max.y)), 0.0, dim);
-        }
-        None => {
-            painter.rect_filled(full, 0.0, dim);
+    if alpha > 0 {
+        let dim = Color32::from_black_alpha(alpha);
+        let pending = matches!(s.interaction, Interaction::PendingHover) || s.valid_selection().is_none() && s.interaction == Interaction::None;
+        let clear = if s.opts.dim_all_except_selection && pending { None } else { active };
+        match clear.and_then(|a| a.intersect(&origin)).map(rect_local) {
+            Some(h) => {
+                for r in [
+                    ERect::from_min_max(full.min, pos2(full.max.x, h.min.y)),
+                    ERect::from_min_max(pos2(full.min.x, h.min.y), pos2(h.min.x, h.max.y)),
+                    ERect::from_min_max(pos2(h.max.x, h.min.y), pos2(full.max.x, h.max.y)),
+                    ERect::from_min_max(pos2(full.min.x, h.max.y), full.max),
+                ] {
+                    if r.width() > 0.0 && r.height() > 0.0 {
+                        painter.rect_filled(r, 0.0, dim);
+                    }
+                }
+            }
+            None => {
+                painter.rect_filled(full, 0.0, dim);
+            }
         }
     }
 
-    let desktop = s.desktop();
-    let cursor_here = origin.contains(s.cursor);
-    let c = to_local(s.cursor);
-
+    // The "ant" outline through the outermost pixels: accent, then the halo's dashes.
+    let ant = |a: (f32, f32), b: (f32, f32)| {
+        let (pa, pb) = (to_local(a), to_local(b));
+        painter.line_segment([pa, pb], Stroke::new(px, ink.accent));
+        painter.extend(egui::Shape::dashed_line(&[pa, pb], Stroke::new(px, ink.halo.gamma_multiply(230.0 / 255.0)), 5.0 * px, 5.0 * px));
+    };
     if let Some(a) = active {
-        let r = rect_local(a).expand(0.5 / ppp);
-        let path = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
-        let px = 1.0 / ppp;
-        painter.add(egui::Shape::line(path.to_vec(), Stroke::new(px, Color32::BLACK)));
-        // The dashes march while a selection is being drawn, at ShareX's 15 px a second.
-        let offset = if s.dragged { (time as f32 * 15.0) % 10.0 } else { 0.0 };
-        painter.extend(egui::Shape::dashed_line_with_offset(&path, Stroke::new(px, Color32::WHITE), &[5.0], &[5.0], offset));
-        if s.dragged {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
-        }
+        let (l, t) = (a.x as f32 + 0.5, a.y as f32 + 0.5);
+        let (r, b) = (l + (a.w - 1).max(0) as f32, t + (a.h - 1).max(0) as f32);
+        ant((l, t), (r, t));
+        ant((l, t), (l, b));
+        ant((r, t), (r, b));
+        ant((l, b), (r, b));
         if let Some((p, q)) = ruler_line {
-            let (lp, lq) = (to_local(p), to_local(q));
-            painter.line_segment([lp, lq], Stroke::new(3.0 / ppp, Color32::BLACK));
-            painter.line_segment([lp, lq], Stroke::new(1.0 / ppp, Color32::WHITE));
+            let (lp, lq) = (to_local((p.x as f32 + 0.5, p.y as f32 + 0.5)), to_local((q.x as f32 + 0.5, q.y as f32 + 0.5)));
+            painter.line_segment([lp, lq], Stroke::new(3.0 * px, ink.halo));
+            painter.line_segment([lp, lq], Stroke::new(px, ink.accent));
         }
+    }
+    // The centre crosshair of a selection: a 21 px pixel cross, halo then accent.
+    if let Some(sel) = s.selection.filter(|r| r.w > 0 && r.h > 0 && s.opts.center_crosshair && s.purpose != Purpose::Ruler) {
+        let (cx, cy) = (((sel.x as f32 + sel.right() as f32) / 2.0).floor(), ((sel.y as f32 + sel.bottom() as f32) / 2.0).floor());
+        for (dx, colour) in [(-1.0, ink.halo), (0.0, ink.accent)] {
+            let (x, y) = (cx + dx, cy + dx);
+            painter.rect_filled(ERect::from_min_max(to_local((x - 10.0, y)), to_local((x + 11.0, y + 1.0))), 0.0, colour);
+            painter.rect_filled(ERect::from_min_max(to_local((x, y - 10.0)), to_local((x + 1.0, y + 11.0))), 0.0, colour);
+        }
+    }
+    // The screen crosshair: across every monitor, with a 5 px gap around the pointer.
+    if s.opts.screen_crosshair && !matches!(s.purpose, Purpose::ColorPicker) {
+        let d = s.desktop();
+        let (x, y) = (s.cursor.x as f32 + 0.5, s.cursor.y as f32 + 0.5);
+        let (l, t, r, b) = (d.x as f32, d.y as f32, d.right() as f32, d.bottom() as f32);
+        for (a, z) in [((l, y), (x - 5.0, y)), ((x + 5.0, y), (r, y)), ((x, t), (x, y - 5.0)), ((x, y + 5.0), (x, b))] {
+            if z.0 > a.0 || z.1 > a.1 {
+                ant(a, z);
+            }
+        }
+    }
+    // Resize nodes: 15 px white circles with a soft shadow.
+    if s.nodes_visible() {
+        let sel = s.selection.unwrap();
+        for n in NODES {
+            let c = to_local(node_centre(&sel, n));
+            let r = 7.5 * px;
+            let shadow = egui::epaint::Shadow { offset: [0, 0], blur: (8.0 * px).round().max(1.0) as u8, spread: 0, color: Color32::from_black_alpha(0x64) };
+            painter.add(shadow.as_shape(ERect::from_center_size(c, vec2(15.0 * px, 15.0 * px)), CornerRadius::same(255)));
+            painter.circle_filled(c, r, Color32::WHITE);
+        }
+    }
 
-        // "X: Y: W: H:" above the area's top-left, on the monitor that holds that corner.
-        let anchor_px = Point::new(a.x, a.y);
-        if origin.contains(anchor_px) || (a.intersect(&origin).is_some() && !s.monitors.iter().any(|m| m.rect.contains(anchor_px))) {
+    // ---- HUD: magnifier and pointer info, then the selection size label ----
+    let cursor_here = origin.contains(s.cursor);
+    let busy = matches!(s.interaction, Interaction::Moving { .. } | Interaction::Resizing { .. });
+    let _ = busy;
+    if cursor_here {
+        let info = s.opts.show_info.then(|| match (&s.opts.custom_info, s.pixel_at(s.cursor)) {
+            (Some(f), Some(c)) if !f.is_empty() => pixel_info(f, c, s.cursor.x, s.cursor.y),
+            (Some(_), Some(c)) => format!("RGB: {}, {}, {}\nHex: {}\nX: {} Y: {}", c[2], c[1], c[0], &hex(c)[1..], s.cursor.x, s.cursor.y),
+            (Some(_), None) => format!("X: {} Y: {}", s.cursor.x, s.cursor.y),
+            (None, _) if s.purpose == Purpose::ColorPicker => match s.pixel_at(s.cursor) {
+                Some(c) => format!("X: {} Y: {}\nR: {} G: {} B: {}\nHex: {}", s.cursor.x, s.cursor.y, c[2], c[1], c[0], hex(c)),
+                None => format!("X: {} Y: {}", s.cursor.x, s.cursor.y),
+            },
+            (None, _) => format!("X: {} Y: {}", s.cursor.x, s.cursor.y),
+        });
+        let magnifier = s.opts.show_magnifier && !s.magnifier_hidden;
+        let c = to_local((s.cursor.x as f32, s.cursor.y as f32));
+        draw_hud(&painter, s, monitor, tex.filter(|_| magnifier), c, full, ppp, info.as_deref(), &ink);
+    }
+    if s.opts.show_info && s.purpose != Purpose::ColorPicker {
+        if let Some(a) = active {
             let text = match ruler_line {
                 Some((p, q)) => ruler_text(p, q),
-                None => format!("X: {} Y: {} W: {} H: {}", a.x - desktop.x, a.y - desktop.y, a.w, a.h),
+                None => format!("X: {} Y: {} W: {} H: {}", a.x, a.y, a.w.max(1), a.h.max(1)),
             };
-            let size = info_size(&painter, &text);
-            let mut at = pos2(r.min.x.max(full.min.x), r.min.y - size.y - 3.0);
-            if at.y < full.min.y + 2.0 {
-                at = pos2(r.min.x.max(full.min.x) + 3.0, r.min.y.max(full.min.y) + 3.0);
+            // Below the area, on the monitor holding its bottom-left; else above it.
+            let below = Point::new(a.x, a.bottom().max(a.y + 1) - 1);
+            let size = label_size(&painter, &text);
+            let below_y = rect_local(a).max.y + 8.0;
+            let on_here = |p: Point| origin.contains(p) || (!s.monitors.iter().any(|m| m.rect.contains(p)) && a.intersect(&origin).is_some());
+            let (at, mine) = if on_here(below) && below_y + size.y <= full.max.y {
+                (pos2(rect_local(a).min.x, below_y), true)
+            } else if on_here(Point::new(a.x, a.y)) && !(origin.contains(below) && below_y + size.y <= full.max.y) {
+                (pos2(rect_local(a).min.x, rect_local(a).min.y - size.y), true)
+            } else {
+                (Pos2::ZERO, false)
+            };
+            if mine {
+                label(&painter, &text, at, full, false, &ink);
             }
-            info_box(&painter, &text, at, full);
         }
-    }
-
-    if cursor_here {
-        let mut lines = format!("X: {} Y: {}", s.cursor.x - desktop.x, s.cursor.y - desktop.y);
-        if s.purpose == Purpose::ColorPicker {
-            if let Some(col) = s.pixel_at(s.cursor) {
-                lines.push_str(&format!("\nR: {} G: {} B: {}\nHex: {}", col[2], col[1], col[0], hex(col)));
-            }
-        }
-        let text = if s.dragged { None } else { Some(lines) };
-        if let Some(t) = tex {
-            draw_magnifier(&painter, s, monitor, t, c, full, ppp, text.as_deref());
-        } else if let Some(text) = &text {
-            info_box(&painter, text, c + vec2(10.0, 10.0), full);
-        }
-        draw_tips(&painter, s, full);
     }
 }
 
-const INFO_PAD: egui::Vec2 = vec2(5.0, 3.0);
+const LABEL_PAD: egui::Vec2 = vec2(7.0, 4.0);
 
-fn info_size(painter: &egui::Painter, text: &str) -> egui::Vec2 {
-    painter.layout(text.to_string(), theme::info(12.0), Color32::WHITE, f32::INFINITY).size() + INFO_PAD * 2.0
+fn label_size(painter: &egui::Painter, text: &str) -> egui::Vec2 {
+    painter.layout(text.to_string(), theme::semibold(12.0), Color32::WHITE, f32::INFINITY).size() + LABEL_PAD * 2.0 + vec2(2.0, 2.0)
 }
 
-/// ShareX's information label: white text on translucent blue, with a light outer and a
-/// dark inner border. Kept inside `bounds`.
-fn info_box(painter: &egui::Painter, text: &str, at: Pos2, bounds: ERect) -> ERect {
-    let galley = painter.layout(text.to_string(), theme::info(12.0), Color32::WHITE, f32::INFINITY);
-    let size = galley.size() + INFO_PAD * 2.0;
-    let x = at.x.clamp(bounds.min.x + 2.0, (bounds.max.x - size.x - 2.0).max(bounds.min.x + 2.0));
-    let y = at.y.clamp(bounds.min.y + 2.0, (bounds.max.y - size.y - 2.0).max(bounds.min.y + 2.0));
+/// ShareX's HUD label: padding 7,4, radius 5, the main background, a 1 px border, 12 px
+/// semibold text. Kept inside `bounds`.
+fn label(painter: &egui::Painter, text: &str, at: Pos2, bounds: ERect, centred: bool, ink: &Ink) -> ERect {
+    let galley = painter.layout(text.to_string(), theme::semibold(12.0), ink.label_text, f32::INFINITY);
+    let size = galley.size() + LABEL_PAD * 2.0 + vec2(2.0, 2.0);
+    let x = at.x.clamp(bounds.min.x, (bounds.max.x - size.x).max(bounds.min.x));
+    let y = at.y.clamp(bounds.min.y, (bounds.max.y - size.y).max(bounds.min.y));
     let rect = ERect::from_min_size(pos2(x.round(), y.round()), size);
-    painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(42, 131, 199, 200));
-    painter.rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 150)), StrokeKind::Outside);
-    painter.rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 81, 145, 150)), StrokeKind::Inside);
-    painter.galley(rect.min + INFO_PAD, galley, Color32::WHITE);
+    painter.rect_filled(rect, CornerRadius::same(5), ink.label_bg);
+    painter.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, ink.label_border), StrokeKind::Inside);
+    let gx = if centred { rect.center().x - galley.size().x / 2.0 } else { rect.min.x + 1.0 + LABEL_PAD.x };
+    painter.galley(pos2(gx, rect.min.y + 1.0 + LABEL_PAD.y), galley, ink.label_text);
     rect
 }
 
+/// The magnifier panel beside the pointer: the magnifier, then the pointer info under it, 10
+/// apart; 18 from the pointer, flipped left or up when it would leave the monitor.
 #[allow(clippy::too_many_arguments)]
-fn draw_magnifier(painter: &egui::Painter, s: &Session, monitor: &MonitorInfo, tex: FrameTex, c: Pos2, full: ERect, ppp: f32, text: Option<&str>) {
-    // Snap the cell size to whole physical pixels so the magnified grid is exact.
-    let cell = (s.zoom * ppp).round().max(2.0) / ppp;
-    let side = cell * LOUPE_CELLS as f32;
-    let text_size = text.map(|t| info_size(painter, t)).unwrap_or(egui::Vec2::ZERO);
-    let gap = 10.0;
-    let block = vec2(side.max(text_size.x), side + if text.is_some() { text_size.y + 4.0 } else { 0.0 });
-    let mut at = pos2(c.x + gap, c.y + gap);
-    if at.x + block.x > full.max.x - 2.0 {
-        at.x = c.x - gap - block.x;
+fn draw_hud(painter: &egui::Painter, s: &Session, monitor: &MonitorInfo, tex: Option<FrameTex>, c: Pos2, full: ERect, ppp: f32, info: Option<&str>, ink: &Ink) {
+    let size = s.opts.magnifier_size.clamp(50, 500) as f32;
+    let outer = size + 2.0;
+    let info_size = info.map(|t| label_size(painter, t)).unwrap_or(egui::Vec2::ZERO);
+    let mag_h = if tex.is_some() { outer } else { 0.0 };
+    let w = if tex.is_some() { outer.max(info_size.x) } else { info_size.x };
+    let h = mag_h + if tex.is_some() && info.is_some() { 10.0 } else { 0.0 } + info_size.y;
+    if w <= 0.0 || h <= 0.0 {
+        return;
     }
-    if at.y + block.y > full.max.y - 2.0 {
-        at.y = c.y - gap - block.y;
+    let offset = 18.0;
+    let mut x = c.x + offset;
+    if x + w > full.max.x {
+        x = c.x - w - offset;
     }
-    at = pos2((at.x * ppp).round() / ppp, (at.y * ppp).round() / ppp);
-    let view = ERect::from_min_size(at, vec2(side, side));
-    let centre = view.center();
-    let radius = side / 2.0;
-
-    // The magnified pixels, as a textured disc.
-    let half = LOUPE_CELLS / 2;
-    let (mw, mh) = (monitor.rect.w as f32, monitor.rect.h as f32);
-    let lx = (s.cursor.x - monitor.rect.x - half) as f32;
-    let ly = (s.cursor.y - monitor.rect.y - half) as f32;
-    let uv = ERect::from_min_max(pos2(lx / mw, ly / mh), pos2((lx + LOUPE_CELLS as f32) / mw, (ly + LOUPE_CELLS as f32) / mh));
-    let uv_at = |p: Pos2| pos2(uv.min.x + (p.x - view.min.x) / side * uv.width(), uv.min.y + (p.y - view.min.y) / side * uv.height());
-    let mut mesh = egui::Mesh::with_texture(tex.nearest);
-    let segments = 72u32;
-    mesh.vertices.push(egui::epaint::Vertex { pos: centre, uv: uv_at(centre), color: Color32::WHITE });
-    for k in 0..=segments {
-        let a = k as f32 / segments as f32 * std::f32::consts::TAU;
-        let p = centre + vec2(a.cos(), a.sin()) * radius;
-        mesh.vertices.push(egui::epaint::Vertex { pos: p, uv: uv_at(p), color: Color32::WHITE });
-        if k > 0 {
-            mesh.indices.extend_from_slice(&[0, k, k + 1]);
-        }
+    let mut y = c.y + offset;
+    if y + h > full.max.y {
+        y = c.y - h - offset;
     }
-    painter.add(egui::Shape::mesh(mesh));
-
-    // Pixel grid, clipped to the disc.
-    let chord = |d: f32| (radius * radius - d * d).max(0.0).sqrt();
-    if cell >= 5.0 {
-        let grid = Stroke::new(1.0 / ppp, Color32::from_black_alpha(75));
-        for i in 1..LOUPE_CELLS {
-            let o = i as f32 * cell - radius;
-            let h = chord(o);
-            painter.line_segment([pos2(centre.x + o, centre.y - h), pos2(centre.x + o, centre.y + h)], grid);
-            painter.line_segment([pos2(centre.x - h, centre.y + o), pos2(centre.x + h, centre.y + o)], grid);
-        }
+    x = x.clamp(full.min.x, (full.max.x - w).max(full.min.x));
+    y = y.clamp(full.min.y, (full.max.y - h).max(full.min.y));
+    let (x, y) = ((x * ppp).round() / ppp, (y * ppp).round() / ppp);
+    if let Some(tex) = tex {
+        let box_ = ERect::from_min_size(pos2(x + (w - outer) / 2.0, y), vec2(outer, outer));
+        draw_magnifier(painter, s, monitor, tex, box_, ppp, ink);
     }
-    // The centre row and column in light blue, leaving the centre pixel itself clear.
-    let band = Color32::from_rgba_unmultiplied(173, 216, 230, 125);
-    let reach = chord(cell / 2.0);
-    let inner = cell / 2.0;
-    for (a, b) in [(-reach, -inner), (inner, reach)] {
-        painter.line_segment([pos2(centre.x, centre.y + a), pos2(centre.x, centre.y + b)], Stroke::new(cell, band));
-        painter.line_segment([pos2(centre.x + a, centre.y), pos2(centre.x + b, centre.y)], Stroke::new(cell, band));
-    }
-    let pixel = ERect::from_center_size(centre, vec2(cell, cell));
-    painter.rect_stroke(pixel, 0.0, Stroke::new(1.0 / ppp, Color32::BLACK), StrokeKind::Inside);
-    painter.rect_stroke(pixel.shrink(1.0 / ppp), 0.0, Stroke::new(1.0 / ppp, Color32::WHITE), StrokeKind::Inside);
-    // White ring with a thin black edge, as ShareX.
-    painter.circle_stroke(centre, radius + 1.0, Stroke::new(2.0, Color32::WHITE));
-    painter.circle_stroke(centre, radius + 2.5, Stroke::new(1.0, Color32::BLACK));
-
-    if let Some(t) = text {
-        let at = pos2(view.center().x - text_size.x / 2.0, view.max.y + 6.0);
-        info_box(painter, t, at, full);
+    if let Some(t) = info {
+        let at = pos2(x + (w - info_size.x) / 2.0, y + mag_h + if tex.is_some() { 10.0 } else { 0.0 });
+        label(painter, t, at, full, true, ink);
     }
 }
 
-fn draw_tips(painter: &egui::Painter, s: &Session, full: ERect) {
-    let at = full.min + vec2(12.0, 12.0);
-    if !s.tips {
-        info_box(painter, "Press F1 to show hotkeys", at, full);
-        return;
+/// The magnifier (MagnifierPixelGrid): `count` x `count` pixels around the pointer, nearest
+/// neighbour, in a white ring with a black edge; the grid, the tinted centre row and column,
+/// and the centre pixel outlined black then white.
+fn draw_magnifier(painter: &egui::Painter, s: &Session, monitor: &MonitorInfo, tex: FrameTex, box_: ERect, ppp: f32, ink: &Ink) {
+    let size = box_.width() - 2.0;
+    let content = box_.shrink(1.0);
+    let count = normalize_count(s.opts.magnifier_count, s.opts.magnifier_size.clamp(50, 500), ppp);
+    let half = count / 2;
+    let (mw, mh) = (monitor.rect.w as f32, monitor.rect.h as f32);
+    let lx = (s.cursor.x - monitor.rect.x - half) as f32;
+    let ly = (s.cursor.y - monitor.rect.y - half) as f32;
+    let uv = ERect::from_min_max(pos2(lx / mw, ly / mh), pos2((lx + count as f32) / mw, (ly + count as f32) / mh));
+    let round = !s.opts.square_magnifier;
+    let centre = box_.center();
+    if round {
+        painter.circle_filled(centre, box_.width() / 2.0, Color32::WHITE);
+        // The pixels, as a textured disc.
+        let uv_at = |p: Pos2| pos2(uv.min.x + (p.x - content.min.x) / size * uv.width(), uv.min.y + (p.y - content.min.y) / size * uv.height());
+        let mut mesh = egui::Mesh::with_texture(tex.nearest);
+        let segments = 96u32;
+        let radius = size / 2.0;
+        mesh.vertices.push(egui::epaint::Vertex { pos: centre, uv: uv_at(centre), color: Color32::WHITE });
+        for k in 0..=segments {
+            let a = k as f32 / segments as f32 * std::f32::consts::TAU;
+            let p = centre + vec2(a.cos(), a.sin()) * radius;
+            mesh.vertices.push(egui::epaint::Vertex { pos: p, uv: uv_at(p), color: Color32::WHITE });
+            if k > 0 {
+                mesh.indices.extend_from_slice(&[0, k, k + 1]);
+            }
+        }
+        painter.add(egui::Shape::mesh(mesh));
+    } else {
+        painter.rect_filled(box_, 0.0, Color32::WHITE);
+        painter.image(tex.nearest, content, uv, Color32::WHITE);
     }
-    let mut lines: Vec<&str> = match s.purpose {
-        Purpose::ColorPicker => vec!["[Click] Copy colour", "[Enter] Copy colour"],
-        Purpose::Ruler => vec!["[Drag] Measure", "[Enter] or [C] Copy the measurement"],
-        Purpose::Scroll => vec!["[Click] The window to scroll", "[Drag] The area that scrolls", "Then: move the mouse to stop"],
-        Purpose::Record | Purpose::RecordGif => vec!["[Drag] Area to record", "[Click] Window or screen"],
-        _ => vec!["[Drag] Capture region", "[Click] Capture window or screen", "[Enter] Capture hovered window"],
+    // The grid in physical pixels, clipped to the disc for the round magnifier.
+    let clip = if round { None } else { Some(content) };
+    let radius = size / 2.0;
+    let inside = |r: ERect| -> Option<ERect> {
+        match clip {
+            Some(c) => Some(r.intersect(c)).filter(|r| r.is_positive()),
+            None => Some(r),
+        }
     };
-    if s.purpose == Purpose::Screenshot {
-        lines.extend(["[P] Pin to screen", "[C] Copy colour"]);
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    let edge = |k: i32, from: f32| snap(from + k as f32 * size / count as f32);
+    let (left, top, right, bottom) = (snap(content.min.x), snap(content.min.y), snap(content.max.x), snap(content.max.y));
+    let c = half;
+    let (cl, cr) = (edge(c, content.min.x), edge(c + 1, content.min.x));
+    let (ct, cb) = (edge(c, content.min.y), edge(c + 1, content.min.y));
+    let p1 = 1.0 / ppp;
+    let chord = |d: f32| (radius * radius - d * d).max(0.0).sqrt();
+    let fill = |r: ERect, colour: Color32| {
+        if round {
+            // Clip each band to the disc: cut its ends at the circle.
+            let (cx, cy) = (centre.x, centre.y);
+            let r = if r.width() > r.height() {
+                let h = chord(((r.min.y + r.max.y) / 2.0 - cy).abs());
+                r.intersect(ERect::from_min_max(pos2(cx - h, r.min.y), pos2(cx + h, r.max.y)))
+            } else {
+                let h = chord(((r.min.x + r.max.x) / 2.0 - cx).abs());
+                r.intersect(ERect::from_min_max(pos2(r.min.x, cy - h), pos2(r.max.x, cy + h)))
+            };
+            if r.is_positive() {
+                painter.rect_filled(r, 0.0, colour);
+            }
+        } else if let Some(r) = inside(r) {
+            painter.rect_filled(r, 0.0, colour);
+        }
+    };
+    let band = Color32::from_rgba_unmultiplied(ink.accent.r(), ink.accent.g(), ink.accent.b(), 75);
+    fill(ERect::from_min_max(pos2(left, ct), pos2(cl, cb - p1)), band);
+    fill(ERect::from_min_max(pos2(cr, ct), pos2(right, cb - p1)), band);
+    fill(ERect::from_min_max(pos2(cl, top), pos2(cr - p1, ct)), band);
+    fill(ERect::from_min_max(pos2(cl, cb), pos2(cr - p1, bottom)), band);
+    let grid = Color32::from_black_alpha(75);
+    for k in 1..count {
+        let xk = edge(k, content.min.x);
+        let yk = edge(k, content.min.y);
+        fill(ERect::from_min_max(pos2(xk - p1, top), pos2(xk, bottom)), grid);
+        fill(ERect::from_min_max(pos2(left, yk - p1), pos2(right, yk)), grid);
     }
-    lines.extend(["[Space] Move selection", "[Arrow keys] Move cursor (Shift: 10 px)", "[Mouse wheel] Magnifier zoom", "[Right click / Esc] Cancel", "[F1] Hide hotkeys"]);
-    info_box(painter, &lines.join("\n"), at, full);
+    let outline = |r: ERect, colour: Color32| painter.rect_stroke(r, 0.0, Stroke::new(p1, colour), StrokeKind::Inside);
+    outline(ERect::from_min_max(pos2(cl - p1, ct - p1), pos2(cr, cb)), Color32::BLACK);
+    outline(ERect::from_min_max(pos2(cl, ct), pos2(cr - p1, cb - p1)), Color32::WHITE);
+    // The black edge of the content.
+    if round {
+        painter.circle_stroke(centre, radius - 0.5 * p1, Stroke::new(1.0, Color32::BLACK));
+    } else {
+        painter.rect_stroke(content, 0.0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Inside);
+    }
 }
 
 #[cfg(test)]
@@ -515,12 +1192,17 @@ mod tests {
         WindowInfo { id: 1, rect: Rect::new(x, y, w, h), title: String::new(), app: String::new(), pid: 0 }
     }
 
+    fn at(s: &mut Session, x: i32, y: i32) {
+        s.set_cursor(Point::new(x, y), false, false);
+    }
+
     #[test]
     fn click_without_drag_captures_window_under_cursor() {
         let mut s = Session::new(monitors(), Point::new(500, 500));
         s.windows = vec![window(100, 100, 800, 600), window(0, 0, 2560, 1440)];
-        s.press();
-        s.set_cursor(Point::new(501, 501)); // jitter below the drag threshold
+        at(&mut s, 500, 500);
+        s.press(false);
+        at(&mut s, 502, 501); // jitter below ShareX's 4 px
         s.release();
         assert_eq!(s.outcome, Some(Outcome::Region(Rect::new(100, 100, 800, 600))));
     }
@@ -528,7 +1210,7 @@ mod tests {
     #[test]
     fn click_on_empty_desktop_captures_the_monitor() {
         let mut s = Session::new(monitors(), Point::new(-100, 50));
-        s.press();
+        s.press(false);
         s.release();
         assert_eq!(s.outcome, Some(Outcome::Region(Rect::new(-2560, 0, 2560, 1440))));
     }
@@ -536,8 +1218,8 @@ mod tests {
     #[test]
     fn drag_spans_monitors_and_is_pixel_inclusive() {
         let mut s = Session::new(monitors(), Point::new(-10, 10));
-        s.press();
-        s.set_cursor(Point::new(9, 29));
+        s.press(false);
+        at(&mut s, 9, 29);
         s.release();
         assert_eq!(s.outcome, Some(Outcome::Region(Rect::new(-10, 10, 20, 20))));
     }
@@ -545,22 +1227,113 @@ mod tests {
     #[test]
     fn drag_is_clipped_to_the_desktop() {
         let mut s = Session::new(monitors(), Point::new(10, 10));
-        s.press();
-        s.set_cursor(Point::new(100, 5000));
+        s.press(false);
+        at(&mut s, 100, 5000);
         s.release();
         assert_eq!(s.outcome, Some(Outcome::Region(Rect::new(10, 10, 91, 1430))));
     }
 
     #[test]
-    fn escape_first_abandons_drag_then_cancels() {
+    fn a_drag_smaller_than_five_pixels_captures_what_was_hovered() {
+        // As ShareX: hover is not recomputed during a drag, so a tiny drag that started on a
+        // window takes that window.
+        let mut s = Session::new(monitors(), Point::new(150, 150));
+        s.windows = vec![window(100, 100, 800, 600)];
+        at(&mut s, 150, 150);
+        s.press(false);
+        at(&mut s, 156, 152);
+        s.release();
+        assert_eq!(s.outcome, Some(Outcome::Region(Rect::new(100, 100, 800, 600))));
+    }
+
+    #[test]
+    fn shift_draws_a_square_and_ctrl_moves_the_area() {
+        let mut s = Session::new(monitors(), Point::new(100, 100));
+        s.press(false);
+        s.set_cursor(Point::new(160, 120), false, true);
+        assert_eq!(s.selection, Some(Rect::new(100, 100, 61, 61)));
+        s.set_cursor(Point::new(200, 200), false, false);
+        assert_eq!(s.selection, Some(Rect::new(100, 100, 101, 101)));
+        // Ctrl pressed while drawing: the area follows the pointer.
+        s.set_cursor(Point::new(200, 200), true, false);
+        s.set_cursor(Point::new(210, 205), true, false);
+        assert_eq!(s.selection, Some(Rect::new(110, 105, 101, 101)));
+    }
+
+    #[test]
+    fn without_quick_capture_the_area_can_be_moved_resized_and_completed() {
+        let mut s = Session::new(monitors(), Point::new(100, 100));
+        s.opts.quick_capture = false;
+        s.press(false);
+        at(&mut s, 199, 199);
+        s.release();
+        assert_eq!(s.outcome, None, "stays open");
+        assert!(s.nodes_visible());
+        // Drag from inside: move.
+        at(&mut s, 150, 150);
+        s.press(false);
+        at(&mut s, 160, 170);
+        s.release();
+        assert_eq!(s.selection, Some(Rect::new(110, 120, 100, 100)));
+        // The bottom-right node: resize.
+        at(&mut s, 210, 220);
+        s.press(false);
+        at(&mut s, 230, 240);
+        s.release();
+        assert_eq!(s.selection, Some(Rect::new(110, 120, 120, 120)));
+        s.try_complete();
+        assert_eq!(s.outcome, Some(Outcome::Region(Rect::new(110, 120, 120, 120))));
+    }
+
+    #[test]
+    fn mouse_actions_follow_the_options() {
+        let mut s = Session::new(monitors(), Point::new(-100, 50));
+        s.run(s.opts.x1);
+        assert_eq!(s.outcome, Some(Outcome::Region(Rect::new(-2560, 0, 7680, 1440))), "Mouse 4: fullscreen");
+        let mut s = Session::new(monitors(), Point::new(3000, 50));
+        s.run(s.opts.x2);
+        assert_eq!(s.outcome, Some(Outcome::Region(Rect::new(2560, 0, 2560, 1440))), "Mouse 5: active monitor");
+        // Right click with nothing selected cancels; while drawing it only drops the area.
         let mut s = Session::new(monitors(), Point::new(10, 10));
-        s.press();
-        s.set_cursor(Point::new(200, 200));
-        s.cancel_or_back();
-        assert_eq!(s.outcome, None);
-        assert_eq!(s.selection, None);
-        s.cancel_or_back();
+        s.press(false);
+        at(&mut s, 100, 100);
+        s.right_press();
+        s.right_release();
+        assert_eq!((s.outcome.clone(), s.selection), (None, None));
+        s.right_release();
         assert_eq!(s.outcome, Some(Outcome::Cancelled));
+    }
+
+    #[test]
+    fn the_wheel_resizes_or_zooms_the_magnifier_as_sharex() {
+        let mut s = Session::new(monitors(), Point::new(10, 10));
+        s.wheel(true, false, 1.0);
+        assert_eq!((s.opts.magnifier_size, s.opts.magnifier_count), (170, 17), "resize keeps the 10 px cells");
+        s.wheel(true, true, 1.0);
+        assert_eq!((s.opts.magnifier_size, s.opts.magnifier_count), (170, 15), "Ctrl zooms");
+        assert!(s.opts_changed);
+        let mut s = Session::new(monitors(), Point::new(10, 10));
+        s.opts.magnifier_size = 50;
+        s.opts.magnifier_count = 5;
+        s.wheel(false, false, 1.0);
+        assert!(s.magnifier_hidden, "smaller than 50 hides it for this capture");
+    }
+
+    #[test]
+    fn magnifier_counts_are_odd_and_fit_the_size() {
+        assert_eq!(normalize_count(15, 150, 1.0), 15);
+        assert_eq!(normalize_count(16, 150, 1.0), 17);
+        assert_eq!(normalize_count(40, 150, 1.0), 35);
+        assert_eq!(normalize_count(40, 50, 1.0), 15);
+        assert_eq!(normalize_count(2, 150, 1.0), 3);
+    }
+
+    #[test]
+    fn pixel_codes_replace_in_sharex_order() {
+        let c = [0x30, 0x20, 0x10, 255]; // BGRA: r 16, g 32, b 48
+        assert_eq!(pixel_info("X: $x, Y: $y$nR: $r, G: $g, B: $b$nHex: $hex", c, 5, 6), "X: 5, Y: 6\nR: 16, G: 32, B: 48\nHex: 102030");
+        assert_eq!(pixel_info("$r255 $HEX $rHEX $r1{2}", c, 0, 0), "16 102030 10 0.06");
+        assert_eq!(pixel_info("$k100", [0, 0, 0, 255], 0, 0), "100");
     }
 
     #[test]
@@ -568,6 +1341,13 @@ mod tests {
         let mut s = Session::new(monitors(), Point::new(2600, 1400));
         s.windows = vec![window(2500, 1300, 4000, 400)];
         assert_eq!(s.snap_target(), Some(Rect::new(2500, 1300, 2620, 140)));
+    }
+
+    #[test]
+    fn resize_nodes_keep_a_pixel() {
+        let r = Rect::new(10, 10, 20, 20);
+        assert_eq!(resize(r, Node::TopLeft, 100, 100), Rect::new(29, 29, 1, 1));
+        assert_eq!(resize(r, Node::RightCenter, -100, 0), Rect::new(10, 10, 1, 20));
     }
 }
 
@@ -580,8 +1360,8 @@ mod ruler_tests {
         let m = vec![MonitorInfo { id: "M".into(), rect: Rect::new(0, 0, 1920, 1080), scale: 1.0, primary: true, hdr: false, refresh_hz: 60.0 }];
         let mut s = Session::new(m, Point::new(100, 100));
         s.purpose = Purpose::Ruler;
-        s.press();
-        s.set_cursor(Point::new(400, 500));
+        s.press(false);
+        s.set_cursor(Point::new(400, 500), false, false);
         s.release();
         assert_eq!(s.outcome, None, "releasing keeps the ruler open");
         assert_eq!(s.measured, Some((Point::new(100, 100), Point::new(400, 500))));

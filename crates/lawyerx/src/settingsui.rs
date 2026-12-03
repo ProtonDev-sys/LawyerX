@@ -490,6 +490,7 @@ impl<'a> PageUi<'a> {
         number_box(self.ui(), &sx, value, min, max, step, decimals, en)
     }
 
+    #[cfg(test)]
     /// An integer number box.
     pub fn number_i(&mut self, value: &mut i64, min: i64, max: i64, step: i64) -> bool {
         let mut v = *value as f64;

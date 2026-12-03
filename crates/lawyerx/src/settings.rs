@@ -568,6 +568,7 @@ impl Settings {
         }
     }
 
+    #[cfg(test)]
     /// The steps that follow a capture.
     pub fn tasks_for(&self, workflow: Option<&Workflow>) -> Tasks {
         Tasks::of(&self.view_for(workflow), self.upload_to.as_deref())

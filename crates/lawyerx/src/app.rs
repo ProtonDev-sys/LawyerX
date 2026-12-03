@@ -214,7 +214,6 @@ struct ActiveOverlay {
     frames: Vec<(usize, Frame)>,
     t_hotkey: Instant,
     seen_revision: u64,
-    foreground: Option<lx_platform::WindowInfo>,
     /// The pointer when the hotkey was pressed, if screenshots show it.
     cursor: Option<wins::CursorShot>,
     /// Frame statistics for the log: frames drawn, total and slowest draw-and-present time.
@@ -1348,7 +1347,6 @@ impl App {
             return;
         }
         let t0 = Instant::now();
-        let foreground = wins::foreground_window();
         // Taken before the overlay covers the screen (the pointer is hidden under it).
         let cursor_shot = if self.capture_view().show_cursor && matches!(purpose, Purpose::Screenshot | Purpose::Pin) { wins::cursor_shot() } else { None };
         let mut cursor = wins::cursor_pos();
@@ -1375,7 +1373,14 @@ impl App {
         let mut session = Session::new(monitors.clone(), cursor);
         session.purpose = purpose;
         session.windows = wins::list_windows();
-        self.overlay = Some(ActiveOverlay { session, frames: Vec::new(), t_hotkey: t0, seen_revision: 0, foreground, cursor: cursor_shot, frames_drawn: 0, draw_total: Duration::ZERO, draw_max: Duration::ZERO });
+        session.dark = self.dark;
+        session.last_region = self.last_region;
+        // ShareX's region capture options: the capture's task settings; Pin to screen uses
+        // the defaults (as ShareX's PinToScreenFromScreen does).
+        let opts = if purpose == Purpose::Pin { crate::overlay::RegionOpts::default() } else { self.capture_view().region };
+        let scale = monitors.iter().find(|m| m.rect.contains(cursor)).map(|m| m.scale).unwrap_or(1.0);
+        session.set_opts(opts, scale);
+        self.overlay = Some(ActiveOverlay { session, frames: Vec::new(), t_hotkey: t0, seen_revision: 0, cursor: cursor_shot, frames_drawn: 0, draw_total: Duration::ZERO, draw_max: Duration::ZERO });
         let t_prep = t0.elapsed();
 
         let no_focus = std::env::var_os("LAWYERX_TEST_NOFOCUS").is_some();
@@ -1468,10 +1473,21 @@ impl App {
     }
     fn finish_overlay(&mut self, outcome: Outcome) {
         let Some(ov) = self.overlay.take() else { return };
+        // The magnifier's size and zoom, changed with the wheel, are kept (as ShareX writes
+        // them into its options); not for Pin, which uses the defaults.
+        if ov.session.opts_changed && ov.session.purpose != Purpose::Pin {
+            let o = &ov.session.opts;
+            let doc = self.settings.task_mut();
+            doc.set("CaptureSettings.RegionCaptureOptions.MagnifierSize", o.magnifier_size);
+            doc.set("CaptureSettings.RegionCaptureOptions.MagnifierPixelCount", o.magnifier_count);
+            if let Err(e) = self.settings.save() {
+                log::error!("could not save settings: {e}");
+            }
+        }
         let t = Instant::now();
         let mut capture = None;
         match &outcome {
-            Outcome::Region(rect) | Outcome::Pin(rect) => {
+            Outcome::Region(rect) => {
                 if let Some(gfx) = self.gfx.as_ref() {
                     let frames: Vec<&Frame> = ov.frames.iter().map(|(_, f)| f).collect();
                     let composed = os::compose(gfx, &frames, *rect);
@@ -1481,8 +1497,10 @@ impl App {
                             if let Some(c) = &ov.cursor {
                                 wins::draw_cursor(&mut bitmap, rect.x, rect.y, c);
                             }
-                            // Label the capture with the window it was snapped to, else the one in front.
-                            let source = ov.session.windows.iter().find(|w| w.rect.intersect(rect).map(|i| i == *rect).unwrap_or(false) && w.rect.area() <= rect.area() * 4).or(ov.foreground.as_ref());
+                            // The window for naming (RegionCaptureWindow.GetWindowInfo): the first in
+                            // z-order holding the pointer if it is in the area, else the area's centre.
+                            let p = if rect.contains(ov.session.cursor) { ov.session.cursor } else { lx_core::Point::new(rect.x + rect.w / 2, rect.y + rect.h / 2) };
+                            let source = ov.session.windows.iter().find(|w| w.rect.contains(p));
                             capture = Some(Capture {
                                 bitmap: Arc::new(bitmap),
                                 rect: *rect,
@@ -1501,10 +1519,6 @@ impl App {
         }
         if let Some(c) = capture {
             match ov.session.purpose {
-                _ if matches!(outcome, Outcome::Pin(_)) => {
-                    self.pending_pin = Some(c);
-                    let _ = self.proxy.send_event(UserEvent::Wake);
-                }
                 Purpose::Pin => {
                     self.pending_pin = Some(c);
                     let _ = self.proxy.send_event(UserEvent::Wake);

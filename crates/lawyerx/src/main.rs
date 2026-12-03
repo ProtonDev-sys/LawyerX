@@ -11,6 +11,7 @@ mod app;
 mod appsettings;
 mod appwin;
 mod bind;
+mod colors;
 mod commands;
 mod dialogs;
 mod editor;

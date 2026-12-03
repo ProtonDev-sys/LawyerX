@@ -308,7 +308,6 @@ impl MainWin {
         }
     }
 
-    #[cfg(test)]
     /// History changed underneath us; ask again on the next frame.
     pub fn refresh(&mut self) {
         self.sent = false;
