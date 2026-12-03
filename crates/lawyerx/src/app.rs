@@ -1598,10 +1598,9 @@ impl App {
                             }
                             // Shapes drawn in the overlay go into the capture (before the mask, as
                             // ShareX takes its snapshot with the annotations, then masks).
-                            if ov.session.annot.has_shapes() {
-                                if let Some(flat) = self.flatten_annotations(&bitmap, &crate::overlay::shapes_in(&ov.session.annot, *rect)) {
-                                    bitmap = flat;
-                                }
+                            let shapes = crate::overlay::shapes_in(&ov.session.annot, *rect);
+                            if !shapes.is_empty() {
+                                bitmap = self.flatten_annotations(bitmap, &shapes);
                             }
                             if ov.session.completed.len() > 1 {
                                 crate::overlay::mask_outside(&mut bitmap, *rect, &ov.session.completed);
@@ -3669,6 +3668,13 @@ impl App {
         row.filter(|i| self.settings.workflows.get(*i).is_some_and(|w| w.custom() && !w.task.bool("UseDefaultToolsSettings")))
     }
 
+    /// The hotkey row an editor's options belong to, found again by name (rows can move), if it
+    /// still keeps its own Tools settings.
+    fn row_by_name(&self, name: Option<&str>) -> Option<usize> {
+        let i = self.settings.workflows.iter().position(|w| Some(w.name.as_str()) == name)?;
+        self.options_owner(Some(i))
+    }
+
     fn editor_options(&self, row: Option<usize>) -> Option<serde_json::Value> {
         let path = "ToolsSettings.ImageEditorOptions";
         match self.options_owner(row) {
@@ -3689,7 +3695,7 @@ impl App {
         if let Some(v) = self.editor_options(row) {
             editor.load_options(&v);
         }
-        editor.options_row = self.options_owner(row);
+        editor.options_row = self.options_owner(row).map(|i| self.settings.workflows[i].name.clone());
         let (w, h) = editor.preferred_window(m.rect.w as u32, m.rect.h as u32, m.scale);
         let pos = PhysicalPosition::new(m.rect.x + (m.rect.w - w as i32) / 2, m.rect.y + (m.rect.h - h as i32) / 2);
         // ShareX's title: "ShareX - Image Editor - {W}x{H}".
@@ -3738,12 +3744,12 @@ impl App {
 
     fn editor_requests(&mut self, id: WindowId, eid: u64) {
         // Tool options changed in the editor are kept as ShareX keeps them (ImageEditorOptions).
-        let dirty = self.editors.get(&eid).filter(|e| e.options_dirty()).map(|e| e.options_row);
+        let dirty = self.editors.get(&eid).filter(|e| e.options_dirty()).map(|e| e.options_row.clone());
         if let Some(row) = dirty {
             let path = "ToolsSettings.ImageEditorOptions";
-            let mut v = self.editor_options(row).unwrap_or_else(|| serde_json::json!({}));
+            let mut v = self.editor_options(self.row_by_name(row.as_deref())).unwrap_or_else(|| serde_json::json!({}));
             if self.editors.get_mut(&eid).is_some_and(|e| e.take_options(&mut v)) {
-                match row.filter(|i| *i < self.settings.workflows.len()) {
+                match self.row_by_name(row.as_deref()) {
                     Some(i) => self.settings.workflows[i].task.set(path, v),
                     None => self.settings.task_mut().set(path, v),
                 }
@@ -3837,17 +3843,24 @@ impl App {
     }
 
     /// Draws annotation shapes into a capture with the editor's renderer.
-    fn flatten_annotations(&mut self, bitmap: &lx_core::Bitmap, shapes: &[(lx_core::annotate::Shape, lx_core::annotate::Style)]) -> Option<lx_core::Bitmap> {
-        let fonts = self.fonts.as_ref()?;
-        let mut ed = Editor::new(Arc::new(bitmap.clone()), String::new(), self.dark);
-        for (shape, style) in shapes {
-            ed.doc.add(shape.clone(), *style);
-        }
-        let out = ed.export(self.painters.first_mut()?, fonts);
-        if out.is_none() {
+    /// Draws annotation shapes into a capture with the editor's renderer (the capture back
+    /// unchanged if that fails).
+    fn flatten_annotations(&mut self, bitmap: lx_core::Bitmap, shapes: &[(lx_core::annotate::Shape, lx_core::annotate::Style)]) -> lx_core::Bitmap {
+        let base = Arc::new(bitmap);
+        let out = match (self.fonts.as_ref(), self.painters.first_mut()) {
+            (Some(fonts), Some(painter)) => {
+                let mut ed = Editor::new(base.clone(), String::new(), self.dark);
+                for (shape, style) in shapes {
+                    ed.doc.add(shape.clone(), *style);
+                }
+                ed.export(painter, fonts)
+            }
+            _ => None,
+        };
+        out.unwrap_or_else(|| {
             log::error!("could not draw the annotations into the capture");
-        }
-        out
+            Arc::try_unwrap(base).unwrap_or_else(|a| (*a).clone())
+        })
     }
 
     fn export_editor(&mut self, eid: u64, device: usize) -> Option<lx_core::Bitmap> {
@@ -4111,6 +4124,12 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
+        // Tool options changed in an editor that is still open.
+        if std::mem::take(&mut self.options_unsaved) {
+            if let Err(e) = self.settings.save() {
+                log::error!("could not save settings: {e}");
+            }
+        }
         // A recording in progress is finalised, not lost.
         self.stop_recording();
         for t in self.finishing.drain(..) {

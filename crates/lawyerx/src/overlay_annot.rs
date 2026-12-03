@@ -46,24 +46,24 @@ struct Info {
 
 use egui::Key as K;
 const ITEMS: &[Info] = &[
-    Info { item: Item::RegionRectangle, name: "Rectangle region", icon: "image-editor.region", keys: &[K::Tab, K::Num0], key_names: "Tab, NumPad0", group: false, tool: None },
+    Info { item: Item::RegionRectangle, name: "Rectangle region", icon: "image-editor.region", keys: &[K::Tab], key_names: "Tab", group: false, tool: None },
     Info { item: Item::Select, name: "Select", icon: "image-editor.select", keys: &[K::V], key_names: "V", group: true, tool: Some(Tool::Select) },
-    Info { item: Item::Rectangle, name: "Rectangle", icon: "image-editor.rectangle", keys: &[K::R, K::Num1], key_names: "R, NumPad1", group: false, tool: Some(Tool::Rect) },
-    Info { item: Item::Ellipse, name: "Ellipse", icon: "image-editor.ellipse", keys: &[K::E, K::Num2], key_names: "E, NumPad2", group: false, tool: Some(Tool::Ellipse) },
-    Info { item: Item::Line, name: "Line", icon: "image-editor.line", keys: &[K::L, K::Num4], key_names: "L, NumPad4", group: false, tool: Some(Tool::Line) },
-    Info { item: Item::Arrow, name: "Arrow", icon: "image-editor.arrow", keys: &[K::A, K::Num5], key_names: "A, NumPad5", group: false, tool: Some(Tool::Arrow) },
-    Info { item: Item::Freehand, name: "Freehand", icon: "image-editor.freehand", keys: &[K::F, K::Num3], key_names: "F, NumPad3", group: false, tool: Some(Tool::Pen) },
-    Info { item: Item::Text, name: "Text", icon: "image-editor.text", keys: &[K::T, K::Num6], key_names: "T, NumPad6", group: false, tool: None },
+    Info { item: Item::Rectangle, name: "Rectangle", icon: "image-editor.rectangle", keys: &[K::R], key_names: "R", group: false, tool: Some(Tool::Rect) },
+    Info { item: Item::Ellipse, name: "Ellipse", icon: "image-editor.ellipse", keys: &[K::E], key_names: "E", group: false, tool: Some(Tool::Ellipse) },
+    Info { item: Item::Line, name: "Line", icon: "image-editor.line", keys: &[K::L], key_names: "L", group: false, tool: Some(Tool::Line) },
+    Info { item: Item::Arrow, name: "Arrow", icon: "image-editor.arrow", keys: &[K::A], key_names: "A", group: false, tool: Some(Tool::Arrow) },
+    Info { item: Item::Freehand, name: "Freehand", icon: "image-editor.freehand", keys: &[K::F], key_names: "F", group: false, tool: Some(Tool::Pen) },
+    Info { item: Item::Text, name: "Text", icon: "image-editor.text", keys: &[K::T], key_names: "T", group: false, tool: None },
     Info { item: Item::SpeechBalloon, name: "Speech Balloon", icon: "image-editor.speech-balloon", keys: &[K::O], key_names: "O", group: false, tool: None },
-    Info { item: Item::Step, name: "Step", icon: "image-editor.step", keys: &[K::N, K::Num7], key_names: "N, NumPad7", group: false, tool: Some(Tool::Step) },
+    Info { item: Item::Step, name: "Step", icon: "image-editor.step", keys: &[K::N], key_names: "N", group: false, tool: Some(Tool::Step) },
     Info { item: Item::Image, name: "Image", icon: "image-editor.image", keys: &[K::I], key_names: "I", group: false, tool: None },
     Info { item: Item::Clone, name: "Clone", icon: "image-editor.clone", keys: &[K::D], key_names: "D", group: false, tool: None },
     Info { item: Item::Emoji, name: "Emoji", icon: "image-editor.emoji", keys: &[K::J], key_names: "J", group: false, tool: None },
     Info { item: Item::Cursor, name: "Cursor", icon: "image-editor.cursor", keys: &[K::K], key_names: "K", group: false, tool: None },
     Info { item: Item::Highlight, name: "Highlight", icon: "image-editor.highlight", keys: &[K::H], key_names: "H", group: false, tool: None },
     Info { item: Item::SmartEraser, name: "Smart Eraser", icon: "image-editor.smart-eraser", keys: &[K::W], key_names: "W", group: false, tool: None },
-    Info { item: Item::Blur, name: "Blur", icon: "image-editor.blur", keys: &[K::B, K::Num8], key_names: "B, NumPad8", group: false, tool: None },
-    Info { item: Item::Pixelate, name: "Pixelate", icon: "image-editor.pixelate", keys: &[K::P, K::Num9], key_names: "P, NumPad9", group: false, tool: None },
+    Info { item: Item::Blur, name: "Blur", icon: "image-editor.blur", keys: &[K::B], key_names: "B", group: false, tool: None },
+    Info { item: Item::Pixelate, name: "Pixelate", icon: "image-editor.pixelate", keys: &[K::P], key_names: "P", group: false, tool: None },
     Info { item: Item::Magnify, name: "Magnify", icon: "image-editor.magnify", keys: &[K::M], key_names: "M", group: false, tool: None },
     Info { item: Item::Spotlight, name: "Spotlight", icon: "image-editor.spotlight", keys: &[K::S], key_names: "S", group: false, tool: None },
 ];
@@ -102,16 +102,18 @@ pub struct Annot {
     /// The toolbar's top centre in desktop pixels, and whether it still follows the pointer
     /// to other monitors (until the first press or key).
     anchor: Option<Point>,
-    following: bool,
+    pub following: bool,
     /// Ctrl+H hid the toolbar.
     pub hidden: bool,
     /// A drag of the toolbar's handle: where it started and the anchor then.
-    bar_drag: Option<(Point, Point)>,
+    pub bar_drag: Option<(Point, Point)>,
+    /// A right press while annotating; its action runs on the release (as in the region tool).
+    right_armed: bool,
 }
 
 impl Default for Annot {
     fn default() -> Self {
-        Self { enabled: false, tool: None, last_tool: Tool::Rect, options: serde_json::Value::Null, doc: Document::new(1, 1), drag: None, selected: None, anchor: None, following: true, hidden: false, bar_drag: None }
+        Self { enabled: false, tool: None, last_tool: Tool::Rect, options: serde_json::Value::Null, doc: Document::new(1, 1), drag: None, selected: None, anchor: None, following: true, hidden: false, bar_drag: None, right_armed: false }
     }
 }
 
@@ -169,10 +171,13 @@ impl Session {
         self.annot.drag = None;
         if let Some(t) = tool {
             self.annot.last_tool = t;
-            // Leaving the region tool: the area being drawn goes, the hover too.
+            // Leaving the region tool: the area being drawn goes, the hover too; a move or
+            // resize in progress ends where it is.
             if matches!(self.interaction, Interaction::Creating | Interaction::PendingHover) {
                 self.interaction = Interaction::None;
                 self.set_selection(None);
+            } else if self.interaction != Interaction::None {
+                self.interaction = Interaction::None;
             }
         } else {
             self.annot.selected = None;
@@ -236,6 +241,7 @@ impl Session {
         let shift = self.shift;
         match self.annot.drag {
             Some(Drag::Create { id, start: a }) => {
+                let before = self.annot.doc.get(id).map(|i| i.shape.clone());
                 self.annot.doc.edit(id, |item| match &mut item.shape {
                     Shape::Pen { points } => {
                         if points.last().is_none_or(|l| l.dist(p) >= 0.5) {
@@ -255,7 +261,10 @@ impl Session {
                     }
                     shape => shape.set_ends(a, p),
                 });
-                self.revision += 1;
+                // Only a real change makes the other monitors redraw.
+                if self.annot.doc.get(id).map(|i| &i.shape) != before.as_ref() {
+                    self.revision += 1;
+                }
             }
             Some(Drag::Move { id, last }) => {
                 let (dx, dy) = (p.x - last.x, p.y - last.y);
@@ -288,7 +297,7 @@ impl Session {
 
     /// The right button in the annotation tool: Remove shape (or cancel) deletes the shape under
     /// the pointer, of the active tool (any with Select); other actions as in region capture.
-    fn annot_right(&mut self) {
+    fn annot_right(&mut self, action: RegionAction) {
         if let Some(Drag::Create { id, .. }) = self.annot.drag.take() {
             self.annot.doc.remove(id);
             self.annot.doc.undo();
@@ -297,14 +306,14 @@ impl Session {
         }
         let p = Pt::new(self.cursor.x as f32, self.cursor.y as f32);
         let tool = self.annot.tool.unwrap_or(Tool::Select);
-        match self.opts.right {
+        match action {
             RegionAction::RemoveShapeCancelCapture | RegionAction::RemoveShape => {
                 if let Some(id) = self.annot.pick(p, if tool == Tool::Pen { Tool::Select } else { tool }) {
                     self.annot.doc.checkpoint();
                     self.annot.doc.remove(id);
                     self.annot.selected = None;
                     self.revision += 1;
-                } else if self.opts.right == RegionAction::RemoveShapeCancelCapture {
+                } else if action == RegionAction::RemoveShapeCancelCapture {
                     self.outcome = Some(Outcome::Cancelled);
                 }
             }
@@ -321,9 +330,18 @@ pub(super) struct BarInput {
 
 /// The toolbar (on the monitor that holds its anchor) and the annotation keys. Runs before the
 /// region tool sees the pointer.
-pub(super) fn toolbar(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, ppp: f32) -> BarInput {
+pub(super) fn toolbar(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, ppp: f32, ready: bool) -> BarInput {
     if !s.annot.enabled {
         return BarInput { over: false };
+    }
+    // A handle drag follows the pointer whichever monitor it is on, kept on the desktop.
+    if let (Some((from, start)), true) = (s.annot.bar_drag, ui.input(|i| i.pointer.primary_down())) {
+        let d = s.desktop();
+        let a = Point::new((start.x + s.cursor.x - from.x).clamp(d.x, d.right() - 1), (start.y + s.cursor.y - from.y).clamp(d.y, d.bottom() - 1));
+        if s.annot.anchor != Some(a) {
+            s.annot.anchor = Some(a);
+            s.revision += 1;
+        }
     }
     // Keys: Ctrl+H hides the toolbar; the tool hotkeys switch tools; Tab the region tool.
     let (hide, key_tool, any_key) = ui.input(|i| {
@@ -342,7 +360,9 @@ pub(super) fn toolbar(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo,
         let any = i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, key, .. } if !matches!(key, K::Escape)));
         (i.modifiers.ctrl && i.key_pressed(K::H), tool, any)
     });
-    if any_key {
+    // Keys count only after the overlay's input delay.
+    let key_tool = key_tool.filter(|_| ready);
+    if any_key && ready {
         s.annot.following = false;
     }
     if hide {
@@ -359,7 +379,13 @@ pub(super) fn toolbar(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo,
     }
     let anchor = s.bar_anchor();
     let origin = monitor.rect;
-    if !origin.contains(Point::new(anchor.x, anchor.y.max(origin.y))) {
+    // One monitor owns the toolbar: the one holding its anchor, else the nearest.
+    let owner = s.monitor_at(anchor).map(|m| m.rect).or_else(|| s.monitors.iter().min_by_key(|m| {
+        let dx = (anchor.x - anchor.x.clamp(m.rect.x, m.rect.right() - 1)).abs();
+        let dy = (anchor.y - anchor.y.clamp(m.rect.y, m.rect.bottom() - 1)).abs();
+        dx + dy
+    }).map(|m| m.rect));
+    if owner != Some(origin) {
         return BarInput { over: false };
     }
     let full = ui.max_rect();
@@ -374,7 +400,7 @@ pub(super) fn toolbar(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo,
     let radius = if docked { CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 } } else { CornerRadius::same(4) };
     painter.rect_filled(bar, radius, sx.bg_toolbar);
     painter.rect_stroke(bar, radius, Stroke::new(1.0, sx.border), StrokeKind::Inside);
-    let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| bar.contains(p)) || s.annot.bar_drag.is_some();
+    let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| bar.contains(p)) || (s.annot.bar_drag.is_some() && origin.contains(s.cursor));
     let mut x = bar.min.x + 1.0 + PAD;
     let y = bar.min.y + 1.0 + PAD;
     // The drag handle: 8 squares of 2 x 2.
@@ -393,11 +419,6 @@ pub(super) fn toolbar(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo,
     } else if hr.drag_started() {
         s.annot.following = false;
         s.annot.bar_drag = Some((s.cursor, anchor));
-    } else if hr.dragged() {
-        if let Some((from, start)) = s.annot.bar_drag {
-            s.annot.anchor = Some(Point::new(start.x + s.cursor.x - from.x, start.y + s.cursor.y - from.y));
-            s.revision += 1;
-        }
     } else if hr.drag_stopped() {
         s.annot.bar_drag = None;
     }
@@ -433,7 +454,7 @@ pub(super) fn toolbar(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo,
 }
 
 /// The pointer in the annotation tool (instead of the region tool's press and release).
-pub(super) fn pointer(s: &mut Session, down: bool, up: bool, right_down: bool) {
+pub(super) fn pointer(s: &mut Session, down: bool, up: bool, right_down: bool, right_up: bool) {
     if down {
         s.annot_press();
     }
@@ -443,8 +464,47 @@ pub(super) fn pointer(s: &mut Session, down: bool, up: bool, right_down: bool) {
     if up {
         s.annot_release();
     }
+    // A right press while drawing cancels the shape at once; otherwise the action runs on the
+    // release, so the release does not reach the window underneath.
     if right_down {
-        s.annot_right();
+        if matches!(s.annot.drag, Some(Drag::Create { .. })) {
+            s.annot_right(s.opts.right);
+        } else {
+            s.annot.right_armed = true;
+        }
+    }
+    if right_up && std::mem::take(&mut s.annot.right_armed) {
+        s.annot_right(s.opts.right);
+    }
+}
+
+/// Middle, X1 and X2 while annotating: the Remove shape actions act on the drawings.
+pub(super) fn button_action(s: &mut Session, action: RegionAction) {
+    s.annot_right(action);
+}
+
+/// Escape while annotating: a shape being drawn or the selected shape goes first; true when
+/// nothing was left to drop (the capture is then cancelled).
+pub(super) fn escape(s: &mut Session) -> bool {
+    if let Some(Drag::Create { id, .. }) = s.annot.drag.take() {
+        s.annot.doc.remove(id);
+        s.annot.doc.undo();
+        s.revision += 1;
+        return false;
+    }
+    if s.annot.selected.take().is_some() {
+        s.revision += 1;
+        return false;
+    }
+    true
+}
+
+/// Delete while annotating: the selected shape.
+pub(super) fn delete(s: &mut Session) {
+    if let Some(id) = s.annot.selected.take() {
+        s.annot.doc.checkpoint();
+        s.annot.doc.remove(id);
+        s.revision += 1;
     }
 }
 

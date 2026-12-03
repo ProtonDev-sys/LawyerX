@@ -1145,12 +1145,22 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
     }
     // The annotation toolbar, drawn above everything; presses on it are its own.
     let mut top = ui.new_child(egui::UiBuilder::new().layer_id(egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("rc-toolbar"))).max_rect(full));
-    let bar = annot::toolbar(&mut top, s, monitor, ppp);
-    let (l_down, l_up, r_down, r_up) = if bar.over { (false, l_up && s.annotating(), false, false) } else { (l_down, l_up, r_down, r_up) };
-    if s.annotating() {
-        annot::pointer(s, l_down, l_up, r_down);
+    let bar = annot::toolbar(&mut top, s, monitor, ppp, ready);
+    // Presses on the toolbar are its own; releases always go through, so a region drag that
+    // ends over it still finishes.
+    let (l_down, r_down, m_down, x1_down, x2_down, scroll) = if bar.over { (false, false, false, false, false, 0.0) } else { (l_down, r_down, m_down, x1_down, x2_down, scroll) };
+    if l_down {
+        // The first press anywhere stops the toolbar following the pointer.
+        s.annot.following = false;
     }
-    let (l_down, l_up, r_down, r_up) = if s.annotating() { (false, false, false, false) } else { (l_down, l_up, r_down, r_up) };
+    if l_up {
+        s.annot.bar_drag = None;
+    }
+    let annotating = s.annotating();
+    if annotating {
+        annot::pointer(s, l_down, l_up, r_down, r_up);
+    }
+    let (l_down, l_up, r_down, r_up) = if annotating { (false, false, false, false) } else { (l_down, l_up, r_down, r_up) };
     if l_down {
         s.press();
     }
@@ -1170,21 +1180,23 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
     }
     // The colour picker and ruler have no area for these to act on.
     if !matches!(s.purpose, Purpose::ColorPicker | Purpose::Ruler | Purpose::Transparent) {
-        if m_down {
-            s.run(s.opts.middle);
-        }
-        if x1_down {
-            s.run(s.opts.x1);
-        }
-        if x2_down {
-            s.run(s.opts.x2);
+        for (down, action) in [(m_down, s.opts.middle), (x1_down, s.opts.x1), (x2_down, s.opts.x2)] {
+            if !down {
+                continue;
+            }
+            if annotating && matches!(action, RegionAction::RemoveShape | RegionAction::RemoveShapeCancelCapture) {
+                annot::button_action(s, action);
+            } else {
+                s.run(action);
+            }
         }
     }
-    // The colour picker and the transparent window have no region magnifier to resize.
-    if scroll != 0.0 && !matches!(s.purpose, Purpose::ColorPicker | Purpose::Transparent) {
+    // The colour picker and the transparent window have no region magnifier to resize; nor
+    // does the annotation tool, which hides it.
+    if scroll != 0.0 && !annotating && !matches!(s.purpose, Purpose::ColorPicker | Purpose::Transparent) {
         s.wheel(scroll > 0.0, ctrl, ppp);
     }
-    if escape {
+    if escape && (!annotating || annot::escape(s)) {
         s.outcome = Some(Outcome::Cancelled);
     }
     let ruler_line = if s.purpose == Purpose::Ruler { (s.interaction == Interaction::Creating).then_some((s.anchor, s.cursor)).or(s.measured) } else { None };
@@ -1212,19 +1224,25 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
                 if enter {
                     s.try_complete();
                 }
-                if space {
+                // Space, ~ and Delete belong to the region tool; Delete removes the selected
+                // drawing in the annotation tool.
+                if space && !annotating {
                     let d = s.desktop();
                     s.complete_whole(vec![d]);
                 }
-                if tilde {
+                if tilde && !annotating {
                     s.run(RegionAction::CaptureActiveMonitor);
                 }
                 if delete {
-                    s.delete();
+                    if annotating {
+                        annot::delete(s);
+                    } else {
+                        s.delete();
+                    }
                 }
             }
         }
-        if nudge != (0, 0) {
+        if nudge != (0, 0) && !annotating {
             fx.nudge = Some(nudge);
         }
     }
@@ -1792,18 +1810,20 @@ mod tests {
         s.swap_tool();
         assert!(s.annotating());
         assert_eq!(s.active(), None, "no hover while annotating");
-        annot::pointer(&mut s, true, false, false);
+        annot::pointer(&mut s, true, false, false, false);
         at(&mut s, 300, 200);
-        annot::pointer(&mut s, false, true, false);
+        annot::pointer(&mut s, false, true, false, false);
         assert_eq!(s.annot.doc.items().len(), 1, "a rectangle (the first tool)");
         // A click is not a shape.
-        annot::pointer(&mut s, true, false, false);
+        annot::pointer(&mut s, true, false, false, false);
         at(&mut s, 302, 201);
-        annot::pointer(&mut s, false, true, false);
+        annot::pointer(&mut s, false, true, false, false);
         assert_eq!(s.annot.doc.items().len(), 1);
         // The right button removes the shape under the pointer.
         at(&mut s, 150, 150);
-        annot::pointer(&mut s, false, false, true);
+        annot::pointer(&mut s, false, false, true, false);
+        assert_eq!(s.annot.doc.items().len(), 1, "the right button acts on its release");
+        annot::pointer(&mut s, false, false, false, true);
         assert!(s.annot.doc.items().is_empty());
         assert_eq!(s.outcome, None);
         s.swap_tool();

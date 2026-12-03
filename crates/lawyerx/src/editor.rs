@@ -238,8 +238,8 @@ pub struct Editor {
     chrome: chrome::Chrome,
     /// Each tool's remembered style (ImageEditorOptions).
     styles: options::ToolStyles,
-    /// The hotkey row whose ImageEditorOptions these are (None: the defaults).
-    pub options_row: Option<usize>,
+    /// The hotkey row (by name) whose ImageEditorOptions these are (None: the defaults).
+    pub options_row: Option<String>,
 }
 
 /// Maps image pixels to interface points.
@@ -466,7 +466,8 @@ fn paint_shape(painter: &egui::Painter, item: &Item, xf: &Xf, effect: Option<(Te
                 // circle at each corner) so the head is as big as ShareX's without mitre spikes;
                 // the Modern arrow is fill only.
                 fill_fan(painter, &pts, color);
-                if st.arrow != annotate::ArrowHead::Modern {
+                // A see-through colour is fill only (overlapping strokes would darken it).
+                if st.arrow != annotate::ArrowHead::Modern && color.a() == 255 {
                     let mut ring = pts.clone();
                     ring.push(pts[0]);
                     for e in ring.windows(2) {

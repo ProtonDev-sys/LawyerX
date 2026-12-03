@@ -132,8 +132,10 @@ pub(super) struct Chrome {
     pub press_blocked: bool,
     /// Escape's press was used to close something, so its release does not close the editor.
     esc_used: bool,
-    /// When a menu was last closed by a press, and which, so its own button does not reopen it.
-    dismissed: Option<(u8, f64)>,
+    /// The menu last closed by a press, and where that press was, so the click on its own
+    /// button does not open it again.
+    dismissed: Option<(u8, Pos2)>,
+    last_press: Option<Pos2>,
     /// The top toolbar scrolled sideways when the window is too narrow for it.
     scroll_x: f32,
 }
@@ -260,9 +262,11 @@ impl Chrome {
 
     /// Runs first each frame: decides who a press or Escape belongs to.
     pub fn before_input(&mut self, ui: &egui::Ui, editing_text: bool) {
-        let (pressed, at, esc) = ui.input(|i| (i.pointer.any_pressed(), i.pointer.press_origin(), i.key_pressed(Key::Escape)));
+        // A held Escape repeats; only the first press counts.
+        let (pressed, at, esc) = ui.input(|i| (i.pointer.any_pressed(), i.pointer.press_origin(), i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, repeat: false, .. }))));
         if pressed {
             self.press_blocked = self.any_open() || at.is_some_and(|p| self.covers.iter().any(|r| r.contains(p)));
+            self.last_press = at;
         }
         if esc {
             self.esc_used = self.any_open() || editing_text;
@@ -368,6 +372,8 @@ impl Editor {
         let mut chosen = None;
         let mut file_anchor = None;
         let mut effects_anchor = None;
+        let mut file_button: Option<ERect> = None;
+        let mut effects_button: Option<ERect> = None;
         for (n, i) in ITEMS.iter().enumerate() {
             if i.group {
                 if x >= items_from {
@@ -402,8 +408,14 @@ impl Editor {
                 resp.on_hover_text(tip);
                 if clicked || right {
                     match i.item {
-                        Item::File => file_anchor = Some(pos2(r.min.x, r.max.y + 4.0)),
-                        Item::ImageEffects => effects_anchor = Some(pos2(r.min.x, r.max.y + 4.0)),
+                        Item::File => {
+                            file_anchor = Some(pos2(r.min.x, r.max.y + 4.0));
+                            file_button = Some(r);
+                        }
+                        Item::ImageEffects => {
+                            effects_anchor = Some(pos2(r.min.x, r.max.y + 4.0));
+                            effects_button = Some(r);
+                        }
                         _ if clicked => chosen = i.tool,
                         _ => {}
                     }
@@ -416,14 +428,14 @@ impl Editor {
         }
         // A press on the button closes its open menu (as a press outside it); the click that
         // follows must not open it again.
-        let just_closed = |which: u8| self.chrome.dismissed.is_some_and(|(w, t)| w == which && self.chrome.now - t < 0.6);
+        let just_closed = |which: u8, button: Option<ERect>| self.chrome.dismissed.is_some_and(|(w, p)| w == which && button.is_some_and(|b| b.contains(p)));
         if let Some(a) = file_anchor {
-            if !just_closed(0) {
+            if !just_closed(0, file_button) {
                 self.chrome.file_menu = if self.chrome.file_menu.is_some() { None } else { Some(self.file_menu(ui, a)) };
             }
         }
         if let Some(a) = effects_anchor {
-            if !just_closed(3) {
+            if !just_closed(3, effects_button) {
                 self.chrome.effects_menu = if self.chrome.effects_menu.is_some() { None } else { Some(Self::effects_menu(ui, a)) };
             }
         }
@@ -806,7 +818,7 @@ impl Editor {
                     painter.text(pos2(r.min.x + 32.0, r.center().y), Align2::LEFT_CENTER, format!("{:.0}%", self.zoom * 100.0), theme::semibold(12.0), sx.text);
                     chevron(&painter, pos2(r.max.x - 10.0, r.center().y), sx.text_secondary);
                     if resp.clicked() {
-                        zoom_anchor = Some(pos2(r.min.x, r.min.y - 4.0));
+                        zoom_anchor = Some((pos2(r.min.x, r.min.y - 4.0), r));
                     }
                     resp.on_hover_text("Zoom (Ctrl + Wheel)");
                 }
@@ -873,7 +885,7 @@ impl Editor {
         if let Some(p) = ask {
             self.ask_text(p);
         }
-        if let Some(a) = zoom_anchor.filter(|_| !self.chrome.dismissed.is_some_and(|(w, t)| w == 1 && self.chrome.now - t < 0.6)) {
+        if let Some((a, _)) = zoom_anchor.filter(|(_, b)| !self.chrome.dismissed.is_some_and(|(w, p)| w == 1 && b.contains(p))) {
             let mut entries: Vec<Entry> = ZOOMS.iter().map(|z| Entry::plain(format!("{z}%"), A_ZOOM + z)).collect();
             entries.push(Entry::Sep);
             entries.push(Entry::plain("Zoom to Fit", A_ZOOM_FIT));
@@ -925,7 +937,7 @@ impl Editor {
 
     fn menus(&mut self, ui: &mut egui::Ui) {
         let mut chosen = Vec::new();
-        let now = self.chrome.now;
+        let press = self.chrome.last_press;
         let mut dismissed = None;
         for (which, slot) in [&mut self.chrome.file_menu, &mut self.chrome.zoom_menu, &mut self.chrome.canvas_menu, &mut self.chrome.effects_menu].into_iter().enumerate() {
             if let Some(menu) = slot.as_mut() {
@@ -933,7 +945,7 @@ impl Editor {
                     menus::Outcome::Open => {}
                     menus::Outcome::Dismissed => {
                         *slot = None;
-                        dismissed = Some((which as u8, now));
+                        dismissed = press.map(|p| (which as u8, p));
                     }
                     menus::Outcome::Chose(a) => {
                         *slot = None;
@@ -1019,6 +1031,7 @@ impl Editor {
         let mut text_purpose = None;
         let mut toggle_bars = false;
         let mut esc_used = self.chrome.esc_used;
+        let focused_widget = ui.ctx().memory(|m| m.focused().is_some());
         let (undo, redo, delete, delete_all, nudge, width_step, escape, enter) = ui.input(|i| {
             let (cmd, shift, alt) = (i.modifiers.command, i.modifiers.shift, i.modifiers.alt);
             if !cmd && !shift && !alt {
@@ -1067,7 +1080,8 @@ impl Editor {
                 // ShareX closes on Escape's key up, with no modifiers, unless its press closed
                 // something.
                 i.key_released(Key::Escape) && i.modifiers.is_none() && !std::mem::replace(&mut esc_used, false),
-                !cmd && i.key_pressed(Key::Enter),
+                // Enter on a focused button presses that button, not Continue.
+                !cmd && i.key_pressed(Key::Enter) && !focused_widget,
             )
         });
         if ui.input(|i| i.key_released(Key::Escape)) {
