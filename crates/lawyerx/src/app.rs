@@ -2971,6 +2971,10 @@ impl App {
                 R::SaveSettings => self.settings_changed(),
                 R::Rebind => self.register_hotkeys(),
                 R::FindFreeHotkey(action) => self.find_free_hotkey(action),
+                R::SetListView(list) => {
+                    self.settings.app_mut().set("TaskViewMode", if list { "ListView" } else { "ThumbnailView" });
+                    self.settings_changed();
+                }
                 R::WorkflowsReplaced => {
                     self.forget_rows();
                     self.close_row_task_settings();

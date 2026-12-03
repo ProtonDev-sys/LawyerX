@@ -152,15 +152,16 @@ fn shots_main_window() {
         rig.frame(vec![], |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
     }
     rig.save("main-thumbnails.png");
-    main.show_list();
+    let mut list = s.clone();
+    list.app_mut().set("TaskViewMode", "ListView");
     for (i, e) in entries().iter().enumerate() {
         main.set_thumbnail(e.id, Some(fake_window(e.width / 4, e.height / 4, colours[i % 4])));
     }
     for events in click(pos2(300.0, 73.0)) {
-        rig.frame(events, |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
+        rig.frame(events, |ui, gpu| main.ui(ui, gpu, &list, &ms, true));
     }
-    rig.frame(vec![], |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
-    rig.frame(vec![], |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
+    rig.frame(vec![], |ui, gpu| main.ui(ui, gpu, &list, &ms, true));
+    rig.frame(vec![], |ui, gpu| main.ui(ui, gpu, &list, &ms, true));
     rig.save("main-list.png");
     // Back to thumbnails for the menus below.
     let mut main = { let mut m = MainWin::new(); rig.frame(vec![], |ui, gpu| m.ui(ui, gpu, &s, &ms, true)); m.set_results(1, entries()); for (i, e) in entries().iter().enumerate() { m.set_thumbnail(e.id, Some(fake_window(e.width / 4, e.height / 4, colours[i % 4]))); } m };

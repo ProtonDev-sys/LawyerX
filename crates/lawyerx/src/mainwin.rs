@@ -51,6 +51,8 @@ pub enum Request {
     Chrome(ChromeAction),
     /// Hide (true) or show a tool in the Tools grid, by its name.
     SetToolHidden(String, bool),
+    /// Switch the main window to the list view (true) or thumbnails, and save it.
+    SetListView(bool),
     /// Open Task settings for this hotkey row (Hotkey settings > Edit task...).
     EditTask(usize),
     /// The hotkey list was reordered or replaced: row numbers held elsewhere are stale.
@@ -99,8 +101,14 @@ struct Thumb {
     requested: bool,
 }
 
-const THUMB_W: f32 = 200.0;
-const THUMB_H: f32 = 150.0;
+/// The main window's layout from Application settings > Main window.
+#[derive(Clone, Copy)]
+struct Layout {
+    thumb: egui::Vec2,
+    title: bool,
+    title_top: bool,
+    columns: bool,
+}
 
 /// MainWindow_HotkeyHint.
 const HOTKEY_HINT: &str = "Use a hotkey to capture or upload. Your results will appear here as thumbnails.";
@@ -121,6 +129,7 @@ pub struct MainWin {
     selected: HashSet<i64>,
     last_clicked: Option<i64>,
     view: View,
+    layout: Layout,
     menu: Option<(Popup, MenuKind)>,
     /// The Tools grid, while open.
     grid: Option<ToolGrid>,
@@ -288,6 +297,7 @@ impl MainWin {
             selected: HashSet::new(),
             last_clicked: None,
             view: View::Thumbnails,
+            layout: Layout { thumb: vec2(200.0, 150.0), title: true, title_top: true, columns: true },
             menu: None,
             grid: None,
             hidden_tools: Vec::new(),
@@ -297,10 +307,6 @@ impl MainWin {
     }
 
     #[cfg(test)]
-    pub fn show_list(&mut self) {
-        self.view = View::List;
-    }
-
     /// History changed underneath us; ask again on the next frame.
     pub fn refresh(&mut self) {
         self.sent = false;
@@ -340,6 +346,9 @@ impl MainWin {
         let sx = Sx::of(dark);
         self.sync(gpu);
         self.hidden_tools.clone_from(&settings.app().hidden_tools);
+        let app = settings.app();
+        self.view = if app.list_view { View::List } else { View::Thumbnails };
+        self.layout = Layout { thumb: vec2(app.thumb_size.0, app.thumb_size.1), title: app.thumb_title, title_top: app.thumb_title_top, columns: app.show_columns };
         let full = ui.max_rect();
         // WindowFrame: the main background inside a 1 px border.
         ui.painter().rect_filled(full, 0.0, sx.bg_main);
@@ -538,8 +547,10 @@ impl MainWin {
         child.set_clip_rect(area);
         let mut clicked_empty = true;
         let mut context: Option<i64> = None;
-        let title_h = 17.0;
-        let card = vec2(THUMB_W + 2.0 * sx::CARD_PAD + 2.0, title_h + 3.0 + THUMB_H + 2.0 * sx::CARD_PAD + 2.0);
+        let Layout { thumb, title: show_title, title_top, .. } = self.layout;
+        let title_h = if show_title { 17.0 } else { 0.0 };
+        let title_gap = if show_title { 3.0 } else { 0.0 };
+        let card = vec2(thumb.x + 2.0 * sx::CARD_PAD + 2.0, title_h + title_gap + thumb.y + 2.0 * sx::CARD_PAD + 2.0);
         let cell = card + vec2(2.0 * sx::CARD_MARGIN, 2.0 * sx::CARD_MARGIN);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
             let width = ui.available_width() - 12.0;
@@ -559,11 +570,14 @@ impl MainWin {
                 ui.painter().rect_filled(cr, CornerRadius::same(sx::CARD_RADIUS), if lit { sx.control_hover } else { sx.control });
                 ui.painter().rect_stroke(cr, CornerRadius::same(sx::CARD_RADIUS), Stroke::new(1.0, if lit { sx.accent_border } else { sx.border }), StrokeKind::Inside);
                 let inner = cr.shrink(1.0 + sx::CARD_PAD);
-                // Title above (ThumbnailTitleLocation: Top), one line, centred, trimmed.
-                let title = e.path.as_deref().map(file_name).filter(|n| !n.is_empty()).unwrap_or_else(|| e.title.clone());
-                let shown = truncate(ui.painter(), &title, theme::ui(sx::FONT), inner.width());
-                ui.painter().text(pos2(inner.center().x, inner.min.y + title_h / 2.0), Align2::CENTER_CENTER, shown, theme::ui(sx::FONT), sx.text);
-                let preview = ERect::from_min_size(pos2(inner.min.x, inner.min.y + title_h + 3.0), vec2(THUMB_W, THUMB_H));
+                // The title above or below (ThumbnailTitleLocation), one line, centred, trimmed.
+                let (title_y, preview_y) = if title_top { (inner.min.y, inner.min.y + title_h + title_gap) } else { (inner.min.y + thumb.y + title_gap, inner.min.y) };
+                if show_title {
+                    let title = e.path.as_deref().map(file_name).filter(|n| !n.is_empty()).unwrap_or_else(|| e.title.clone());
+                    let shown = truncate(ui.painter(), &title, theme::ui(sx::FONT), inner.width());
+                    ui.painter().text(pos2(inner.center().x, title_y + title_h / 2.0), Align2::CENTER_CENTER, shown, theme::ui(sx::FONT), sx.text);
+                }
+                let preview = ERect::from_min_size(pos2(inner.min.x, preview_y), thumb);
                 ui.painter().rect_filled(preview, CornerRadius::same(4), sx.bg_panel);
                 let state = self.thumbs.entry(e.id).or_insert(Thumb { tex: None, size: vec2(1.0, 1.0), requested: false });
                 if !state.requested {
@@ -633,16 +647,18 @@ impl MainWin {
         // TaskListColumnLayout: a 22 px status icon column, then these defaults; URL takes the rest.
         let names = ["Filename", "Status", "Progress", "Speed", "Elapsed", "Remaining", "URL"];
         let widths = [150.0, 65.0, 125.0, 80.0, 55.0, 70.0];
-        let header = ERect::from_min_size(area.min, vec2(area.width(), sx::TASK_HEADER_H));
-        ui.painter().rect_filled(header, 0.0, sx.bg_toolbar);
-        ui.painter().hline(header.x_range(), header.max.y - 0.5, Stroke::new(1.0, sx.separator));
+        // Application settings > List view > Show columns.
+        let header = ERect::from_min_size(area.min, vec2(area.width(), if self.layout.columns { sx::TASK_HEADER_H } else { 0.0 }));
+        let header_painter = if self.layout.columns { ui.painter().clone() } else { ui.painter().with_clip_rect(ERect::NOTHING) };
+        header_painter.rect_filled(header, 0.0, sx.bg_toolbar);
+        header_painter.hline(header.x_range(), header.max.y - 0.5, Stroke::new(1.0, sx.separator));
         let mut x = header.min.x + 22.0;
         for (i, name) in names.iter().enumerate() {
             let w = widths.get(i).copied().unwrap_or((header.max.x - x).max(40.0));
             let t = truncate(ui.painter(), name, theme::semibold(12.0), w - 8.0);
-            ui.painter().text(pos2(x + 4.0, header.center().y), Align2::LEFT_CENTER, t, theme::semibold(12.0), sx.text_secondary);
+            header_painter.text(pos2(x + 4.0, header.center().y), Align2::LEFT_CENTER, t, theme::semibold(12.0), sx.text_secondary);
             if i < widths.len() {
-                ui.painter().vline(x + w - 0.5, (header.min.y + 5.0)..=(header.max.y - 5.0), Stroke::new(1.0, sx.separator));
+                header_painter.vline(x + w - 0.5, (header.min.y + 5.0)..=(header.max.y - 5.0), Stroke::new(1.0, sx.separator));
             }
             x += w;
         }
@@ -1029,7 +1045,8 @@ impl MainWin {
                 self.hidden.extend(self.entries.iter().map(|e| e.id));
                 self.selected.clear();
             }
-            TaskAction::SwitchView => self.view = if self.view == View::Thumbnails { View::List } else { View::Thumbnails },
+            // As ShareX: switching saves Task view mode.
+            TaskAction::SwitchView => self.requests.push(Request::SetListView(self.view == View::Thumbnails)),
             TaskAction::Combine(vertical) => {
                 // In the order shown (newest first, as in the list).
                 let ids: Vec<i64> = self.entries.iter().filter(|e| self.selected.contains(&e.id)).map(|e| e.id).collect();

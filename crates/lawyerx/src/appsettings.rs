@@ -75,6 +75,11 @@ pub const HONOURED: &[&str] = &[
     "WorkflowsOnlyShowEdited",
     "DisableHotkeys",
     "HiddenTools",
+    "TaskViewMode",
+    "ShowColumns",
+    "ShowThumbnailTitle",
+    "ThumbnailTitleLocation",
+    "ThumbnailSize",
 ];
 
 pub fn honoured(path: &str) -> bool {
@@ -100,6 +105,13 @@ pub struct AppView {
     pub workflows_only_edited: bool,
     pub hotkeys_enabled: bool,
     pub hidden_tools: Vec<String>,
+    /// Main window: the list view (else thumbnails), its column headers, the thumbnails'
+    /// size and title.
+    pub list_view: bool,
+    pub show_columns: bool,
+    pub thumb_size: (f32, f32),
+    pub thumb_title: bool,
+    pub thumb_title_top: bool,
 }
 
 fn job(doc: &AppDoc, path: &str) -> Job {
@@ -130,6 +142,14 @@ impl AppView {
             workflows_only_edited: doc.bool("WorkflowsOnlyShowEdited"),
             hotkeys_enabled: !doc.bool("DisableHotkeys"),
             hidden_tools: doc.strings("HiddenTools"),
+            list_view: doc.str("TaskViewMode") == "ListView",
+            show_columns: doc.bool("ShowColumns"),
+            thumb_size: {
+                let v: Vec<f32> = doc.str("ThumbnailSize").split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                (v.first().copied().unwrap_or(200.0).clamp(50.0, 500.0), v.get(1).copied().unwrap_or(150.0).clamp(50.0, 500.0))
+            },
+            thumb_title: doc.bool("ShowThumbnailTitle"),
+            thumb_title_top: doc.str("ThumbnailTitleLocation") != "Bottom",
         }
     }
 }
