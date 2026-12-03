@@ -600,6 +600,10 @@ impl App {
     /// than running it), off again afterwards. Turns what was pressed into the shortcut.
     fn sync_hotkey_recording(&mut self) {
         let want = self.dialogs.recording.is_some();
+        if !want {
+            // A hook that could not be installed once may work next time.
+            self.keyrec_failed = false;
+        }
         let on = os::keyrec::active();
         if want && !on && !self.keyrec_failed {
             let proxy = self.proxy.clone();
@@ -3501,6 +3505,10 @@ impl ApplicationHandler<UserEvent> for App {
         os::clipboard::settle();
         let now = Instant::now();
         let mut next: Option<Instant> = None;
+        // Recording a shortcut gives up after 20 s without a key; wake for that.
+        if let Some(t) = self.keyrec_since {
+            next = Some(t + Duration::from_secs(20) + Duration::from_millis(50));
+        }
         // An unsaved last capture is kept for "edit last" and "pin last", but not forever:
         // a full-desktop image is tens of megabytes. (Saved ones are reloaded from disk.)
         if let Some(at) = self.last_capture_at.filter(|_| self.last_capture.is_some()) {

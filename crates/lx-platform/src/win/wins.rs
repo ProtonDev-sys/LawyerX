@@ -89,7 +89,6 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     true.into()
 }
 
-/// Visible top-level windows, topmost first. LawyerX's own windows are left out.
 /// Whether a process with this executable name (say "ShareX.exe", any case) is running.
 pub fn process_running(exe: &str) -> bool {
     use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
@@ -110,6 +109,7 @@ pub fn process_running(exe: &str) -> bool {
     }
 }
 
+/// Visible top-level windows, topmost first. LawyerX's own windows are left out.
 pub fn list_windows() -> Vec<WindowInfo> {
     let mut ctx = Ctx { own_pid: unsafe { GetCurrentProcessId() }, out: Vec::with_capacity(48), names: HashMap::new() };
     unsafe {

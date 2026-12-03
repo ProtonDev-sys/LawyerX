@@ -81,6 +81,11 @@ pub fn keycaps_width(ui: &Ui, combo: &str) -> f32 {
     pretty_keys(combo).iter().map(|part| ui.painter().layout_no_wrap(part.clone(), theme::mono(11.0), Color32::WHITE).size().x + 13.0).sum()
 }
 
+/// An image's size as "W<sep>H", or nothing when it is not known (imported history).
+pub fn dims(w: u32, h: u32, sep: &str) -> String {
+    if w == 0 || h == 0 { String::new() } else { format!("{w}{sep}{h}") }
+}
+
 #[cfg(test)]
 mod tests {
     use super::pretty_keys;

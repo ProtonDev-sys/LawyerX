@@ -528,7 +528,7 @@ impl CommandPalette {
             let mut y = preview.max.y + 14.0;
             let facts: Vec<(&str, String)> = [
                 ("Application", e.app.trim_end_matches(".exe").to_string()),
-                ("Size", format!("{} × {}", e.width, e.height)),
+                ("Size", crate::widgets::dims(e.width, e.height, " × ")),
                 ("Captured", crate::mainwin::relative_time(e.created_ms)),
                 ("File", e.path.as_deref().and_then(|p| std::path::Path::new(p).file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Not saved".into())),
                 ("Text", if e.text.is_empty() { "None found".into() } else { e.text.split_whitespace().take(14).collect::<Vec<_>>().join(" ") }),

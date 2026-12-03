@@ -321,7 +321,9 @@ impl Services {
                             // the first time it is shown, and keep it.
                             if bitmap.is_none() {
                                 if let Some(h) = history.as_ref() {
-                                    let path = h.get(id).ok().flatten().filter(|e| e.kind == MediaKind::Image).and_then(|e| e.path);
+                                    // Not from network paths: an unreachable share would hold up this
+                                    // thread (saves, uploads) for its whole timeout.
+                                    let path = h.get(id).ok().flatten().filter(|e| e.kind == MediaKind::Image).and_then(|e| e.path).filter(|p| !p.starts_with(r"\\") && !p.starts_with("//"));
                                     if let Some(b) = path.and_then(|p| load_file(Path::new(&p)).ok()) {
                                         let thumb = b.thumbnail(THUMB_W, THUMB_H);
                                         if let Ok(png) = encode::png_bytes(&thumb, encode::PngEffort::Fast) {
@@ -335,7 +337,10 @@ impl Services {
                         }
                         Job::ImportShareXHistory { db } => {
                             let t = std::time::Instant::now();
-                            let result = lx_core::sharex::read_history(&db).and_then(|items| {
+                            let result = lx_core::sharex::read_history(&db).and_then(|(items, skipped)| {
+                                if skipped > 0 {
+                                    log::warn!("ShareX history: {skipped} items skipped (date not readable)");
+                                }
                                 let found = items.len();
                                 let pairs: Vec<_> = items.into_iter().map(|i| (i.entry, i.url)).collect();
                                 match history.as_ref() {

@@ -450,7 +450,7 @@ impl MainWin {
                 let values = [
                     e.path.as_deref().map(file_name).unwrap_or_else(|| e.title.clone()),
                     if e.url.is_some() { "Uploaded".into() } else if e.path.is_some() { "Done".into() } else { "Not saved".into() },
-                    format!("{} × {}", e.width, e.height),
+                    crate::widgets::dims(e.width, e.height, " × "),
                     relative_time(e.created_ms),
                     e.url.clone().unwrap_or_default(),
                 ];
@@ -510,7 +510,8 @@ impl MainWin {
             y += 20.0;
         };
         line(ui, &name, theme::semibold(13.5), p.text);
-        line(ui, &format!("{} × {}   ·   {}", e.width, e.height, relative_time(e.created_ms)), theme::ui(12.5), p.dim);
+        let size = crate::widgets::dims(e.width, e.height, " × ");
+            line(ui, &if size.is_empty() { relative_time(e.created_ms) } else { format!("{size}   ·   {}", relative_time(e.created_ms)) }, theme::ui(12.5), p.dim);
         if !e.title.is_empty() {
             line(ui, &e.title, theme::ui(12.5), p.dim);
         }

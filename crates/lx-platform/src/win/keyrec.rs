@@ -82,10 +82,18 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                     s.down[slot] = true;
                     s.result = Some((vk, s.mods()));
                     (s.wake)();
-                } else if !s.down[slot] {
+                } else if vk == 0x2C && !s.down[slot] {
+                    // Print Screen sends only a key-up. Any other key-up without its key-down
+                    // is the end of a press that began before recording (the Enter or Space
+                    // that started it), so it is let through, not recorded.
                     s.result = Some((vk, s.mods()));
                     (s.wake)();
                 }
+            }
+            // A key-up whose key-down Windows saw must reach Windows, or it stays down.
+            if !down && vk < 256 && !s.down[vk as usize] && vk != 0x2C {
+                drop(guard);
+                return CallNextHookEx(None, code, wparam, lparam);
             }
             // Everything else is kept from other programs while recording.
             return LRESULT(1);

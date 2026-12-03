@@ -12,12 +12,13 @@ pub struct Item {
 }
 
 /// Milliseconds since 1970 for an ISO 8601 time with an offset, as ShareX writes them
-/// ("2025-03-04T21:07:13.1234567+01:00"). Also accepts "Z" and no fraction.
+/// ("2025-03-04T21:07:13.1234567+01:00"). Also accepts a space for the T, "Z", a
+/// "+0100" offset and no fraction; with no offset at all the time is taken as UTC.
 pub fn parse_iso_ms(s: &str) -> Option<i64> {
     let s = s.trim();
     let num = |a: usize, b: usize| s.get(a..b)?.parse::<i64>().ok();
     let (y, mo, d, h, mi, sec) = (num(0, 4)?, num(5, 7)?, num(8, 10)?, num(11, 13)?, num(14, 16)?, num(17, 19)?);
-    if s.as_bytes().get(4) != Some(&b'-') || s.as_bytes().get(10).map(|c| c.to_ascii_uppercase()) != Some(b'T') {
+    if s.as_bytes().get(4) != Some(&b'-') || !matches!(s.as_bytes().get(10), Some(b'T' | b't' | b' ')) {
         return None;
     }
     let mut rest = &s[19..];
@@ -31,7 +32,8 @@ pub fn parse_iso_ms(s: &str) -> Option<i64> {
         None | Some('Z') | Some('z') => 0,
         Some(sign @ ('+' | '-')) => {
             let oh: i64 = rest.get(1..3)?.parse().ok()?;
-            let om: i64 = rest.get(4..6)?.parse().ok()?;
+            // "+01:00" or "+0100".
+            let om: i64 = if rest.as_bytes().get(3) == Some(&b':') { rest.get(4..6)?.parse().ok()? } else { rest.get(3..5)?.parse().ok()? };
             (oh * 60 + om) * if sign == '-' { -1 } else { 1 }
         }
         _ => return None,
@@ -60,9 +62,11 @@ fn kind_for(path: &str) -> MediaKind {
     }
 }
 
-/// Every item of a ShareX history database that points at a file, oldest first. Opened
-/// read-only, so ShareX can keep running.
-pub fn read_history(db: &Path) -> Result<Vec<Item>, String> {
+/// Every item of a ShareX history database that points at a file, oldest first, and how
+/// many such items were skipped because their date could not be read. Opened read-only,
+/// so ShareX can keep running. Files are not touched (no size is read): a history can
+/// point at tens of thousands of files, some on drives that are gone.
+pub fn read_history(db: &Path) -> Result<(Vec<Item>, usize), String> {
     let conn = rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|e| format!("{}: {e}", db.display()))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let mut st = conn.prepare("SELECT FilePath, DateTime, URL, ShortenedURL, Tags FROM History ORDER BY Id").map_err(|e| format!("not a ShareX history: {e}"))?;
@@ -70,10 +74,14 @@ pub fn read_history(db: &Path) -> Result<Vec<Item>, String> {
         .query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, Option<String>>(4)?)))
         .map_err(|e| e.to_string())?;
     let mut out = Vec::new();
+    let mut skipped = 0;
     for row in rows {
         let Ok((path, when, url, short, tags)) = row else { continue };
         let Some(path) = path.filter(|p| !p.trim().is_empty()) else { continue };
-        let Some(created_ms) = when.as_deref().and_then(parse_iso_ms) else { continue };
+        let Some(created_ms) = when.as_deref().and_then(parse_iso_ms) else {
+            skipped += 1;
+            continue;
+        };
         let tags: serde_json::Value = tags.as_deref().and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
         let tag = |k: &str| tags.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
         // ShareX's process names have no extension; LawyerX's have ".exe".
@@ -81,11 +89,10 @@ pub fn read_history(db: &Path) -> Result<Vec<Item>, String> {
             p if p.is_empty() || p.to_ascii_lowercase().ends_with(".exe") => p,
             p => format!("{p}.exe"),
         };
-        let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         let url = short.filter(|u| !u.is_empty()).or(url).filter(|u| !u.is_empty());
-        out.push(Item { entry: NewEntry { created_ms, kind: kind_for(&path), path: Some(path), width: 0, height: 0, bytes, app, title: tag("WindowTitle") }, url });
+        out.push(Item { entry: NewEntry { created_ms, kind: kind_for(&path), path: Some(path), width: 0, height: 0, bytes: 0, app, title: tag("WindowTitle") }, url });
     }
-    Ok(out)
+    Ok((out, skipped))
 }
 
 /// How many items a ShareX history holds (quick: no rows are read).
@@ -104,6 +111,7 @@ mod tests {
         assert_eq!(parse_iso_ms("1970-01-01T01:00:00.5+01:00"), Some(500));
         assert_eq!(parse_iso_ms("2025-03-04T21:07:13.1234567+01:00"), Some(1_741_118_833_123));
         assert_eq!(parse_iso_ms("2000-02-29T12:00:00-05:30"), Some(951_845_400_000));
+        assert_eq!(parse_iso_ms("2025-03-04 21:07:13+0100"), Some(1_741_118_833_000));
         assert_eq!(parse_iso_ms("not a date"), None);
         assert_eq!(parse_iso_ms("2025-13-01T00:00:00Z"), None);
     }
@@ -124,7 +132,8 @@ mod tests {
             )
             .unwrap();
         }
-        let items = read_history(&db).unwrap();
+        let (items, skipped) = read_history(&db).unwrap();
+        assert_eq!(skipped, 0);
         assert_eq!(items.len(), 2, "the URL-only item has no file to list");
         assert_eq!(items[0].entry.app, "chrome.exe");
         assert_eq!(items[0].entry.title, "Docs");

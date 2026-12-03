@@ -1207,7 +1207,7 @@ impl Dialogs {
                 }
                 let when = chrono::DateTime::from_timestamp_millis(e.created_ms).map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default();
                 let name = e.path.as_deref().and_then(|p| std::path::Path::new(p).file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let values = [when, name, e.title.clone(), format!("{}×{}", e.width, e.height), e.url.clone().unwrap_or_default()];
+                let values = [when, name, e.title.clone(), widgets::dims(e.width, e.height, "×"), e.url.clone().unwrap_or_default()];
                 let mut x = row.min.x;
                 for (v, w) in values.iter().zip(&widths) {
                     ui.painter().text(pos2(x + 6.0, row.center().y), Align2::LEFT_CENTER, truncate(ui.painter(), v, theme::ui(12.5), w - 10.0), theme::ui(12.5), p.text);
@@ -1260,7 +1260,8 @@ impl Dialogs {
                 if r.secondary_clicked() {
                     self.open_history_menu(ui, e);
                 }
-                let tip = format!("{}\n{} · {}×{}", e.title, relative_time(e.created_ms), e.width, e.height);
+                let size = widgets::dims(e.width, e.height, "×");
+                    let tip = if size.is_empty() { format!("{}\n{}", e.title, relative_time(e.created_ms)) } else { format!("{}\n{} · {size}", e.title, relative_time(e.created_ms)) };
                 r.on_hover_text(tip);
             }
         });
