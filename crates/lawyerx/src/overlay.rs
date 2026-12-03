@@ -19,6 +19,8 @@ pub enum Outcome {
     Color(String),
     /// Capture this area and pin it to the screen.
     Pin(Rect),
+    /// Copy this text (a ruler measurement).
+    Text(String),
 }
 
 /// What the selected area will be used for.
@@ -34,6 +36,8 @@ pub enum Purpose {
     Ocr,
     /// A click copies the colour under the pointer; there is no selection.
     ColorPicker,
+    /// Drag to measure; the measurement stays until the next drag, Enter or C copies it.
+    Ruler,
 }
 
 pub struct Session {
@@ -54,6 +58,8 @@ pub struct Session {
     pub revision: u64,
     /// The hotkey list is shown (F1).
     pub tips: bool,
+    /// The last ruler measurement: from and to, in desktop pixels.
+    pub measured: Option<(Point, Point)>,
 }
 
 const DRAG_THRESHOLD: i32 = 3;
@@ -75,6 +81,7 @@ impl Session {
             revision: 0,
             purpose: Purpose::Screenshot,
             tips: false,
+            measured: None,
         }
     }
 
@@ -100,6 +107,8 @@ impl Session {
     pub fn active(&self) -> Option<Rect> {
         if self.purpose == Purpose::ColorPicker {
             None
+        } else if self.purpose == Purpose::Ruler {
+            if self.dragged { self.selection } else { self.measured.map(|(a, b)| Rect::from_corners(a, b)) }
         } else if self.dragged {
             self.selection
         } else if self.anchor.is_none() {
@@ -138,8 +147,12 @@ impl Session {
     }
 
     fn release(&mut self) {
-        let Some(_) = self.anchor.take() else { return };
-        if self.purpose == Purpose::ColorPicker {
+        let Some(anchor) = self.anchor.take() else { return };
+        if self.purpose == Purpose::Ruler {
+            if self.dragged {
+                self.measured = Some((anchor, self.cursor));
+            }
+        } else if self.purpose == Purpose::ColorPicker {
             if let Some(c) = self.pixel_at(self.cursor) {
                 self.outcome = Some(Outcome::Color(hex(c)));
             }
@@ -172,6 +185,16 @@ impl Session {
             a.y += dy;
         }
     }
+}
+
+/// Width, height, length and angle of a ruler line from `a` to `b` (pixels inclusive, angle
+/// counter-clockwise from the right, as on paper).
+pub fn ruler_text(a: Point, b: Point) -> String {
+    let r = Rect::from_corners(a, b);
+    let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+    let length = (dx * dx + dy * dy).sqrt();
+    let angle = (-dy).atan2(dx).to_degrees();
+    format!("W: {} H: {} Length: {:.1} px Angle: {:.1}°", r.w, r.h, length, angle)
 }
 
 fn hex(c: [u8; 4]) -> String {
@@ -247,7 +270,13 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
     if secondary || escape {
         s.cancel_or_back();
     }
-    if enter {
+    // Ruler: Enter or C copies the measurement (the line being drawn, else the last one).
+    let ruler_line = if s.purpose == Purpose::Ruler { s.anchor.filter(|_| s.dragged).map(|a| (a, s.cursor)).or(s.measured) } else { None };
+    if s.purpose == Purpose::Ruler && (enter || copy_colour) {
+        if let Some((a, b)) = ruler_line {
+            s.outcome = Some(Outcome::Text(ruler_text(a, b)));
+        }
+    } else if enter {
         if let Some(r) = s.active() {
             s.outcome = Some(Outcome::Region(r));
         } else if s.purpose == Purpose::ColorPicker {
@@ -261,7 +290,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
             s.outcome = Some(Outcome::Pin(r));
         }
     }
-    if copy_colour {
+    if copy_colour && s.purpose != Purpose::Ruler {
         if let Some(c) = s.pixel_at(s.cursor) {
             s.outcome = Some(Outcome::Color(hex(c)));
         }
@@ -317,11 +346,19 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
         if s.dragged {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
         }
+        if let Some((p, q)) = ruler_line {
+            let (lp, lq) = (to_local(p), to_local(q));
+            painter.line_segment([lp, lq], Stroke::new(3.0 / ppp, Color32::BLACK));
+            painter.line_segment([lp, lq], Stroke::new(1.0 / ppp, Color32::WHITE));
+        }
 
         // "X: Y: W: H:" above the area's top-left, on the monitor that holds that corner.
         let anchor_px = Point::new(a.x, a.y);
         if origin.contains(anchor_px) || (a.intersect(&origin).is_some() && !s.monitors.iter().any(|m| m.rect.contains(anchor_px))) {
-            let text = format!("X: {} Y: {} W: {} H: {}", a.x - desktop.x, a.y - desktop.y, a.w, a.h);
+            let text = match ruler_line {
+                Some((p, q)) => ruler_text(p, q),
+                None => format!("X: {} Y: {} W: {} H: {}", a.x - desktop.x, a.y - desktop.y, a.w, a.h),
+            };
             let size = info_size(&painter, &text);
             let mut at = pos2(r.min.x.max(full.min.x), r.min.y - size.y - 3.0);
             if at.y < full.min.y + 2.0 {
@@ -449,6 +486,7 @@ fn draw_tips(painter: &egui::Painter, s: &Session, full: ERect) {
     }
     let mut lines: Vec<&str> = match s.purpose {
         Purpose::ColorPicker => vec!["[Click] Copy colour", "[Enter] Copy colour"],
+        Purpose::Ruler => vec!["[Drag] Measure", "[Enter] or [C] Copy the measurement"],
         Purpose::Record | Purpose::RecordGif => vec!["[Drag] Area to record", "[Click] Window or screen"],
         _ => vec!["[Drag] Capture region", "[Click] Capture window or screen", "[Enter] Capture hovered window"],
     };
@@ -525,5 +563,25 @@ mod tests {
         let mut s = Session::new(monitors(), Point::new(2600, 1400));
         s.windows = vec![window(2500, 1300, 4000, 400)];
         assert_eq!(s.snap_target(), Some(Rect::new(2500, 1300, 2620, 140)));
+    }
+}
+
+#[cfg(test)]
+mod ruler_tests {
+    use super::*;
+
+    #[test]
+    fn ruler_keeps_the_measurement_and_reports_it() {
+        let m = vec![MonitorInfo { id: "M".into(), rect: Rect::new(0, 0, 1920, 1080), scale: 1.0, primary: true, hdr: false, refresh_hz: 60.0 }];
+        let mut s = Session::new(m, Point::new(100, 100));
+        s.purpose = Purpose::Ruler;
+        s.press();
+        s.set_cursor(Point::new(400, 500));
+        s.release();
+        assert_eq!(s.outcome, None, "releasing keeps the ruler open");
+        assert_eq!(s.measured, Some((Point::new(100, 100), Point::new(400, 500))));
+        assert_eq!(s.active(), Some(Rect::new(100, 100, 301, 401)));
+        assert_eq!(ruler_text(Point::new(100, 100), Point::new(400, 500)), "W: 301 H: 401 Length: 500.0 px Angle: -53.1°");
+        assert_eq!(ruler_text(Point::new(0, 10), Point::new(10, 0)), "W: 11 H: 11 Length: 14.1 px Angle: 45.0°");
     }
 }

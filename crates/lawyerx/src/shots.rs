@@ -247,7 +247,7 @@ fn shots_overlay() {
     desktop.blit(&fake_window(420, 300, [0x40, 0xB0, 0x50, 255]), 760, 360);
     let ms = monitors();
     let mut tex = None;
-    for (name, purpose, drag) in [("overlay-hover.png", Purpose::Screenshot, false), ("overlay-drag.png", Purpose::Screenshot, true), ("overlay-colour.png", Purpose::ColorPicker, false)] {
+    for (name, purpose, drag) in [("overlay-hover.png", Purpose::Screenshot, false), ("overlay-drag.png", Purpose::Screenshot, true), ("overlay-colour.png", Purpose::ColorPicker, false), ("overlay-ruler.png", Purpose::Ruler, true)] {
         let mut s = Session::new(ms.clone(), Point::new(420, 300));
         s.purpose = purpose;
         s.windows = vec![lx_platform::WindowInfo { id: 1, rect: Rect::new(160, 120, 700, 460), title: "Window".into(), app: String::new(), pid: 0 }];

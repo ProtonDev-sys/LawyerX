@@ -46,6 +46,8 @@ pub enum Cmd {
     PinRegion,
     OcrRegion,
     ScreenColorPicker,
+    /// Measure on screen.
+    Ruler,
     UploadFile,
     OpenImageEditor,
     PinFile,
@@ -150,6 +152,7 @@ impl Builder {
     pub fn tools(&mut self, s: &Settings) -> Vec<Entry> {
         vec![
             self.item("screen-color-picker", "Screen color picker...", Cmd::ScreenColorPicker),
+            self.item("ruler", "Ruler...", Cmd::Ruler),
             self.item("pin", "Pin to screen...", Cmd::PinRegion),
             self.item("pin", "Pin image file to screen...", Cmd::PinFile),
             Entry::Sep,

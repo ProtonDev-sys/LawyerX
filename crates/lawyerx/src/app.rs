@@ -274,7 +274,7 @@ enum Delayed {
 
 /// Commands that capture the screen, so the main window must leave it first.
 fn takes_screen(cmd: &Cmd) -> bool {
-    matches!(cmd, Cmd::Capture(_) | Cmd::CaptureMonitor(_) | Cmd::CaptureWindow(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::ScreenColorPicker | Cmd::Workflow(_)) && !matches!(cmd, Cmd::Capture(Action::Palette | Action::Workflow(_)))
+    matches!(cmd, Cmd::Capture(_) | Cmd::CaptureMonitor(_) | Cmd::CaptureWindow(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::Workflow(_)) && !matches!(cmd, Cmd::Capture(Action::Palette | Action::Workflow(_)))
 }
 
 /// Text-recognition requests with this tag put the text on the clipboard.
@@ -1009,8 +1009,8 @@ impl App {
                     }
                 }
             }
-            Outcome::Color(hex) => {
-                os::clipboard::set_text(hex);
+            Outcome::Color(text) | Outcome::Text(text) => {
+                os::clipboard::set_text(text);
             }
             Outcome::Cancelled => self.active_workflow = None,
         }
@@ -1029,7 +1029,7 @@ impl App {
                     self.last_region = Some(c.rect);
                     self.deliver(c, t)
                 }
-                Purpose::ColorPicker => {}
+                Purpose::ColorPicker | Purpose::Ruler => {}
                 // Recording needs the event loop to make its windows; start it next turn.
                 purpose @ (Purpose::Record | Purpose::RecordGif) => {
                     self.pending_recording = Some((c, purpose == Purpose::RecordGif));
@@ -1165,7 +1165,7 @@ impl App {
         match cmd {
             Cmd::Capture(a @ (Action::Region | Action::Fullscreen | Action::ActiveWindow | Action::LastRegion)) => self.schedule_capture(Cmd::Capture(a), Duration::ZERO),
             Cmd::Capture(a) => self.run_action(el, a),
-            Cmd::CaptureMonitor(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::ScreenColorPicker => self.schedule_capture(cmd, Duration::ZERO),
+            Cmd::CaptureMonitor(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::ScreenColorPicker | Cmd::Ruler => self.schedule_capture(cmd, Duration::ZERO),
             Cmd::CaptureWindow(id) => {
                 // As ShareX: bring the window forward, give it a moment to draw, then capture it.
                 wins::bring_to_front(id as isize);
@@ -1245,6 +1245,7 @@ impl App {
             Cmd::PinRegion => self.begin_region(el, Purpose::Pin),
             Cmd::OcrRegion => self.begin_region(el, Purpose::Ocr),
             Cmd::ScreenColorPicker => self.begin_region(el, Purpose::ColorPicker),
+            Cmd::Ruler => self.begin_region(el, Purpose::Ruler),
             other => self.run_cmd(el, other),
         }
     }
