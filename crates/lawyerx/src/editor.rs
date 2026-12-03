@@ -74,15 +74,20 @@ mod options;
 /// ShareX's transparent-canvas checkerboard: 15 px squares in two greys.
 fn checkerboard(painter: &egui::Painter, rect: ERect, dark: bool) {
     let (a, b) = if dark { (Color32::from_gray(46), Color32::from_gray(39)) } else { (Color32::from_gray(255), Color32::from_gray(230)) };
-    painter.rect_filled(rect, 0.0, a);
+    // Only the cells that can be seen: a zoomed-in image can be far larger than the window.
+    let visible = rect.intersect(painter.clip_rect());
+    if !visible.is_positive() {
+        return;
+    }
+    painter.rect_filled(visible, 0.0, a);
     let cell = 15.0;
     let mut mesh = egui::Mesh::default();
-    let cols = (rect.width() / cell).ceil() as i32;
-    let rows = (rect.height() / cell).ceil() as i32;
-    for y in 0..rows {
-        for x in 0..cols {
+    let (x0, y0) = (((visible.min.x - rect.min.x) / cell).floor() as i32, ((visible.min.y - rect.min.y) / cell).floor() as i32);
+    let (x1, y1) = (((visible.max.x - rect.min.x) / cell).ceil() as i32, ((visible.max.y - rect.min.y) / cell).ceil() as i32);
+    for y in y0..y1 {
+        for x in x0..x1 {
             if (x + y) % 2 == 1 {
-                let r = ERect::from_min_size(pos2(rect.min.x + x as f32 * cell, rect.min.y + y as f32 * cell), vec2(cell, cell)).intersect(rect);
+                let r = ERect::from_min_size(pos2(rect.min.x + x as f32 * cell, rect.min.y + y as f32 * cell), vec2(cell, cell)).intersect(visible);
                 mesh.add_colored_rect(r, b);
             }
         }
@@ -220,6 +225,8 @@ pub struct Editor {
     chrome: chrome::Chrome,
     /// Each tool's remembered style (ImageEditorOptions).
     styles: options::ToolStyles,
+    /// The hotkey row whose ImageEditorOptions these are (None: the defaults).
+    pub options_row: Option<usize>,
 }
 
 /// Maps image pixels to interface points.
@@ -244,9 +251,6 @@ impl Xf {
     }
 }
 
-fn rgb(c: [u8; 3]) -> Color32 {
-    Color32::from_rgb(c[0], c[1], c[2])
-}
 
 fn luminance(c: [u8; 3]) -> f32 {
     (0.2126 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.0722 * c[2] as f32) / 255.0
@@ -275,9 +279,6 @@ fn effect_bitmap(base: &Bitmap, item: &Item) -> Option<(Rect, Bitmap)> {
     Some((rect, bmp))
 }
 
-fn text_font(size_points: f32) -> egui::FontId {
-    theme::semibold(size_points.max(1.0))
-}
 
 /// Measured size of a text item in image pixels.
 fn text_size(painter: &egui::Painter, item: &Item) -> Option<(f32, f32)> {
@@ -448,9 +449,20 @@ fn paint_shape(painter: &egui::Painter, item: &Item, xf: &Xf, effect: Option<(Te
             }
             for poly in &shape.filled {
                 let pts: Vec<Pos2> = poly.iter().map(|p| xf.p(*p)).collect();
-                // Stroke and fill are both the border colour. Only the fill is drawn: a mitred
-                // outline would spike at the Modern arrow's thin tail.
+                // Stroke and fill are both the border colour. The stroke has round joins (a
+                // circle at each corner) so the head is as big as ShareX's without mitre spikes;
+                // the Modern arrow is fill only.
                 fill_fan(painter, &pts, color);
+                if st.arrow != annotate::ArrowHead::Modern {
+                    let mut ring = pts.clone();
+                    ring.push(pts[0]);
+                    for e in ring.windows(2) {
+                        painter.line_segment([e[0], e[1]], Stroke::new(w, color));
+                    }
+                    for p in &pts {
+                        painter.circle_filled(*p, w / 2.0, color);
+                    }
+                }
             }
             if let Some(v) = shape.open {
                 stroke_path(painter, &v.map(|p| xf.p(p)), false, stroke, annotate::Dash::Solid, st.rounded);
@@ -510,22 +522,28 @@ fn paint_shape(painter: &egui::Painter, item: &Item, xf: &Xf, effect: Option<(Te
             let pos = xf.p(*at) + vec2(pad, pad);
             let fill = rgba(st.text);
             let ow = st.width * xf.scale / 2.0;
+            // Laid out once, painted several times.
+            let galley = painter.layout_no_wrap(text.clone(), font, Color32::WHITE);
             if ow > 0.0 && color.a() > 0 {
-                let n = 16;
+                // The outline as copies around a ring; a see-through colour is split over the
+                // copies so they add up to it instead of turning solid.
+                let n = 12;
+                let ink = if color.a() == 255 { color } else { color.gamma_multiply(1.0 - (1.0 - color.a() as f32 / 255.0).powf(0.25)) };
                 for k in 0..n {
                     let a = k as f32 / n as f32 * std::f32::consts::TAU;
-                    painter.text(pos + vec2(a.cos(), a.sin()) * ow, Align2::LEFT_TOP, text, font.clone(), color);
-                    painter.text(pos + vec2(a.cos(), a.sin()) * ow * 0.5, Align2::LEFT_TOP, text, font.clone(), color);
+                    painter.galley_with_override_text_color(pos + vec2(a.cos(), a.sin()) * ow, galley.clone(), ink);
                 }
             }
-            painter.text(pos, Align2::LEFT_TOP, text, font, fill);
+            if fill.a() > 0 {
+                painter.galley_with_override_text_color(pos, galley, fill);
+            }
         }
         Shape::Step { at, number } => {
             let label = annotate::step_label(*number);
             let font = if st.bold { theme::semibold((0.6 * st.size * xf.scale).max(1.0)) } else { theme::ui((0.6 * st.size * xf.scale).max(1.0)) };
             let galley = painter.layout_no_wrap(label, font, rgba(st.text));
-            let measured = (galley.size().x / xf.scale.max(0.001), galley.size().y / xf.scale.max(0.001));
-            let r = annotate::step_radius_for(st.size, measured) * xf.scale;
+            // The same radius the hit test and selection outline use.
+            let r = annotate::step_radius_for(st.size, annotate::step_label_size(*number, st.size)) * xf.scale;
             let c = xf.p(*at);
             painter.circle_filled(c, r, rgba(st.fill));
             if color.a() > 0 && w > 0.0 {
@@ -626,6 +644,7 @@ impl Editor {
             beautify: lx_core::beautify::Beautify::default(),
             chrome: chrome::Chrome::default(),
             styles: options::ToolStyles::default(),
+            options_row: None,
         }
     }
 
@@ -818,8 +837,15 @@ impl Editor {
         // The tool whose options these are: the selected shape's, or the current tool's.
         let mut tool = self.tool;
         if let Some(id) = self.selected {
-            self.doc.checkpoint();
-            self.doc.edit(id, |i| f(&mut i.style));
+            // An undo step only when the shape's look actually changes.
+            if let Some(i) = self.doc.get(id) {
+                let mut after = i.style;
+                f(&mut after);
+                if after != i.style {
+                    self.doc.checkpoint();
+                    self.doc.edit(id, |i| f(&mut i.style));
+                }
+            }
             if let Some(i) = self.doc.get(id) {
                 tool = chrome::tool_of(&i.shape);
             }
@@ -858,6 +884,9 @@ impl Editor {
         let full = ui.max_rect();
         self.chrome.now = ui.input(|i| i.time);
         ui.painter().rect_filled(full, 0.0, crate::sx::Sx::of(self.dark).bg_main);
+        // Before anything reacts to this frame's presses: whether a press or Escape was
+        // meant for an open menu, popup, text box or toolbar.
+        self.chrome.before_input(ui, self.text.is_some());
         self.keys(ui);
         // The canvas fills the window less an 8 px margin; the toolbars float over it, and the
         // image fits between them.
@@ -883,10 +912,13 @@ impl Editor {
         let hover = resp.hover_pos();
         if resp.secondary_clicked() {
             if let Some(at) = resp.interact_pointer_pos() {
-                if self.drag.is_some() {
-                    // A right press while drawing cancels the shape.
-                    self.drag = None;
-                } else {
+                if let Some(drag) = self.drag.take() {
+                    // A right press while drawing cancels the shape (and its undo step).
+                    if let Drag::Create { id, .. } = drag {
+                        self.doc.remove(id);
+                        self.doc.undo();
+                    }
+                } else if !self.chrome.press_blocked {
                     self.open_canvas_menu(ui, at);
                 }
             }
@@ -1053,19 +1085,22 @@ impl Editor {
 
         // ---- text box ----
         if let Some(t) = &mut self.text {
-            let font = text_font(self.style.size * scale);
-            let pos = xf.p(t.at);
+            // Typed where and as it will be drawn: the text colour and font, inside the padding.
+            let font = text_font_of(&self.style, scale);
+            let pad = (8.0 + self.style.width) * scale;
+            let pos = xf.p(t.at) + vec2(pad, pad);
             let rect = ERect::from_min_size(pos, vec2((canvas.max.x - pos.x).max(60.0), (canvas.max.y - pos.y).max(20.0)));
             let edit = egui::TextEdit::multiline(&mut t.buf)
                 .frame(egui::Frame::NONE)
                 .margin(egui::Margin::ZERO)
                 .font(font)
-                .text_color(rgb(self.style.rgb))
+                .text_color(rgba(self.style.text))
                 .desired_width(rect.width())
                 .desired_rows(1);
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
             let r = child.add(edit);
-            painter.rect_stroke(r.rect.expand(3.0), CornerRadius::same(3), Stroke::new(1.0, theme::ACCENT), StrokeKind::Outside);
+            // ShareX's text box: transparent, a 1 px white border, padding 4.
+            painter.rect_stroke(r.rect.expand(4.0), 0.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Outside);
             if !t.focused_once {
                 r.request_focus();
                 t.focused_once = true;
@@ -1080,7 +1115,8 @@ impl Editor {
         let tol = 10.0;
         let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
         let panning = space || middle;
-        if resp.drag_started() || (resp.clicked() && self.drag.is_none()) {
+        // A press that closed a menu or popup, or landed on a toolbar, does nothing else.
+        if (resp.drag_started() || (resp.clicked() && self.drag.is_none())) && !self.chrome.press_blocked {
             // A drag is only recognised after the pointer has travelled a few pixels, so
             // the shape must start at the press position, not at the current one.
             let origin = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
@@ -1175,6 +1211,8 @@ impl Editor {
                 self.text = Some(match existing {
                     Some((id, pos, buf, style)) => {
                         self.style = style;
+                        // Options changed while editing apply to this text.
+                        self.selected = Some(id);
                         TextEditing { id: Some(id), at: pos, buf, focused_once: false }
                     }
                     None => TextEditing { id: None, at, buf: String::new(), focused_once: false },
@@ -1639,6 +1677,38 @@ mod tests {
     }
 
     #[test]
+    fn escape_that_closes_a_menu_does_not_close_the_editor() {
+        let mut rig = rig!(white());
+        let right = |down| egui::Event::PointerButton { pos: screen(100.0, 100.0), button: egui::PointerButton::Secondary, pressed: down, modifiers: egui::Modifiers::NONE };
+        rig.frame(vec![egui::Event::PointerMoved(screen(100.0, 100.0))]);
+        rig.frame(vec![right(true)]);
+        rig.frame(vec![right(false)]);
+        rig.frame(vec![]);
+        rig.key(Key::Escape);
+        assert!(!rig.editor.requests.contains(&Request::Close), "the menu closed, the editor stays");
+        rig.key(Key::Escape);
+        assert!(rig.editor.requests.contains(&Request::Close), "a second Escape closes it");
+    }
+
+    #[test]
+    fn tab_does_not_switch_the_keys_off() {
+        let mut rig = rig!(white());
+        rig.key(Key::Tab);
+        rig.key(Key::E);
+        assert_eq!(rig.editor.tool, Tool::Ellipse);
+    }
+
+    #[test]
+    fn a_huge_zoom_draws_only_what_is_visible() {
+        let mut rig = rig!(white());
+        rig.editor.fit = false;
+        rig.editor.zoom = 32.0;
+        let t = std::time::Instant::now();
+        rig.frame(vec![]);
+        assert!(t.elapsed().as_millis() < 500, "one frame at 3200% took {:?}", t.elapsed());
+    }
+
+    #[test]
     fn enter_asks_to_copy_and_close() {
         let mut rig = rig!(white());
         rig.key(Key::Enter);
@@ -1694,7 +1764,7 @@ mod tests {
         let mut rig = rig!(base);
         rig.key(Key::B);
         rig.drag(screen(20.0, 20.0), screen(180.0, 120.0));
-        rig.key(Key::X);
+        rig.key(Key::P);
         rig.drag(screen(220.0, 20.0), screen(380.0, 120.0));
         let out = rig.export();
         for (x, y, what) in [(100, 70, "blur"), (300, 70, "pixelate")] {

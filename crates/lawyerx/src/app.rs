@@ -256,6 +256,10 @@ pub struct App {
     /// The settings a recording started from a hotkey with its own settings uses.
     record_view: Option<crate::tasksettings::TaskView>,
     pending_edit: Option<Capture>,
+    /// The hotkey row the next editor was opened for (its own ImageEditorOptions, if it has them).
+    pending_edit_row: Option<usize>,
+    /// Tool options changed in an editor, written to disk when it closes.
+    options_unsaved: bool,
     services: Option<Services>,
     main: Option<MainWin>,
     dialogs: Dialogs,
@@ -495,6 +499,8 @@ impl App {
             window_capture: false,
             record_view: None,
             pending_edit: None,
+            pending_edit_row: None,
+            options_unsaved: false,
             services: None,
             main: None,
             dialogs: Dialogs::new(),
@@ -1682,6 +1688,7 @@ impl App {
         self.last_capture_at = Some(Instant::now());
         self.last_capture_rect = Some(capture.rect);
         // A workflow's own steps, or the defaults from After capture.
+        let row = self.active_workflow;
         let workflow = self.active_workflow.take().and_then(|i| self.settings.workflows.get(i).cloned());
         // The hotkey's own settings (with what it takes from the defaults), or the defaults.
         let view = self.settings.view_for(workflow.as_ref());
@@ -1762,6 +1769,7 @@ impl App {
         }
         if tasks.open_editor {
             self.pending_edit = Some(capture.clone());
+            self.pending_edit_row = row;
         }
         if tasks.show_card {
             self.pending_upload = upload.is_some();
@@ -2064,7 +2072,14 @@ impl App {
             }
             Cmd::OpenMain => self.open_main(el),
             Cmd::EditTask(i) => self.open_task_settings(el, Some(i)),
-            Cmd::Exit => el.exit(),
+            Cmd::Exit => {
+                if std::mem::take(&mut self.options_unsaved) {
+                    if let Err(e) = self.settings.save() {
+                        log::error!("could not save settings: {e}");
+                    }
+                }
+                el.exit()
+            }
         }
     }
 
@@ -3608,6 +3623,24 @@ impl App {
 
     // ---- editor ----    /// Opens the editor on a capture, on the monitor the capture came from.
     pub fn open_editor(&mut self, el: &ActiveEventLoop, capture: &Capture) {
+        self.open_editor_for(el, capture, None);
+    }
+
+    /// Where an editor's tool options live: the hotkey row's own Tools settings when it has
+    /// them (ShareX's ToolsSettingsReference), else the defaults.
+    fn options_owner(&self, row: Option<usize>) -> Option<usize> {
+        row.filter(|i| self.settings.workflows.get(*i).is_some_and(|w| w.custom() && !w.task.bool("UseDefaultToolsSettings")))
+    }
+
+    fn editor_options(&self, row: Option<usize>) -> Option<serde_json::Value> {
+        let path = "ToolsSettings.ImageEditorOptions";
+        match self.options_owner(row) {
+            Some(i) => self.settings.workflows[i].task.get(path).cloned(),
+            None => self.settings.task_doc().get(path).cloned(),
+        }
+    }
+
+    pub fn open_editor_for(&mut self, el: &ActiveEventLoop, capture: &Capture, row: Option<usize>) {
         let Some(gfx) = self.gfx.as_ref() else { return };
         let monitors = gfx.monitors();
         let centre = capture.rect.center();
@@ -3616,9 +3649,10 @@ impl App {
         let source = if capture.title.is_empty() { capture.app.clone() } else { capture.title.clone() };
         let mut editor = Editor::new(capture.bitmap.clone(), source.clone(), self.dark);
         editor.beautify = self.settings.beautify_options();
-        if let Some(v) = self.settings.task_doc().get("ToolsSettings.ImageEditorOptions") {
-            editor.load_options(v);
+        if let Some(v) = self.editor_options(row) {
+            editor.load_options(&v);
         }
+        editor.options_row = self.options_owner(row);
         let (w, h) = editor.preferred_window(m.rect.w as u32, m.rect.h as u32, m.scale);
         let pos = PhysicalPosition::new(m.rect.x + (m.rect.w - w as i32) / 2, m.rect.y + (m.rect.h - h as i32) / 2);
         // ShareX's title: "ShareX - Image Editor - {W}x{H}".
@@ -3667,14 +3701,17 @@ impl App {
 
     fn editor_requests(&mut self, id: WindowId, eid: u64) {
         // Tool options changed in the editor are kept as ShareX keeps them (ImageEditorOptions).
-        if let Some(e) = self.editors.get_mut(&eid).filter(|e| e.options_dirty()) {
+        let dirty = self.editors.get(&eid).filter(|e| e.options_dirty()).map(|e| e.options_row);
+        if let Some(row) = dirty {
             let path = "ToolsSettings.ImageEditorOptions";
-            let mut v = self.settings.task_doc().get(path).cloned().unwrap_or_else(|| serde_json::json!({}));
-            if e.take_options(&mut v) {
-                self.settings.task_mut().set(path, v);
-                if let Err(err) = self.settings.save() {
-                    log::error!("could not save settings: {err}");
+            let mut v = self.editor_options(row).unwrap_or_else(|| serde_json::json!({}));
+            if self.editors.get_mut(&eid).is_some_and(|e| e.take_options(&mut v)) {
+                match row.filter(|i| *i < self.settings.workflows.len()) {
+                    Some(i) => self.settings.workflows[i].task.set(path, v),
+                    None => self.settings.task_mut().set(path, v),
                 }
+                // Written to disk when the editor closes, not on every click.
+                self.options_unsaved = true;
             }
         }
         let requests = match self.editors.get_mut(&eid) {
@@ -3776,6 +3813,11 @@ impl App {
         if let Some(win) = self.wins.remove(&id) {
             if let WinKind::Editor(eid) = win.kind {
                 self.editors.remove(&eid);
+                if std::mem::take(&mut self.options_unsaved) {
+                    if let Err(e) = self.settings.save() {
+                        log::error!("could not save settings: {e}");
+                    }
+                }
             }
             if let WinKind::Dialog(d) = win.kind {
                 self.dialogs.closed(d);
@@ -3879,7 +3921,8 @@ impl ApplicationHandler<UserEvent> for App {
                     self.show_toast(el, capture, copied);
                 }
                 if let Some(capture) = self.pending_edit.take() {
-                    self.open_editor(el, &capture);
+                    let row = self.pending_edit_row.take();
+                    self.open_editor_for(el, &capture, row);
                 }
                 if let Some(capture) = self.pending_pin.take() {
                     self.open_pin(el, capture);

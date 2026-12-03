@@ -127,6 +127,15 @@ pub(super) struct Chrome {
     pub covers: Vec<ERect>,
     /// The frame's time, for the toast.
     pub now: f64,
+    /// The latest press was meant for a toolbar, menu or popup (or closed one): the canvas
+    /// ignores it.
+    pub press_blocked: bool,
+    /// Escape's press was used to close something, so its release does not close the editor.
+    esc_used: bool,
+    /// When a menu was last closed by a press, and which, so its own button does not reopen it.
+    dismissed: Option<(u8, f64)>,
+    /// The top toolbar scrolled sideways when the window is too narrow for it.
+    scroll_x: f32,
 }
 
 /// A control of the tool options row.
@@ -244,6 +253,23 @@ fn chevron(p: &egui::Painter, c: Pos2, color: Color32) {
     crate::icons::modern(p, "chevron-down", ERect::from_center_size(c, vec2(10.0, 10.0)), 10.0, color);
 }
 
+impl Chrome {
+    fn any_open(&self) -> bool {
+        self.file_menu.is_some() || self.zoom_menu.is_some() || self.canvas_menu.is_some() || self.effects_menu.is_some() || self.option_popup.is_some()
+    }
+
+    /// Runs first each frame: decides who a press or Escape belongs to.
+    pub fn before_input(&mut self, ui: &egui::Ui, editing_text: bool) {
+        let (pressed, at, esc) = ui.input(|i| (i.pointer.any_pressed(), i.pointer.press_origin(), i.key_pressed(Key::Escape)));
+        if pressed {
+            self.press_blocked = self.any_open() || at.is_some_and(|p| self.covers.iter().any(|r| r.contains(p)));
+        }
+        if esc {
+            self.esc_used = self.any_open() || editing_text;
+        }
+    }
+}
+
 impl Editor {
     /// The top and bottom toolbars and their popups, over the canvas.
     pub(super) fn chrome_ui(&mut self, ui: &mut egui::Ui, full: ERect) {
@@ -278,6 +304,9 @@ impl Editor {
         }
         w += pad;
         let h = btn + 2.0 * pad;
+        // Too narrow a window: the items scroll sideways (the wheel over the toolbar), as
+        // ShareX's horizontal scroll viewer.
+        let overflow = (w - full.width()).max(0.0);
         let w = w.min(full.width());
         let mut bar = ERect::from_min_size(pos2(full.center().x - w / 2.0, full.min.y), vec2(w, h)).translate(self.chrome.offset);
         // Kept inside the view.
@@ -322,12 +351,28 @@ impl Editor {
             self.chrome.offset += vec2(dx, dy);
         }
         x += 14.0 + gap;
+        let items_from = x;
+        if overflow > 0.0 {
+            let (over, wheel) = ui.input(|i| {
+                let notches: f32 = i.raw.events.iter().filter_map(|e| if let egui::Event::MouseWheel { delta, .. } = e { Some(delta.y + delta.x) } else { None }).sum();
+                (i.pointer.hover_pos().is_some_and(|p| bar.contains(p)), notches)
+            });
+            if over && wheel != 0.0 {
+                // One notch moves about one button.
+                self.chrome.scroll_x = (self.chrome.scroll_x - wheel.signum() * (btn + gap)).clamp(0.0, overflow);
+            }
+        } else {
+            self.chrome.scroll_x = 0.0;
+        }
+        x -= self.chrome.scroll_x;
         let mut chosen = None;
         let mut file_anchor = None;
         let mut effects_anchor = None;
         for (n, i) in ITEMS.iter().enumerate() {
             if i.group {
-                clip.vline(x, (bar.min.y + pad)..=(bar.max.y - pad), Stroke::new(1.0, sx.separator));
+                if x >= items_from {
+                    clip.vline(x, (bar.min.y + pad)..=(bar.max.y - pad), Stroke::new(1.0, sx.separator));
+                }
                 x += 1.0 + gap;
             }
             let bw = if i.item == Item::File { 54.0 } else { btn };
@@ -336,7 +381,7 @@ impl Editor {
             let active = i.tool.is_some_and(|t| t == self.tool && self.text.is_none() || t == Tool::Text && self.text.is_some())
                 || (i.item == Item::ImageEffects && self.chrome.effects_menu.is_some())
                 || (i.item == Item::File && self.chrome.file_menu.is_some());
-            if r.max.x <= bar.max.x - pad + 0.5 {
+            if r.max.x <= bar.max.x - pad + 0.5 && r.min.x >= items_from - 0.5 {
                 let resp = tool_button(ui, sx, r, ui.scope_id().with(("bar-item", n)), active && i.item != Item::File, enabled);
                 let ink = if active && i.item != Item::File { sx.on_accent } else if enabled { sx.text } else { dim(sx.text) };
                 if i.item == Item::File {
@@ -369,11 +414,18 @@ impl Editor {
         if let Some(t) = chosen {
             self.set_tool(t);
         }
+        // A press on the button closes its open menu (as a press outside it); the click that
+        // follows must not open it again.
+        let just_closed = |which: u8| self.chrome.dismissed.is_some_and(|(w, t)| w == which && self.chrome.now - t < 0.6);
         if let Some(a) = file_anchor {
-            self.chrome.file_menu = if self.chrome.file_menu.is_some() { None } else { Some(self.file_menu(ui, a)) };
+            if !just_closed(0) {
+                self.chrome.file_menu = if self.chrome.file_menu.is_some() { None } else { Some(self.file_menu(ui, a)) };
+            }
         }
         if let Some(a) = effects_anchor {
-            self.chrome.effects_menu = if self.chrome.effects_menu.is_some() { None } else { Some(Self::effects_menu(ui, a)) };
+            if !just_closed(3) {
+                self.chrome.effects_menu = if self.chrome.effects_menu.is_some() { None } else { Some(Self::effects_menu(ui, a)) };
+            }
         }
         if !opts.is_empty() {
             self.options_row(ui, bar, &opts, sx);
@@ -821,7 +873,7 @@ impl Editor {
         if let Some(p) = ask {
             self.ask_text(p);
         }
-        if let Some(a) = zoom_anchor {
+        if let Some(a) = zoom_anchor.filter(|_| !self.chrome.dismissed.is_some_and(|(w, t)| w == 1 && self.chrome.now - t < 0.6)) {
             let mut entries: Vec<Entry> = ZOOMS.iter().map(|z| Entry::plain(format!("{z}%"), A_ZOOM + z)).collect();
             entries.push(Entry::Sep);
             entries.push(Entry::plain("Zoom to Fit", A_ZOOM_FIT));
@@ -873,17 +925,25 @@ impl Editor {
 
     fn menus(&mut self, ui: &mut egui::Ui) {
         let mut chosen = Vec::new();
-        for slot in [&mut self.chrome.file_menu, &mut self.chrome.zoom_menu, &mut self.chrome.canvas_menu, &mut self.chrome.effects_menu] {
+        let now = self.chrome.now;
+        let mut dismissed = None;
+        for (which, slot) in [&mut self.chrome.file_menu, &mut self.chrome.zoom_menu, &mut self.chrome.canvas_menu, &mut self.chrome.effects_menu].into_iter().enumerate() {
             if let Some(menu) = slot.as_mut() {
                 match menus::show(ui.ctx(), menu, self.dark) {
                     menus::Outcome::Open => {}
-                    menus::Outcome::Dismissed => *slot = None,
+                    menus::Outcome::Dismissed => {
+                        *slot = None;
+                        dismissed = Some((which as u8, now));
+                    }
                     menus::Outcome::Chose(a) => {
                         *slot = None;
                         chosen.push(a);
                     }
                 }
             }
+        }
+        if dismissed.is_some() {
+            self.chrome.dismissed = dismissed;
         }
         for a in chosen {
             self.menu_action(a);
@@ -950,13 +1010,15 @@ impl Editor {
             }
             return;
         }
-        if ui.ctx().memory(|m| m.focused().is_some()) {
+        // Only a text box keeps the keys (Tab may focus a button; that must not).
+        if ui.ctx().text_edit_focused() {
             return;
         }
         let mut tool = None;
         let mut requests = Vec::new();
         let mut text_purpose = None;
         let mut toggle_bars = false;
+        let mut esc_used = self.chrome.esc_used;
         let (undo, redo, delete, delete_all, nudge, width_step, escape, enter) = ui.input(|i| {
             let (cmd, shift, alt) = (i.modifiers.command, i.modifiers.shift, i.modifiers.alt);
             if !cmd && !shift && !alt {
@@ -1002,11 +1064,16 @@ impl Editor {
                 nudge,
                 // LawyerX: [ and ] change the thickness.
                 i.key_pressed(Key::CloseBracket) as i32 - i.key_pressed(Key::OpenBracket) as i32,
-                // ShareX closes on Escape's key up, with no modifiers.
-                i.key_released(Key::Escape) && i.modifiers.is_none(),
+                // ShareX closes on Escape's key up, with no modifiers, unless its press closed
+                // something.
+                i.key_released(Key::Escape) && i.modifiers.is_none() && !std::mem::replace(&mut esc_used, false),
                 !cmd && i.key_pressed(Key::Enter),
             )
         });
+        if ui.input(|i| i.key_released(Key::Escape)) {
+            self.chrome.esc_used = false;
+        }
+        let _ = esc_used;
         if toggle_bars {
             self.chrome.hidden = !self.chrome.hidden;
         }

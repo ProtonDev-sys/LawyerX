@@ -193,6 +193,13 @@ pub fn step_radius_for(size: f32, label: (f32, f32)) -> f32 {
     (12.0f32).max(0.7 * size).max(label.0.max(label.1) / 2.0 + (6.0f32).max(0.35 * size))
 }
 
+/// An estimate of a step label's size at 0.6 x the font size (Skia's default typeface), the
+/// same for drawing and hit tests.
+pub fn step_label_size(n: u32, size: f32) -> (f32, f32) {
+    let f = 0.6 * size;
+    (step_label(n).chars().count() as f32 * f * 0.58, f)
+}
+
 /// A step's label for its number (StepType Numeric).
 pub fn step_label(n: u32) -> String {
     n.to_string()
@@ -258,7 +265,8 @@ pub fn arrow_shape(from: Pt, to: Pt, width: f32, style: ArrowHead) -> ArrowShape
             let wing = 1.5 * hs * (std::f32::consts::PI / 5.14).tan();
             let shaft = 0.375 * hs;
             let at = |o: f32| Pt::new(b.x + px * o, b.y + py * o);
-            ArrowShape { shaft: None, filled: vec![vec![from, at(shaft), at(wing), to, at(-wing), at(-shaft)]], open: None }
+            // Listed from the tip, so a fan from the first point stays inside.
+            ArrowShape { shaft: None, filled: vec![vec![to, at(-wing), at(-shaft), from, at(shaft), at(wing)]], open: None }
         }
     }
 }
@@ -318,7 +326,8 @@ impl Item {
         let half = self.style.width / 2.0;
         let grow = |(mn, mx): Bounds, d: f32| (Pt::new(mn.x - d, mn.y - d), Pt::new(mx.x + d, mx.y + d));
         match &self.shape {
-            Shape::Arrow { from, to } => grow(norm(*from, *to), half * 3.0),
+            // The head is up to about 3.2 x the thickness wide.
+            Shape::Arrow { from, to } => grow(norm(*from, *to), self.style.width * 3.3),
             Shape::Line { from, to } => grow(norm(*from, *to), half),
             Shape::Rect { a, b } | Shape::Ellipse { a, b } => grow(norm(*a, *b), half),
             Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } => norm(*a, *b),
@@ -345,8 +354,8 @@ impl Item {
                 let pad = 2.0 * (8.0 + self.style.width);
                 (*at, Pt::new(at.x + w + pad, at.y + h + pad))
             }
-            Shape::Step { at, .. } => {
-                let r = step_radius(self.style.size);
+            Shape::Step { at, number } => {
+                let r = step_radius_for(self.style.size, step_label_size(*number, self.style.size)) + if self.style.alpha > 0 { half } else { 0.0 };
                 (Pt::new(at.x - r, at.y - r), Pt::new(at.x + r, at.y + r))
             }
         }
@@ -357,7 +366,11 @@ impl Item {
         let half = self.style.width / 2.0 + tol;
         let inside = |(mn, mx): Bounds, d: f32| p.x >= mn.x - d && p.x <= mx.x + d && p.y >= mn.y - d && p.y <= mx.y + d;
         match &self.shape {
-            Shape::Arrow { from, to } => seg_dist(p, *from, *to) <= half.max(self.style.width * 1.5 + tol),
+            Shape::Arrow { from, to } => {
+                // The shaft, or near the tip within the head's width.
+                let d = seg_dist(p, *from, *to);
+                d <= half || (p.dist(*to) <= self.style.width * 7.0 + tol && d <= self.style.width * 3.3 + tol)
+            }
             Shape::Line { from, to } => seg_dist(p, *from, *to) <= half,
             // ShareX: inside the bounds counts, even with a transparent fill.
             Shape::Rect { a, b } => inside(norm(*a, *b), 0.0),
