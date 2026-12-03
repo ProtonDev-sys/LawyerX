@@ -350,3 +350,35 @@ fn first_frames() {
         println!("editor: first frame {first:.1} ms, next {:.2} ms", ms_(t));
     }
 }
+
+/// Drawing one overlay frame at 2560x1440 (frozen screen, dim, magnifier, labels), warm.
+/// `cargo test -p lawyerx --release overlay_frame_cost -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn overlay_frame_cost() {
+    let (w, h) = (2560.0, 1440.0);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let desktop = fake_window(2560, 1440, [0x30, 0x8C, 0xF2, 255]);
+    let ms = vec![MonitorInfo { id: "M".into(), rect: Rect::new(0, 0, 2560, 1440), scale: 1.0, primary: true, hdr: false, refresh_hz: 165.0 }];
+    let mut s = Session::new(ms.clone(), Point::new(900, 600));
+    let m = ms[0].clone();
+    let mut tex = None;
+    let mut fx = overlay::Effects::default();
+    let mut times = Vec::new();
+    for i in 0..120 {
+        let at = pos2(900.0 + (i % 40) as f32 * 3.0, 600.0);
+        s.pixel = Some((Point::new(at.x as i32, at.y as i32), [200, 200, 200, 255]));
+        let t = std::time::Instant::now();
+        rig.frame(vec![egui::Event::PointerMoved(at)], |ui, gpu| {
+            if tex.is_none() {
+                tex = gpu.upload_pair(&desktop).map(|[linear, nearest]| FrameTex { linear, nearest });
+            }
+            overlay::draw(ui, &mut s, &m, tex, &mut fx);
+        });
+        if i >= 20 {
+            times.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    println!("overlay frame 2560x1440 (CPU: interface, tessellation, draw calls): median {:.2} ms, p95 {:.2} ms", times[times.len() / 2], times[times.len() * 95 / 100]);
+}
