@@ -612,11 +612,21 @@ impl Settings {
     }
 
     pub fn video_dir(&self) -> PathBuf {
-        self.recording.dir.clone().unwrap_or_else(|| dirs::video_dir().unwrap_or_else(home).join("LawyerX"))
+        self.recording.dir.clone().unwrap_or_else(|| known_folder(dirs::video_dir(), "Videos").join("LawyerX"))
     }
 
     pub fn save_dir(&self) -> PathBuf {
-        self.app().save_dir.clone().unwrap_or_else(|| dirs::picture_dir().unwrap_or_else(home).join("LawyerX"))
+        self.app().save_dir.clone().unwrap_or_else(|| known_folder(dirs::picture_dir(), "Pictures").join("LawyerX"))
+    }
+}
+
+/// A Windows known folder (Pictures, Videos) only when it is really there. Windows can keep
+/// pointing it somewhere that no longer exists, such as a OneDrive folder from an old setup;
+/// then the plain folder in the user's profile is used instead.
+fn known_folder(found: Option<PathBuf>, name: &str) -> PathBuf {
+    match found {
+        Some(d) if d.is_dir() => d,
+        _ => dirs::home_dir().map(|h| h.join(name)).unwrap_or_else(home),
     }
 }
 
