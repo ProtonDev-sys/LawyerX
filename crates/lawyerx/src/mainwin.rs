@@ -6,7 +6,7 @@
 use crate::app::Action;
 use crate::editor::Gpu;
 use crate::services::LoadPurpose;
-use crate::settings::{Settings, ThemePref};
+use crate::settings::{CaptureKind, Settings, ThemePref, Workflow};
 use crate::theme::{self, Palette};
 use crate::widgets::{self, ButtonKind};
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, Rect as ERect, Sense, Stroke, StrokeKind, TextureId};
@@ -20,6 +20,8 @@ pub enum Page {
     History,
     /// What happens to every capture, as a checklist (ShareX's "After capture tasks").
     AfterCapture,
+    /// Named captures with their own shortcut and steps.
+    Workflows,
     /// Upload targets (ShareX's "Destinations").
     Destinations,
     Shortcuts,
@@ -207,6 +209,7 @@ impl MainWin {
         child.set_clip_rect(content);
         match self.page {
             Page::History => self.history(&mut child, &p, settings),
+            Page::Workflows => self.workflows(&mut child, settings, &p),
             Page::AfterCapture | Page::Destinations | Page::Shortcuts | Page::Settings => self.settings(&mut child, settings, &p),
         }
     }
@@ -256,7 +259,7 @@ impl MainWin {
         ui.painter().hline((side.min.x + 14.0)..=(side.max.x - 14.0), y, Stroke::new(1.0, p.line));
         y += 12.0;
 
-        let nav = [(Page::History, Icon::History, "History"), (Page::AfterCapture, Icon::Workflow, "After capture"), (Page::Destinations, Icon::Upload, "Destinations"), (Page::Shortcuts, Icon::Keyboard, "Shortcuts"), (Page::Settings, Icon::Settings, "Settings")];
+        let nav = [(Page::History, Icon::History, "History"), (Page::AfterCapture, Icon::ListChecks, "After capture"), (Page::Workflows, Icon::Zap, "Workflows"), (Page::Destinations, Icon::Upload, "Destinations"), (Page::Shortcuts, Icon::Keyboard, "Shortcuts"), (Page::Settings, Icon::Settings, "Settings")];
         for (page, icon, label) in nav {
             let row = ERect::from_min_size(pos2(side.min.x + 8.0, y), vec2(side.width() - 16.0, 32.0));
             let resp = ui.interact(row, ui.scope_id().with(("nav", label)), Sense::click());
@@ -286,7 +289,7 @@ impl MainWin {
         let width = ui.available_width();
         let rows: [(Action, &str); 4] = [(Action::Region, "Capture a region or window"), (Action::Record, "Record the screen"), (Action::Palette, "Search captures and commands"), (Action::Fullscreen, "Capture every screen")];
         let blocked = self.print_screen_blocked && s.hotkeys.region.eq_ignore_ascii_case("PrintScreen");
-        let height = 64.0 + rows.len() as f32 * 30.0 + if blocked { 78.0 } else { 0.0 } + 44.0;
+        let height = 64.0 + rows.len() as f32 * 30.0 + if blocked { 82.0 } else { 0.0 } + 52.0;
         let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         ui.painter().rect_filled(rect, CornerRadius::same(10), p.bg1);
         ui.painter().rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, p.line), StrokeKind::Inside);
@@ -312,13 +315,13 @@ impl MainWin {
             ui.painter().rect_filled(warn, CornerRadius::same(8), p.accent.gamma_multiply(if p.dark { 0.12 } else { 0.22 }));
             ui.painter().text(pos2(warn.min.x + 14.0, warn.min.y + 18.0), Align2::LEFT_CENTER, "Windows is using the Print Screen key for Snipping Tool", theme::semibold(12.5), p.text);
             ui.painter().text(pos2(warn.min.x + 14.0, warn.min.y + 38.0), Align2::LEFT_CENTER, "Turn off “Use the Print screen key to open screen capture” to give it to LawyerX.", theme::ui(12.0), p.dim);
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ERect::from_min_max(pos2(warn.max.x - 230.0, warn.min.y + 44.0), pos2(warn.max.x - 10.0, warn.max.y - 4.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ERect::from_min_max(pos2(warn.max.x - 240.0, warn.min.y), pos2(warn.max.x - 10.0, warn.max.y))).layout(egui::Layout::right_to_left(egui::Align::Center)));
             if widgets::button(&mut child, p, ButtonKind::Quiet, Some(Icon::ExternalLink), "Open Windows setting").clicked() {
                 self.requests.push(Request::OpenWindowsKeyboardSettings);
             }
-            y += 78.0;
+            y += 82.0;
         }
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ERect::from_min_max(pos2(x, y), pos2(rect.max.x - 20.0, rect.max.y - 10.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ERect::from_min_max(pos2(x, y + 4.0), pos2(rect.max.x - 20.0, rect.max.y - 14.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
         if widgets::button(&mut child, p, ButtonKind::Primary, None, "Got it").clicked() {
             self.welcome = false;
             self.requests.push(Request::DismissWelcome);
@@ -499,8 +502,167 @@ impl MainWin {
         }
     }
 
-    // ---- settings ----
+    // ---- workflows ----
 
+    /// A shortcut field: shows the keys, or records new ones when clicked.
+    /// Returns (start or stop recording, clear).
+    fn hotkey_button(ui: &mut egui::Ui, p: &Palette, current: &str, recording: bool, error: Option<&str>) -> (bool, bool) {
+        let mut clear = false;
+        if !current.is_empty() && !recording && widgets::icon_button(ui, p, Icon::X, "Remove shortcut").clicked() {
+            clear = true;
+        }
+        let text = if recording { "Press keys…".to_string() } else if current.is_empty() { "Set shortcut".to_string() } else { widgets::pretty_keys(current).join(" + ") };
+        let galley = ui.painter().layout_no_wrap(text, theme::mono(12.0), Color32::WHITE);
+        let (rect, resp) = ui.allocate_exact_size(vec2((galley.size().x + 24.0).max(110.0), 28.0), Sense::click());
+        ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), if resp.hovered() || recording { p.bg3 } else { p.bg2 });
+        if recording {
+            ui.painter().rect_stroke(rect, CornerRadius::same(theme::RADIUS), Stroke::new(1.5, p.accent_ink), StrokeKind::Inside);
+        } else if error.is_some() {
+            ui.painter().rect_stroke(rect, CornerRadius::same(theme::RADIUS), Stroke::new(1.0, p.danger), StrokeKind::Inside);
+        }
+        ui.painter().galley_with_override_text_color(pos2(rect.center().x - galley.size().x / 2.0, rect.center().y - galley.size().y / 2.0), galley, if current.is_empty() && !recording { p.dim } else { p.text });
+        (resp.clicked(), clear)
+    }
+
+    fn workflows(&mut self, ui: &mut egui::Ui, s: &mut Settings, p: &Palette) {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_max_width((ui.available_width() - 10.0).min(720.0));
+            ui.add_space(22.0);
+            ui.label(egui::RichText::new("Workflows").font(theme::semibold(18.0)).color(p.text));
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("A capture with its own shortcut and its own steps. Use them for jobs you repeat.").font(theme::ui(12.5)).color(p.dim));
+            ui.add_space(14.0);
+
+            let mut changed = false;
+            let mut rebind = false;
+            let mut remove = None;
+            let destinations: Vec<String> = s.destinations.iter().map(|d| d.name.clone()).collect();
+            for i in 0..s.workflows.len() {
+                let action = Action::Workflow(i);
+                let recording = self.recording == Some(action);
+                let error = self.hotkey_errors.get(&action).cloned();
+                let w = &mut s.workflows[i];
+                egui::Frame::new().fill(p.bg1).stroke(Stroke::new(1.0, p.line)).corner_radius(CornerRadius::same(10)).inner_margin(egui::Margin::same(16)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(theme::icon(Icon::Zap)).font(theme::ui(15.0)).color(p.accent_ink));
+                        let before = w.name.clone();
+                        widgets::text_field(ui, p, &mut w.name, "Name", None, 240.0);
+                        if w.name != before {
+                            changed = true;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if widgets::icon_button(ui, p, Icon::Trash2, "Delete workflow").clicked() {
+                                remove = Some(i);
+                            }
+                            let (start, clear) = Self::hotkey_button(ui, p, &w.hotkey, recording, error.as_deref());
+                            if start {
+                                self.recording = if recording { None } else { Some(action) };
+                            }
+                            if clear {
+                                w.hotkey.clear();
+                                changed = true;
+                                rebind = true;
+                            }
+                        });
+                    });
+                    if let Some(e) = &error {
+                        ui.label(egui::RichText::new(e).font(theme::ui(11.5)).color(p.danger));
+                    }
+                    ui.add_space(10.0);
+                    let label = |ui: &mut egui::Ui, text: &str| {
+                        ui.add_sized(vec2(70.0, 24.0), egui::Label::new(egui::RichText::new(text).font(theme::ui(12.0)).color(p.dim)));
+                    };
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        label(ui, "Capture");
+                        for (kind, text) in [(CaptureKind::Region, "Region"), (CaptureKind::Window, "Active window"), (CaptureKind::Fullscreen, "All screens"), (CaptureKind::LastRegion, "Last region")] {
+                            if widgets::chip(ui, p, text, w.capture == kind).clicked() && w.capture != kind {
+                                w.capture = kind;
+                                changed = true;
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        label(ui, "Delay");
+                        for (secs, text) in [(0, "None"), (3, "3 s"), (5, "5 s"), (10, "10 s")] {
+                            if widgets::chip(ui, p, text, w.delay_s == secs).clicked() && w.delay_s != secs {
+                                w.delay_s = secs;
+                                changed = true;
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        label(ui, "Then");
+                        let t = &mut w.tasks;
+                        for (on, text) in [(&mut t.copy_image, "Copy image"), (&mut t.save, "Save"), (&mut t.open_editor, "Open editor"), (&mut t.pin, "Pin"), (&mut t.copy_text, "Copy text"), (&mut t.show_card, "Show card")] {
+                            if widgets::chip(ui, p, text, *on).clicked() {
+                                *on = !*on;
+                                changed = true;
+                            }
+                        }
+                    });
+                    if !destinations.is_empty() {
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            label(ui, "Upload to");
+                            if widgets::chip(ui, p, "Nowhere", w.tasks.upload.is_none()).clicked() && w.tasks.upload.is_some() {
+                                w.tasks.upload = None;
+                                changed = true;
+                            }
+                            for name in &destinations {
+                                let on = w.tasks.upload.as_deref() == Some(name.as_str());
+                                if widgets::chip(ui, p, name, on).clicked() && !on {
+                                    w.tasks.upload = Some(name.clone());
+                                    changed = true;
+                                }
+                            }
+                        });
+                    }
+                });
+                ui.add_space(10.0);
+            }
+            if let Some(i) = remove {
+                s.workflows.remove(i);
+                self.recording = None;
+                changed = true;
+                // Indices after this one moved, so every workflow shortcut is registered again.
+                rebind = true;
+            }
+
+            if s.workflows.is_empty() {
+                ui.label(egui::RichText::new("No workflows yet. Start from one of these:").font(theme::ui(12.5)).color(p.dim));
+                ui.add_space(8.0);
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                for t in Workflow::templates() {
+                    if widgets::button(ui, p, ButtonKind::Normal, Some(Icon::Plus), &t.name).clicked() {
+                        s.workflows.push(t);
+                        changed = true;
+                    }
+                }
+                if widgets::button(ui, p, ButtonKind::Quiet, Some(Icon::Plus), "Empty").clicked() {
+                    s.workflows.push(Workflow::default());
+                    changed = true;
+                }
+            });
+            ui.add_space(28.0);
+            if changed {
+                self.requests.push(Request::SaveSettings);
+            }
+            if rebind {
+                self.requests.push(Request::Rebind);
+            }
+        });
+    }
+
+    // ---- settings ----
     fn settings(&mut self, ui: &mut egui::Ui, s: &mut Settings, p: &Palette) {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.set_max_width((ui.available_width() - 10.0).min(680.0));
@@ -587,7 +749,7 @@ impl MainWin {
                 (Action::RecordGif, "Record GIF", "Press again to stop. Saves an animated GIF"),
             ];
             for (action, label, description) in rows {
-                let current = action.hotkey(s).clone();
+                let current = action.hotkey(s).to_string();
                 let error = self.hotkey_errors.get(&action).cloned();
                 let description = error.clone().unwrap_or_else(|| description.to_string());
                 let recording = self.recording == Some(action);
@@ -615,7 +777,9 @@ impl MainWin {
                     self.recording = if recording { None } else { Some(action) };
                 }
                 if clear {
-                    action.hotkey_mut(s).clear();
+                    if let Some(h) = action.hotkey_mut(s) {
+                        h.clear();
+                    }
                     changed = true;
                     rebind = true;
                 }
@@ -704,5 +868,125 @@ impl MainWin {
                 self.requests.push(Request::Rebind);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Renders every page offscreen with sample data. Set LAWYERX_TEST_OUT to a folder
+    //! to get PNGs of each page, for checking the design by eye.
+    use super::*;
+    use crate::gfx::{Painter, Surface};
+    use lx_core::history::MediaKind;
+    use lx_platform::os::Gfx;
+
+    struct Rig {
+        painter: Painter,
+        surface: Surface,
+        ctx: egui::Context,
+        win: MainWin,
+        settings: Settings,
+        time: f64,
+    }
+
+    const W: f32 = 1080.0;
+    const H: f32 = 700.0;
+
+    impl Rig {
+        fn new(dark: bool) -> Option<Self> {
+            let gfx = Gfx::new().ok()?;
+            let d = gfx.device(0);
+            let painter = Painter::new(&d.device, &d.ctx).ok()?;
+            let surface = painter.create_offscreen(W as u32, H as u32).ok()?;
+            let ctx = egui::Context::default();
+            theme::install(&ctx, &theme::Fonts::load(), dark);
+            let mut settings = Settings::default();
+            settings.welcomed = true;
+            settings.workflows = Workflow::templates();
+            settings.workflows[0].hotkey = "ctrl+shift+KeyA".into();
+            settings.destinations.push(lx_core::upload::Destination { name: "Team server".into(), method: "POST".into(), url: "https://uploads.example.com/api".into(), ..Default::default() });
+            Some(Self { painter, surface, ctx, win: MainWin::new(Page::History), settings, time: 0.0 })
+        }
+
+        fn frame(&mut self, dark: bool) {
+            self.time += 1.0 / 60.0;
+            let input = egui::RawInput { screen_rect: Some(ERect::from_min_size(pos2(0.0, 0.0), vec2(W, H))), time: Some(self.time), ..Default::default() };
+            let (painter, surface, win, settings) = (&self.painter, &mut self.surface, &mut self.win, &mut self.settings);
+            let mut out = self.ctx.run_ui(input, |ui| {
+                let mut gpu = Gpu { painter, surface: &mut *surface };
+                win.ui(ui, &mut gpu, settings, dark);
+            });
+            let prims = self.ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
+            self.painter.paint(&mut self.surface, [0.0, 0.0, 0.0, 1.0], out.pixels_per_point, &prims, &mut out.textures_delta).unwrap();
+        }
+
+        fn save(&mut self, name: &str, dark: bool) {
+            for _ in 0..3 {
+                self.frame(dark);
+            }
+            if let Some(dir) = std::env::var_os("LAWYERX_TEST_OUT") {
+                let bmp = self.painter.read_offscreen(&self.surface).unwrap();
+                std::fs::write(std::path::Path::new(&dir).join(name), lx_core::encode::png_bytes(&bmp, lx_core::encode::PngEffort::Fast).unwrap()).unwrap();
+            }
+        }
+    }
+
+    fn sample_entries() -> Vec<Entry> {
+        let now = chrono::Local::now().timestamp_millis();
+        let e = |id: i64, title: &str, app: &str, mins: i64| Entry { id, created_ms: now - mins * 60_000, kind: MediaKind::Image, path: Some(format!("C:\\shots\\{id}.png")), width: 1280, height: 720, bytes: 1, app: app.into(), title: title.into(), text: String::new(), url: None, tags: vec![], pinned: false };
+        vec![e(1, "Build failed - Visual Studio Code", "Code.exe", 2), e(2, "Invoice March.pdf - Edge", "msedge.exe", 40), e(3, "Pull request #812 - GitHub", "chrome.exe", 300), e(4, "Design review - Figma", "Figma.exe", 1500), e(5, "general - Discord", "Discord.exe", 3000)]
+    }
+
+    fn thumb(seed: u8) -> Bitmap {
+        let mut b = Bitmap::filled(520, 292, [0x26, 0x22, 0x1E, 255]);
+        for y in 30..60 {
+            for x in 30..(200 + seed as u32 * 40) {
+                b.set_pixel(x, y, [0x30, 0xC2, 0xF2, 255]);
+            }
+        }
+        for y in 90..250 {
+            for x in 30..490 {
+                if (y / 14) % 2 == 0 {
+                    b.set_pixel(x, y, [0x55, 0x50, 0x4A, 255]);
+                }
+            }
+        }
+        b
+    }
+
+    #[test]
+    fn every_page_renders_in_both_themes() {
+        for dark in [true, false] {
+            let Some(mut rig) = Rig::new(dark) else {
+                eprintln!("skipped: no Direct3D device");
+                return;
+            };
+            let theme = if dark { "dark" } else { "light" };
+            rig.frame(dark);
+            // Answer the search the page asked for, as the store thread would.
+            let serial = rig.win.serial;
+            rig.win.set_results(serial, sample_entries(), 5, vec![("Code.exe".into(), 2), ("chrome.exe".into(), 2), ("Discord.exe".into(), 1)]);
+            for id in 1..=5 {
+                rig.win.set_thumbnail(id, Some(thumb(id as u8)));
+            }
+            rig.save(&format!("main-history-{theme}.png"), dark);
+            for (page, name) in [(Page::AfterCapture, "after"), (Page::Workflows, "workflows"), (Page::Destinations, "destinations"), (Page::Shortcuts, "shortcuts"), (Page::Settings, "settings")] {
+                rig.win.page = page;
+                rig.save(&format!("main-{name}-{theme}.png"), dark);
+            }
+            assert!(rig.win.requests.iter().any(|r| matches!(r, Request::Search { .. })), "history asks for results");
+        }
+    }
+
+    #[test]
+    fn welcome_shows_on_first_run_and_warns_about_print_screen() {
+        let Some(mut rig) = Rig::new(true) else { return };
+        rig.settings.hotkeys.region = "PrintScreen".into();
+        rig.win.welcome = true;
+        rig.win.print_screen_blocked = true;
+        rig.frame(true);
+        let serial = rig.win.serial;
+        rig.win.set_results(serial, Vec::new(), 0, Vec::new());
+        rig.save("main-welcome.png", true);
     }
 }

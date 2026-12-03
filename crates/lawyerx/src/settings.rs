@@ -66,6 +66,68 @@ pub struct Settings {
     pub recording: RecordingSettings,
     /// The first-run welcome has been dismissed.
     pub welcomed: bool,
+    /// Named captures with their own shortcut and after-capture steps.
+    pub workflows: Vec<Workflow>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureKind {
+    #[default]
+    Region,
+    Window,
+    Fullscreen,
+    LastRegion,
+}
+
+/// What happens after a workflow's capture. Each step is independent.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Tasks {
+    pub copy_image: bool,
+    pub save: bool,
+    /// Name of the destination to upload to.
+    pub upload: Option<String>,
+    pub open_editor: bool,
+    pub pin: bool,
+    /// Read the text in the capture and put it on the clipboard.
+    pub copy_text: bool,
+    pub show_card: bool,
+}
+
+impl Default for Tasks {
+    fn default() -> Self {
+        Self { copy_image: true, save: true, upload: None, open_editor: false, pin: false, copy_text: false, show_card: true }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Workflow {
+    pub name: String,
+    pub hotkey: String,
+    pub capture: CaptureKind,
+    /// Seconds to wait before capturing, for menus and hover states.
+    pub delay_s: u32,
+    pub tasks: Tasks,
+}
+
+impl Default for Workflow {
+    fn default() -> Self {
+        Self { name: "New workflow".into(), hotkey: String::new(), capture: CaptureKind::Region, delay_s: 0, tasks: Tasks::default() }
+    }
+}
+
+impl Workflow {
+    /// Ready-made starting points offered when adding a workflow.
+    pub fn templates() -> Vec<Workflow> {
+        vec![
+            Workflow { name: "Annotate".into(), tasks: Tasks { copy_image: false, open_editor: true, show_card: false, ..Tasks::default() }, ..Default::default() },
+            Workflow { name: "Reference pin".into(), tasks: Tasks { copy_image: false, save: false, pin: true, show_card: false, ..Tasks::default() }, ..Default::default() },
+            Workflow { name: "Grab text".into(), tasks: Tasks { copy_image: false, save: false, copy_text: true, show_card: false, ..Tasks::default() }, ..Default::default() },
+            Workflow { name: "Menu in 3 seconds".into(), delay_s: 3, ..Default::default() },
+        ]
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -89,7 +151,7 @@ impl Default for RecordingSettings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { hotkeys: Hotkeys::default(), theme: ThemePref::System, save_dir: None, copy_to_clipboard: true, save_to_disk: true, show_card: true, card_seconds: 5.0, history: true, index_text: true, destinations: Vec::new(), upload_to: None, copy_link: true, recording: RecordingSettings::default(), welcomed: false }
+        Self { hotkeys: Hotkeys::default(), theme: ThemePref::System, save_dir: None, copy_to_clipboard: true, save_to_disk: true, show_card: true, card_seconds: 5.0, history: true, index_text: true, destinations: Vec::new(), upload_to: None, copy_link: true, recording: RecordingSettings::default(), welcomed: false, workflows: Vec::new() }
     }
 }
 
@@ -141,6 +203,14 @@ impl Settings {
         std::fs::rename(tmp, path)
     }
 
+    /// The steps that follow a capture: the workflow's own, or the After capture defaults.
+    pub fn tasks_for(&self, workflow: Option<&Workflow>) -> Tasks {
+        match workflow {
+            Some(w) => w.tasks.clone(),
+            None => Tasks { copy_image: self.copy_to_clipboard, save: self.save_to_disk, upload: self.upload_to.clone(), open_editor: false, pin: false, copy_text: false, show_card: self.show_card },
+        }
+    }
+
     /// The destination captures are uploaded to, when uploading is switched on.
     pub fn upload_destination(&self) -> Option<&lx_core::upload::Destination> {
         let name = self.upload_to.as_ref()?;
@@ -166,6 +236,26 @@ mod tests {
         assert_eq!(s.hotkeys.region, "ctrl+shift+KeyS");
         assert_eq!(s.hotkeys.window, Hotkeys::default().window);
         assert!(s.copy_to_clipboard);
+    }
+
+    #[test]
+    fn workflows_round_trip_and_tolerate_missing_fields() {
+        let s = Settings { workflows: Workflow::templates(), ..Default::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(s, back);
+        let w: Workflow = serde_json::from_str(r#"{ "name": "x", "capture": "last_region", "tasks": { "pin": true } }"#).unwrap();
+        assert_eq!(w.capture, CaptureKind::LastRegion);
+        assert!(w.tasks.pin && w.tasks.copy_image && w.tasks.save);
+    }
+
+    #[test]
+    fn workflow_steps_replace_the_defaults_only_for_that_workflow() {
+        let s = Settings { copy_to_clipboard: false, upload_to: Some("x".into()), ..Default::default() };
+        let defaults = s.tasks_for(None);
+        assert!(!defaults.copy_image && defaults.save && defaults.upload.as_deref() == Some("x") && !defaults.pin);
+        let pin = Workflow::templates().into_iter().find(|w| w.tasks.pin).unwrap();
+        let t = s.tasks_for(Some(&pin));
+        assert!(t.pin && !t.save && !t.copy_image && t.upload.is_none(), "a workflow does not inherit the global upload");
     }
 
     #[test]

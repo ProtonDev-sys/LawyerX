@@ -98,10 +98,12 @@ pub enum Action {
     Record,
     RecordGif,
     LastRegion,
+    /// A user-defined workflow, by index into `Settings::workflows`.
+    Workflow(usize),
 }
 
 impl Action {
-    pub fn hotkey(self, s: &Settings) -> &String {
+    pub fn hotkey(self, s: &Settings) -> &str {
         match self {
             Action::Region => &s.hotkeys.region,
             Action::Fullscreen => &s.hotkeys.fullscreen,
@@ -110,11 +112,12 @@ impl Action {
             Action::Record => &s.hotkeys.record,
             Action::RecordGif => &s.hotkeys.record_gif,
             Action::LastRegion => &s.hotkeys.last_region,
+            Action::Workflow(i) => s.workflows.get(i).map(|w| w.hotkey.as_str()).unwrap_or(""),
         }
     }
 
-    pub fn hotkey_mut(self, s: &mut Settings) -> &mut String {
-        match self {
+    pub fn hotkey_mut(self, s: &mut Settings) -> Option<&mut String> {
+        Some(match self {
             Action::Region => &mut s.hotkeys.region,
             Action::Fullscreen => &mut s.hotkeys.fullscreen,
             Action::ActiveWindow => &mut s.hotkeys.window,
@@ -122,10 +125,10 @@ impl Action {
             Action::Record => &mut s.hotkeys.record,
             Action::RecordGif => &mut s.hotkeys.record_gif,
             Action::LastRegion => &mut s.hotkeys.last_region,
-        }
+            Action::Workflow(i) => &mut s.workflows.get_mut(i)?.hotkey,
+        })
     }
 }
-
 #[derive(Clone, Debug, PartialEq)]
 enum WinKind {
     /// Capture overlay for the monitor with this id.
@@ -212,6 +215,10 @@ pub struct App {
     last_capture_rect: Option<Rect>,
     /// Where a pin being loaded from a file should appear.
     pin_rect_pending: Option<Rect>,
+    /// The workflow whose capture is in progress; its steps replace the default ones.
+    active_workflow: Option<usize>,
+    /// A delayed capture: which workflow (or plain action) and when.
+    pending_delayed: Option<(Delayed, Instant)>,
     /// Counts captures, so late replies are matched to the capture they belong to.
     capture_seq: u64,
     system_dark: bool,
@@ -224,6 +231,16 @@ pub struct App {
 
 #[path = "recording.rs"]
 mod recording;
+
+/// A capture waiting out its delay.
+#[derive(Clone, Copy, Debug)]
+enum Delayed {
+    Workflow(usize),
+    Region,
+}
+
+/// Text-recognition requests with this tag put the text on the clipboard.
+const COPY_TEXT_TAG: u64 = u64::MAX;
 
 /// Search serials at or above this belong to the palette, below it to the main window.
 const PALETTE_SERIAL: u64 = 1 << 40;
@@ -276,6 +293,8 @@ impl App {
             last_region: None,
             last_capture_rect: None,
             pin_rect_pending: None,
+            active_workflow: None,
+            pending_delayed: None,
             capture_seq: 0,
             system_dark: true,
             hotkeys: None,
@@ -372,7 +391,9 @@ impl App {
         }
         self.hotkey_actions.clear();
         self.hotkey_errors.clear();
-        let bindings = [Action::Region, Action::Fullscreen, Action::ActiveWindow, Action::Palette, Action::Record, Action::RecordGif, Action::LastRegion].map(|a| (a, a.hotkey(&self.settings).clone()));
+        let mut actions = vec![Action::Region, Action::Fullscreen, Action::ActiveWindow, Action::Palette, Action::Record, Action::RecordGif, Action::LastRegion];
+        actions.extend((0..self.settings.workflows.len()).map(Action::Workflow));
+        let bindings: Vec<(Action, String)> = actions.into_iter().map(|a| (a, a.hotkey(&self.settings).to_string())).collect();
         for (action, text) in bindings {
             if text.trim().is_empty() {
                 continue;
@@ -567,6 +588,7 @@ impl App {
             Action::Region => self.begin_region(el, Purpose::Screenshot),
             Action::Record => self.toggle_recording(el, false),
             Action::RecordGif => self.toggle_recording(el, true),
+            Action::Workflow(i) => self.start_workflow(el, i),
             Action::LastRegion => match self.last_region {
                 Some(r) => self.capture_direct(Some(r)),
                 // Nothing to repeat yet: ask for an area instead.
@@ -742,7 +764,7 @@ impl App {
             Outcome::Color(hex) => {
                 os::clipboard::set_text(hex);
             }
-            Outcome::Cancelled => {}
+            Outcome::Cancelled => self.active_workflow = None,
         }
         if let Some(c) = capture {
             match ov.session.purpose {
@@ -784,39 +806,92 @@ impl App {
         let seq = self.capture_seq;
         self.last_capture = Some(capture.clone());
         self.last_capture_rect = Some(capture.rect);
+        // A workflow's own steps, or the defaults from After capture.
+        let workflow = self.active_workflow.take().and_then(|i| self.settings.workflows.get(i).cloned());
+        let tasks = self.settings.tasks_for(workflow.as_ref());
         let mut generation = None;
-        if self.settings.copy_to_clipboard {
+        if tasks.copy_image {
             generation = os::clipboard::set_image(capture.bitmap.clone());
             if generation.is_none() {
                 log::warn!("clipboard was busy; the capture was not copied");
             }
         }
         log::info!(
-            "captured {}x{} from {:?} [{}]; on clipboard {:.2} ms after selection",
+            "captured {}x{} from {:?} [{}]{}; on clipboard {:.2} ms after selection",
             capture.bitmap.width(),
             capture.bitmap.height(),
             capture.title,
             capture.app,
+            workflow.as_ref().map(|w| format!(" by workflow {:?}", w.name)).unwrap_or_default(),
             ms(since.elapsed()),
         );
+        let upload = tasks.upload.as_ref().and_then(|name| self.settings.destinations.iter().find(|d| &d.name == name)).cloned();
         if let Some(services) = &self.services {
             services.send(Job::Add {
                 seq,
                 capture: capture.clone(),
-                save_dir: self.settings.save_to_disk.then(|| self.settings.save_dir()),
+                save_dir: tasks.save.then(|| self.settings.save_dir()),
                 clipboard_generation: generation,
                 remember: self.settings.history,
                 index_text: self.settings.index_text,
-                upload: self.settings.upload_destination().cloned(),
+                upload: upload.clone(),
             });
+            if tasks.copy_text {
+                services.send(Job::Recognize { tag: COPY_TEXT_TAG, bitmap: capture.bitmap.clone() });
+            }
         }
-        if self.settings.show_card {
-            self.pending_upload = self.settings.upload_destination().is_some();
+        if tasks.pin {
+            self.pending_pin = Some(capture.clone());
+        }
+        if tasks.open_editor {
+            self.pending_edit = Some(capture.clone());
+        }
+        if tasks.show_card {
+            self.pending_upload = upload.is_some();
             self.pending_toast = Some((capture, generation.is_some()));
+        }
+        if tasks.pin || tasks.open_editor || tasks.show_card {
             let _ = self.proxy.send_event(UserEvent::Wake);
         }
     }
 
+    /// Runs a workflow: waits out its delay, then captures; ``deliver`` applies its steps.
+    fn start_workflow(&mut self, el: &ActiveEventLoop, i: usize) {
+        let Some(w) = self.settings.workflows.get(i).cloned() else { return };
+        if w.delay_s > 0 {
+            log::info!("workflow {:?} captures in {} s", w.name, w.delay_s);
+            self.pending_delayed = Some((Delayed::Workflow(i), Instant::now() + Duration::from_secs(w.delay_s as u64)));
+            return;
+        }
+        self.capture_for_workflow(el, i);
+    }
+
+    fn capture_for_workflow(&mut self, el: &ActiveEventLoop, i: usize) {
+        let Some(w) = self.settings.workflows.get(i).cloned() else { return };
+        self.active_workflow = Some(i);
+        use crate::settings::CaptureKind;
+        match w.capture {
+            CaptureKind::Region => self.begin_region(el, Purpose::Screenshot),
+            CaptureKind::Window => self.capture_direct(wins::foreground_window().map(|w| w.rect)),
+            CaptureKind::Fullscreen => self.capture_direct(None),
+            CaptureKind::LastRegion => match self.last_region {
+                Some(r) => self.capture_direct(Some(r)),
+                None => self.begin_region(el, Purpose::Screenshot),
+            },
+        }
+        // If the capture could not even start, the workflow must not leak into the next one.
+        if self.overlay.is_none() {
+            self.active_workflow = None;
+        }
+    }
+
+    /// Runs a capture whose delay has passed.
+    fn run_delayed(&mut self, el: &ActiveEventLoop, delayed: Delayed) {
+        match delayed {
+            Delayed::Workflow(i) => self.capture_for_workflow(el, i),
+            Delayed::Region => self.begin_region(el, Purpose::Screenshot),
+        }
+    }
     // ---- rendering ----
 
     fn render(&mut self, id: WindowId) {
@@ -1308,6 +1383,7 @@ impl App {
         };
         let t_open = Instant::now();
         self.palette.reset();
+        self.palette.workflows = self.settings.workflows.iter().map(|w| w.name.clone()).collect();
         if let Some(win) = self.wins.get_mut(&id) {
             win.window.set_outer_position(pos);
             let _ = win.window.request_inner_size(size);
@@ -1355,6 +1431,8 @@ impl App {
             }
             palette::Command::EditLast => self.edit_last(el),
             palette::Command::PinLast => self.pin_last(el),
+            palette::Command::DelayedRegion(s) => self.pending_delayed = Some((Delayed::Region, Instant::now() + Duration::from_secs(s as u64))),
+            palette::Command::Workflow(i) => self.start_workflow(el, i),
             palette::Command::History => self.open_main(el, Page::History),
             palette::Command::Settings => self.open_main(el, Page::Settings),
             palette::Command::Shortcuts => self.open_main(el, Page::Shortcuts),
@@ -1653,6 +1731,14 @@ impl App {
                     }
                 }
             }
+            Reply::Recognized { tag: COPY_TEXT_TAG, result } => match result {
+                Ok(ocr) if !ocr.text().trim().is_empty() => {
+                    os::clipboard::set_text(&ocr.text());
+                    log::info!("copied {} lines of recognised text", ocr.lines.len());
+                }
+                Ok(_) => log::info!("no text found in the capture"),
+                Err(e) => log::warn!("text recognition failed: {e}"),
+            },
             Reply::Recognized { tag, result } => {
                 if let Some(editor) = self.editors.get_mut(&tag) {
                     editor.set_text_result(result);
@@ -1723,7 +1809,9 @@ impl App {
         if HotKey::from_str(&combo).is_err() {
             return true;
         }
-        *action.hotkey_mut(&mut self.settings) = combo;
+        if let Some(h) = action.hotkey_mut(&mut self.settings) {
+            *h = combo;
+        }
         if let Some(m) = self.main.as_mut() {
             m.recording = None;
         }
@@ -1947,6 +2035,12 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(capture) = self.pending_pin.take() {
                     self.open_pin(el, capture);
                 }
+                if let Some((delayed, at)) = self.pending_delayed {
+                    if Instant::now() >= at && self.overlay.is_none() {
+                        self.pending_delayed = None;
+                        self.run_delayed(el, delayed);
+                    }
+                }
                 if let Some((capture, gif)) = self.pending_recording.take() {
                     self.start_recording(el, capture, gif);
                 }
@@ -2071,6 +2165,13 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             } else {
                 next = Some(at);
+            }
+        }
+        if let Some((_, at)) = self.pending_delayed {
+            if at <= now {
+                let _ = self.proxy.send_event(UserEvent::Wake);
+            } else {
+                next = Some(next.map_or(at, |n: Instant| n.min(at)));
             }
         }
         if let Some((_, at)) = self.pending_action {

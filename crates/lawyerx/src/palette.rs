@@ -30,6 +30,8 @@ pub enum Command {
     Capture(Action),
     EditLast,
     PinLast,
+    DelayedRegion(u32),
+    Workflow(usize),
     History,
     Settings,
     Shortcuts,
@@ -62,6 +64,8 @@ const COMMANDS: &[CommandInfo] = &[
     CommandInfo { command: Command::Capture(Action::Region), icon: Icon::SquareDashed, title: "Capture region", keywords: "screenshot area select snip" },
     CommandInfo { command: Command::Capture(Action::ActiveWindow), icon: Icon::AppWindow, title: "Capture active window", keywords: "screenshot window" },
     CommandInfo { command: Command::Capture(Action::Fullscreen), icon: Icon::Monitor, title: "Capture all screens", keywords: "screenshot fullscreen monitor display" },
+    CommandInfo { command: Command::DelayedRegion(3), icon: Icon::Timer, title: "Capture region in 3 seconds", keywords: "delay timer menu hover wait" },
+    CommandInfo { command: Command::DelayedRegion(10), icon: Icon::Timer, title: "Capture region in 10 seconds", keywords: "delay timer menu hover wait" },
     CommandInfo { command: Command::Capture(Action::Record), icon: Icon::Video, title: "Record screen", keywords: "video mp4 screencast capture" },
     CommandInfo { command: Command::Capture(Action::RecordGif), icon: Icon::Film, title: "Record GIF", keywords: "animation animated gif" },
     CommandInfo { command: Command::Capture(Action::LastRegion), icon: Icon::Repeat, title: "Capture last region again", keywords: "repeat same area previous" },
@@ -79,6 +83,8 @@ const COMMANDS: &[CommandInfo] = &[
 enum Row {
     Section(&'static str),
     Command(usize),
+    /// A user workflow, by index into `Settings::workflows`.
+    Workflow(usize),
     Capture(usize),
 }
 
@@ -116,6 +122,8 @@ pub struct CommandPalette {
     action_selected: usize,
     focus: bool,
     scroll_to_selected: bool,
+    /// Names of the user's workflows, refreshed by the host before each show.
+    pub workflows: Vec<String>,
     pub requests: Vec<Request>,
 }
 
@@ -138,6 +146,7 @@ impl CommandPalette {
             action_selected: 0,
             focus: true,
             scroll_to_selected: false,
+            workflows: Vec::new(),
             requests: Vec::new(),
         }
     }
@@ -171,7 +180,12 @@ impl CommandPalette {
         let commands: Vec<usize> = COMMANDS.iter().enumerate().filter(|(_, c)| q.is_empty() || matches(q, c.title, c.keywords)).map(|(i, _)| i).collect();
         // With a query, captures matter more than commands that happen to match.
         let captures_first = !q.is_empty() && !self.captures.is_empty() && commands.len() > 2;
+        let workflows: Vec<usize> = self.workflows.iter().enumerate().filter(|(_, w)| q.is_empty() || matches(q, w, "workflow")).map(|(i, _)| i).collect();
         let push_commands = |rows: &mut Vec<Row>| {
+            if !workflows.is_empty() {
+                rows.push(Row::Section("Workflows"));
+                rows.extend(workflows.iter().map(|i| Row::Workflow(*i)));
+            }
             if !commands.is_empty() {
                 rows.push(Row::Section("Commands"));
                 rows.extend(commands.iter().map(|i| Row::Command(*i)));
@@ -317,9 +331,16 @@ impl CommandPalette {
                     self.run_capture_action(e, n);
                 }
             } else if enter {
-                if let Some(Row::Command(i)) = &current {
-                    self.requests.push(Request::Run(COMMANDS[*i].command));
-                    self.requests.push(Request::Close);
+                match &current {
+                    Some(Row::Command(i)) => {
+                        self.requests.push(Request::Run(COMMANDS[*i].command));
+                        self.requests.push(Request::Close);
+                    }
+                    Some(Row::Workflow(i)) => {
+                        self.requests.push(Request::Run(Command::Workflow(*i)));
+                        self.requests.push(Request::Close);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -374,7 +395,7 @@ impl CommandPalette {
                         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), SECTION_H), Sense::hover());
                         ui.painter().text(pos2(r.min.x + 10.0, r.center().y + 2.0), Align2::LEFT_CENTER, *title, theme::semibold(11.5), p.faint);
                     }
-                    Row::Command(i) | Row::Capture(i) => {
+                    Row::Command(i) | Row::Capture(i) | Row::Workflow(i) => {
                         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
                         let selected = sel_index == self.selected;
                         if selected {
@@ -394,13 +415,27 @@ impl CommandPalette {
                                 ui.painter().text(tile.center(), Align2::CENTER_CENTER, theme::icon(c.icon), theme::ui(14.0), if selected { p.on_accent } else { p.dim });
                                 ui.painter().text(pos2(text_x, r.center().y), Align2::LEFT_CENTER, c.title, theme::ui(13.5), p.text);
                                 let keys = match c.command {
-                                    Command::Capture(action) => action.hotkey(settings).as_str(),
+                                    Command::Capture(action) => action.hotkey(settings),
+                                    Command::Workflow(i) => Action::Workflow(i).hotkey(settings),
                                     _ => "",
                                 };
                                 if !keys.is_empty() && widgets::keycaps_width(ui, keys) < r.width() - 260.0 {
                                     widgets::keycaps(ui, &p, pos2(r.max.x - 10.0, r.center().y), keys);
                                 } else if keys.is_empty() {
                                     ui.painter().text(pos2(r.max.x - 12.0, r.center().y), Align2::RIGHT_CENTER, "Command", theme::ui(12.0), p.faint);
+                                }
+                            }
+                            Row::Workflow(_) => {
+                                let tile = ERect::from_center_size(pos2(r.min.x + 23.0, r.center().y), vec2(24.0, 24.0));
+                                ui.painter().rect_filled(tile, CornerRadius::same(6), if selected { p.accent } else { p.bg2 });
+                                ui.painter().text(tile.center(), Align2::CENTER_CENTER, theme::icon(Icon::Zap), theme::ui(14.0), if selected { p.on_accent } else { p.dim });
+                                let name = self.workflows.get(*i).cloned().unwrap_or_default();
+                                ui.painter().text(pos2(text_x, r.center().y), Align2::LEFT_CENTER, name, theme::ui(13.5), p.text);
+                                let keys = Action::Workflow(*i).hotkey(settings);
+                                if !keys.is_empty() && widgets::keycaps_width(ui, keys) < r.width() - 260.0 {
+                                    widgets::keycaps(ui, &p, pos2(r.max.x - 10.0, r.center().y), keys);
+                                } else {
+                                    ui.painter().text(pos2(r.max.x - 12.0, r.center().y), Align2::RIGHT_CENTER, "Workflow", theme::ui(12.0), p.faint);
                                 }
                             }
                             Row::Capture(_) => {
@@ -459,6 +494,10 @@ impl CommandPalette {
                             self.run_capture_action(&e, 0);
                         }
                     }
+                    Some(Row::Workflow(i)) => {
+                        self.requests.push(Request::Run(Command::Workflow(i)));
+                        self.requests.push(Request::Close);
+                    }
                     _ => {}
                 }
             }
@@ -516,6 +555,7 @@ impl CommandPalette {
         let primary = match &current {
             Some(Row::Capture(_)) => "Copy image",
             Some(Row::Command(_)) => "Run command",
+            Some(Row::Workflow(_)) => "Run workflow",
             _ => "",
         };
         if !primary.is_empty() {
