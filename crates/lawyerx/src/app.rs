@@ -177,6 +177,10 @@ struct ActiveOverlay {
     t_hotkey: Instant,
     seen_revision: u64,
     foreground: Option<lx_platform::WindowInfo>,
+    /// Frame statistics for the log: frames drawn, total and slowest draw-and-present time.
+    frames_drawn: u32,
+    draw_total: Duration,
+    draw_max: Duration,
 }
 
 pub struct App {
@@ -891,7 +895,7 @@ impl App {
         let mut session = Session::new(monitors.clone(), cursor);
         session.purpose = purpose;
         session.windows = wins::list_windows();
-        self.overlay = Some(ActiveOverlay { session, frames: Vec::new(), t_hotkey: t0, seen_revision: 0, foreground });
+        self.overlay = Some(ActiveOverlay { session, frames: Vec::new(), t_hotkey: t0, seen_revision: 0, foreground, frames_drawn: 0, draw_total: Duration::ZERO, draw_max: Duration::ZERO });
         let t_prep = t0.elapsed();
 
         let no_focus = std::env::var_os("LAWYERX_TEST_NOFOCUS").is_some();
@@ -1050,11 +1054,13 @@ impl App {
             let _ = self.proxy.send_event(UserEvent::Wake);
         }
         let on_screen = ov.t_hotkey.elapsed();
+        let (ov_frames, ov_total, ov_max) = (ov.frames_drawn, ov.draw_total, ov.draw_max);
         drop(ov);
         if let Some(gfx) = self.gfx.as_ref() {
             gfx.release_unused();
         }
-        log::info!("overlay closed after {:.0} ms on screen ({outcome:?}), teardown {:.2} ms", ms(on_screen), ms(t.elapsed()));
+        let fps = ov_frames as f64 / on_screen.as_secs_f64().max(0.001);
+        log::info!("overlay closed after {:.0} ms on screen ({outcome:?}), teardown {:.2} ms; {ov_frames} frames drawn ({fps:.0}/s over all monitors), mean {:.2} ms, slowest {:.2} ms (draw and present)", ms(on_screen), ms(t.elapsed()), ms(ov_total) / ov_frames.max(1) as f64, ms(ov_max));
     }
 
     fn deliver(&mut self, capture: Capture, since: Instant) {
@@ -1264,21 +1270,20 @@ impl App {
             self.open_dialog(el, Dialog::CustomUploaders);
             return;
         };
-        let Some(path) = wins::pick_file(self.owner_hwnd(), "Upload file", "Images", "*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp;*.tif;*.tiff") else { return };
-        match os::image::load(&path) {
-            Ok(bitmap) => {
-                let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
-                let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                self.capture_seq += 1;
-                let capture = Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title };
-                self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir: None, clipboard_generation: None, remember: self.settings.history, index_text: self.settings.index_text, upload: Some(dest) });
-                self.pending_upload = true;
-                self.pending_toast = Some((capture, false));
-                let _ = self.proxy.send_event(UserEvent::Wake);
-            }
-            Err(e) => log::warn!("could not open {}: {e}", path.display()),
-        }
-    }
+        let Some(path) = wins::pick_file(self.owner_hwnd(), "Upload file", "Images and videos", "*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp;*.tif;*.tiff;*.mp4;*.webm") else { return };
+        // The file goes up as it is (a JPEG stays a JPEG); it is only decoded for the toast.
+        let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let picture = os::image::load(&path).ok();
+        let video = matches!(crate::services::mime_for(&path), "video/mp4" | "video/webm");
+        let bitmap = Arc::new(picture.unwrap_or_else(|| lx_core::Bitmap::filled(320, 180, [40, 40, 40, 255])));
+        let (w, h) = (bitmap.width(), bitmap.height());
+        let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.capture_seq += 1;
+        let kind = if video { lx_core::history::MediaKind::Video } else if crate::services::mime_for(&path) == "image/gif" { lx_core::history::MediaKind::Gif } else { lx_core::history::MediaKind::Image };
+        self.service(Job::AddFile { seq: self.capture_seq, path: path.clone(), kind, width: w, height: h, bytes, thumb: bitmap.clone(), app: String::new(), title: title.clone(), remember: self.settings.history, upload: Some(dest) });
+        self.pending_upload = true;
+        self.pending_toast = Some((Capture { bitmap, rect: Rect::new(0, 0, w as i32, h as i32), app: String::new(), title }, false));
+        let _ = self.proxy.send_event(UserEvent::Wake);    }
 
     /// "Image editor..." and "Pin image file to screen...".
     fn open_image_file(&mut self, el: &ActiveEventLoop, pin: bool) {
@@ -1311,6 +1316,7 @@ impl App {
         let kind = win.kind.clone();
         let recbar_view = if kind == WinKind::RecBar { self.recbar_view() } else { None };
         let Some(win) = self.wins.get_mut(&id) else { return };
+        let t_frame = Instant::now();
         let mut output = match &kind {
             WinKind::Overlay(_) => {
                 // Colour readout: one pixel from the GPU, only when the pointer has moved.
@@ -1436,6 +1442,14 @@ impl App {
         // Ordinary windows pace themselves to the display; the overlay never waits.
         painter.present(&mut win.surface, !is_overlay);
         win.last_present = Instant::now();
+        if is_overlay {
+            if let Some(ov) = self.overlay.as_mut() {
+                let took = t_frame.elapsed();
+                ov.frames_drawn += 1;
+                ov.draw_total += took;
+                ov.draw_max = ov.draw_max.max(took);
+            }
+        }
         // The card's timer is its deadline; a redraw must not cancel it.
         win.repaint_at = match kind {
             WinKind::Toast => self.toast.as_ref().map(|t| t.deadline),

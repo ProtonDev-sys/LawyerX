@@ -255,7 +255,7 @@ impl App {
                     services.send(Job::AddFile {
                         seq: self.capture_seq,
                         path: rec.path.clone(),
-                        gif: rec.gif,
+                        kind: if rec.gif { lx_core::history::MediaKind::Gif } else { lx_core::history::MediaKind::Video },
                         width: rec.width,
                         height: rec.height,
                         bytes: rec.bytes,

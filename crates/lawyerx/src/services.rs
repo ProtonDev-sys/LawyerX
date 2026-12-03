@@ -26,7 +26,9 @@ pub enum Job {
     Add { seq: u64, capture: Capture, save_dir: Option<PathBuf>, clipboard_generation: Option<u64>, remember: bool, index_text: bool, upload: Option<Destination> },
     SetUrl { id: i64, url: String },
     /// Record a finished screen recording (already on disk).
-    AddFile { seq: u64, path: PathBuf, gif: bool, width: u32, height: u32, bytes: u64, thumb: Arc<Bitmap>, app: String, title: String, remember: bool, upload: Option<Destination> },
+    /// A file that already exists (a recording, or an image chosen with Upload file): kept in
+    /// history and, if asked, uploaded as its own bytes.
+    AddFile { seq: u64, path: PathBuf, kind: MediaKind, width: u32, height: u32, bytes: u64, thumb: Arc<Bitmap>, app: String, title: String, remember: bool, upload: Option<Destination> },
     Search { query: Query, serial: u64 },
     Thumbnail { id: i64 },
     /// Load the full image of a history entry (to edit or copy it).
@@ -183,10 +185,10 @@ impl Services {
                         Job::Recognize { tag, bitmap } => {
                             let _ = ocr_tx.send(OcrJob::Read(tag, bitmap));
                         }
-                        Job::AddFile { seq, path, gif, width, height, bytes, thumb, app, title, remember, upload } => {
+                        Job::AddFile { seq, path, kind, width, height, bytes, thumb, app, title, remember, upload } => {
                             let mut id = None;
                             if let (true, Some(h)) = (remember, history.as_ref()) {
-                                let entry = NewEntry { created_ms: now_ms(), kind: if gif { MediaKind::Gif } else { MediaKind::Video }, path: Some(path.to_string_lossy().into_owned()), width, height, bytes, app, title };
+                                let entry = NewEntry { created_ms: now_ms(), kind, path: Some(path.to_string_lossy().into_owned()), width, height, bytes, app, title };
                                 if let Ok(new_id) = h.insert(&entry) {
                                     id = Some(new_id);
                                     if let Ok(png) = encode::png_bytes(&thumb.thumbnail(THUMB_W, THUMB_H), encode::PngEffort::Fast) {
@@ -198,9 +200,9 @@ impl Services {
                                 match std::fs::read(&path) {
                                     Ok(data) => {
                                         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                                        spawn_upload(seq, dest, name, Arc::new(data), if gif { "image/gif" } else { "video/mp4" }, id, upload_tx.clone(), proxy.clone());
+                                        spawn_upload(seq, dest, name, Arc::new(data), mime_for(&path), id, upload_tx.clone(), proxy.clone());
                                     }
-                                    Err(e) => reply(Reply::Uploaded { seq, destination: dest.name.clone(), result: Err(format!("could not read the recording: {e}")) }),
+                                    Err(e) => reply(Reply::Uploaded { seq, destination: dest.name.clone(), result: Err(format!("could not read the file: {e}")) }),
                                 }
                             }
                             if id.is_some() {
@@ -287,6 +289,21 @@ fn save(png: &Arc<Vec<u8>>, dir: &Path, clipboard_generation: Option<u64>) -> Re
     let path = pipeline::unique_path(&dir, &pipeline::file_name(now));
     std::fs::write(&path, png.as_slice()).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok((path, png.len() as u64))
+}
+
+/// The MIME type to upload a file as, from its extension.
+pub fn mime_for(path: &std::path::Path) -> &'static str {
+    match path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("bmp") => "image/bmp",
+        Some("tif" | "tiff") => "image/tiff",
+        Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
+        _ => "application/octet-stream",
+    }
 }
 
 /// Uploads on its own thread: a slow server must not hold up saving or searching.
