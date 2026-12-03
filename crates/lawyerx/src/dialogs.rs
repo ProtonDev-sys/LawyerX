@@ -332,7 +332,7 @@ impl Dialogs {
                 for r in std::mem::take(&mut self.fx.requests) {
                     use crate::fxwin::FxRequest as F;
                     self.requests.push(match r {
-                        F::Open(d) => Request::Cmd(crate::commands::Cmd::Dialog(Dialog::Effects(d))),
+                        F::Open(d) | F::OpenChild(d) => Request::Cmd(crate::commands::Cmd::Effects(crate::fxwin::FxCmd::Child(d))),
                         F::Close(d) => Request::CloseDialog(Dialog::Effects(d)),
                         r => Request::Effects(r),
                     });

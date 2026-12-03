@@ -291,6 +291,11 @@ impl OptionsPanel {
                 menus::Outcome::Open => {}
             }
         }
+        // The gradient flyout stays open (and drawn) under its stops' colour picker.
+        let picker_open = self.picker.is_some();
+        if self.gradient.is_some() {
+            changed |= self.gradient_flyout(&ctx, sx, e, dark, picker_open);
+        }
         if let Some((picker, target)) = &mut self.picker {
             let (moved, open) = fxui::show_picker(&ctx, sx, picker);
             if moved {
@@ -310,18 +315,13 @@ impl OptionsPanel {
             if !open {
                 self.picker = None;
             }
-            // The gradient flyout stays open under its colour picker.
-            return changed;
-        }
-        if self.gradient.is_some() {
-            changed |= self.gradient_flyout(&ctx, sx, e, dark);
         }
         changed
     }
 
     /// GradientOptionsPanel: direction, "Add stop", and a row per stop (colour, location %,
     /// Remove). Stops are sorted when it closes.
-    fn gradient_flyout(&mut self, ctx: &egui::Context, sx: &Sx, e: &mut Effect, dark: bool) -> bool {
+    fn gradient_flyout(&mut self, ctx: &egui::Context, sx: &Sx, e: &mut Effect, dark: bool, keep_open: bool) -> bool {
         let Some(fly) = self.gradient.as_mut() else { return false };
         let i = fly.field;
         let Val::Gradient(g) = &mut e.vals[i] else {
@@ -417,11 +417,11 @@ impl OptionsPanel {
             }
             return changed;
         }
-        if open_picker.is_some() {
+        if open_picker.is_some() && !keep_open {
             self.picker = open_picker;
             return changed;
         }
-        let close = ctx.input(|inp| inp.key_pressed(egui::Key::Escape) || (inp.pointer.any_pressed() && !inside));
+        let close = !keep_open && ctx.input(|inp| inp.key_pressed(egui::Key::Escape) || (inp.pointer.any_pressed() && !inside));
         if close {
             // flyout.Closed: gradient.Sort().
             if let Val::Gradient(g) = &mut e.vals[i] {

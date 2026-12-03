@@ -1243,7 +1243,7 @@ impl App {
             Action::LastRegion => match self.last_region {
                 Some(r) => {
                     self.direct_mask = self.last_regions.clone();
-                    self.fx.region = true;
+                    self.fx.region_next = true;
                     self.capture_direct(Some(r))
                 }
                 // Nothing to repeat yet: ask for an area instead.
@@ -1264,6 +1264,7 @@ impl App {
         let t = Instant::now();
         // Only this capture is a window capture, whether or not it succeeds.
         let window = std::mem::take(&mut self.window_capture);
+        let fx_region = std::mem::take(&mut self.fx.region_next);
         let mask = std::mem::take(&mut self.direct_mask);
         let foreground = wins::foreground_window();
         let cursor = if self.capture_view().show_cursor && self.forced_tasks.is_none() { wins::cursor_shot() } else { None };
@@ -1303,6 +1304,7 @@ impl App {
                     title: foreground.as_ref().map(|w| w.title.clone()).unwrap_or_default(),
                 };
                 self.window_capture = window;
+                self.fx.region_next = fx_region;
                 self.deliver(capture, t);
             }
             Err(e) => log::error!("capture failed: {e}"),
@@ -1758,7 +1760,7 @@ impl App {
                 Purpose::Screenshot => {
                     self.last_region = Some(c.rect);
                     self.last_regions = completed;
-                    self.fx.region = true;
+                    self.fx.region_next = true;
                     self.deliver(c, t)
                 }
                 Purpose::ColorPicker | Purpose::Ruler | Purpose::Transparent | Purpose::PickCustomRegion => {}
@@ -1807,6 +1809,7 @@ impl App {
 
     fn deliver(&mut self, capture: Capture, since: Instant) {
         self.capture_seq += 1;
+        let fx_key = self.fx_region_key(&capture);
         let seq = self.capture_seq;
         self.last_capture = Some(capture.clone());
         self.last_capture_at = Some(Instant::now());
@@ -1864,7 +1867,7 @@ impl App {
             }
         }
         // Add image effects (after Beautify, as ShareX); it may wait for the effects window.
-        let Some(capture) = self.fx_after_capture(capture, row, &view, &tasks, &format.pattern, since) else { return };
+        let Some(capture) = self.fx_after_capture(capture, fx_key, row, &view, &tasks, &format.pattern, since) else { return };
         let mut generation = None;
         if tasks.copy_image {
             let t_clip = Instant::now();
@@ -1984,6 +1987,7 @@ impl App {
         // Row numbers changed: what was saved for a row must not land in another.
         self.record_row = None;
         self.forget_setup_row();
+        self.fx_forget_rows();
     }
 
     /// The settings of the capture under way: its hotkey row's, or the defaults.
@@ -2017,7 +2021,7 @@ impl App {
             CaptureKind::LastRegion => match self.last_region {
                 Some(r) => {
                     self.direct_mask = self.last_regions.clone();
-                    self.fx.region = true;
+                    self.fx.region_next = true;
                     self.capture_direct(Some(r))
                 }
                 None => self.begin_region(el, Purpose::Screenshot),
@@ -4665,6 +4669,8 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
+        // An open Image effects window keeps its presets.
+        self.fx_exit();
         // Tool options changed in an editor that is still open.
         if std::mem::take(&mut self.options_unsaved) {
             if let Err(e) = self.settings.save() {

@@ -19,8 +19,10 @@ pub(super) struct Pending {
 
 #[derive(Default)]
 pub(super) struct FxState {
-    /// The capture being delivered is a region capture (Region, Last region).
-    pub region: bool,
+    /// The next capture delivered is a region capture (Region, Last region).
+    pub region_next: bool,
+    /// Region captures on their way (through the After capture window, say), by image.
+    regions: Vec<std::sync::Weak<lx_core::Bitmap>>,
     pending: Option<Pending>,
     /// The effects were applied already: deliver goes on with this image.
     resumed: Option<Arc<lx_core::Bitmap>>,
@@ -64,8 +66,56 @@ impl App {
         self.open_dialog(el, Dialog::Effects(FxDialog::Main));
     }
 
+    /// Notes whether a capture entering deliver is a region capture; the key finds it again
+    /// after Beautify (ImageEffectOnlyRegionCapture).
+    pub(super) fn fx_region_key(&mut self, capture: &Capture) -> usize {
+        self.fx.regions.retain(|w| w.strong_count() > 0);
+        if std::mem::take(&mut self.fx.region_next) {
+            self.fx.regions.push(Arc::downgrade(&capture.bitmap));
+        }
+        Arc::as_ptr(&capture.bitmap) as usize
+    }
+
+    /// The app is closing: an open Image effects window keeps its presets.
+    pub(super) fn fx_exit(&mut self) {
+        if self.dialogs.fx.main.is_some() {
+            self.dialogs.fx.closed(FxDialog::Main);
+            self.fx.pending = None;
+            if let Some(m) = self.dialogs.fx.finished.take() {
+                self.fx_store(m.row, &m.presets, m.preset);
+            }
+        }
+    }
+
+    /// Hotkey rows were reordered or replaced: a row number held here would point elsewhere,
+    /// so the presets go to the default task settings instead.
+    pub(super) fn fx_forget_rows(&mut self) {
+        if let Some(m) = self.dialogs.fx.main.as_mut() {
+            m.row = None;
+        }
+        if let Some(p) = self.fx.pending.as_mut() {
+            p.row = None;
+        }
+    }
+
+    /// A child window owned by the main one and centred on it (ShowDialog(owner)).
+    fn fx_child(&mut self, el: &ActiveEventLoop, d: FxDialog) {
+        self.open_dialog(el, Dialog::Effects(d));
+        let (Some(child), Some(main)) = (self.dialog_window(Dialog::Effects(d)), self.dialog_window(Dialog::Effects(FxDialog::Main))) else { return };
+        let (Some(cw), Some(mw)) = (self.wins.get(&child), self.wins.get(&main)) else { return };
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_HWNDPARENT};
+        unsafe {
+            SetWindowLongPtrW(hwnd_of(&cw.window), GWLP_HWNDPARENT, hwnd_of(&mw.window).0 as isize);
+        }
+        if let Ok(mp) = mw.window.outer_position() {
+            let (ms, cs) = (mw.window.outer_size(), cw.window.outer_size());
+            cw.window.set_outer_position(PhysicalPosition::new(mp.x + (ms.width as i32 - cs.width as i32) / 2, mp.y + (ms.height as i32 - cs.height as i32) / 2));
+        }
+    }
+
     pub(super) fn effects_cmd(&mut self, el: &ActiveEventLoop, c: FxCmd) {
         match c {
+            FxCmd::Child(d) => self.fx_child(el, d),
             FxCmd::Tool => {
                 let owner = self.owner_hwnd();
                 if let Some(p) = wins::pick_file(owner, "Open image", "Image files", "*.png;*.jpg;*.jpeg;*.jpe;*.jfif;*.gif;*.bmp;*.ico;*.webp;*.tif;*.tiff") {
@@ -74,6 +124,11 @@ impl App {
             }
             FxCmd::ToolFile(path) => match os::image::load(&path) {
                 Ok(b) => {
+                    // An editor-mode window holds a capture: it is finished first.
+                    if self.dialogs.fx.main.as_ref().is_some_and(|m| m.mode == Mode::Editor) {
+                        self.open_dialog(el, Dialog::Effects(FxDialog::Main));
+                        return;
+                    }
                     if let Some(m) = self.dialogs.fx.main.as_mut() {
                         m.mode = Mode::Tool;
                         m.set_source(b, Some(path.to_string_lossy().into_owned()));
@@ -113,7 +168,7 @@ impl App {
             Ok(j) => j,
             Err(e) => {
                 log::error!("image effects: could not import {}: {e}", path.display());
-                wins::ask_yes_no("LawyerX", &e);
+                self.show_notice(el, format!("Could not import {}: {e}", path.display()));
                 return;
             }
         };
@@ -134,7 +189,7 @@ impl App {
     pub(super) fn effects_request(&mut self, r: FxRequest) {
         let owner = self.owner_hwnd();
         match r {
-            FxRequest::Open(_) | FxRequest::Close(_) => {}
+            FxRequest::Open(_) | FxRequest::OpenChild(_) | FxRequest::Close(_) => {}
             FxRequest::PickImage => {
                 if let Some(p) = wins::pick_file(owner, "Open image", "Image files", "*.png;*.jpg;*.jpeg;*.jpe;*.jfif;*.gif;*.bmp;*.ico;*.webp;*.tif;*.tiff") {
                     self.effects_request(FxRequest::LoadImage(p));
@@ -235,11 +290,10 @@ impl App {
     pub(super) fn effects_closed(&mut self) {
         let Some(m) = self.dialogs.fx.finished.take() else { return };
         self.fx_store(m.row, &m.presets, m.preset);
-        if m.mode == Mode::Editor {
-            if let Some(p) = self.fx.pending.take() {
-                let out = self.fx_apply(&p.capture.bitmap, p.row, &p.view);
-                self.fx_resume(p, out);
-            }
+        // An editor-mode capture goes on (Continue and Cancel alike).
+        if let Some(p) = self.fx.pending.take() {
+            let out = self.fx_apply(&p.capture.bitmap, p.row, &p.view);
+            self.fx_resume(p, out);
         }
     }
 
@@ -270,8 +324,15 @@ impl App {
 
     /// The "Add image effects" step of a capture (after Beautify). None when the capture
     /// waits for the image effects window, or the effects left no image.
-    pub(super) fn fx_after_capture(&mut self, mut capture: Capture, row: Option<usize>, view: &crate::tasksettings::TaskView, tasks: &crate::settings::Tasks, pattern: &str, since: Instant) -> Option<Capture> {
-        let region = std::mem::take(&mut self.fx.region);
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn fx_after_capture(&mut self, mut capture: Capture, key: usize, row: Option<usize>, view: &crate::tasksettings::TaskView, tasks: &crate::settings::Tasks, pattern: &str, since: Instant) -> Option<Capture> {
+        let region = match self.fx.regions.iter().position(|w| w.as_ptr() as usize == key && w.strong_count() > 0) {
+            Some(i) => {
+                self.fx.regions.remove(i);
+                true
+            }
+            None => false,
+        };
         let resumed = self.fx.resumed.take();
         // ImageEffectOnlyRegionCapture takes the task away from other captures.
         if !view.image_effects || (view.effects_region_only && !region && resumed.is_none()) {
@@ -290,6 +351,11 @@ impl App {
                 return None;
             }
             None => {
+                // The open window's edits count (ShareX would show a second window here).
+                if let Some(m) = self.dialogs.fx.main.as_ref() {
+                    let (r, presets, sel) = (m.row, m.presets.clone(), m.preset);
+                    self.fx_store(r, &presets, sel);
+                }
                 let t = Instant::now();
                 let out = self.fx_apply(&capture.bitmap, row, view);
                 log::info!("image effects applied in {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);

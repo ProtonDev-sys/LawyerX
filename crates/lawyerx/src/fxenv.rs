@@ -33,16 +33,41 @@ fn remote_or_device(p: &str) -> bool {
     p.is_empty() || p.starts_with(r"\\") || p.starts_with("//")
 }
 
-/// A folder on the way (or the file itself) is a symbolic link or junction.
+/// FILE_ATTRIBUTE_REPARSE_POINT: symbolic links, junctions, cloud placeholders.
+fn is_reparse(p: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & 0x400 != 0)
+}
+
+/// A folder on the way (or the file itself) is a reparse point.
 fn has_reparse_point(p: &Path, folder: bool) -> bool {
     let mut at = if folder { Some(p) } else { p.parent() };
     while let Some(d) = at {
-        if std::fs::symlink_metadata(d).is_ok_and(|m| m.file_type().is_symlink()) {
+        if d.is_dir() && is_reparse(d) {
             return true;
         }
         at = d.parent();
     }
-    !folder && std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+    !folder && p.is_file() && is_reparse(p)
+}
+
+/// `%20` and friends in a file URI.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() && s.is_char_boundary(i + 3) {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// ImageEffectPathHelpers.TryGetSafeLocalPath: environment variables expanded, `file://`
@@ -53,8 +78,8 @@ pub fn safe_path(path: &str, folder: bool) -> Option<PathBuf> {
         return None;
     }
     let mut p = expand_vars(path.trim());
-    if let Some(rest) = p.strip_prefix("file:///") {
-        p = rest.replace('/', "\\");
+    if p.len() >= 8 && p.is_char_boundary(8) && p[..8].eq_ignore_ascii_case("file:///") {
+        p = percent_decode(&p[8..]).replace('/', "\\");
     } else if p.contains("://") {
         // Other URIs (file://server/..., http://...) are not local files.
         return None;
@@ -74,8 +99,55 @@ pub fn safe_path(path: &str, folder: bool) -> Option<PathBuf> {
     Some(full)
 }
 
-/// `%VAR%` environment variables.
+/// `text` with every `from` (any case) replaced by `to`.
+fn replace_ci(text: &str, from: &str, to: &str) -> String {
+    let lower = text.to_lowercase();
+    let f = from.to_lowercase();
+    if lower.len() != text.len() || !lower.contains(&f) {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    let mut at = 0;
+    while let Some(i) = lower[at..].find(&f) {
+        out.push_str(&text[at..at + i]);
+        out.push_str(to);
+        at += i + f.len();
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+/// FileHelpers.ExpandFolderVariables(path, true): `%ShareXImageEffects%`, the special folders
+/// (`%MyPictures%`, `%Desktop%`, ...), then environment variables.
 fn expand_vars(s: &str) -> String {
+    let mut s = replace_ci(s, "%ShareXImageEffects%", &effects_folder().to_string_lossy());
+    let env = |k: &str| std::env::var(k).map(PathBuf::from).ok();
+    let special: [(&str, Option<PathBuf>); 18] = [
+        ("Desktop", dirs::desktop_dir()),
+        ("DesktopDirectory", dirs::desktop_dir()),
+        ("MyDocuments", dirs::document_dir()),
+        ("Personal", dirs::document_dir()),
+        ("MyPictures", dirs::picture_dir()),
+        ("MyMusic", dirs::audio_dir()),
+        ("MyVideos", dirs::video_dir()),
+        ("UserProfile", dirs::home_dir()),
+        ("ApplicationData", dirs::config_dir()),
+        ("LocalApplicationData", dirs::data_local_dir()),
+        ("CommonApplicationData", env("ProgramData")),
+        ("Templates", dirs::template_dir()),
+        ("Windows", env("WINDIR")),
+        ("System", env("WINDIR").map(|w| w.join("System32"))),
+        ("ProgramFiles", env("ProgramFiles")),
+        ("ProgramFilesX86", env("ProgramFiles(x86)")),
+        ("Fonts", env("WINDIR").map(|w| w.join("Fonts"))),
+        ("CommonDocuments", env("PUBLIC").map(|p| p.join("Documents"))),
+    ];
+    for (name, dir) in special {
+        if let Some(d) = dir {
+            s = replace_ci(&s, &format!("%{name}%"), &d.to_string_lossy());
+        }
+    }
+    let s = s.as_str();
     let mut out = String::new();
     let mut rest = s;
     while let Some(a) = rest.find('%') {
@@ -168,6 +240,14 @@ mod tests {
         assert!(is_in_folder(r"C:\FX\a.png", f));
         assert!(!is_in_folder(r"C:\fxother\a.png", f));
         assert!(!is_in_folder(r"C:\fx\..\a.png", f));
+        assert_eq!(safe_path("FILE:///C:/My%20Pictures/a.png", false).unwrap(), PathBuf::from(r"C:\My Pictures\a.png"));
+        // ShareX's folder variables.
+        let fx = effects_folder();
+        assert_eq!(expand_vars(r"%sharexImageEffects%\Neon\a.png"), format!(r"{}\Neon\a.png", fx.display()));
+        if let Some(p) = dirs::picture_dir() {
+            assert_eq!(expand_vars(r"%MyPictures%\x.png"), format!(r"{}\x.png", p.display()));
+        }
+        assert_eq!(replace_ci("a%X%b%x%", "%x%", "1"), "a1b1");
     }
 
     #[test]

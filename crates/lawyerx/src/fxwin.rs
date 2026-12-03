@@ -58,6 +58,8 @@ pub enum FxCmd {
     Presets(Option<usize>),
     /// Import an `.sxie` package (and offer to turn the task on).
     Import(PathBuf),
+    /// Open a child window (Package image effect, Confirmation), owned by the main one.
+    Child(FxDialog),
     /// After capture tasks > Image effect preset > a preset.
     Select(usize),
 }
@@ -67,6 +69,8 @@ pub enum FxCmd {
 pub enum FxRequest {
     /// Open a child window (modal to the main one).
     Open(FxDialog),
+    /// The same, as the app sees it (owned by the main window).
+    OpenChild(FxDialog),
     Close(FxDialog),
     /// Tool mode: Open image..., Load from clipboard, a dropped image.
     PickImage,
@@ -149,6 +153,9 @@ pub struct FxMain {
     started: Instant,
     /// Preset JSON and name for the packager (set when it opens).
     pub package: Option<(String, String)>,
+    /// Editor mode: the Continue button has the focus, so Enter presses it.
+    continue_focus: bool,
+    continue_rect: Rect,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -191,6 +198,8 @@ impl FxMain {
             requests: Vec::new(),
             started: Instant::now(),
             package: None,
+            continue_focus: mode == Mode::Editor,
+            continue_rect: Rect::NOTHING,
         };
         w.select_preset(preset);
         // InitializeAsync: the first preview without the delay.
@@ -384,7 +393,19 @@ impl FxMain {
         if let Ok(mut s) = slot.lock() {
             s.running.push(version);
         }
+        let guard_slot = slot.clone();
         let spawned = std::thread::Builder::new().name("lx-effects-preview".into()).spawn(move || {
+            // However the run ends (even a panic), it is no longer running.
+            struct Done(Arc<Mutex<Slot>>, u64, egui::Context);
+            impl Drop for Done {
+                fn drop(&mut self) {
+                    if let Ok(mut s) = self.0.lock() {
+                        s.running.retain(|v| *v != self.1);
+                    }
+                    self.2.request_repaint();
+                }
+            }
+            let _done = Done(slot.clone(), version, ctx.clone());
             let env = crate::fxenv::env();
             let stale = || latest.load(Ordering::SeqCst) != version;
             let post = |shown: Shown| {
@@ -418,12 +439,11 @@ impl FxMain {
                     }
                 }
             }
-            if let Ok(mut s) = slot.lock() {
-                s.running.retain(|v| *v != version);
-            }
-            ctx.request_repaint();
         });
         if spawned.is_err() {
+            if let Ok(mut s) = guard_slot.lock() {
+                s.running.retain(|v| *v != version);
+            }
             self.error = "Could not start the preview.".into();
         }
     }
@@ -438,6 +458,8 @@ impl FxMain {
     pub fn show(&mut self, ui: &mut Ui, gpu: &mut Gpu, dark: bool) {
         let sx = Sx::of(dark);
         let ctx = ui.ctx().clone();
+        // Keys see the state before this frame's controls (a popup's Escape, a text box's Enter).
+        let before = (self.popup.is_some() || self.opts.busy(), ctx.text_edit_focused());
         self.pump(&ctx, gpu);
         let full = ui.max_rect();
         let p = ui.painter().clone();
@@ -465,7 +487,11 @@ impl FxMain {
         self.bottom_bar(&mut input, &sx, bottom);
         self.popups(&ctx, dark);
         if en {
-            self.keys(&ctx);
+            // A click anywhere but Continue moves the focus off it.
+            if ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !self.continue_rect.contains(p))) {
+                self.continue_focus = false;
+            }
+            self.keys(&ctx, before);
             self.drops(&ctx);
         } else {
             // A child window is open (ShowDialog): this one takes no input, and is not greyed.
@@ -677,28 +703,41 @@ impl FxMain {
         }
         // Right side, from the right: Close / Cancel, then Upload or Continue, then Save.
         let mut xr = r.max.x;
-        let mut right = |ui: &mut Ui, icon: Option<&str>, text: &str| {
+        let place = |xr: &mut f32, icon: Option<&str>, text: &str| {
             let w = fxui::button_w(&p, icon, text).max(if icon.is_none() { 80.0 } else { 0.0 });
-            xr -= w;
-            let br = Rect::from_min_size(pos2(xr, r.min.y), vec2(w, CONTROL_H));
-            xr -= 8.0;
-            fxui::button(ui, sx, br, Id::NULL.with(("fx-bottom", text)), icon, text, true).clicked()
+            *xr -= w;
+            let br = Rect::from_min_size(pos2(*xr, r.min.y), vec2(w, CONTROL_H));
+            *xr -= 8.0;
+            br
         };
-        if right(ui, None, if editor { "Cancel" } else { "Close" }) {
+        let close = place(&mut xr, None, if editor { "Cancel" } else { "Close" });
+        if fxui::button(ui, sx, close, Id::NULL.with(("fx-bottom", "close")), None, if editor { "Cancel" } else { "Close" }, true).clicked() {
             self.requests.push(FxRequest::Close(FxDialog::Main));
         }
-        if editor && right(ui, None, "Continue") {
-            self.accepted = true;
-            self.requests.push(FxRequest::Close(FxDialog::Main));
-        }
-        if tool && right(ui, Some("upload"), "Upload image") {
-            if let Some(b) = self.current_full().or_else(|| self.apply_full().map(Arc::new)) {
-                self.requests.push(FxRequest::Upload(b));
+        if editor {
+            let br = place(&mut xr, None, "Continue");
+            self.continue_rect = br;
+            if fxui::button(ui, sx, br, Id::NULL.with(("fx-bottom", "Continue")), None, "Continue", true).clicked() {
+                self.accepted = true;
+                self.requests.push(FxRequest::Close(FxDialog::Main));
+            }
+            if self.continue_focus {
+                // The focused button's ring.
+                p.rect_stroke(br.expand(1.0), CornerRadius::same(5), Stroke::new(2.0, sx.text), StrokeKind::Outside);
             }
         }
-        if tool && right(ui, Some("save"), "Save image...") {
-            if let Some(b) = self.current_full().or_else(|| self.apply_full().map(Arc::new)) {
-                self.requests.push(FxRequest::Save(b, self.file_path.clone()));
+        if tool {
+            let br = place(&mut xr, Some("upload"), "Upload image");
+            if fxui::button(ui, sx, br, Id::NULL.with(("fx-bottom", "upload")), Some("upload"), "Upload image", true).clicked() {
+                if let Some(b) = self.current_full().or_else(|| self.apply_full().map(Arc::new)) {
+                    self.requests.push(FxRequest::Upload(b));
+                }
+            }
+            let br = place(&mut xr, Some("save"), "Save image...");
+            if fxui::button(ui, sx, br, Id::NULL.with(("fx-bottom", "save")), Some("save"), "Save image...", true).clicked() {
+                if let Some(b) = self.current_full().or_else(|| self.apply_full().map(Arc::new)) {
+                    self.requests.push(FxRequest::Save(b, self.file_path.clone()));
+                }
             }
         }
     }
@@ -725,11 +764,11 @@ impl FxMain {
 
     /// Delete removes the selected effect, F5 refreshes, Escape closes; Enter continues in
     /// editor mode (its Continue button has the focus).
-    fn keys(&mut self, ctx: &egui::Context) {
-        if self.popup.is_some() || self.opts.busy() {
+    fn keys(&mut self, ctx: &egui::Context, (popup_before, typing_before): (bool, bool)) {
+        if popup_before || self.popup.is_some() || self.opts.busy() {
             return;
         }
-        let typing = ctx.text_edit_focused();
+        let typing = typing_before || ctx.text_edit_focused();
         let (del, f5, esc, enter) = ctx.input(|i| (i.key_pressed(Key::Delete), i.key_pressed(Key::F5), i.key_pressed(Key::Escape), i.key_pressed(Key::Enter)));
         if del && !typing && self.effect.is_some() {
             self.remove_effect();
@@ -740,7 +779,7 @@ impl FxMain {
         if esc {
             self.requests.push(FxRequest::Close(FxDialog::Main));
         }
-        if enter && !typing && self.mode == Mode::Editor {
+        if enter && !typing && self.continue_focus && self.mode == Mode::Editor {
             self.accepted = true;
             self.requests.push(FxRequest::Close(FxDialog::Main));
         }
@@ -900,14 +939,18 @@ impl Fx {
                 if let Some(m) = self.main.as_mut() {
                     m.modal = self.packager.is_some() || self.confirm.is_some();
                     m.show(ui, gpu, dark);
-                    for r in &m.requests {
+                    for r in &mut m.requests {
+                        // Child windows open owned by this one.
+                        if let FxRequest::Open(d) = r {
+                            *r = FxRequest::OpenChild(*d);
+                        }
                         match r {
-                            FxRequest::Open(FxDialog::Packager) => {
+                            FxRequest::OpenChild(FxDialog::Packager) => {
                                 if let Some((json, name)) = m.package.take() {
                                     self.packager = Some(crate::fxpack::Packager::new(json, &name, crate::fxenv::effects_folder()));
                                 }
                             }
-                            FxRequest::Open(FxDialog::Confirm) => self.confirm = Some(crate::fxconfirm::Confirm::new("Clear all effects from the selected preset?")),
+                            FxRequest::OpenChild(FxDialog::Confirm) => self.confirm = Some(crate::fxconfirm::Confirm::new("Clear all effects from the selected preset?")),
                             _ => {}
                         }
                     }

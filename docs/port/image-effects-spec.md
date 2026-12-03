@@ -394,7 +394,8 @@ Confirmation". Margin 16, rows spacing 16: the message (16 px, normal weight, wr
 - Text effects draw glyph outlines (skrifa) of the Windows font file GDI matches for the family and
   style, so any installed font works as with Skia's `SKTypeface.FromFamilyName`.
 - The live preview renders a downscaled copy (pixel parameters scaled to match) for speed, then the
-  exact full-size result, which the title, the click-to-view image, Save, Upload and Continue use.
+  exact full-size result, which the title, the click-to-view image, Save and Upload use. Continue
+  (editor mode) applies the preset afresh after the window closes, as ShareX does.
 - Clicking the preview opens the full-size result as a PNG with the system's viewer (LawyerX has no
   image viewer window yet).
 - The After capture tasks menu lists the presets in an "Image effect preset" submenu right after
