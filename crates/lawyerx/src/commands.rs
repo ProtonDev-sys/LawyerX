@@ -238,7 +238,7 @@ impl Builder {
                 Self::soon("image-converter", "Image converter..."),
                 self.item("image-editor", "Image editor...", Cmd::OpenImageEditor),
                 Self::soon("magic-wand", "Image effects..."),
-                Self::soon("resize", "Image resizer..."),
+                self.item("resize", "Image resizer...", Cmd::Dialog(Dialog::Tool(Tool::ImageResizer))),
                 self.item("split", "Image splitter...", Cmd::Dialog(Dialog::Tool(Tool::ImageSplitter))),
                 Self::soon("image-thumbnailer", "Image thumbnailer..."),
                 Self::soon("layers", "Photo editor..."),

@@ -21,6 +21,7 @@ mod editor;
 mod gfx;
 mod historywin;
 mod imgcombiner;
+mod imgresizer;
 mod imgsplitter;
 mod hotkeys;
 mod icons;

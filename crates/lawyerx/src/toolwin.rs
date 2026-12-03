@@ -114,6 +114,7 @@ pub fn run_pick(owner: isize, pick: &Pick) -> Vec<PathBuf> {
 #[derive(Default)]
 pub struct Tools {
     pub combiner: crate::imgcombiner::CombinerWin,
+    pub resizer: crate::imgresizer::ResizerWin,
     pub splitter: crate::imgsplitter::SplitterWin,
 }
 
@@ -121,6 +122,7 @@ impl Tools {
     pub fn show(&mut self, t: Tool, ui: &mut egui::Ui, gpu: &mut Gpu, s: &mut Settings, dark: bool) -> Vec<ToolRequest> {
         match t {
             Tool::ImageCombiner => self.combiner.show(ui, gpu, s, dark),
+            Tool::ImageResizer => self.resizer.show(ui, gpu, dark),
             Tool::ImageSplitter => self.splitter.show(ui, dark),
             _ => Vec::new(),
         }
@@ -130,6 +132,7 @@ impl Tools {
         #[allow(clippy::single_match)]
         match t {
             Tool::ImageCombiner => self.combiner.picked(paths),
+            Tool::ImageResizer => self.resizer.picked(slot, paths),
             Tool::ImageSplitter => self.splitter.picked(slot, paths),
             _ => {}
         }
@@ -140,6 +143,7 @@ impl Tools {
         #[allow(clippy::single_match)]
         match t {
             Tool::ImageCombiner => self.combiner = Default::default(),
+            Tool::ImageResizer => self.resizer = Default::default(),
             Tool::ImageSplitter => self.splitter = Default::default(),
             _ => {}
         }
@@ -894,3 +898,164 @@ mod tests {
         assert!(!w.busy());
     }
 }
+
+// ---- the Output panel of the Resizer and Watermark (`IR.axaml:132-166`) ----
+
+/// The output options: PNG or JPEG, quality, background, file name template, folder.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Output {
+    pub jpeg: bool,
+    pub quality: i64,
+    /// R, G, B.
+    pub background: [u8; 3],
+    pub template: String,
+    pub folder: String,
+}
+
+impl Output {
+    pub fn new(template: &str) -> Self {
+        Self { jpeg: false, quality: 90, background: [255, 255, 255], template: template.into(), folder: String::new() }
+    }
+
+    pub fn extension(&self) -> &'static str {
+        if self.jpeg {
+            "jpg"
+        } else {
+            "png"
+        }
+    }
+
+    /// Encodes as chosen (`IRS:96-108`): JPEG flattened on the background, PNG as it is.
+    pub fn encode(&self, b: &Bitmap) -> Result<Vec<u8>, String> {
+        if self.jpeg {
+            lx_core::imagetools::convert::jpeg(&lx_core::imagetools::draw::flatten(b, self.background), self.quality.clamp(0, 100) as u8, lx_core::imagetools::convert::Subsampling::S420)
+        } else {
+            lx_core::encode::png_bytes(b, lx_core::encode::PngEffort::Fast).map_err(|e| e.to_string())
+        }
+    }
+
+    /// What the preview shows: JPEG flattened (LawyerX does not re-decode the JPEG).
+    pub fn preview(&self, b: Bitmap) -> Bitmap {
+        if self.jpeg {
+            lx_core::imagetools::draw::flatten(&b, self.background)
+        } else {
+            b
+        }
+    }
+
+    /// Files ready to go: the folder exists and the template is not blank.
+    pub fn ready(&self) -> bool {
+        std::path::Path::new(&self.folder).is_dir() && !self.template.trim().is_empty()
+    }
+
+    pub fn height(&self) -> f32 {
+        let jpeg = if self.jpeg { 32.0 + 10.0 + CONTROL_H + 10.0 } else { 0.0 };
+        1.0 + 16.0 + HEADING_H + 10.0 + CONTROL_H + 10.0 + jpeg + LINE_H + 10.0 + CONTROL_H + 10.0 + CONTROL_H + 16.0 + 1.0
+    }
+}
+
+/// What the Output panel did this frame.
+#[derive(Default)]
+pub struct OutputEvents {
+    /// An option that changes the preview.
+    pub changed: bool,
+    pub browse: bool,
+}
+
+/// The Output panel at `at`, `w` wide. `colour_left` keeps the colour button its natural
+/// width (the Watermark's `HorizontalAlignment="Left"`).
+pub fn output_panel(ui: &mut egui::Ui, sx: &Sx, at: Pos2, w: f32, o: &mut Output, colour_left: bool) -> OutputEvents {
+    let mut ev = OutputEvents::default();
+    let r = Rect::from_min_size(at, vec2(w, o.height()));
+    panel(ui.painter(), r, sx);
+    let c = r.shrink(17.0);
+    heading(ui.painter(), Rect::from_min_size(c.min, vec2(c.width(), HEADING_H)), "Output", sx);
+    let mut y = c.min.y + HEADING_H + 10.0;
+    let field = |y: f32, h: f32| Rect::from_min_max(pos2(c.min.x + 120.0, y), pos2(c.max.x, y + h));
+    label(ui.painter(), Rect::from_min_size(pos2(c.min.x, y), vec2(110.0, CONTROL_H)), "Output format", sx, false);
+    if let Some(i) = combo(ui, sx, field(y, CONTROL_H), ui.scope_id().with("tw-format"), o.jpeg as usize, &["PNG", "JPEG"], &[], true) {
+        o.jpeg = i == 1;
+        ev.changed = true;
+    }
+    y += CONTROL_H + 10.0;
+    if o.jpeg {
+        label(ui.painter(), Rect::from_min_size(pos2(c.min.x, y), vec2(110.0, 32.0)), "JPEG quality", sx, false);
+        let f = field(y, 32.0);
+        let pct = format!("{}%", o.quality);
+        let pw = text_w(ui, &pct, &font(true)).max(40.0);
+        ev.changed |= slider(ui, sx, Rect::from_min_max(f.min, pos2(f.max.x - pw - 10.0, f.max.y)), ui.scope_id().with("tw-quality"), &mut o.quality, 0, 100, true);
+        ui.painter().text(pos2(f.max.x, f.center().y), Align2::RIGHT_CENTER, pct, font(true), sx.text);
+        y += 32.0 + 10.0;
+        label(ui.painter(), Rect::from_min_size(pos2(c.min.x, y), vec2(110.0, CONTROL_H)), "Background color", sx, false);
+        let f = field(y, CONTROL_H);
+        let cr = if colour_left { Rect::from_min_size(f.min, vec2(70.0, CONTROL_H)) } else { f };
+        ev.changed |= colour(ui, sx, cr, ui.scope_id().with("tw-background"), &mut o.background, true);
+        y += CONTROL_H + 10.0;
+    }
+    label(ui.painter(), Rect::from_min_size(pos2(c.min.x, y), vec2(c.width(), LINE_H)), "File name template", sx, false);
+    y += LINE_H + 10.0;
+    text_box(ui, sx, Rect::from_min_size(pos2(c.min.x, y), vec2(c.width(), CONTROL_H)), ui.scope_id().with("tw-template"), &mut o.template, "", true);
+    y += CONTROL_H + 10.0;
+    let bw = button_w(ui, None, "Browse...");
+    let br = Rect::from_min_size(pos2(c.max.x - bw, y), vec2(bw, CONTROL_H));
+    path_text(ui.painter(), Rect::from_min_max(pos2(c.min.x, y), pos2(br.min.x - 8.0, br.max.y)), &o.folder, sx);
+    ev.browse = button(ui, sx, br, ui.scope_id().with("tw-browse"), None, "Browse...", true).clicked();
+    ev
+}
+
+/// The big button at the bottom right of a tool window.
+pub fn action_button(ui: &mut egui::Ui, sx: &Sx, inner: Rect, icon: &str, text: &str, enabled: bool) -> bool {
+    let bw = button_w(ui, Some(icon), text);
+    let br = Rect::from_min_size(pos2(inner.max.x - bw, inner.max.y - CONTROL_H), vec2(bw, CONTROL_H));
+    button(ui, sx, br, ui.scope_id().with(("tw-action", text)), Some(icon), text, enabled).clicked()
+}
+
+/// Writes `outputs` of `inputs` with `make` (load, process, encode), as the batch tools do:
+/// sources that are gone or unreadable are skipped; the first error stops the run.
+pub fn batch(inputs: &[PathBuf], out: &Output, ext: &str, make: impl Fn(&Bitmap) -> Result<Vec<u8>, String>) -> Result<Vec<PathBuf>, String> {
+    let mut files = Vec::new();
+    for f in inputs {
+        if !f.is_file() {
+            continue;
+        }
+        let Some(src) = load(f) else { continue };
+        let bytes = make(&src)?;
+        let path = lx_core::imagetools::output_path(std::path::Path::new(&out.folder), &out.template, f, ext);
+        lx_core::imagetools::write_file(&path, &bytes).map_err(|e| e.to_string())?;
+        files.push(path);
+    }
+    Ok(files)
+}
+
+/// Runs `f` inside a vertical scroll area over `r` whose content is `height` high; `f` gets the
+/// content's top-left corner.
+pub fn scroll_column(ui: &mut egui::Ui, r: Rect, id: Id, height: f32, f: impl FnOnce(&mut egui::Ui, Pos2)) {
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(id));
+    child.set_clip_rect(r.intersect(ui.clip_rect()));
+    egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).show(&mut child, |ui| {
+        let (top, _) = ui.allocate_exact_size(vec2(r.width() - if height > r.height() { 14.0 } else { 0.0 }, height), Sense::hover());
+        f(ui, top.min);
+    });
+}
+
+/// The last image a preview decoded, so dragging a slider does not reread the file.
+#[derive(Clone, Default)]
+pub struct LastImage(Arc<Mutex<Option<(PathBuf, Arc<Bitmap>)>>>);
+
+impl LastImage {
+    pub fn get(&self, path: &std::path::Path) -> Option<Arc<Bitmap>> {
+        if let Some((p, b)) = self.0.lock().ok()?.as_ref() {
+            if p == path {
+                return Some(b.clone());
+            }
+        }
+        let b = Arc::new(load(path)?);
+        if let Ok(mut s) = self.0.lock() {
+            *s = Some((path.to_path_buf(), b.clone()));
+        }
+        Some(b)
+    }
+}
+
+/// How long the batch tools wait after a change before making the preview (`IRVM:291`).
+pub const PREVIEW_DELAY: std::time::Duration = std::time::Duration::from_millis(100);

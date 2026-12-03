@@ -1024,3 +1024,35 @@ fn shots_image_combiner() {
     rig.save("image-combiner.png");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// ShareX's Image resizer with two images, JPEG output and the preview.
+#[test]
+#[ignore]
+fn shots_image_resizer() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::ImageResizer);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-resizer-empty.png");
+    let dir = tool_dir("resizer");
+    let files = vec![tool_image(&dir, "holiday.png", 900, 600), tool_image(&dir, "receipt.png", 300, 800)];
+    dl.tools.picked(Tool::ImageResizer, 0, files);
+    dl.tools.resizer.out.jpeg = true;
+    dl.tools.resizer.width = 800;
+    dl.tools.resizer.height = 800;
+    dl.tools.resizer.message = "Access to the path is denied.".into();
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    let (painter, surface) = (&rig.painter, &mut rig.surface);
+    let mut gpu = Gpu { painter, surface };
+    assert!(dl.tools.resizer.wait_preview(&mut gpu));
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-resizer.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}

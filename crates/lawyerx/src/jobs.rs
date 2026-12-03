@@ -178,6 +178,7 @@ impl Job {
             Job::OpenImageHistory => Cmd::Dialog(Dialog::ImageHistory),
             Job::ImageCombiner => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageCombiner)),
             Job::ImageSplitter => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageSplitter)),
+            Job::ImageResizer => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageResizer)),
             Job::ExitShareX => Cmd::Exit,
             _ => return None,
         })
