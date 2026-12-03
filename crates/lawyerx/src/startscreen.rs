@@ -138,8 +138,8 @@ impl StartScreen {
         let br = ui.interact(button, Id::NULL.with("ss-start"), Sense::click());
         p.rect_filled(button, CornerRadius::same(8), if br.hovered() { sx.accent_end } else { sx.accent });
         p.text(button.center(), Align2::CENTER_CENTER, label, theme::semibold(13.0), sx.on_accent);
-        // IsDefault: Enter clicks it.
-        if br.clicked() || ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Escape)) {
+        // IsDefault: Enter clicks it (there is no cancel button, so Escape does nothing).
+        if br.clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
             self.requests.push(StartRequest::Close);
         }
         let note = p.layout("You can change these options anytime in Application settings.".into(), theme::ui(12.0), sx.text_secondary, button.min.x - 16.0 - x0);

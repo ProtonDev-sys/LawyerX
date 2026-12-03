@@ -75,7 +75,8 @@ pub enum Request {
     WorkflowsReplaced,
     /// Close this dialog window (Escape in Hotkey settings, as ShareX).
     CloseDialog(crate::commands::Dialog),
-    /// Send these captures' files to the Recycle Bin, after asking (Delete selected file...).
+    /// Send these captures' files to the Recycle Bin, after asking, and take them all off the
+    /// list (Delete selected file...).
     DeleteFiles(Vec<(i64, String)>),
 }
 
@@ -1208,7 +1209,8 @@ fn task_menu_entries(e: &Entry, sel: &[Entry], list_view: bool, has_items: bool)
     }
     v.push(item("trash", "Delete selected item", "Delete", Some(act(TaskAction::Hide))));
     if exists {
-        let files: Vec<(i64, String)> = sel.iter().filter_map(|x| x.path.clone().filter(|p| std::path::Path::new(p).is_file()).map(|p| (x.id, p))).collect();
+        // Every selected item leaves the list; the files that exist go to the Recycle Bin.
+        let files: Vec<(i64, String)> = sel.iter().map(|x| (x.id, x.path.clone().unwrap_or_default())).collect();
         v.push(item("file-delete", "Delete selected file...", "Shift+Delete", Some(act(TaskAction::DeleteFiles(files)))));
     }
     if image {

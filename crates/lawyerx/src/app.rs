@@ -659,16 +659,13 @@ impl App {
         self.ready = true;
         self.pending_warm = true;
         // "Open at startup" (Program.cs:158-161).
-        if self.settings.app_doc().bool("ActionsToolbarRunAtStartup") {
+        // On the first run, after the start screen (apptools first_run).
+        if self.settings.welcomed && self.settings.app_doc().bool("ActionsToolbarRunAtStartup") {
             self.pending_cmds.push(Cmd::ToggleActionsToolbar);
         }
         let _ = self.proxy.send_event(UserEvent::Wake);
         if !self.settings.welcomed {
-            // First run: show the main window once, with its list of hotkeys.
-            self.settings.welcomed = true;
-            if let Err(e) = self.settings.save() {
-                log::error!("could not save settings: {e}");
-            }
+            // First run: ShareX's start screen, then the main window with its list of hotkeys.
             self.first_run(el);
         }
         log::info!(
@@ -2651,7 +2648,7 @@ impl App {
             }
             WinKind::QuickTask => {
                 let dark = self.dark;
-                let mut state = self.tools.quick.as_mut();
+                let mut state = self.tools.quick.iter_mut().find(|q| q.win == Some(id));
                 win.egui.run_ui(raw, |ui| {
                     if let Some(q) = state.as_deref_mut() {
                         q.size = Some(q.menu.size(ui.ctx()));
@@ -3772,7 +3769,7 @@ impl App {
                     // TaskHelpers.ConfirmFileDelete, then FileHelpers.DeleteFile to the Recycle Bin.
                     let ask = self.settings.app_doc().bool("ShowFileDeleteConfirmation");
                     if !ask || wins::ask_yes_no("LawyerX - File delete confirmation", "Do you really want to delete this file?") {
-                        for (_, f) in &files {
+                        for (_, f) in files.iter().filter(|(_, f)| !f.is_empty() && std::path::Path::new(f).is_file()) {
                             if !wins::recycle(std::path::Path::new(f)) {
                                 log::warn!("could not delete {f}");
                             }

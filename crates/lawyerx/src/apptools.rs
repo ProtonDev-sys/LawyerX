@@ -9,8 +9,8 @@ use crate::tasksettings::TaskDoc;
 
 #[derive(Default)]
 pub(super) struct Tools {
-    /// A capture waiting in the quick task menu.
-    pub quick: Option<PendingQuick>,
+    /// Captures waiting in their quick task menus.
+    pub quick: Vec<PendingQuick>,
     /// The quick task menu's answer for the capture delivered next: its hotkey row and task
     /// settings, and whether it is a window capture. The menu is not shown again for it (the
     /// After capture window still can be).
@@ -70,42 +70,35 @@ impl App {
         workflow.filter(|w| w.custom()).map(|w| self.settings.row_doc(w)).unwrap_or_else(|| self.settings.task_doc().clone())
     }
 
-    /// Holds the capture for the quick task menu (UploadManager.RunImageTask).
+    /// Holds the capture for the quick task menu (UploadManager.RunImageTask). Each capture has
+    /// its own menu, as in ShareX: a second one does not drop the first.
     pub(super) fn ask_quick_task(&mut self, capture: Capture, since: Instant, row: Option<usize>, doc: TaskDoc, window: bool) {
         let presets = quicktask::presets(self.settings.app_doc());
-        // A newer capture replaces one still waiting (ShareX closes the open menu first).
-        if let Some(old) = self.tools.quick.take() {
-            if let Some(id) = old.win {
-                self.close_window(id);
-            }
-        }
-        self.tools.quick = Some(PendingQuick { menu: QuickMenu::new(&presets), win: None, size: None, capture, since, row, doc, window });
+        self.tools.quick.push(PendingQuick { menu: QuickMenu::new(&presets), win: None, size: None, capture, since, row, doc, window });
         let _ = self.proxy.send_event(UserEvent::Wake);
     }
 
-    /// Opens the waiting quick task menu with "Continue" under the pointer.
+    /// Opens every waiting quick task menu with "Continue" under the pointer.
     pub(super) fn open_quick_task_menu(&mut self, el: &ActiveEventLoop) {
-        if self.tools.quick.as_ref().is_none_or(|q| q.win.is_some()) {
-            return;
+        while let Some(i) = self.tools.quick.iter().position(|q| q.win.is_none()) {
+            if !self.open_one_quick_task_menu(el, i) {
+                log::warn!("could not open the quick task menu; the capture was dropped");
+                self.tools.quick.remove(i);
+            }
         }
-        let Some(gfx) = self.gfx.as_ref() else { return };
+    }
+
+    fn open_one_quick_task_menu(&mut self, el: &ActiveEventLoop, i: usize) -> bool {
+        let Some(gfx) = self.gfx.as_ref() else { return false };
         let monitors = gfx.monitors();
         let cursor = wins::cursor_pos();
-        let Some(m) = monitors.iter().find(|m| m.rect.contains(cursor)).or_else(|| monitors.iter().find(|m| m.primary)).cloned() else {
-            self.tools.quick = None;
-            return;
-        };
+        let Some(m) = monitors.iter().find(|m| m.rect.contains(cursor)).or_else(|| monitors.iter().find(|m| m.primary)).cloned() else { return false };
         // Measured on the first frame; then sized, placed and shown.
         let guess = ((260.0 * m.scale) as i32, (400.0 * m.scale) as i32);
-        let Some(id) = self.tool_window(el, WinKind::QuickTask, "LawyerX - Quick task menu", (cursor.x, cursor.y), guess, &m, true, false) else {
-            self.tools.quick = None;
-            return;
-        };
-        if let Some(q) = self.tools.quick.as_mut() {
-            q.win = Some(id);
-        }
+        let Some(id) = self.tool_window(el, WinKind::QuickTask, "LawyerX - Quick task menu", (cursor.x, cursor.y), guess, &m, true, false) else { return false };
+        self.tools.quick[i].win = Some(id);
         self.render(id);
-        let Some(size_pt) = self.tools.quick.as_ref().and_then(|q| q.size) else { return };
+        let Some(size_pt) = self.tools.quick.iter().find(|q| q.win == Some(id)).and_then(|q| q.size) else { return true };
         let size = ((size_pt.x * m.scale).ceil() as i32, (size_pt.y * m.scale).ceil() as i32);
         let at = quicktask::continue_centre(size_pt);
         let area = wins::work_area_at(cursor).unwrap_or(m.rect);
@@ -124,14 +117,13 @@ impl App {
             }
             w.window.request_redraw();
         }
+        true
     }
 
     /// After a quick task menu frame: act on its answer (QuickTaskMenu.TaskInfoSelected).
     pub(super) fn quick_task_frame(&mut self, id: WindowId) {
-        if self.tools.quick.as_ref().is_none_or(|q| q.menu.result.is_none()) {
-            return;
-        }
-        let Some(mut q) = self.tools.quick.take() else { return };
+        let Some(i) = self.tools.quick.iter().position(|q| q.win == Some(id) && q.menu.result.is_some()) else { return };
+        let mut q = self.tools.quick.remove(i);
         self.close_window(id);
         match q.menu.result.take() {
             Some(Choice::Continue) => {
@@ -155,12 +147,8 @@ impl App {
     /// A window of this module closed (by its own choice or by Alt+F4).
     pub(super) fn tool_window_closed(&mut self, id: WindowId, kind: &WinKind) {
         match kind {
-            // Closed without an answer: the capture is dropped.
-            WinKind::QuickTask => {
-                if self.tools.quick.as_ref().is_some_and(|q| q.win == Some(id)) {
-                    self.tools.quick = None;
-                }
-            }
+            // Closed without an answer: that capture is dropped.
+            WinKind::QuickTask => self.tools.quick.retain(|q| q.win != Some(id)),
             WinKind::Dialog(Dialog::StartScreen) => self.start_screen_closed(),
             _ => {}
         }
@@ -169,33 +157,53 @@ impl App {
     // ---- the start screen ----
 
     /// First run: ShareX's start screen while ShowStartScreen is set, else the main window.
-    /// Headless runs (LAWYERX_TEST_*) skip it, as ShareX's sandbox mode does.
+    /// Headless runs (LAWYERX_TEST_*) skip it, as ShareX's sandbox mode does. The first run counts
+    /// as done once the start screen closes, so it shows again if LawyerX stops before that.
     pub(super) fn first_run(&mut self, el: &ActiveEventLoop) {
         let sandbox = std::env::var_os("LAWYERX_TEST_NOFOCUS").is_some() || std::env::var_os("LAWYERX_TEST_NOTRAY").is_some();
-        if !self.settings.app_doc().bool("ShowStartScreen") || sandbox {
+        if !self.settings.app_doc().bool("ShowStartScreen") || sandbox || !self.open_start_screen(el) {
+            self.settings.welcomed = true;
+            if let Err(e) = self.settings.save() {
+                log::error!("could not save settings: {e}");
+            }
             self.open_main(el);
-            return;
+            if self.settings.app_doc().bool("ActionsToolbarRunAtStartup") {
+                self.pending_cmds.push(Cmd::ToggleActionsToolbar);
+            }
         }
+    }
+
+    /// Opens the start screen, no taller than the screen it is on (SSW.cs:65-83: the content
+    /// then scrolls above the footer). Returns whether it opened.
+    fn open_start_screen(&mut self, el: &ActiveEventLoop) -> bool {
         self.dialogs.autostart = wins::autostart_enabled();
         let d = Dialog::StartScreen;
-        let (w, h) = dialogs::size(d);
-        if let Some(id) = self.open_app_window(el, WinKind::Dialog(d), dialogs::title(d), (w, h), dialogs::min_size(d)) {
-            if let Some(win) = self.wins.get(&id) {
-                win.window.set_resizable(false);
-                win.window.set_enabled_buttons(winit::window::WindowButtons::CLOSE | winit::window::WindowButtons::MINIMIZE);
-            }
-            self.show_new(id);
-            if let Some(win) = self.wins.get(&id) {
+        let (w, mut h) = dialogs::size(d);
+        let cursor = wins::cursor_pos();
+        if let Some(m) = self.gfx.as_ref().and_then(|g| g.monitors().into_iter().find(|m| m.rect.contains(cursor))) {
+            let work = wins::work_area_at(cursor).unwrap_or(m.rect);
+            // Room for the title bar, and inside open_app_window's own limit.
+            let room = (work.h as f32 * 0.88).min(work.h as f32 - 40.0 * m.scale) / m.scale.max(0.5);
+            h = h.min(room.max(300.0));
+        }
+        let Some(id) = self.open_app_window(el, WinKind::Dialog(d), dialogs::title(d), (w, h), (w, h)) else { return false };
+        if let Some(win) = self.wins.get(&id) {
+            win.window.set_resizable(false);
+            win.window.set_enabled_buttons(winit::window::WindowButtons::CLOSE | winit::window::WindowButtons::MINIMIZE);
+        }
+        self.show_new(id);
+        if let Some(win) = self.wins.get(&id) {
+            if std::env::var_os("LAWYERX_TEST_NOFOCUS").is_none() {
                 focus(&win.window);
             }
-        } else {
-            self.open_main(el);
         }
+        true
     }
 
     /// Closing the start screen by any route (SSW.cs:101-111); then the app carries on with its
     /// main window.
     fn start_screen_closed(&mut self) {
+        self.settings.welcomed = true;
         self.settings.app_mut().set("ShowStartScreen", false);
         self.settings.app_mut().set("ShowIconPackPrompt", false);
         if let Err(e) = self.settings.save() {
