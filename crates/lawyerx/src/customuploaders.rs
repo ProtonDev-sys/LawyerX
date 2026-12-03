@@ -143,8 +143,12 @@ pub fn set_selected(s: &mut Settings, t: Type, name: Option<String>) {
     }
 }
 
-/// A renamed uploader keeps its selections.
+/// A renamed uploader keeps its selections, unless another uploader still has the old name (it
+/// keeps them then).
 fn rename_refs(s: &mut Settings, old: &str, new: &str) {
+    if s.destinations.iter().any(|d| d.name == old) {
+        return;
+    }
     for t in Type::ALL {
         let own = match t {
             Type::Image => s.upload_to.as_deref(),
@@ -372,11 +376,12 @@ impl CustomUploadersWin {
             let right = Rect::from_min_max(pos2(left.max.x + 16.0, full.min.y + 12.0), pos2(full.max.x - 16.0, full.max.y - 10.0));
             self.editor(ui, &sx, right, s);
         });
+        let had_menu = self.menu.is_some();
         if let Some((tag, a)) = uploadui::popup(ui.ctx(), &mut self.menu, dark) {
             self.chose(tag, a as usize, ui.ctx(), s);
         }
         if self.syntax.is_some() {
-            self.syntax_test(ui, &sx, full);
+            self.syntax_test(ui, &sx, full, had_menu);
         } else if self.confirm_clear {
             self.clear_card(ui, &sx, full, s);
         }
@@ -491,7 +496,12 @@ impl CustomUploadersWin {
                 if let Some(sel) = self.selected {
                     match i {
                         0 => {
-                            let copy = s.destinations[sel].clone();
+                            let mut copy = s.destinations[sel].clone();
+                            // Uploaders are chosen by name: the copy gets one of its own.
+                            if !copy.name.is_empty() {
+                                let base = copy.name.clone();
+                                copy.name = (2..).map(|n| format!("{base} ({n})")).find(|n| !s.destinations.iter().any(|d| &d.name == n)).unwrap_or(base);
+                            }
                             s.destinations.push(copy);
                             self.select(Some(s.destinations.len() - 1));
                             self.status = "Custom uploader duplicated.".into();
@@ -826,7 +836,7 @@ impl CustomUploadersWin {
             uploadui::card(&p, sx, r, 6);
             crate::icons::modern(&p, t.icon(), Rect::from_min_size(r.min + vec2(12.0, 12.0), vec2(18.0, 18.0)), 18.0, sx.accent_icon);
             Self::label(&p, sx, r.min + vec2(12.0 + 18.0 + 8.0, 12.0), t.label(), 14.0);
-            let idx = selected_name(s, *t).and_then(|n| s.destinations.iter().position(|d| d.name == n)).or((!s.destinations.is_empty()).then_some(0));
+            let idx = selected_name(s, *t).and_then(|n| s.destinations.iter().position(|d| d.name == n));
             let shown = idx.and_then(|i| titles.get(i)).cloned().unwrap_or_default();
             let tw = uploadui::button_w(&p, "Test", None, 10.0, 0.0, 0.0);
             let y = r.min.y + 12.0 + 19.0 + 7.0;
@@ -907,7 +917,8 @@ impl CustomUploadersWin {
         self.syntax = Some(SyntaxTest { response, expression, result });
     }
 
-    fn syntax_test(&mut self, ui: &mut egui::Ui, sx: &Sx, full: Rect) {
+    /// `had_menu`: a popup was open this frame (an Escape closed that, not the test).
+    fn syntax_test(&mut self, ui: &mut egui::Ui, sx: &Sx, full: Rect, had_menu: bool) {
         let mut close = false;
         let mut menu_at = None;
         let last_url = self.last_response.as_ref().map(|r| r.url.clone());
@@ -963,7 +974,7 @@ impl CustomUploadersWin {
             let entries = OUTPUT_TOKENS.iter().enumerate().map(|(i, t)| crate::menus::Entry::plain(*t, i as u32)).collect();
             self.menu = Some((Popup::new(Id::NULL.with("cu-tokens"), at, entries), Menu::Tokens(Field::SyntaxExpression)));
         }
-        if close || (self.menu.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape))) {
+        if close || (!had_menu && self.menu.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape))) {
             self.syntax = None;
         }
     }
@@ -1083,9 +1094,17 @@ mod tests {
         assert_eq!(destination_for(&s, Type::Text).map(|d| d.name.as_str()), Some("A"));
         set_selected(&mut s, Type::Text, Some("B".into()));
         assert_eq!(destination_for(&s, Type::Text).map(|d| d.name.as_str()), Some("B"));
+        s.destinations[1].name = "Bee".into();
         rename_refs(&mut s, "B", "Bee");
         assert_eq!(s.custom_selected.text.as_deref(), Some("Bee"));
+        // Typing through another uploader's name does not take its selection.
+        s.destinations[1].name = "A".into();
+        rename_refs(&mut s, "Bee", "A");
+        s.destinations[1].name = "Ax".into();
+        rename_refs(&mut s, "A", "Ax");
+        assert_eq!(s.upload_to.as_deref(), Some("A"), "A's selection stays with A");
         s.destinations[1].name = "Bee".into();
+        set_selected(&mut s, Type::Text, Some("Bee".into()));
         s.destinations.remove(1);
         remove_refs(&mut s, "Bee");
         assert_eq!(s.custom_selected.text, None);

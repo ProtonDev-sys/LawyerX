@@ -95,8 +95,13 @@ impl Pending {
 }
 
 impl Drop for Pending {
+    /// Never answered (the app is closing, or no window could show it): as its window closing,
+    /// except that a file is never replaced unasked.
     fn drop(&mut self) {
-        let a = Self::closed_answer(&self.ask);
+        let a = match &self.ask {
+            Ask::FileExist(p) => Answer::Path(Some(crate::fileexist::unique_file_path(p))),
+            other => Self::closed_answer(other),
+        };
         self.answer(a);
     }
 }
@@ -144,7 +149,7 @@ mod tests {
     fn a_dropped_question_answers_as_its_window_closed() {
         let (tx, rx) = mpsc::channel();
         drop(Pending { ask: Ask::FileExist(PathBuf::from("a.png")), reply: Some(tx) });
-        assert_eq!(rx.recv().unwrap(), Answer::Path(Some(PathBuf::from("a.png"))), "overwrite");
+        assert_eq!(rx.recv().unwrap(), Answer::Path(Some(PathBuf::from("a.png"))), "a free name is kept; a taken one would get a unique name");
         let (tx, rx) = mpsc::channel();
         drop(Pending { ask: Ask::Select(vec!["one".into(), "two".into()]), reply: Some(tx) });
         assert_eq!(rx.recv().unwrap(), Answer::Text("one".into()));

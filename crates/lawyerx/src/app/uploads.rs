@@ -193,7 +193,7 @@ impl App {
             }
             UpRequest::UploadText(text) => match crate::customuploaders::destination_for(&self.settings, Type::Text).cloned() {
                 Some(dest) => self.upload_text(dest, text, "Text upload"),
-                None => self.pending_cmds.push(Cmd::Dialog(Dialog::CustomUploaders)),
+                None => self.open_custom_uploaders(),
             },
             UpRequest::UploadImage(bitmap) => self.upload_image(bitmap),
             UpRequest::Shorten(url) => self.shorten(url),
@@ -207,10 +207,7 @@ impl App {
             UpRequest::Open(u) => wins::shell_open(std::path::Path::new(&u)),
             UpRequest::ShowInFolder(p) => wins::reveal_in_folder(&p),
             UpRequest::SaveSettings => self.settings_changed(),
-            UpRequest::OpenCustomUploaders => {
-                self.pending_cmds.push(Cmd::Dialog(Dialog::CustomUploaders));
-                let _ = self.proxy.send_event(UserEvent::Wake);
-            }
+            UpRequest::OpenCustomUploaders => self.open_custom_uploaders(),
             UpRequest::ImportUploaders => self.import_uploaders(),
             UpRequest::ExportUploader(i) => self.export_uploader(i),
             UpRequest::ExportAllUploaders => self.export_all_uploaders(),
@@ -242,6 +239,12 @@ impl App {
         self.open_upload_windows(el);
     }
 
+    /// Custom uploader settings, when there is nowhere to upload to (as the other entry points do).
+    fn open_custom_uploaders(&mut self) {
+        self.pending_cmds.push(Cmd::Dialog(Dialog::CustomUploaders));
+        let _ = self.proxy.send_event(UserEvent::Wake);
+    }
+
     /// Files to upload: confirmed first when there are more than ten.
     pub(super) fn upload_files(&mut self, files: Vec<PathBuf>) {
         self.dialogs.up.upload_files(files, &self.settings);
@@ -261,14 +264,14 @@ impl App {
                 self.upload_path(dest, path.clone());
                 self.dialogs.up.note_path(self.capture_seq, path);
             }
-            None => self.pending_cmds.push(Cmd::Dialog(Dialog::CustomUploaders)),
+            None => self.open_custom_uploaders(),
         }
     }
 
     /// An image from the clipboard viewer: an image task with the upload (UploadManager.ProcessImageUpload).
     fn upload_image(&mut self, bitmap: Arc<lx_core::Bitmap>) {
         let Some(dest) = self.settings.upload_destination().cloned() else {
-            self.pending_cmds.push(Cmd::Dialog(Dialog::CustomUploaders));
+            self.open_custom_uploaders();
             return;
         };
         let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
@@ -284,7 +287,7 @@ impl App {
     /// UploadManager.ShortenURL: the URL goes to the URL shortener as `{input}`.
     fn shorten(&mut self, url: String) {
         let Some(dest) = crate::customuploaders::destination_for(&self.settings, Type::Shortener).cloned() else {
-            self.pending_cmds.push(Cmd::Dialog(Dialog::CustomUploaders));
+            self.open_custom_uploaders();
             return;
         };
         self.capture_seq += 1;
@@ -434,7 +437,12 @@ impl App {
 
     /// The large file warning or Before upload stopped an upload: the card stops waiting.
     pub(super) fn upload_cancelled(&mut self, seq: u64) {
-        self.delete_after_upload.remove(&seq);
+        // "Delete file locally" still runs: ShareX deletes in the task's finally (WorkerTask.cs:338-342).
+        if let Some(p) = self.delete_after_upload.remove(&seq) {
+            if let Err(e) = std::fs::remove_file(&p) {
+                log::warn!("could not delete {}: {e}", p.display());
+            }
+        }
         if let Some(t) = self.toast.as_mut().filter(|t| t.seq == seq) {
             t.uploading = false;
             t.deadline = Instant::now() + Duration::from_millis(1500);
@@ -447,13 +455,14 @@ impl App {
     }
 }
 
-/// Every file under `dir` (Directory.GetFiles with AllDirectories).
+/// Every file under `dir` (Directory.GetFiles with AllDirectories). Links to folders are not
+/// followed, so a junction loop cannot recurse forever.
 fn collect_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    for p in entries {
-        if p.is_dir() {
+    let mut entries: Vec<_> = entries.flatten().filter_map(|e| Some((e.path(), e.file_type().ok()?))).collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (p, t) in entries {
+        if t.is_dir() && !t.is_symlink() {
             collect_files(&p, out);
         } else if p.is_file() {
             out.push(p);

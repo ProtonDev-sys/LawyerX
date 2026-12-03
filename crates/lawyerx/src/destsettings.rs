@@ -67,7 +67,7 @@ impl DestSettingsWin {
                 } else {
                     let names: Vec<String> = list.iter().map(|&i| customuploaders::title_of(&s.destinations[i])).collect();
                     let opts: Vec<&str> = names.iter().map(String::as_str).collect();
-                    let mut sel = customuploaders::selected_name(s, t).and_then(|n| list.iter().position(|&i| s.destinations[i].name == n)).unwrap_or(0);
+                    let mut sel = customuploaders::selected_name(s, t).and_then(|n| list.iter().position(|&i| s.destinations[i].name == n)).unwrap_or(usize::MAX);
                     let label = format!("{}:", t.label());
                     if p.row(&label, None, |p| p.combo(("dest-custom", id), &mut sel, &opts, &[])).unwrap_or(false) {
                         let name = s.destinations[list[sel]].name.clone();

@@ -181,6 +181,8 @@ pub struct UploadWins {
     records: VecDeque<Record>,
     /// The file each upload of a file sent.
     paths: HashMap<u64, PathBuf>,
+    /// Files waiting for an open Large file or Multi upload question.
+    waiting_files: VecDeque<Vec<PathBuf>>,
     /// Uploads that shortened a URL: their link is the shortened URL.
     shortens: std::collections::HashSet<u64>,
 }
@@ -319,7 +321,12 @@ impl UploadWins {
         if files.is_empty() {
             return;
         }
-        if crate::uploadconfirm::needs_multi_confirm(files.len(), s.app_doc().bool("ShowMultiUploadWarning")) && self.confirm.is_none() {
+        if crate::uploadconfirm::needs_multi_confirm(files.len(), s.app_doc().bool("ShowMultiUploadWarning")) {
+            if self.confirm.is_some() {
+                // The other question is open: these wait for it.
+                self.waiting_files.push_back(files);
+                return;
+            }
             let n = files.len();
             self.confirm = Some((crate::uploadconfirm::ConfirmWin::new(crate::uploadconfirm::Kind::Multi(n)), Confirming::Files(files)));
             self.show_window(Win::Confirm);
@@ -412,7 +419,7 @@ impl UploadWins {
                 let Some((c, _)) = self.confirm.as_mut() else { return blank(ui) };
                 if let Some(a) = c.show(ui, &sx) {
                     self.confirmed(a, s);
-                    self.requests.push(UpRequest::Close(Win::Confirm));
+                    self.done_with(Win::Confirm);
                 }
             }
             Win::TextUpload => {
@@ -447,8 +454,8 @@ impl UploadWins {
                     if let Some((_, mut p)) = self.select.take() {
                         p.answer(Answer::Text(t));
                     }
-                    self.requests.push(UpRequest::Close(Win::Select));
                     self.next_ask(s);
+                    self.done_with(Win::Select);
                 }
             }
             Win::ShortenUrl | Win::UrlUpload => {
@@ -492,8 +499,8 @@ impl UploadWins {
                     if let Some((_, mut p)) = self.before.take() {
                         p.answer(Answer::Upload(dest));
                     }
-                    self.requests.push(UpRequest::Close(Win::BeforeUpload));
                     self.next_ask(s);
+                    self.done_with(Win::BeforeUpload);
                 }
             }
             Win::AfterUpload(seq) => {
@@ -523,8 +530,8 @@ impl UploadWins {
                     if let Some((_, mut p)) = self.file_exist.take() {
                         p.answer(Answer::Path(path));
                     }
-                    self.requests.push(UpRequest::Close(Win::FileExist));
                     self.next_ask(s);
+                    self.done_with(Win::FileExist);
                 }
             }
         }
@@ -548,6 +555,21 @@ impl UploadWins {
                 }
                 C::Test(t, i) => self.requests.push(UpRequest::Test(t, i, None)),
             }
+        }
+    }
+
+    /// A question window was answered: it closes, unless the next question took its place
+    /// (then the open window shows that one; closing it would answer it unseen).
+    fn done_with(&mut self, w: Win) {
+        let taken = match w {
+            Win::Confirm => self.confirm.is_some(),
+            Win::Select => self.select.is_some(),
+            Win::BeforeUpload => self.before.is_some(),
+            Win::FileExist => self.file_exist.is_some(),
+            _ => false,
+        };
+        if !taken {
+            self.requests.push(UpRequest::Close(w));
         }
     }
 
@@ -583,6 +605,11 @@ impl UploadWins {
             }
         }
         self.next_ask(s);
+        if self.confirm.is_none() {
+            if let Some(files) = self.waiting_files.pop_front() {
+                self.upload_files(files, s);
+            }
+        }
     }
 
     /// The window closed (its title bar, or after a button): unanswered questions get the
@@ -818,6 +845,41 @@ mod tests {
         assert!(matches!(u.confirm, Some((ref c, Confirming::Upload(_))) if c.kind == crate::uploadconfirm::Kind::LargeFile));
         u.closed(Win::Confirm, &mut s);
         assert_eq!(rx.recv().unwrap(), Answer::Upload(None));
+    }
+
+    #[test]
+    fn the_next_question_of_a_kind_takes_over_the_open_window() {
+        let mut s = Settings::default();
+        let mut u = UploadWins::default();
+        let (p, rx) = pending(Ask::FileExist(PathBuf::from(r"C:.png")));
+        let (q, qrx) = pending(Ask::FileExist(PathBuf::from(r"C:.png")));
+        u.ask(p, &s);
+        u.ask(q, &s);
+        // As the "Use unique name" button does.
+        let (_, mut first) = u.file_exist.take().unwrap();
+        first.answer(Answer::Path(Some(PathBuf::from(r"C: (2).png"))));
+        u.next_ask(&s);
+        u.done_with(Win::FileExist);
+        assert_eq!(rx.recv().unwrap(), Answer::Path(Some(PathBuf::from(r"C: (2).png"))));
+        assert!(u.requests.iter().all(|r| !matches!(r, UpRequest::Close(_))), "the window stays for the second question");
+        assert!(qrx.try_recv().is_err(), "the second is shown, not answered");
+        assert_eq!(u.file_exist.as_ref().unwrap().0.path, PathBuf::from(r"C:.png"));
+        u.closed(Win::FileExist, &mut s);
+        assert_eq!(qrx.recv().unwrap(), Answer::Path(Some(PathBuf::from(r"C:.png"))));
+    }
+
+    #[test]
+    fn many_files_wait_for_an_open_large_file_warning() {
+        let mut s = Settings::default();
+        s.app_mut().set("ShowLargeFileSizeWarning", 1);
+        let mut u = UploadWins::default();
+        let dest = Destination::default();
+        let (big, _rx) = pending(upload_ask(2_000_000, &dest));
+        u.ask(big, &s);
+        u.upload_files((0..12).map(|i| PathBuf::from(format!("{i}.png"))).collect(), &s);
+        assert!(u.requests.is_empty(), "not uploaded unasked");
+        u.confirmed(crate::uploadconfirm::Answer { go: false, dont_show_again: false }, &mut s);
+        assert!(matches!(u.confirm, Some((ref c, Confirming::Files(_))) if c.kind == crate::uploadconfirm::Kind::Multi(12)));
     }
 
     #[test]
