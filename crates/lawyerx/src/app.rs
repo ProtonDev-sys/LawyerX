@@ -591,7 +591,7 @@ impl App {
     }
     fn create_tray(&mut self) {
         // Benchmarks and headless tests leave the notification area alone.
-        if std::env::var_os("LAWYERX_TEST_NOTRAY").is_some() {
+        if std::env::var_os("LAWYERX_TEST_NOTRAY").is_some() || !self.settings.show_tray || self._tray.is_some() {
             return;
         }
         let proxy = self.proxy.clone();
@@ -1549,6 +1549,13 @@ impl App {
     fn settings_changed(&mut self) {
         if let Err(e) = self.settings.save() {
             log::error!("could not save settings: {e}");
+        }
+        // The tray icon follows its setting at once.
+        if self.settings.show_tray && self._tray.is_none() {
+            self.create_tray();
+            self.pending_tray_menu = false;
+        } else if !self.settings.show_tray {
+            self._tray = None;
         }
         self.refresh_tray();
         self.redraw_main();
@@ -2524,6 +2531,18 @@ impl App {
                 R::SetAutostart(on) => {
                     if !wins::set_autostart(on) {
                         log::warn!("could not change the start-with-Windows setting");
+                    }
+                }
+                R::PickFolder(recordings) => {
+                    let current = if recordings { self.settings.video_dir() } else { self.settings.save_dir() };
+                    let title = if recordings { "Recordings folder" } else { "Screenshots folder" };
+                    if let Some(dir) = wins::pick_folder(self.owner_hwnd(), title, Some(&current)) {
+                        if recordings {
+                            self.settings.recording.dir = Some(dir);
+                        } else {
+                            self.settings.save_dir = Some(dir);
+                        }
+                        self.settings_changed();
                     }
                 }
                 R::SetExplorerMenu(on) => {

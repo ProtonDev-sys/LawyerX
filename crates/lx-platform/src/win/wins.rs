@@ -400,6 +400,31 @@ pub fn pick_file(owner: isize, title: &str, filter_name: &str, spec: &str) -> Op
     }
 }
 
+/// Asks for a folder with Windows' own folder picker, starting in `start` if given.
+pub fn pick_folder(owner: isize, title: &str, start: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH};
+    let title = super::wide(title);
+    unsafe {
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let options = dialog.GetOptions().ok()?;
+        let _ = dialog.SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+        let _ = dialog.SetTitle(PCWSTR(title.as_ptr()));
+        if let Some(dir) = start.filter(|d| d.is_dir()) {
+            if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(dir.as_os_str()), None) {
+                let _ = dialog.SetFolder(&item);
+            }
+        }
+        dialog.Show(Some(HWND(owner as *mut _))).ok()?;
+        let item = dialog.GetResult().ok()?;
+        let raw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = raw.to_string().ok().map(std::path::PathBuf::from);
+        CoTaskMemFree(Some(raw.0 as *const _));
+        path
+    }
+}
+
 /// Hides a window. Pairs with `show_no_activate`: a window shown behind the windowing
 /// library's back must also be hidden that way, because the library still believes it
 /// is hidden and would do nothing.

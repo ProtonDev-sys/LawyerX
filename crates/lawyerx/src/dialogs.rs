@@ -485,6 +485,7 @@ impl Dialogs {
                     self.autostart = auto;
                     self.requests.push(Request::SetAutostart(auto));
                 }
+                changed |= ui.checkbox(&mut s.show_tray, "Show the tray icon").changed();
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.label("On tray icon left click:");
@@ -530,15 +531,31 @@ impl Dialogs {
                 group(ui, p, "Screenshots folder", |ui| {
                     ui.label(RichText::new(s.save_dir().display().to_string()).color(p.dim));
                     ui.horizontal(|ui| {
+                        if button(ui, "Browse...").clicked() {
+                            self.requests.push(Request::PickFolder(false));
+                        }
                         if button(ui, "Open").clicked() {
                             self.requests.push(Request::OpenFolder);
+                        }
+                        if s.save_dir.is_some() && button(ui, "Default").clicked() {
+                            s.save_dir = None;
+                            changed = true;
                         }
                     });
                 });
                 group(ui, p, "Recordings folder", |ui| {
                     ui.label(RichText::new(s.video_dir().display().to_string()).color(p.dim));
+                    ui.horizontal(|ui| {
+                        if button(ui, "Browse...").clicked() {
+                            self.requests.push(Request::PickFolder(true));
+                        }
+                        if s.recording.dir.is_some() && button(ui, "Default").clicked() {
+                            s.recording.dir = None;
+                            changed = true;
+                        }
+                    });
                 });
-                ui.label(RichText::new("Both are set in settings.json (save_dir, recording.dir). Files are sorted into one folder per month.").color(p.dim));
+                ui.label(RichText::new("Files are sorted into one folder per month.").color(p.dim));
             }
             4 => {
                 changed |= ui.checkbox(&mut s.history, "Keep history of captures (on this computer only)").changed();

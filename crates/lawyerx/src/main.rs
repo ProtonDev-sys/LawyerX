@@ -58,8 +58,9 @@ fn main() {
     // launches at the same moment cannot both win.
     lx_platform::os::ipc::set_scope(&settings::home().to_string_lossy());
     if !lx_platform::os::ipc::claim_instance() {
-        // Already resident (or just starting): hand the command over and leave.
-        if let Some(code) = command {
+        // Already resident (or just starting): hand the command over and leave. Started again
+        // with no command (the Start menu, a double-click), it opens the main window, as ShareX does.
+        if let Some(code) = command.or(Some(app::command::SHOW)) {
             for _ in 0..60 {
                 // Retry only while the instance is still starting; once it is there, one send
                 // (even one that timed out) is final, so a file is never handled twice.

@@ -33,6 +33,8 @@ pub enum Request {
     ClearHistory,
     OpenFolder,
     SetAutostart(bool),
+    /// Choose the screenshots folder (false) or the recordings folder (true).
+    PickFolder(bool),
     /// Add or remove Explorer's right-click entries.
     SetExplorerMenu(bool),
     ThemeChanged,

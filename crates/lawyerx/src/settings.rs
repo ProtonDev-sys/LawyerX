@@ -83,6 +83,8 @@ pub struct Settings {
     pub hotkeys_enabled: bool,
     /// What a left click on the tray icon does (ShareX: capture region).
     pub tray_left_click: TrayClick,
+    /// Show the tray icon (hotkeys, the palette and the command line work without it).
+    pub show_tray: bool,
     /// File name pattern for saved captures (ShareX tokens, see `pipeline::name_from_pattern`).
     pub name_pattern: String,
     pub image_format: ImageFormat,
@@ -249,7 +251,7 @@ impl Default for RecordingSettings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { hotkeys: Hotkeys::default(), theme: ThemePref::System, save_dir: None, copy_to_clipboard: true, save_to_disk: true, show_card: true, card_seconds: 5.0, history: true, index_text: true, destinations: Vec::new(), upload_to: None, copy_link: true, recording: RecordingSettings::default(), welcomed: false, workflows: Vec::new(), capture_delay_s: 0, after_open_editor: false, after_pin: false, after_copy_file: false, after_copy_path: false, after_show_in_folder: false, after_ocr: false, open_link: false, hotkeys_enabled: true, tray_left_click: TrayClick::Region, name_pattern: crate::pipeline::DEFAULT_PATTERN.into(), image_format: ImageFormat::Png, jpeg_quality: 90, auto_jpeg_kb: 2048, after_beautify: false, beautify_padding: 64, beautify_radius: 12, beautify_shadow: true, beautify_background: 0, show_cursor: false, auto_capture_area: CaptureKind::Fullscreen, auto_capture_interval_s: 60, auto_capture_running: false }
+        Self { hotkeys: Hotkeys::default(), theme: ThemePref::System, save_dir: None, copy_to_clipboard: true, save_to_disk: true, show_card: true, card_seconds: 5.0, history: true, index_text: true, destinations: Vec::new(), upload_to: None, copy_link: true, recording: RecordingSettings::default(), welcomed: false, workflows: Vec::new(), capture_delay_s: 0, after_open_editor: false, after_pin: false, after_copy_file: false, after_copy_path: false, after_show_in_folder: false, after_ocr: false, open_link: false, hotkeys_enabled: true, tray_left_click: TrayClick::Region, show_tray: true, name_pattern: crate::pipeline::DEFAULT_PATTERN.into(), image_format: ImageFormat::Png, jpeg_quality: 90, auto_jpeg_kb: 2048, after_beautify: false, beautify_padding: 64, beautify_radius: 12, beautify_shadow: true, beautify_background: 0, show_cursor: false, auto_capture_area: CaptureKind::Fullscreen, auto_capture_interval_s: 60, auto_capture_running: false }
     }
 }
 
