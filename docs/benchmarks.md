@@ -162,12 +162,13 @@ at quarter resolution and sampled back, 8-bit output, interior rows copied, rows
 primary as if it were turned (2026-12-03). A rotated monitor's duplicated surface arrives unrotated,
 so rotated monitors used GDI until now.
 
-| Path | Median |
+| Step | Median |
 |---|---|
-| GDI capture (the old path) | 30.61 ms |
-| Duplication, turned on the CPU (tiled, all cores; fallback) | 14.32 ms |
-| Duplication, turned on the GPU (one triangle, bit-exact) | 2.08 ms |
-| Compiling the GPU shaders, once per device | 6.09 ms |
+| Old: GDI capture of the whole monitor | 30.61 ms |
+| New: ordinary duplication capture (first-frame wait as in the hotkey table below), plus the turn: | |
+| &nbsp;&nbsp;turn on the GPU (one triangle, bit-exact) | + 2.08 ms |
+| &nbsp;&nbsp;turn on the CPU (tiled, all cores; fallback when shaders cannot be made) | + 14.32 ms |
+| Compiling the GPU shaders, once per device, on the first rotated capture | 6.09 ms |
 
 The CPU turn itself (`rotation_speed` in lx-core): 18.03 ms pixel by pixel, 3.25 ms tiled across
 cores. The editor's Rotate uses the same code.

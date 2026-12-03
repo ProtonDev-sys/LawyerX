@@ -338,8 +338,9 @@ fn try_take(gfx: &Gfx, out: &Output, dup: &IDXGIOutputDuplication) -> Result<Opt
     }
 }
 
-/// How many quarter turns clockwise turn a duplicated surface into what the monitor shows
-/// (as Microsoft's desktop duplication sample and WebRTC's capturer do).
+/// How many quarter turns clockwise turn a duplicated surface into what the monitor shows.
+/// As WebRTC's capturer (`dxgi_output_duplicator.cc`: ROTATE90 is `CLOCK_WISE_90`, and its
+/// `RotateRect` sends surface pixel (x, y) to (H - 1 - y, x)).
 fn quarter_turns(rotation: DXGI_MODE_ROTATION) -> u32 {
     match rotation {
         DXGI_MODE_ROTATION_ROTATE90 => 1,
@@ -432,6 +433,21 @@ impl Rotator {
             MiscFlags: 0,
         };
         let (mut out, mut srv, mut rtv) = (None, None, None);
+        // The context is shared with recording threads; hold it for the whole pass, not
+        // just call by call. Captures and painting both run on the app's main thread.
+        let lock = dev.device.cast::<ID3D11Multithread>().ok();
+        struct Held(Option<ID3D11Multithread>);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                if let Some(m) = &self.0 {
+                    unsafe { m.Leave() };
+                }
+            }
+        }
+        if let Some(m) = &lock {
+            unsafe { m.Enter() };
+        }
+        let _held = Held(lock);
         unsafe {
             dev.device.CreateTexture2D(&out_desc, None, Some(&mut out))?;
             let out = out.unwrap();
