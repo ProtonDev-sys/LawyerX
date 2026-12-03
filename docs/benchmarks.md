@@ -124,6 +124,16 @@ anything, pessimistic).
 | One 2560x1440 monitor | 23.76 ms | 6.79 ms (3.5x) | same (2.4 MB) |
 | All three monitors, 7680x1440 | 63.69 ms | 13.25 ms (4.8x) | same (5.8 MB) |
 
+Real deflate in the same strips (miniz, `Mode::Deflate`), same captures, 2026-12-03:
+
+| Image | Fixed code | Deflate 1 | Deflate 3 | Deflate 6 |
+|---|---|---|---|---|
+| 2560x1440 | 6.05 ms, 2613 KB | 12.82 ms, 2855 KB | 20.39 ms, 2559 KB | 47.03 ms, 2467 KB |
+| 7680x1440 | 11.98 ms, 5047 KB | 22.52 ms, 5557 KB | 41.17 ms, 4913 KB | 106.02 ms, 4732 KB |
+
+On screen content the fixed code is within 2-6 % of deflate 6 at an eighth of the time, so it
+stays the default. Deflate (level 9, parallel) is what `PngEffort::Small` now uses.
+
 ### GIF conversion (headless)
 
 Decoding the recording and encoding the GIF, as after Ctrl+Shift+PrtSc. 2026-12-03, other work

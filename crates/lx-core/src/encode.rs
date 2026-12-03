@@ -11,7 +11,7 @@ pub enum PngEffort {
     /// than one core for a 2560x1440 monitor. The default: a screenshot should be on disk
     /// before you look for it.
     Fast,
-    /// Smaller files, slower. For archiving.
+    /// Real deflate at level 9, on every core: a few percent smaller, several times slower.
     Small,
 }
 
@@ -52,23 +52,14 @@ pub fn png<W: Write>(bitmap: &Bitmap, effort: PngEffort, out: W) -> Result<(), E
     if bitmap.width() == 0 || bitmap.height() == 0 {
         return Err(EncodeError::Empty);
     }
-    if effort == PngEffort::Fast {
-        // Same compression as the png crate's Fast mode, on every core (see fastpng.rs).
-        return crate::fastpng::encode(bitmap, out).map_err(EncodeError::Io);
-    }
-    let opaque = bitmap.is_opaque();
-    let mut enc = png::Encoder::new(out, bitmap.width(), bitmap.height());
-    enc.set_color(if opaque { png::ColorType::Rgb } else { png::ColorType::Rgba });
-    enc.set_depth(png::BitDepth::Eight);
-    enc.set_compression(png::Compression::High);
-    let mut writer = enc.write_header()?;
-    if opaque {
-        writer.write_image_data(&bitmap.to_rgb())?;
-    } else {
-        writer.write_image_data(&bitmap.to_rgba())?;
-    }
-    writer.finish()?;
-    Ok(())
+    // Both on every core (see fastpng.rs). Measured on real screen content, deflate level 9
+    // saves only a few percent over the fixed code, at many times the work; it is offered for
+    // archiving, not used by default.
+    let mode = match effort {
+        PngEffort::Fast => crate::fastpng::Mode::Fixed,
+        PngEffort::Small => crate::fastpng::Mode::Deflate(9),
+    };
+    crate::fastpng::encode_with(bitmap, out, mode).map_err(EncodeError::Io)
 }
 
 /// The png crate's Fast path on one core (fdeflate). Kept for comparison benchmarks.

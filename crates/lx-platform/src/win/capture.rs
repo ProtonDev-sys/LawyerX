@@ -479,8 +479,20 @@ mod bench {
             }
             println!("{name}: {}x{}", b.width(), b.height());
             stats("  png crate, fast (one core)", old);
-            stats("  parallel strips", new);
+            stats("  parallel strips, fixed code", new);
             println!("  size: {} KB -> {} KB", old_len / 1024, new_len / 1024);
+            for level in [1u8, 3, 6] {
+                let mut times = Vec::new();
+                let mut len = 0;
+                for _ in 0..8 {
+                    let t = Instant::now();
+                    let mut out = Vec::new();
+                    lx_core::fastpng::encode_with(b, &mut out, lx_core::fastpng::Mode::Deflate(level)).unwrap();
+                    times.push(t.elapsed().as_secs_f64() * 1000.0);
+                    len = out.len();
+                }
+                stats(&format!("  parallel strips, deflate {level} ({} KB)", len / 1024), times);
+            }
         }
     }
 

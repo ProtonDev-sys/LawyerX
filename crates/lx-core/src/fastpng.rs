@@ -263,6 +263,39 @@ fn filter_row(cur: &[u8], prev: &[u8], bpp: usize, scratch: &mut [Vec<u8>; 5], o
     out.extend_from_slice(&scratch[best][..n]);
 }
 
+/// How strips are compressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// fdeflate's fixed code: fastest, larger files.
+    Fixed,
+    /// Real deflate (miniz) at this level, 1-9: smaller files, more work per strip.
+    Deflate(u8),
+}
+
+/// Raw deflate of one strip with miniz. Every strip but the last ends with a sync flush
+/// (an empty stored block), which byte-aligns the stream for the next strip.
+fn deflate_strip(data: &[u8], level: u8, last: bool) -> Vec<u8> {
+    use miniz_oxide::deflate::core::{compress, create_comp_flags_from_zip_params, CompressorOxide, TDEFLFlush, TDEFLStatus};
+    // Negative window bits: raw deflate, no zlib header of its own.
+    let mut c = CompressorOxide::new(create_comp_flags_from_zip_params(level.clamp(1, 9) as i32, -15, 0));
+    let mut out = Vec::with_capacity(data.len() / 4 + 64);
+    let mut buf = vec![0u8; 1 << 16];
+    let mut input = data;
+    let flush = if last { TDEFLFlush::Finish } else { TDEFLFlush::Sync };
+    loop {
+        let (status, consumed, written) = compress(&mut c, input, &mut buf, flush);
+        out.extend_from_slice(&buf[..written]);
+        input = &input[consumed..];
+        match status {
+            TDEFLStatus::Done => break,
+            TDEFLStatus::Okay if input.is_empty() && written < buf.len() => break,
+            TDEFLStatus::Okay => {}
+            other => panic!("deflate failed: {other:?}"),
+        }
+    }
+    out
+}
+
 struct Strip {
     /// Complete IDAT chunk: length, type, data, CRC.
     chunk: Vec<u8>,
@@ -270,7 +303,7 @@ struct Strip {
     raw_len: u64,
 }
 
-fn encode_strip(bitmap: &Bitmap, rows: std::ops::Range<u32>, bpp: usize, last: bool) -> Strip {
+fn encode_strip(bitmap: &Bitmap, rows: std::ops::Range<u32>, bpp: usize, last: bool, mode: Mode) -> Strip {
     let w = bitmap.width() as usize;
     let line = w * bpp;
     let mut prev = vec![0u8; line];
@@ -292,6 +325,25 @@ fn encode_strip(bitmap: &Bitmap, rows: std::ops::Range<u32>, bpp: usize, last: b
     }
     bits.out.extend_from_slice(&header[..51]);
     bits.put(header[51] as u64, 5);
+    if let Mode::Deflate(level) = mode {
+        // Filter the whole strip, then compress it in one go.
+        let mut all = Vec::with_capacity((line + 1) * rows.len());
+        for y in rows {
+            convert_row(bitmap.row(y), &mut cur, bpp);
+            filter_row(&cur, &prev, bpp, &mut scratch, &mut all);
+            std::mem::swap(&mut prev, &mut cur);
+        }
+        adler.write(&all);
+        let mut chunk = Vec::with_capacity(all.len() / 4 + 16);
+        chunk.extend_from_slice(&[0, 0, 0, 0]);
+        chunk.extend_from_slice(b"IDAT");
+        chunk.extend_from_slice(&deflate_strip(&all, level, last));
+        let len = (chunk.len() - 8) as u32;
+        chunk[..4].copy_from_slice(&len.to_be_bytes());
+        let crc = crc32fast::hash(&chunk[4..]);
+        chunk.extend_from_slice(&crc.to_be_bytes());
+        return Strip { chunk, adler: adler.finish(), raw_len: all.len() as u64 };
+    }
     for y in rows {
         convert_row(bitmap.row(y), &mut cur, bpp);
         filtered.clear();
@@ -347,7 +399,12 @@ fn strip_count(height: u32, line_bytes: usize) -> usize {
 }
 
 /// Encodes `bitmap` as PNG into `out`: RGB when every pixel is opaque, else RGBA.
-pub fn encode<W: Write>(bitmap: &Bitmap, mut out: W) -> std::io::Result<()> {
+pub fn encode<W: Write>(bitmap: &Bitmap, out: W) -> std::io::Result<()> {
+    encode_with(bitmap, out, Mode::Fixed)
+}
+
+/// As `encode`, choosing how strips are compressed.
+pub fn encode_with<W: Write>(bitmap: &Bitmap, mut out: W, mode: Mode) -> std::io::Result<()> {
     let (w, h) = (bitmap.width(), bitmap.height());
     let n = strip_count(h, w as usize * 4);
     let bounds: Vec<std::ops::Range<u32>> = (0..n).map(|i| (h as u64 * i as u64 / n as u64) as u32..(h as u64 * (i + 1) as u64 / n as u64) as u32).collect();
@@ -362,11 +419,11 @@ pub fn encode<W: Write>(bitmap: &Bitmap, mut out: W) -> std::io::Result<()> {
     };
     let bpp = if opaque { 3 } else { 4 };
     let strips: Vec<Strip> = if n == 1 {
-        vec![encode_strip(bitmap, 0..h, bpp, true)]
+        vec![encode_strip(bitmap, 0..h, bpp, true, mode)]
     } else {
         std::thread::scope(|s| {
-            let handles: Vec<_> = bounds.iter().enumerate().skip(1).map(|(i, r)| s.spawn(move || encode_strip(bitmap, r.clone(), bpp, i == n - 1))).collect();
-            let mut v = vec![encode_strip(bitmap, bounds[0].clone(), bpp, n == 1)];
+            let handles: Vec<_> = bounds.iter().enumerate().skip(1).map(|(i, r)| s.spawn(move || encode_strip(bitmap, r.clone(), bpp, i == n - 1, mode))).collect();
+            let mut v = vec![encode_strip(bitmap, bounds[0].clone(), bpp, n == 1, mode)];
             v.extend(handles.into_iter().map(|hd| hd.join().expect("PNG strip encoder panicked")));
             v
         })
@@ -411,10 +468,31 @@ mod tests {
     }
 
     fn roundtrip(b: &Bitmap) -> Vec<u8> {
+        for level in [1, 6] {
+            let mut out = Vec::new();
+            encode_with(b, &mut out, Mode::Deflate(level)).unwrap();
+            assert_eq!(&crate::encode::decode_png(&out).unwrap(), b, "deflate level {level}");
+            let raw = miniz_oxide::inflate::decompress_to_vec_zlib(&idat(&out)).expect("valid zlib");
+            assert_eq!(raw.len() as u64, b.height() as u64 * (b.width() as u64 * if b.is_opaque() { 3 } else { 4 } + 1));
+        }
         let mut out = Vec::new();
         encode(b, &mut out).unwrap();
         assert_eq!(&crate::encode::decode_png(&out).unwrap(), b);
         out
+    }
+
+    /// The zlib stream: every IDAT chunk's data, in order.
+    fn idat(png: &[u8]) -> Vec<u8> {
+        let mut i = 8;
+        let mut z = Vec::new();
+        while i < png.len() {
+            let len = u32::from_be_bytes(png[i..i + 4].try_into().unwrap()) as usize;
+            if &png[i + 4..i + 8] == b"IDAT" {
+                z.extend_from_slice(&png[i + 8..i + 8 + len]);
+            }
+            i += 12 + len;
+        }
+        z
     }
 
     #[test]
