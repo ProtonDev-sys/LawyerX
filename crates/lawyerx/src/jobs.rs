@@ -180,6 +180,8 @@ impl Job {
             Job::ImageSplitter => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageSplitter)),
             Job::ImageResizer => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageResizer)),
             Job::ImageConverter => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageConverter)),
+            Job::ImageThumbnailer => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageThumbnailer)),
+            Job::ImageWatermark => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageWatermark)),
             Job::ExitShareX => Cmd::Exit,
             _ => return None,
         })

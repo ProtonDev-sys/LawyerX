@@ -240,11 +240,11 @@ impl Builder {
                 Self::soon("magic-wand", "Image effects..."),
                 self.item("resize", "Image resizer...", Cmd::Dialog(Dialog::Tool(Tool::ImageResizer))),
                 self.item("split", "Image splitter...", Cmd::Dialog(Dialog::Tool(Tool::ImageSplitter))),
-                Self::soon("image-thumbnailer", "Image thumbnailer..."),
+                self.item("image-thumbnailer", "Image thumbnailer...", Cmd::Dialog(Dialog::Tool(Tool::ImageThumbnailer))),
                 Self::soon("layers", "Photo editor..."),
                 Self::soon("pixel-editor", "Pixel editor..."),
                 Self::soon("eye", "Image viewer..."),
-                Self::soon("stamp", "Image watermark..."),
+                self.item("stamp", "Image watermark...", Cmd::Dialog(Dialog::Tool(Tool::ImageWatermark))),
             ]),
             ("Video", vec![
                 Self::soon("animated-gif-maker", "Animated GIF maker..."),

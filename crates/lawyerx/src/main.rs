@@ -24,6 +24,8 @@ mod imgcombiner;
 mod imgconverter;
 mod imgresizer;
 mod imgsplitter;
+mod imgthumbnailer;
+mod imgwatermark;
 mod hotkeys;
 mod icons;
 mod jobs;

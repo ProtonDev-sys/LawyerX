@@ -116,6 +116,8 @@ pub struct Tools {
     pub combiner: crate::imgcombiner::CombinerWin,
     pub resizer: crate::imgresizer::ResizerWin,
     pub converter: crate::imgconverter::ConverterWin,
+    pub thumbnailer: crate::imgthumbnailer::ThumbnailerWin,
+    pub watermark: crate::imgwatermark::WatermarkWin,
     pub splitter: crate::imgsplitter::SplitterWin,
 }
 
@@ -125,6 +127,8 @@ impl Tools {
             Tool::ImageCombiner => self.combiner.show(ui, gpu, s, dark),
             Tool::ImageResizer => self.resizer.show(ui, gpu, dark),
             Tool::ImageConverter => self.converter.show(ui, gpu, dark),
+            Tool::ImageThumbnailer => self.thumbnailer.show(ui, dark),
+            Tool::ImageWatermark => self.watermark.show(ui, gpu, dark),
             Tool::ImageSplitter => self.splitter.show(ui, dark),
             _ => Vec::new(),
         }
@@ -136,6 +140,8 @@ impl Tools {
             Tool::ImageCombiner => self.combiner.picked(paths),
             Tool::ImageResizer => self.resizer.picked(slot, paths),
             Tool::ImageConverter => self.converter.picked(slot, paths),
+            Tool::ImageThumbnailer => self.thumbnailer.picked(slot, paths),
+            Tool::ImageWatermark => self.watermark.picked(slot, paths),
             Tool::ImageSplitter => self.splitter.picked(slot, paths),
             _ => {}
         }
@@ -148,6 +154,8 @@ impl Tools {
             Tool::ImageCombiner => self.combiner = Default::default(),
             Tool::ImageResizer => self.resizer = Default::default(),
             Tool::ImageConverter => self.converter = Default::default(),
+            Tool::ImageThumbnailer => self.thumbnailer = Default::default(),
+            Tool::ImageWatermark => self.watermark = Default::default(),
             Tool::ImageSplitter => self.splitter = Default::default(),
             _ => {}
         }

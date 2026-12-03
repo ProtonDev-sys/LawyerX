@@ -1095,3 +1095,59 @@ fn shots_image_converter() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+
+/// ShareX's Image thumbnailer with three images, one selected, and a finished run's message.
+#[test]
+#[ignore]
+fn shots_image_thumbnailer() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::ImageThumbnailer);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    let dir = tool_dir("thumbnailer");
+    dl.tools.picked(Tool::ImageThumbnailer, 0, vec![tool_image(&dir, "a.png", 64, 64), tool_image(&dir, "b.png", 64, 64), tool_image(&dir, "c.png", 64, 64)]);
+    dl.tools.thumbnailer.list.selected = vec![2];
+    dl.tools.thumbnailer.message = crate::imgthumbnailer::generated(3);
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-thumbnailer.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ShareX's Image watermark: the default text watermark rotated, then an image watermark.
+#[test]
+#[ignore]
+fn shots_image_watermark() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::ImageWatermark);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    let dir = tool_dir("watermark");
+    dl.tools.picked(Tool::ImageWatermark, 0, vec![tool_image(&dir, "beach.png", 1200, 800)]);
+    dl.tools.watermark.opts.rotation = -20.0;
+    dl.tools.watermark.opts.opacity = 90;
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    let (painter, surface) = (&rig.painter, &mut rig.surface);
+    assert!(dl.tools.watermark.wait_preview(&mut Gpu { painter, surface }));
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-watermark.png");
+    let logo = tool_image(&dir, "logo.png", 200, 120);
+    dl.tools.watermark.opts.kind = lx_core::imagetools::watermark::Kind::Image;
+    dl.tools.watermark.opts.position = lx_core::imagetools::watermark::Position::TopLeft;
+    dl.tools.picked(Tool::ImageWatermark, 2, vec![logo]);
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    let (painter, surface) = (&rig.painter, &mut rig.surface);
+    assert!(dl.tools.watermark.wait_preview(&mut Gpu { painter, surface }));
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-watermark-image.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
