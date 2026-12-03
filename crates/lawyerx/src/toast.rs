@@ -32,6 +32,8 @@ pub struct Toast {
     pub link: Option<String>,
     /// The link was also put on the clipboard.
     pub link_copied: bool,
+    /// Which capture this card is for.
+    pub seq: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

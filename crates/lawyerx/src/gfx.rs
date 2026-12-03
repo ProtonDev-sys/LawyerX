@@ -375,6 +375,13 @@ impl Painter {
         self.register_texture(surface, &tex, nearest, false)
     }
 
+    /// Uploads BGRA pixels once and returns two handles to the same texture: smooth
+    /// sampling and nearest sampling. Costs one texture, not two.
+    pub fn upload_bgra_pair(&self, surface: &mut Surface, width: u32, height: u32, bgra: &[u8]) -> Result<[TextureId; 2]> {
+        let tex = lx_platform::os::gfx::texture_from_bgra(&self.device, width, height, bgra)?;
+        Ok([self.register_texture(surface, &tex, false, false)?, self.register_texture(surface, &tex, true, false)?])
+    }
+
     fn ensure_buffer(&self, slot: &mut Option<(ID3D11Buffer, usize)>, bytes: usize, bind: D3D11_BIND_FLAG) -> Result<ID3D11Buffer> {
         if let Some((buf, cap)) = slot {
             if *cap >= bytes {
@@ -419,7 +426,10 @@ impl Painter {
         for (id, deltas) in &set {
             // Whole-texture updates must be applied before partial ones.
             for d in deltas.iter().filter(|d| d.pos.is_none()).chain(deltas.iter().filter(|d| d.pos.is_some())) {
-                self.apply_delta(surface, *id, d)?;
+                // One failed texture must not stop the rest of the frame.
+                if let Err(e) = self.apply_delta(surface, *id, d) {
+                    log::error!("texture update failed: {e}");
+                }
             }
         }
 

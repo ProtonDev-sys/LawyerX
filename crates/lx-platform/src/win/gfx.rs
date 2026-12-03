@@ -104,6 +104,8 @@ impl Gfx {
         if !stale && !self.outputs.is_empty() {
             return Ok(());
         }
+        // If enumeration fails part-way, the next call must try again from scratch.
+        self.outputs.clear();
         if stale {
             self.factory = unsafe { CreateDXGIFactory1()? };
         }
@@ -193,6 +195,18 @@ impl Gfx {
     /// The device that drives the given monitor, falling back to the first device.
     pub fn device_index_for_monitor(&self, monitor_id: &str) -> usize {
         self.outputs.iter().find(|o| o.info.id == monitor_id).map(|o| o.device_index).unwrap_or(0)
+    }
+
+    /// Makes Direct3D actually free resources that were released. D3D11 defers
+    /// destruction until the next flush, and a hidden window never presents, so without
+    /// this a closed overlay would keep its frame textures (15 MB per monitor) alive.
+    pub fn release_unused(&self) {
+        for d in &self.devices {
+            unsafe {
+                d.ctx.ClearState();
+                d.ctx.Flush();
+            }
+        }
     }
 
     /// Bounding box of all monitors.

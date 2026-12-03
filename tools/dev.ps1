@@ -29,6 +29,22 @@ switch ($Command) {
     'start' { Start-Process -FilePath $exe -WindowStyle Hidden }
     'stop' { & $exe quit; Start-Sleep -Milliseconds 400; Get-Process lawyerx -ErrorAction SilentlyContinue | Stop-Process -Force }
     'snap' { & (Join-Path $root 'target\release\latency.exe') snap (Join-Path $env:LAWYERX_HOME "$Arg.png") --scale $Scale --monitor 0 }
+    'visible' {
+        # Prints how many visible top-level windows of the running app have the title in $Arg.
+        Add-Type @"
+using System; using System.Text; using System.Runtime.InteropServices;
+public class LxWindows {
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  delegate bool EnumProc(IntPtr h, IntPtr l);
+  public static int Count(uint pid, string title) { int n = 0; EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h)) { var s = new StringBuilder(200); GetWindowText(h, s, 200); if (s.ToString() == title) n++; } return true; }, IntPtr.Zero); return n; }
+}
+"@
+        $proc = Get-Process lawyerx -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($proc) { [LxWindows]::Count([uint32]$proc.Id, $Arg) } else { 'not running' }
+    }
     'log' { Get-Content (Join-Path $env:LAWYERX_HOME 'logs\lawyerx.log') | ForEach-Object { $_ -replace 'from ".*?" \[', 'from "<title>" [' } }
     default { & $exe $Command }
 }

@@ -33,6 +33,14 @@ impl Gpu<'_> {
         self.painter.upload_bgra(self.surface, bitmap.width(), bitmap.height(), bitmap.bgra(), nearest).ok()
     }
 
+    /// One texture, two samplers: [smooth, nearest].
+    pub fn upload_pair(&mut self, bitmap: &Bitmap) -> Option<[TextureId; 2]> {
+        if bitmap.width() == 0 || bitmap.height() == 0 {
+            return None;
+        }
+        self.painter.upload_bgra_pair(self.surface, bitmap.width(), bitmap.height(), bitmap.bgra()).ok()
+    }
+
     pub fn free(&mut self, id: TextureId) {
         self.surface.free_texture(id);
     }
@@ -330,9 +338,7 @@ impl Editor {
 
     fn sync_textures(&mut self, gpu: &mut Gpu) {
         if self.base_tex.is_none() {
-            if let (Some(l), Some(n)) = (gpu.upload(&self.base, false), gpu.upload(&self.base, true)) {
-                self.base_tex = Some([l, n]);
-            }
+            self.base_tex = gpu.upload_pair(&self.base);
         }
         // Drop effect textures whose item is gone, refresh those whose inputs changed.
         let live: Vec<u64> = self.doc.items().iter().filter(|i| effect_code(&i.shape).is_some()).map(|i| i.id).collect();

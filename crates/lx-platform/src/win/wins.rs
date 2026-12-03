@@ -238,3 +238,12 @@ pub fn pick_file(owner: isize, title: &str, filter_name: &str, spec: &str) -> Op
         path
     }
 }
+
+/// Hides a window. Pairs with `show_no_activate`: a window shown behind the windowing
+/// library's back must also be hidden that way, because the library still believes it
+/// is hidden and would do nothing.
+pub fn hide_window(hwnd: isize) {
+    unsafe {
+        let _ = ShowWindow(HWND(hwnd as *mut _), SW_HIDE);
+    }
+}

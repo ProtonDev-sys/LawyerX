@@ -15,6 +15,7 @@ use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM}
 use windows::Win32::Graphics::Gdi::{BITMAPINFOHEADER, BI_RGB};
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::Foundation::GlobalFree;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -40,6 +41,7 @@ unsafe fn to_global(bytes_len: usize, fill: impl FnOnce(&mut [u8])) -> Option<HG
     let h = GlobalAlloc(GMEM_MOVEABLE, bytes_len).ok()?;
     let p = GlobalLock(h) as *mut u8;
     if p.is_null() {
+        let _ = GlobalFree(Some(h));
         return None;
     }
     fill(std::slice::from_raw_parts_mut(p, bytes_len));
@@ -63,7 +65,10 @@ unsafe fn render_png() {
         },
     };
     if let Some(h) = to_global(png.len(), |dst| dst.copy_from_slice(&png)) {
-        let _ = SetClipboardData(png_format(), Some(HANDLE(h.0)));
+        // The clipboard owns the memory only if it accepted it.
+        if SetClipboardData(png_format(), Some(HANDLE(h.0))).is_err() {
+            let _ = GlobalFree(Some(h));
+        }
     }
 }
 
@@ -165,6 +170,9 @@ pub fn set_image(bitmap: Arc<Bitmap>) -> Option<u64> {
         let mut ok = false;
         if let Some(dib) = dib {
             ok = SetClipboardData(CF_DIB, Some(HANDLE(dib.0))).is_ok();
+            if !ok {
+                let _ = GlobalFree(Some(dib));
+            }
         }
         // Promise PNG without encoding it yet.
         let _ = SetClipboardData(png_format(), None);
@@ -194,8 +202,33 @@ pub fn set_text(text: &str) -> bool {
         let h = to_global(utf16.len() * 2, |dst| {
             std::ptr::copy_nonoverlapping(utf16.as_ptr() as *const u8, dst.as_mut_ptr(), utf16.len() * 2);
         });
-        let ok = h.map(|h| SetClipboardData(CF_UNICODETEXT, Some(HANDLE(h.0))).is_ok()).unwrap_or(false);
+        let ok = match h {
+            Some(h) => {
+                let set = SetClipboardData(CF_UNICODETEXT, Some(HANDLE(h.0))).is_ok();
+                if !set {
+                    let _ = GlobalFree(Some(h));
+                }
+                set
+            }
+            None => false,
+        };
         let _ = CloseClipboard();
         ok
     }
+}
+
+/// Makes any promised (delayed) format real. Call before the process exits, so an
+/// image copied from LawyerX can still be pasted as PNG after LawyerX has quit.
+pub fn flush() {
+    let Some(owner) = owner() else { return };
+    if PENDING.lock().unwrap().is_none() {
+        return;
+    }
+    unsafe {
+        if GetClipboardOwner().map(|o| o == owner).unwrap_or(false) && open(owner) {
+            render_png();
+            let _ = CloseClipboard();
+        }
+    }
+    *PENDING.lock().unwrap() = None;
 }

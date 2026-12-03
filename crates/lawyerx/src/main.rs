@@ -33,17 +33,24 @@ fn main() {
     }
     let command = std::env::args().nth(1).and_then(|a| app::command::parse(&a));
     lx_platform::os::init_process();
-    if lx_platform::os::ipc::is_running() {
-        // Already resident: hand the command over and leave.
+    // One resident instance per settings folder. The mutex decides who that is, so two
+    // launches at the same moment cannot both win.
+    lx_platform::os::ipc::set_scope(&settings::home().to_string_lossy());
+    if !lx_platform::os::ipc::claim_instance() {
+        // Already resident (or just starting): hand the command over and leave.
         if let Some(code) = command {
-            lx_platform::os::ipc::send(code);
+            for _ in 0..60 {
+                if lx_platform::os::ipc::send(code) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
         }
         return;
     }
     if matches!(command, Some(app::command::QUIT | app::command::CANCEL)) {
         return;
-    }
-    logger::init(&settings::home().join("logs"));
+    }    logger::init(&settings::home().join("logs"));
     let event_loop = match EventLoop::<app::UserEvent>::with_user_event().build() {
         Ok(l) => l,
         Err(e) => {

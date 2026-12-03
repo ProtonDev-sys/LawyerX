@@ -7,7 +7,7 @@
 
 use crate::theme::{self, Palette, ACCENT};
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, Pos2, Rect as ERect, Stroke, StrokeKind, TextureId};
-use lx_core::{Bitmap, Point, Rect};
+use lx_core::{Point, Rect};
 use lx_platform::{MonitorInfo, WindowInfo};
 
 /// What the user asked the overlay for.
@@ -22,9 +22,10 @@ pub enum Outcome {
 pub struct Session {
     pub monitors: Vec<MonitorInfo>,
     pub windows: Vec<WindowInfo>,
-    /// CPU copies of the frames, filled in after the overlay is on screen. Used for the
-    /// colour readout; absent entries just mean "not read back yet".
-    pub cpu: Vec<Option<Bitmap>>,
+    /// Colour of the frozen frame under the pointer, with the position it was read at.
+    /// The host reads this single pixel from the GPU when the pointer moves, which is
+    /// far cheaper than copying whole frames to memory for a readout.
+    pub pixel: Option<(Point, [u8; 4])>,
     pub cursor: Point,
     anchor: Option<Point>,
     dragged: bool,
@@ -40,11 +41,10 @@ const LOUPE_CELLS: i32 = 15;
 
 impl Session {
     pub fn new(monitors: Vec<MonitorInfo>, cursor: Point) -> Self {
-        let n = monitors.len();
         Self {
             monitors,
             windows: Vec::new(),
-            cpu: (0..n).map(|_| None).collect(),
+            pixel: None,
             cursor,
             anchor: None,
             dragged: false,
@@ -85,9 +85,7 @@ impl Session {
     }
 
     pub fn pixel_at(&self, p: Point) -> Option<[u8; 4]> {
-        let (i, m) = self.monitors.iter().enumerate().find(|(_, m)| m.rect.contains(p))?;
-        let bmp = self.cpu.get(i)?.as_ref()?;
-        Some(bmp.pixel((p.x - m.rect.x) as u32, (p.y - m.rect.y) as u32))
+        self.pixel.filter(|(at, _)| *at == p).map(|(_, px)| px)
     }
 
     fn set_cursor(&mut self, p: Point) {

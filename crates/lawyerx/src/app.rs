@@ -11,7 +11,7 @@ use crate::mainwin::{self, MainWin, Page};
 use crate::palette::{self, CommandPalette};
 use crate::services::{Job, LoadPurpose, Reply, Services};
 use crate::overlay::{self, FrameTex, Outcome, Session};
-use crate::pipeline::{self, Capture};
+use crate::pipeline::Capture;
 use crate::settings::{Settings, ThemePref};
 use crate::theme;
 use crate::toast::{self, Toast};
@@ -22,7 +22,6 @@ use lx_platform::os::{self, wins, Frame, Gfx};
 use lx_platform::MonitorInfo;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -49,8 +48,6 @@ pub enum UserEvent {
     Service(Reply),
     /// The tray icon was clicked.
     TrayClick,
-    Saved { path: PathBuf, ms: f64 },
-    SaveFailed(String),
 }
 
 /// Command codes shared by the command line and the control channel.
@@ -158,6 +155,8 @@ pub struct App {
     next_editor: u64,
     /// The most recent capture, kept so it can be edited or re-sent.
     last_capture: Option<Capture>,
+    /// History entry of the most recent saved capture; lets `last_capture` be dropped.
+    last_saved: Option<i64>,
     toast: Option<Toast>,
     /// A capture waiting for its card to be shown on the next turn of the event loop.
     pending_toast: Option<(Capture, bool)>,
@@ -172,6 +171,10 @@ pub struct App {
     pending_command: Option<palette::Command>,
     /// The capture about to get its card is also being uploaded.
     pending_upload: bool,
+    /// When to check whether the overlay really lost keyboard focus.
+    focus_check: Option<Instant>,
+    /// Counts captures, so late replies are matched to the capture they belong to.
+    capture_seq: u64,
     system_dark: bool,
     hotkeys: Option<GlobalHotKeyManager>,
     hotkey_actions: HashMap<u32, Action>,
@@ -208,6 +211,7 @@ impl App {
             editors: HashMap::new(),
             next_editor: 1,
             last_capture: None,
+            last_saved: None,
             toast: None,
             pending_toast: None,
             pending_edit: None,
@@ -220,6 +224,8 @@ impl App {
             pending_action: None,
             pending_command: None,
             pending_upload: false,
+            focus_check: None,
+            capture_seq: 0,
             system_dark: true,
             hotkeys: None,
             hotkey_actions: HashMap::new(),
@@ -375,6 +381,20 @@ impl App {
         }
     }
 
+    /// Makes sure every graphics device has a painter. Devices can appear after startup.
+    fn sync_painters(&mut self) {
+        let Some(gfx) = self.gfx.as_ref() else { return };
+        for d in gfx.devices().iter().skip(self.painters.len()) {
+            match Painter::new(&d.device, &d.ctx) {
+                Ok(p) => self.painters.push(p),
+                Err(e) => {
+                    log::error!("renderer setup failed on {}: {e}", d.name);
+                    return;
+                }
+            }
+        }
+    }
+
     fn new_egui(&self, window: &Window, id: WindowId) -> (egui::Context, egui_winit::State) {
         let ctx = egui::Context::default();
         if let Some(f) = &self.fonts {
@@ -394,6 +414,10 @@ impl App {
 
     /// Returns the overlay window for a monitor, creating or re-fitting it as needed.
     fn ensure_overlay_window(&mut self, el: &ActiveEventLoop, m: &MonitorInfo, device: usize) -> Option<WindowId> {
+        if device >= self.painters.len() {
+            log::error!("no renderer for the device driving {}", m.id);
+            return None;
+        }
         let size = PhysicalSize::new(m.rect.w as u32, m.rect.h as u32);
         let pos = PhysicalPosition::new(m.rect.x, m.rect.y);
         if let Some(id) = self.overlay_window_for(&m.id) {
@@ -496,6 +520,9 @@ impl App {
         let t = Instant::now();
         let foreground = wins::foreground_window();
         let Some(gfx) = self.gfx.as_mut() else { return };
+        if os::ipc::take_display_changed() {
+            gfx.invalidate_outputs();
+        }
         let frames = os::capture_all(gfx);
         let desktop = gfx.virtual_desktop();
         let area = rect.and_then(|r| r.intersect(&desktop)).unwrap_or(desktop);
@@ -523,6 +550,9 @@ impl App {
             cursor = fake;
         }
         let Some(gfx) = self.gfx.as_mut() else { return };
+        if os::ipc::take_display_changed() {
+            gfx.invalidate_outputs();
+        }
         // Ask the compositor for every monitor at once. Frames arrive a few milliseconds
         // later; that wait is spent preparing everything else.
         let mut job = os::CaptureJob::start(gfx);
@@ -532,6 +562,8 @@ impl App {
             return;
         }
         let device_of: Vec<usize> = gfx.outputs().iter().map(|o| o.device_index).collect();
+        // A dock or external GPU plugged in since startup brings a new device.
+        self.sync_painters();
         let ids: Vec<Option<WindowId>> = monitors.iter().zip(&device_of).map(|(m, d)| self.ensure_overlay_window(el, m, *d)).collect();
         let mut session = Session::new(monitors.clone(), cursor);
         session.windows = wins::list_windows();
@@ -551,8 +583,8 @@ impl App {
                 continue;
             }
             for (i, frame) in ready {
-                let Some(id) = ids.get(i).copied().flatten() else { continue };
-                if let Some(win) = self.wins.get_mut(&id) {
+                let window = ids.get(i).copied().flatten();
+                if let Some(win) = window.and_then(|id| self.wins.get_mut(&id)) {
                     let painter = &self.painters[win.device];
                     if let Some(old) = win.frame_tex.take() {
                         win.surface.free_texture(old.linear);
@@ -563,10 +595,18 @@ impl App {
                         _ => log::error!("could not bind frame texture for {}", frame.monitor.id),
                     }
                 }
-                if let Some(ov) = self.overlay.as_mut() {
-                    ov.frames.push((i, frame));
+                // Keep the frame even if its window could not be made: a selection that
+                // crosses this monitor still needs its pixels.
+                match self.overlay.as_mut() {
+                    Some(ov) => ov.frames.push((i, frame)),
+                    None => break,
                 }
+                let Some(id) = window else { continue };
                 self.render(id);
+                if self.overlay.is_none() {
+                    // The session ended during its first frame; nothing more to show.
+                    break;
+                }
                 if let Some(win) = self.wins.get(&id) {
                     win.window.set_visible(true);
                     if i == cursor_monitor && !no_focus {
@@ -577,15 +617,17 @@ impl App {
             }
         }
         let t_all = t0.elapsed();
-
-        // Off the critical path: CPU copies for the colour readout under the cursor.
-        if let (Some(ov), Some(gfx)) = (self.overlay.as_mut(), self.gfx.as_ref()) {
-            for (i, f) in &ov.frames {
-                let full = Rect::new(0, 0, f.monitor.rect.w, f.monitor.rect.h);
-                ov.session.cpu[*i] = f.read(gfx, full).ok();
-            }
-            ov.session.revision += 1;
+        if self.overlay.is_none() {
+            return;
         }
+        if shown.is_empty() {
+            // Nothing could be captured or shown (locked screen, secure desktop). Without
+            // this the session would stay open with no window to end it.
+            log::error!("no monitor could be shown; capture abandoned");
+            self.finish_overlay(Outcome::Cancelled);
+            return;
+        }
+
         for id in ids.iter().flatten() {
             if let Some(w) = self.wins.get(id) {
                 w.window.request_redraw();
@@ -593,11 +635,10 @@ impl App {
         }
         let per: Vec<String> = shown.iter().map(|(i, t)| format!("{} {:.1}", monitors[*i].id.trim_start_matches("\\\\.\\"), ms(*t))).collect();
         log::info!(
-            "overlay: prep {:.2} ms, monitors shown at [{}] ms, all shown {:.2} ms, colour readback done {:.2} ms",
+            "overlay: prep {:.2} ms, monitors shown at [{}] ms, all shown {:.2} ms",
             ms(t_prep),
             per.join(", "),
             ms(t_all),
-            ms(t0.elapsed()),
         );
     }
     fn finish_overlay(&mut self, outcome: Outcome) {
@@ -641,10 +682,17 @@ impl App {
                 }
             }
         }
-        log::info!("overlay closed after {:.0} ms on screen ({outcome:?}), teardown {:.2} ms", ms(ov.t_hotkey.elapsed()), ms(t.elapsed()));
+        let on_screen = ov.t_hotkey.elapsed();
+        drop(ov);
+        if let Some(gfx) = self.gfx.as_ref() {
+            gfx.release_unused();
+        }
+        log::info!("overlay closed after {:.0} ms on screen ({outcome:?}), teardown {:.2} ms", ms(on_screen), ms(t.elapsed()));
     }
 
     fn deliver(&mut self, capture: Capture, since: Instant) {
+        self.capture_seq += 1;
+        let seq = self.capture_seq;
         self.last_capture = Some(capture.clone());
         let mut generation = None;
         if self.settings.copy_to_clipboard {
@@ -663,6 +711,7 @@ impl App {
         );
         if let Some(services) = &self.services {
             services.send(Job::Add {
+                seq,
                 capture: capture.clone(),
                 save_dir: self.settings.save_to_disk.then(|| self.settings.save_dir()),
                 clipboard_generation: generation,
@@ -689,6 +738,13 @@ impl App {
         let kind = win.kind.clone();
         let mut output = match &kind {
             WinKind::Overlay(_) => {
+                // Colour readout: one pixel from the GPU, only when the pointer has moved.
+                if let (Some(ov), Some(gfx)) = (self.overlay.as_mut(), self.gfx.as_ref()) {
+                    let at = ov.session.cursor;
+                    if ov.session.pixel.map(|(p, _)| p) != Some(at) {
+                        ov.session.pixel = ov.frames.iter().find(|(_, f)| f.monitor.rect.contains(at)).and_then(|(_, f)| f.read(gfx, Rect::new(at.x - f.monitor.rect.x, at.y - f.monitor.rect.y, 1, 1)).ok()).filter(|b| b.width() == 1).map(|b| (at, b.pixel(0, 0)));
+                    }
+                }
                 let mut session = self.overlay.as_mut().map(|o| &mut o.session);
                 let monitor = win.monitor.clone();
                 let tex = win.frame_tex;
@@ -699,6 +755,10 @@ impl App {
                 });
                 if let Some(ov) = self.overlay.as_mut() {
                     outcome = ov.session.outcome.take();
+                    if ov.session.pixel.map(|(p, _)| p) != Some(ov.session.cursor) {
+                        // The pointer moved during this frame; draw once more with its colour.
+                        win.window.request_redraw();
+                    }
                 }
                 out
             }
@@ -767,7 +827,8 @@ impl App {
         // Ordinary windows pace themselves to the display; the overlay never waits.
         painter.present(&mut win.surface, !is_overlay);
         win.last_present = Instant::now();
-        win.repaint_at = None;
+        // The card's timer is its deadline; a redraw must not cancel it.
+        win.repaint_at = if kind == WinKind::Toast { self.toast.as_ref().map(|t| t.deadline) } else { None };
 
         if let Some((dx, dy)) = fx.nudge {
             let p = wins::cursor_pos();
@@ -874,7 +935,7 @@ impl App {
             }
         }
         let seconds = self.settings.card_seconds.clamp(1.0, 60.0);
-        self.toast = Some(Toast { capture, tex: None, copied, saved: None, error: None, deadline: Instant::now() + Duration::from_secs_f32(seconds), hovered: false, uploading: std::mem::take(&mut self.pending_upload), link: None, link_copied: false });
+        self.toast = Some(Toast { capture, tex: None, copied, saved: None, error: None, deadline: Instant::now() + Duration::from_secs_f32(seconds), hovered: false, uploading: std::mem::take(&mut self.pending_upload), link: None, link_copied: false, seq: self.capture_seq });
         if let Some(win) = self.wins.get_mut(&id) {
             win.window.set_outer_position(pos);
             let _ = win.window.request_inner_size(size);
@@ -890,13 +951,16 @@ impl App {
     fn hide_toast(&mut self) {
         let Some(id) = self.toast_window() else { return };
         if let Some(win) = self.wins.get_mut(&id) {
-            win.window.set_visible(false);
+            wins::hide_window(hwnd_of(&win.window).0 as isize);
             win.repaint_at = None;
             if let Some(tex) = self.toast.take().and_then(|t| t.tex) {
                 win.surface.free_texture(tex);
             }
         }
         self.toast = None;
+        if let Some(gfx) = self.gfx.as_ref() {
+            gfx.release_unused();
+        }
     }
 
     fn toast_action(&mut self, action: toast::Action) {
@@ -1011,6 +1075,7 @@ impl App {
                 id
             }
         };
+        let t_open = Instant::now();
         self.palette.reset();
         if let Some(win) = self.wins.get_mut(&id) {
             win.window.set_outer_position(pos);
@@ -1024,6 +1089,7 @@ impl App {
             }
             win.window.request_redraw();
         }
+        log::info!("palette shown in {:.2} ms", ms(t_open.elapsed()));
     }
 
     fn palette_requests(&mut self) {
@@ -1056,11 +1122,7 @@ impl App {
                 // Give the palette a moment to leave the screen before capturing it.
                 self.pending_action = Some((action, Instant::now() + Duration::from_millis(120)));
             }
-            palette::Command::EditLast => {
-                if let Some(c) = self.last_capture.clone() {
-                    self.open_editor(el, &c);
-                }
-            }
+            palette::Command::EditLast => self.edit_last(el),
             palette::Command::History => self.open_main(el, Page::History),
             palette::Command::Settings => self.open_main(el, Page::Settings),
             palette::Command::Shortcuts => self.open_main(el, Page::Shortcuts),
@@ -1137,14 +1199,12 @@ impl App {
         };
         let id = window.id();
         let (egui, input) = self.new_egui(&window, id);
-        log::info!("main window: created, drawing first frame");
         let mut main = MainWin::new(page);
         main.hotkey_errors = self.hotkey_errors.clone();
         main.autostart = wins::autostart_enabled();
         self.main = Some(main);
         self.wins.insert(id, Win { window, kind: WinKind::Main, egui, input, surface, device, repaint_at: None, last_present: Instant::now(), frame_tex: None, monitor: Some(m) });
         self.render(id);
-        log::info!("main window: first frame drawn");
         if let Some(win) = self.wins.get(&id) {
             win.window.set_visible(true);
             win.window.request_redraw();
@@ -1223,6 +1283,15 @@ impl App {
         self.redraw_main();
     }
 
+    /// Opens the editor on the most recent capture, from memory or from its file.
+    fn edit_last(&mut self, el: &ActiveEventLoop) {
+        if let Some(c) = self.last_capture.clone() {
+            self.open_editor(el, &c);
+        } else if let Some(id) = self.last_saved {
+            self.service(Job::Load { id, purpose: LoadPurpose::Edit });
+        }
+    }
+
     fn service(&self, job: Job) {        if let Some(s) = &self.services {
             s.send(job);
         }
@@ -1257,14 +1326,20 @@ impl App {
 
     fn service_reply(&mut self, el: &ActiveEventLoop, reply: Reply) {
         match reply {
-            Reply::Added { id, path, error, ms } => {
+            Reply::Added { seq, id, path, error, ms } => {
+                if path.is_some() && id.is_some() && seq == self.capture_seq {
+                    // The file can be reloaded on demand, so the pixels need not stay in memory.
+                    self.last_saved = id;
+                    self.last_capture = None;
+                }
                 if let Some(p) = &path {
                     log::info!("saved {} ({ms:.1} ms){}", p.display(), id.map(|i| format!(", history entry {i}")).unwrap_or_default());
                 }
                 if let Some(e) = &error {
                     log::error!("save failed: {e}");
                 }
-                if let Some(t) = self.toast.as_mut() {
+                // Only the card of the capture this reply is about may show it.
+                if let Some(t) = self.toast.as_mut().filter(|t| t.seq == seq) {
                     t.saved = path;
                     if error.is_some() {
                         t.error = Some("Could not save".into());
@@ -1302,15 +1377,16 @@ impl App {
                     self.redraw_main();
                 }
             }
-            Reply::Uploaded { destination, result } => {
+            Reply::Uploaded { seq, destination, result } => {
                 let ok = result.is_ok();
                 let mut copied = false;
                 if let Ok(url) = &result {
-                    if self.settings.copy_link {
+                    // If another capture was taken meanwhile, the clipboard is its; leave it.
+                    if self.settings.copy_link && seq == self.capture_seq {
                         copied = os::clipboard::set_text(url);
                     }
                 }
-                if let Some(t) = self.toast.as_mut() {
+                if let Some(t) = self.toast.as_mut().filter(|t| t.seq == seq) {
                     t.uploading = false;
                     t.link_copied = copied;
                     match result {
@@ -1496,7 +1572,7 @@ impl App {
                         let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
                         let capture = Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: source };
                         if let Some(services) = &self.services {
-                            services.send(Job::Add { capture, save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.history, index_text: self.settings.index_text, upload: None });
+                            services.send(Job::Add { seq: 0, capture, save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.history, index_text: self.settings.index_text, upload: None });
                         }
                     }
                 }
@@ -1525,6 +1601,9 @@ impl App {
             // Release the swap chain before its window goes away.
             let Win { surface, window, .. } = win;
             drop(surface);
+            if let Some(gfx) = self.gfx.as_ref() {
+                gfx.release_unused();
+            }
             drop(window);
         }
     }
@@ -1560,7 +1639,6 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::TrayClick => self.open_main(el, Page::History),
             UserEvent::Service(reply) => self.service_reply(el, reply),
             UserEvent::Command(code) => match code {
-                _ if { log::info!("command {code}"); false } => {}
                 command::SHOW => self.open_main(el, Page::History),
                 command::SETTINGS => self.open_main(el, Page::Settings),
                 command::PALETTE => self.open_palette(el),
@@ -1569,11 +1647,7 @@ impl ApplicationHandler<UserEvent> for App {
                 command::WINDOW => self.run_action(el, Action::ActiveWindow),
                 command::CANCEL => self.finish_overlay(Outcome::Cancelled),
                 command::QUIT => el.exit(),
-                command::EDIT => {
-                    if let Some(c) = self.last_capture.clone() {
-                        self.open_editor(el, &c);
-                    }
-                }
+                command::EDIT => self.edit_last(el),
                 _ => {}
             },
             UserEvent::Repaint(id, delay) => {
@@ -1600,23 +1674,6 @@ impl ApplicationHandler<UserEvent> for App {
                         self.pending_action = None;
                         self.run_action(el, action);
                     }
-                }
-            }
-            UserEvent::Saved { path, ms } => {
-                log::info!("saved {} ({ms:.1} ms encode+write)", path.display());
-                if let Some(t) = self.toast.as_mut() {
-                    t.saved = Some(path);
-                    if let Some(id) = self.toast_window() {
-                        if let Some(w) = self.wins.get(&id) {
-                            w.window.request_redraw();
-                        }
-                    }
-                }
-            }
-            UserEvent::SaveFailed(error) => {
-                log::error!("save failed: {error}");
-                if let Some(t) = self.toast.as_mut() {
-                    t.error = Some("Could not save".into());
                 }
             }
         }
@@ -1671,12 +1728,16 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Focused(false) => {
                 // Losing focus (Alt+Tab, Win key) must not leave a frozen screen behind.
-                if matches!(win.kind, WinKind::Overlay(_)) && self.overlay.is_some() {
-                    let focused_elsewhere = self.wins.values().any(|w| matches!(w.kind, WinKind::Overlay(_)) && w.window.has_focus());
-                    if !focused_elsewhere {
-                        self.finish_overlay(Outcome::Cancelled);
-                        return;
-                    }
+                // But focus also moves between our own overlay windows, and the old one
+                // is told it lost focus before the new one is told it gained it. So look
+                // again in a moment instead of cancelling now.
+                if matches!(win.kind, WinKind::Overlay(_)) && self.overlay.is_some() && std::env::var_os("LAWYERX_TEST_NOFOCUS").is_none() {
+                    self.focus_check = Some(Instant::now() + Duration::from_millis(90));
+                }
+            }
+            WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(gfx) = self.gfx.as_mut() {
+                    gfx.invalidate_outputs();
                 }
             }
             _ => {}
@@ -1688,14 +1749,36 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
+    fn exiting(&mut self, _el: &ActiveEventLoop) {
+        // An image copied from LawyerX must stay pasteable after LawyerX has gone.
+        os::clipboard::flush();
+        // Swap chains go before the windows they present to.
+        for (_, win) in self.wins.drain() {
+            let Win { surface, window, .. } = win;
+            drop(surface);
+            drop(window);
+        }
+    }
+
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let now = Instant::now();
         let mut next: Option<Instant> = None;
+        if let Some(at) = self.focus_check {
+            if at <= now {
+                self.focus_check = None;
+                let ours = self.wins.values().any(|w| matches!(w.kind, WinKind::Overlay(_)) && w.window.has_focus());
+                if self.overlay.is_some() && !ours {
+                    self.finish_overlay(Outcome::Cancelled);
+                }
+            } else {
+                next = Some(at);
+            }
+        }
         if let Some((_, at)) = self.pending_action {
             if at <= now {
                 let _ = self.proxy.send_event(UserEvent::Wake);
             } else {
-                next = Some(at);
+                next = Some(next.map_or(at, |n: Instant| n.min(at)));
             }
         }
         for win in self.wins.values_mut() {

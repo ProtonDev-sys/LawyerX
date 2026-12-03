@@ -23,7 +23,7 @@ use winit::event_loop::EventLoopProxy;
 
 pub enum Job {
     /// Record a new capture: optionally save it, add it to history, index its text.
-    Add { capture: Capture, save_dir: Option<PathBuf>, clipboard_generation: Option<u64>, remember: bool, index_text: bool, upload: Option<Destination> },
+    Add { seq: u64, capture: Capture, save_dir: Option<PathBuf>, clipboard_generation: Option<u64>, remember: bool, index_text: bool, upload: Option<Destination> },
     SetUrl { id: i64, url: String },
     Search { query: Query, serial: u64 },
     Thumbnail { id: i64 },
@@ -49,7 +49,7 @@ pub enum LoadPurpose {
 
 #[derive(Debug)]
 pub enum Reply {
-    Added { id: Option<i64>, path: Option<PathBuf>, error: Option<String>, ms: f64 },
+    Added { seq: u64, id: Option<i64>, path: Option<PathBuf>, error: Option<String>, ms: f64 },
     Results { serial: u64, entries: Vec<Entry>, total: u64, apps: Vec<(String, u64)> },
     Thumbnail { id: i64, bitmap: Option<Bitmap> },
     Loaded { id: i64, purpose: LoadPurpose, capture: Option<Capture>, error: Option<String> },
@@ -57,7 +57,7 @@ pub enum Reply {
     Changed,
     Recognized { tag: u64, result: Result<lx_core::ocr::OcrResult, String> },
     /// An upload finished: the link, or a message safe to show.
-    Uploaded { destination: String, result: Result<String, String> },
+    Uploaded { seq: u64, destination: String, result: Result<String, String> },
 }
 
 #[derive(Clone)]
@@ -126,7 +126,7 @@ impl Services {
                 };
                 for job in rx {
                     match job {
-                        Job::Add { capture, save_dir, clipboard_generation, remember, index_text, upload } => {
+                        Job::Add { seq, capture, save_dir, clipboard_generation, remember, index_text, upload } => {
                             let t = Instant::now();
                             let mut path = None;
                             let mut error = None;
@@ -170,9 +170,9 @@ impl Services {
                             }
                             if let (Some(dest), Some(png)) = (upload, png) {
                                 let name = path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| pipeline::file_name(chrono::Local::now()));
-                                spawn_upload(dest, name, png, id, upload_tx.clone(), proxy.clone());
+                                spawn_upload(seq, dest, name, png, id, upload_tx.clone(), proxy.clone());
                             }
-                            reply(Reply::Added { id, path, error, ms: t.elapsed().as_secs_f64() * 1000.0 });
+                            reply(Reply::Added { seq, id, path, error, ms: t.elapsed().as_secs_f64() * 1000.0 });
                             if id.is_some() {
                                 reply(Reply::Changed);
                             }
@@ -263,7 +263,7 @@ fn save(png: &Arc<Vec<u8>>, dir: &Path, clipboard_generation: Option<u64>) -> Re
 }
 
 /// Uploads on its own thread: a slow server must not hold up saving or searching.
-fn spawn_upload(dest: Destination, name: String, png: Arc<Vec<u8>>, history_id: Option<i64>, store: Sender<Job>, proxy: EventLoopProxy<UserEvent>) {
+fn spawn_upload(seq: u64, dest: Destination, name: String, png: Arc<Vec<u8>>, history_id: Option<i64>, store: Sender<Job>, proxy: EventLoopProxy<UserEvent>) {
     let _ = std::thread::Builder::new().name("lx-upload".into()).spawn(move || {
         let t = Instant::now();
         let file = upload::File { name: &name, mime: "image/png", bytes: &png };
@@ -281,6 +281,6 @@ fn spawn_upload(dest: Destination, name: String, png: Arc<Vec<u8>>, history_id: 
                 Err(e.to_string())
             }
         };
-        let _ = proxy.send_event(UserEvent::Service(Reply::Uploaded { destination: dest.name.clone(), result }));
+        let _ = proxy.send_event(UserEvent::Service(Reply::Uploaded { seq, destination: dest.name.clone(), result }));
     });
 }

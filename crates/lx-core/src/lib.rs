@@ -5,6 +5,7 @@ pub mod annotate;
 pub mod bitmap;
 pub mod encode;
 pub mod geom;
+pub mod gifenc;
 pub mod history;
 pub mod ocr;
 pub mod redact;
