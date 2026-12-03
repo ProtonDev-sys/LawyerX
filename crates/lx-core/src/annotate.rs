@@ -47,6 +47,19 @@ pub enum Shape {
     SmartEraser { a: Pt, b: Pt },
     /// ShareX's Spotlight: everything else is darkened (one overlay for all of them).
     Spotlight { a: Pt, b: Pt },
+    /// A picture stretched over its box: an inserted image, a clone of part of the image, a
+    /// cursor or an emoji. `key` names its pixels in the document's picture store.
+    Picture { a: Pt, b: Pt, key: u64, kind: PictureKind },
+}
+
+/// What a picture annotation is (ShareX's ImageAnnotation tool types).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PictureKind {
+    Image,
+    Clone,
+    /// The cursor type, as `CURSOR_TYPES` lists them.
+    Cursor(u8),
+    Emoji,
 }
 
 /// ShareX's border styles (BorderStyleDashHelper): dash lengths in stroke widths.
@@ -298,7 +311,7 @@ impl Shape {
     pub fn ends(&self) -> Option<(Pt, Pt)> {
         match self {
             Shape::Arrow { from, to } | Shape::Line { from, to } => Some((*from, *to)),
-            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } => Some((*a, *b)),
+            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } | Shape::Picture { a, b, .. } => Some((*a, *b)),
             _ => None,
         }
     }
@@ -309,7 +322,7 @@ impl Shape {
                 *from = p;
                 *to = q;
             }
-            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } => {
+            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } | Shape::Picture { a, b, .. } => {
                 *a = p;
                 *b = q;
             }
@@ -327,7 +340,7 @@ impl Shape {
                 mv(from);
                 mv(to);
             }
-            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } => {
+            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } | Shape::Picture { a, b, .. } => {
                 mv(a);
                 mv(b);
             }
@@ -345,7 +358,7 @@ impl Shape {
                 *from = f(*from);
                 *to = f(*to);
             }
-            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } => {
+            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } | Shape::Picture { a, b, .. } => {
                 *a = f(*a);
                 *b = f(*b);
             }
@@ -353,6 +366,14 @@ impl Shape {
             Shape::Text { at, .. } | Shape::Step { at, .. } => *at = f(*at),
         }
     }
+}
+
+/// The pixels of `rect` (rounded out: floor left/top, ceil right/bottom), for Clone.
+pub fn clone_rect(base: &Bitmap, a: Pt, b: Pt) -> Option<(Rect, Bitmap)> {
+    let (l, t) = (a.x.min(b.x).floor() as i32, a.y.min(b.y).floor() as i32);
+    let (r, bt) = (a.x.max(b.x).ceil() as i32, a.y.max(b.y).ceil() as i32);
+    let rect = Rect::new(l, t, r - l, bt - t).intersect(&base.bounds())?;
+    Some((rect, base.crop(rect)))
 }
 
 /// ShareX's Cut out (EIC:687-749): from the press and the pointer, the strip to remove:
@@ -421,7 +442,7 @@ impl Item {
             Shape::Arrow { from, to } => grow(norm(*from, *to), self.style.width * 3.3),
             Shape::Line { from, to } => grow(norm(*from, *to), half),
             Shape::Rect { a, b } | Shape::Ellipse { a, b } => grow(norm(*a, *b), half),
-            Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } => norm(*a, *b),
+            Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } | Shape::Picture { a, b, .. } => norm(*a, *b),
             Shape::Pen { points } => {
                 let mut mn = Pt::new(f32::MAX, f32::MAX);
                 let mut mx = Pt::new(f32::MIN, f32::MIN);
@@ -481,7 +502,7 @@ impl Item {
                 1 => p.dist(points[0]) <= half,
                 _ => points.windows(2).any(|w| seg_dist(p, w[0], w[1]) <= half),
             },
-            Shape::Text { .. } | Shape::Step { .. } | Shape::Highlight { .. } | Shape::Blur { .. } | Shape::Pixelate { .. } | Shape::Redact { .. } | Shape::Magnify { .. } | Shape::SmartEraser { .. } | Shape::Spotlight { .. } => inside(self.bounds(text_size), tol),
+            Shape::Text { .. } | Shape::Step { .. } | Shape::Highlight { .. } | Shape::Blur { .. } | Shape::Pixelate { .. } | Shape::Redact { .. } | Shape::Magnify { .. } | Shape::SmartEraser { .. } | Shape::Spotlight { .. } | Shape::Picture { .. } => inside(self.bounds(text_size), tol),
         }
     }
 }
@@ -525,13 +546,35 @@ pub struct Document {
     next_id: u64,
     /// Changes whenever anything visible changes; lets caches know to refresh.
     revision: u64,
+    /// The pixels of picture annotations, by key. Kept for the document's life, so undo and
+    /// redo can bring a picture back.
+    pictures: std::collections::HashMap<u64, std::sync::Arc<Bitmap>>,
+    next_picture: u64,
 }
 
 const UNDO_LIMIT: usize = 200;
 
 impl Document {
     pub fn new(width: u32, height: u32) -> Self {
-        Self { width, height, state: State::default(), undo: Vec::new(), redo: Vec::new(), next_id: 1, revision: 0 }
+        Self { width, height, state: State::default(), undo: Vec::new(), redo: Vec::new(), next_id: 1, revision: 0, pictures: Default::default(), next_picture: 1 }
+    }
+
+    /// Keeps a picture's pixels; the key goes in its `Shape::Picture`.
+    pub fn add_picture(&mut self, bitmap: Bitmap) -> u64 {
+        let key = self.next_picture;
+        self.next_picture += 1;
+        self.pictures.insert(key, std::sync::Arc::new(bitmap));
+        key
+    }
+
+    pub fn picture(&self, key: u64) -> Option<&std::sync::Arc<Bitmap>> {
+        self.pictures.get(&key)
+    }
+
+    /// Carries pictures over to a new document (after a canvas change).
+    pub fn copy_pictures_from(&mut self, other: &Document) {
+        self.pictures = other.pictures.clone();
+        self.next_picture = other.next_picture;
     }
 
     pub fn width(&self) -> u32 {

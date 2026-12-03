@@ -1126,3 +1126,21 @@ fn shots_editor_effects() {
     rig.save("editor-effects.png");
 }
 
+#[test]
+#[ignore]
+fn shots_editor_clone() {
+    use crate::editor::Editor;
+    use lx_core::annotate::{PictureKind, Pt, Shape, Style};
+    let Some(mut rig) = Rig::new(1280.0, 720.0, true) else { return };
+    let img = fake_window(1000, 560, [0x30, 0x8C, 0xF2, 255]);
+    let mut ed = Editor::new(std::sync::Arc::new(img.clone()), "test".into(), true);
+    let (rect, bmp) = lx_core::annotate::clone_rect(&img, Pt::new(0.0, 0.0), Pt::new(320.0, 160.0)).unwrap();
+    let key = ed.doc.add_picture(bmp);
+    let _ = rect;
+    ed.doc.add(Shape::Picture { a: Pt::new(560.0, 300.0), b: Pt::new(880.0, 460.0), key, kind: PictureKind::Clone }, Style::default());
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    }
+    rig.save("editor-clone.png");
+}
+

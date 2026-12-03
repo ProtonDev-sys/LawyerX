@@ -68,7 +68,7 @@ pub(super) const ITEMS: &[ItemInfo] = &[
     info(Item::SpeechBalloon, "Speech Balloon", "image-editor.speech-balloon", &[Key::O], "O", false, None),
     info(Item::Step, "Step", "image-editor.step", &[Key::N, Key::Num7], "N, NumPad7", false, Some(Tool::Step)),
     info(Item::Image, "Image", "image-editor.image", &[Key::I], "I", false, None),
-    info(Item::Clone, "Clone", "image-editor.clone", &[Key::D], "D", false, None),
+    info(Item::Clone, "Clone", "image-editor.clone", &[Key::D], "D", false, Some(Tool::Clone)),
     info(Item::Emoji, "Emoji", "image-editor.emoji", &[Key::J], "J", false, None),
     info(Item::Cursor, "Cursor", "image-editor.cursor", &[Key::K], "K", false, None),
     info(Item::Highlight, "Highlight", "image-editor.highlight", &[Key::H], "H", false, Some(Tool::Highlight)),
@@ -212,7 +212,7 @@ fn options_of(tool: Tool) -> Vec<(Opt, bool)> {
         Tool::Blur | Tool::Pixelate => vec![(Strength, false)],
         Tool::Magnify => vec![(Strength, true), (BorderColor, true), (Thickness, true), (BorderStyle, true), (EllipseShape, true)],
         Tool::Spotlight => vec![(Strength, true), (SpotBlur, true), (EllipseShape, true)],
-        Tool::Select | Tool::Crop | Tool::Redact | Tool::SmartEraser | Tool::CutOut => Vec::new(),
+        Tool::Select | Tool::Crop | Tool::Redact | Tool::SmartEraser | Tool::CutOut | Tool::Clone => Vec::new(),
     }
 }
 
@@ -1241,6 +1241,9 @@ pub(super) fn tool_of(shape: &Shape) -> Tool {
         Shape::Magnify { .. } => Tool::Magnify,
         Shape::SmartEraser { .. } => Tool::SmartEraser,
         Shape::Spotlight { .. } => Tool::Spotlight,
+        Shape::Picture { kind: annotate::PictureKind::Clone, .. } => Tool::Clone,
+        // Images and emoji are picked up with Select (they have no tool of their own).
+        Shape::Picture { .. } => Tool::Select,
     }
 }
 
