@@ -1412,6 +1412,7 @@ impl App {
         }
         let mut session = Session::new(match only { Some(o) => vec![monitors[o].clone()], None => monitors.clone() }, cursor);
         session.purpose = purpose;
+        session.double_click = Duration::from_millis(unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() } as u64);
         session.dark = self.dark;
         session.last_regions = self.last_regions.clone();
         let scale = monitors.iter().find(|m| m.rect.contains(cursor)).map(|m| m.scale).unwrap_or(1.0);
@@ -1520,14 +1521,18 @@ impl App {
         }
         // The magnifier's size and zoom, changed with the wheel, are kept (as ShareX writes
         // them into its options); not for Pin, which uses the defaults.
-        if ov.session.opts_changed && ov.session.purpose != Purpose::Pin {
+        // They go where the options came from: the hotkey row's own capture settings, or the
+        // defaults. Written to disk once the capture is on its way.
+        let save_options = ov.session.opts_changed && ov.session.purpose != Purpose::Pin;
+        if save_options {
             let o = &ov.session.opts;
-            let doc = self.settings.task_mut();
+            let row = self.active_workflow.filter(|i| self.settings.workflows.get(*i).is_some_and(|w| w.custom() && !w.task.bool("UseDefaultCaptureSettings")));
+            let doc = match row {
+                Some(i) => &mut self.settings.workflows[i].task,
+                None => self.settings.task_mut(),
+            };
             doc.set("CaptureSettings.RegionCaptureOptions.MagnifierSize", o.magnifier_size);
             doc.set("CaptureSettings.RegionCaptureOptions.MagnifierPixelCount", o.magnifier_count);
-            if let Err(e) = self.settings.save() {
-                log::error!("could not save settings: {e}");
-            }
         }
         let t = Instant::now();
         let mut capture = None;
@@ -1616,6 +1621,11 @@ impl App {
         if self.pending_delayed.is_some() {
             // A delayed capture was waiting for this overlay to close.
             let _ = self.proxy.send_event(UserEvent::Wake);
+        }
+        if save_options {
+            if let Err(e) = self.settings.save() {
+                log::error!("could not save settings: {e}");
+            }
         }
         let on_screen = ov.t_hotkey.elapsed();
         let (ov_frames, ov_total, ov_max) = (ov.frames_drawn, ov.draw_total, ov.draw_max);
@@ -2146,7 +2156,7 @@ impl App {
         let mut output = match &kind {
             WinKind::Overlay(_) => {
                 // Colour readout: one pixel from the GPU, only when the pointer has moved.
-                if let (Some(ov), Some(gfx)) = (self.overlay.as_mut(), self.gfx.as_ref()) {
+                if let (Some(ov), Some(gfx)) = (self.overlay.as_mut().filter(|ov| ov.session.wants_pixel()), self.gfx.as_ref()) {
                     let at = ov.session.cursor;
                     if ov.session.pixel.map(|(p, _)| p) != Some(at) {
                         ov.session.pixel = ov.frames.iter().find(|(_, f)| f.monitor.rect.contains(at)).and_then(|(_, f)| f.read(gfx, Rect::new(at.x - f.monitor.rect.x, at.y - f.monitor.rect.y, 1, 1)).ok()).filter(|b| b.width() == 1).map(|b| (at, b.pixel(0, 0)));
@@ -2162,7 +2172,7 @@ impl App {
                 });
                 if let Some(ov) = self.overlay.as_mut() {
                     outcome = ov.session.outcome.take();
-                    if ov.session.pixel.map(|(p, _)| p) != Some(ov.session.cursor) {
+                    if ov.session.wants_pixel() && ov.session.pixel.map(|(p, _)| p) != Some(ov.session.cursor) {
                         // The pointer moved during this frame; draw once more with its colour.
                         win.window.request_redraw();
                     }

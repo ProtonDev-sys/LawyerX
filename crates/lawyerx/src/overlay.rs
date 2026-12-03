@@ -317,6 +317,15 @@ pub struct Session {
     /// far cheaper than copying whole frames to memory for a readout.
     pub pixel: Option<(Point, [u8; 4])>,
     pub cursor: Point,
+    /// Ctrl and Shift as the focused overlay window last saw them (the others see neither).
+    ctrl: bool,
+    shift: bool,
+    /// The last left press, for telling a double click.
+    last_press: Option<(Instant, Point)>,
+    /// The system's double-click time.
+    pub double_click: Duration,
+    /// The colour picker picks on a release that follows a press in the overlay.
+    picker_armed: bool,
     pub selection: Option<Rect>,
     hover: Option<Rect>,
     interaction: Interaction,
@@ -356,6 +365,11 @@ impl Session {
             whole: false,
             pixel: None,
             cursor,
+            ctrl: false,
+            shift: false,
+            last_press: None,
+            double_click: Duration::from_millis(500),
+            picker_armed: false,
             selection: None,
             hover: None,
             interaction: Interaction::None,
@@ -512,6 +526,17 @@ impl Session {
         self.pixel.filter(|(at, _)| *at == p).map(|(_, px)| px)
     }
 
+    /// The colour last read, for the readout while the one under the pointer is on its way
+    /// (so the label does not change shape on every move).
+    fn shown_pixel(&self) -> Option<[u8; 4]> {
+        self.pixel.map(|(_, px)| px)
+    }
+
+    /// Whether the colour under the pointer is shown: the colour picker, or custom info text.
+    pub fn wants_pixel(&self) -> bool {
+        self.purpose == Purpose::ColorPicker || self.opts.show_info && self.opts.custom_info.is_some()
+    }
+
     fn nodes_visible(&self) -> bool {
         self.interaction == Interaction::None && !self.quick() && self.valid_selection().is_some() && self.purpose != Purpose::Ruler
     }
@@ -588,7 +613,9 @@ impl Session {
             Interaction::PendingHover => {
                 let (dx, dy) = ((p.x - self.press.x) as f64, (p.y - self.press.y) as f64);
                 if (dx * dx + dy * dy).sqrt() >= 4.0 {
+                    // The hovered window is forgotten; a new area starts from the press.
                     self.interaction = Interaction::Creating;
+                    self.set_selection(None);
                     self.create(p, ctrl, shift);
                 }
             }
@@ -641,8 +668,12 @@ impl Session {
         self.set_selection(Some(Rect::from_corners(a, end)));
     }
 
-    fn press(&mut self, double: bool) {
+    fn press(&mut self) {
         let p = self.cursor;
+        let now = Instant::now();
+        let double = self.last_press.is_some_and(|(t, q)| now.duration_since(t) <= self.double_click && (q.x - p.x).abs() <= 2 && (q.y - p.y).abs() <= 2);
+        self.last_press = if double { None } else { Some((now, p)) };
+        self.picker_armed = true;
         if matches!(self.purpose, Purpose::ColorPicker) {
             return;
         }
@@ -659,7 +690,9 @@ impl Session {
         }
         if self.nodes_visible() {
             if let Some(node) = self.node_at(p) {
-                self.interaction = Interaction::Resizing { node, start: self.selection.unwrap(), press: p };
+                // Measured from the node's centre, so the edge jumps to the pointer.
+                let c = node_centre(&self.selection.unwrap(), node);
+                self.interaction = Interaction::Resizing { node, start: self.selection.unwrap(), press: Point::new(c.0.round() as i32, c.1.round() as i32) };
                 self.revision += 1;
                 return;
             }
@@ -684,6 +717,8 @@ impl Session {
         self.anchor = p;
         self.last_creation = p;
         self.ctrl_moving = false;
+        // Ctrl held at the press does not move the area until it is pressed again.
+        self.ctrl_was = self.ctrl;
         self.pressed_hover = self.hover;
         match self.hover {
             Some(h) => {
@@ -883,15 +918,19 @@ fn hex(c: [u8; 4]) -> String {
 pub fn pixel_info(format: &str, c: [u8; 4], x: i32, y: i32) -> String {
     let (r, g, b) = (c[2], c[1], c[0]);
     let mut s = format.to_string();
+    // The codes are ASCII, so they are matched byte by byte (ignoring ASCII case) in the
+    // text itself: lower-casing the whole text could change its length.
+    fn find_ci(s: &str, pat: &str, from: usize) -> Option<usize> {
+        let (b, p) = (s.as_bytes(), pat.as_bytes());
+        (from..(b.len() + 1).saturating_sub(p.len())).find(|&i| b[i..i + p.len()].eq_ignore_ascii_case(p))
+    }
     fn ci(s: &str, pat: &str, with: &str) -> String {
-        let lower = s.to_lowercase();
-        let p = pat.to_lowercase();
         let mut out = String::new();
         let mut i = 0;
-        while let Some(at) = lower[i..].find(&p) {
-            out.push_str(&s[i..i + at]);
+        while let Some(at) = find_ci(s, pat, i) {
+            out.push_str(&s[i..at]);
             out.push_str(with);
-            i += at + p.len();
+            i = at + pat.len();
         }
         out.push_str(&s[i..]);
         out
@@ -927,9 +966,7 @@ pub fn pixel_info(format: &str, c: [u8; 4], x: i32, y: i32) -> String {
     s = ci(&s, "$n", "\n");
     // $r1{n}: 0..1 with n decimals.
     for (code, v) in [("$r1{", r), ("$g1{", g), ("$b1{", b)] {
-        loop {
-            let lower = s.to_lowercase();
-            let Some(at) = lower.find(code) else { break };
+        while let Some(at) = find_ci(&s, code, 0) {
             let rest = &s[at + code.len()..];
             let Some(close) = rest.find('}') else { break };
             let n: usize = rest[..close].trim().parse::<usize>().unwrap_or(3).min(15);
@@ -1007,28 +1044,34 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
         let wheel: f32 = i.raw.events.iter().filter_map(|e| if let egui::Event::MouseWheel { delta, .. } = e { Some(delta.y) } else { None }).find(|d| *d != 0.0).unwrap_or(0.0);
         (
             i.pointer.latest_pos(),
-            (pressed(egui::PointerButton::Primary), i.pointer.button_double_clicked(egui::PointerButton::Primary), released(egui::PointerButton::Primary)),
+            (pressed(egui::PointerButton::Primary), released(egui::PointerButton::Primary)),
             (pressed(egui::PointerButton::Secondary), released(egui::PointerButton::Secondary)),
             (pressed(egui::PointerButton::Middle), pressed(egui::PointerButton::Extra1), pressed(egui::PointerButton::Extra2)),
-            (wheel, i.modifiers.ctrl, i.modifiers.shift),
+            (wheel, i.focused, i.modifiers.ctrl, i.modifiers.shift),
             (i.key_released(egui::Key::Escape), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Space), i.key_pressed(egui::Key::Backtick), i.key_pressed(egui::Key::Delete), i.key_pressed(egui::Key::C), nudge),
         )
     });
-    let (pos, (l_down, l_double, l_up), (r_down, r_up), (m_down, x1_down, x2_down), (scroll, ctrl, shift), (escape, enter, space, tilde, delete, key_c, nudge)) = input;
+    let (pos, (l_down, l_up), (r_down, r_up), (m_down, x1_down, x2_down), (scroll, focused, ctrl, shift), (escape, enter, space, tilde, delete, key_c, nudge)) = input;
 
+    // Only the focused window sees the keyboard; the others would report Ctrl and Shift as up.
+    if focused && (ctrl, shift) != (s.ctrl, s.shift) {
+        (s.ctrl, s.shift) = (ctrl, shift);
+        if s.interaction == Interaction::Creating {
+            // Shift or Ctrl pressed or let go while drawing apply at once.
+            let p = s.cursor;
+            s.create(p, ctrl, shift);
+        }
+    }
+    let (ctrl, shift) = (s.ctrl, s.shift);
     if let Some(pos) = pos {
         let p = Point::new(origin.x + (pos.x * ppp).floor() as i32, origin.y + (pos.y * ppp).floor() as i32);
         s.set_cursor(p, ctrl, shift);
-    } else if s.interaction == Interaction::Creating {
-        // Shift or Ctrl pressed or let go while drawing apply at once.
-        let p = s.cursor;
-        s.create(p, ctrl, shift);
     }
     if l_down {
-        s.press(l_double);
+        s.press();
     }
     if l_up {
-        if s.purpose == Purpose::ColorPicker {
+        if s.purpose == Purpose::ColorPicker && std::mem::take(&mut s.picker_armed) {
             if let Some(c) = s.pixel_at(s.cursor) {
                 s.outcome = Some(Outcome::Color(hex(c)));
             }
@@ -1041,14 +1084,17 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
     if r_up {
         s.right_release();
     }
-    if m_down {
-        s.run(s.opts.middle);
-    }
-    if x1_down {
-        s.run(s.opts.x1);
-    }
-    if x2_down {
-        s.run(s.opts.x2);
+    // The colour picker and ruler have no area for these to act on.
+    if !matches!(s.purpose, Purpose::ColorPicker | Purpose::Ruler) {
+        if m_down {
+            s.run(s.opts.middle);
+        }
+        if x1_down {
+            s.run(s.opts.x1);
+        }
+        if x2_down {
+            s.run(s.opts.x2);
+        }
     }
     if scroll != 0.0 {
         s.wheel(scroll > 0.0, ctrl, ppp);
@@ -1129,10 +1175,27 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
     }
 
     // The "ant" outline through the outermost pixels: accent, then the halo's dashes.
+    // Lines are level or upright, from `a` to `b` (desktop pixels, `a` first). Only the part on
+    // this monitor is drawn, with the dashes still counted from `a`.
+    let dash_stroke = Stroke::new(px, ink.halo.gamma_multiply(230.0 / 255.0));
     let ant = |a: (f32, f32), b: (f32, f32)| {
-        let (pa, pb) = (to_local(a), to_local(b));
-        painter.line_segment([pa, pb], Stroke::new(px, ink.accent));
-        painter.extend(egui::Shape::dashed_line(&[pa, pb], Stroke::new(px, ink.halo.gamma_multiply(230.0 / 255.0)), 5.0 * px, 5.0 * px));
+        let (ol, ot, or, ob) = (origin.x as f32, origin.y as f32, origin.right() as f32, origin.bottom() as f32);
+        let level = a.1 == b.1;
+        let (fixed, s0, s1, lo, hi, flo, fhi) = if level { (a.1, a.0, b.0, ol, or, ot, ob) } else { (a.0, a.1, b.1, ot, ob, ol, or) };
+        let (c0, c1) = (s0.max(lo), s1.min(hi));
+        if fixed < flo || fixed > fhi || c1 < c0 {
+            return;
+        }
+        let pt = |t: f32| if level { to_local((t, fixed)) } else { to_local((fixed, t)) };
+        painter.line_segment([pt(c0), pt(c1)], Stroke::new(px, ink.accent));
+        let mut d0 = s0 + ((c0 - s0) / 10.0).floor() * 10.0;
+        while d0 <= c1 {
+            let (x0, x1) = (d0.max(c0), (d0 + 5.0).min(c1));
+            if x1 > x0 {
+                painter.line_segment([pt(x0), pt(x1)], dash_stroke);
+            }
+            d0 += 10.0;
+        }
     };
     let outline = |a: Rect| {
         if a.intersect(&origin).is_none() {
@@ -1196,11 +1259,11 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
     let busy = matches!(s.interaction, Interaction::Moving { .. } | Interaction::Resizing { .. });
     let _ = busy;
     if cursor_here {
-        let info = s.opts.show_info.then(|| match (&s.opts.custom_info, s.pixel_at(s.cursor)) {
+        let info = s.opts.show_info.then(|| match (&s.opts.custom_info, s.shown_pixel()) {
             (Some(f), Some(c)) if !f.is_empty() => pixel_info(f, c, s.cursor.x, s.cursor.y),
             (Some(_), Some(c)) => format!("RGB: {}, {}, {}\nHex: {}\nX: {} Y: {}", c[2], c[1], c[0], &hex(c)[1..], s.cursor.x, s.cursor.y),
             (Some(_), None) => format!("X: {} Y: {}", s.cursor.x, s.cursor.y),
-            (None, _) if s.purpose == Purpose::ColorPicker => match s.pixel_at(s.cursor) {
+            (None, _) if s.purpose == Purpose::ColorPicker => match s.shown_pixel() {
                 Some(c) => format!("X: {} Y: {}\nR: {} G: {} B: {}\nHex: {}", s.cursor.x, s.cursor.y, c[2], c[1], c[0], hex(c)),
                 None => format!("X: {} Y: {}", s.cursor.x, s.cursor.y),
             },
@@ -1216,20 +1279,19 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
                 Some((p, q)) => ruler_text(p, q),
                 None => format!("X: {} Y: {} W: {} H: {}", a.x, a.y, a.w.max(1), a.h.max(1)),
             };
-            // Below the area, on the monitor holding its bottom-left; else above it.
-            let below = Point::new(a.x, a.bottom().max(a.y + 1) - 1);
+            // Below the area if it fits on the monitor holding its bottom-left; else above it, on
+            // the monitor holding its top-left. Decided once for the desktop, so only one
+            // monitor draws it.
             let size = label_size(&painter, &text);
-            let below_y = rect_local(a).max.y + 8.0;
-            let on_here = |p: Point| origin.contains(p) || (!s.monitors.iter().any(|m| m.rect.contains(p)) && a.intersect(&origin).is_some());
-            let (at, mine) = if on_here(below) && below_y + size.y <= full.max.y {
-                (pos2(rect_local(a).min.x, below_y), true)
-            } else if on_here(Point::new(a.x, a.y)) && !(origin.contains(below) && below_y + size.y <= full.max.y) {
-                (pos2(rect_local(a).min.x, rect_local(a).min.y - size.y), true)
-            } else {
-                (Pos2::ZERO, false)
+            let mon_of = |p: Point| s.monitors.iter().find(|m| m.rect.contains(p));
+            let bottom_left = Point::new(a.x, a.bottom().max(a.y + 1) - 1);
+            let place = match mon_of(bottom_left) {
+                Some(m) if a.bottom() as f32 + (8.0 + size.y) * m.scale <= m.rect.bottom() as f32 => Some((m.rect, true)),
+                _ => mon_of(Point::new(a.x, a.y)).or_else(|| s.monitors.iter().find(|m| a.intersect(&m.rect).is_some())).map(|m| (m.rect, false)),
             };
-            if mine {
-                label(&painter, &text, at, full, false, &ink);
+            if let Some((_, below)) = place.filter(|(r, _)| *r == origin) {
+                let y = if below { rect_local(a).max.y + 8.0 } else { rect_local(a).min.y - size.y };
+                label(&painter, &text, pos2(rect_local(a).min.x, y), full, false, &ink);
             }
         }
     }
@@ -1412,7 +1474,7 @@ mod tests {
     fn click_without_drag_captures_window_under_cursor() {
         let mut s = session(Point::new(500, 500), vec![window(100, 100, 800, 600), window(0, 0, 2560, 1440)]);
         at(&mut s, 500, 500);
-        s.press(false);
+        s.press();
         at(&mut s, 502, 501); // jitter below ShareX's 4 px
         s.release();
         assert_eq!(s.outcome, Some(Outcome::Region(Rect::new(100, 100, 800, 600))));
@@ -1421,7 +1483,7 @@ mod tests {
     #[test]
     fn click_on_empty_desktop_captures_the_monitor() {
         let mut s = session(Point::new(-100, 50), vec![]);
-        s.press(false);
+        s.press();
         s.release();
         assert_eq!(s.outcome, Some(Outcome::Region(Rect::new(-2560, 0, 2560, 1440))));
     }
@@ -1429,7 +1491,7 @@ mod tests {
     #[test]
     fn drag_spans_monitors_and_is_pixel_inclusive() {
         let mut s = session(Point::new(-10, 10), vec![]);
-        s.press(false);
+        s.press();
         at(&mut s, 9, 29);
         s.release();
         assert_eq!(s.outcome, Some(Outcome::Region(Rect::new(-10, 10, 20, 20))));
@@ -1438,7 +1500,7 @@ mod tests {
     #[test]
     fn drag_is_clipped_to_the_desktop() {
         let mut s = session(Point::new(10, 10), vec![]);
-        s.press(false);
+        s.press();
         at(&mut s, 100, 5000);
         s.release();
         assert_eq!(s.outcome, Some(Outcome::Region(Rect::new(10, 10, 91, 1430))));
@@ -1450,7 +1512,7 @@ mod tests {
         // window takes that window.
         let mut s = session(Point::new(150, 150), vec![window(100, 100, 800, 600)]);
         at(&mut s, 150, 150);
-        s.press(false);
+        s.press();
         at(&mut s, 156, 152);
         s.release();
         assert_eq!(s.outcome, Some(Outcome::Region(Rect::new(100, 100, 800, 600))));
@@ -1459,7 +1521,7 @@ mod tests {
     #[test]
     fn shift_draws_a_square_and_ctrl_moves_the_area() {
         let mut s = session(Point::new(100, 100), vec![]);
-        s.press(false);
+        s.press();
         s.set_cursor(Point::new(160, 120), false, true);
         assert_eq!(s.selection, Some(Rect::new(100, 100, 61, 61)));
         s.set_cursor(Point::new(200, 200), false, false);
@@ -1474,20 +1536,20 @@ mod tests {
     fn without_quick_capture_the_area_can_be_moved_resized_and_completed() {
         let mut s = session(Point::new(100, 100), vec![]);
         s.opts.quick_capture = false;
-        s.press(false);
+        s.press();
         at(&mut s, 199, 199);
         s.release();
         assert_eq!(s.outcome, None, "stays open");
         assert!(s.nodes_visible());
         // Drag from inside: move.
         at(&mut s, 150, 150);
-        s.press(false);
+        s.press();
         at(&mut s, 160, 170);
         s.release();
         assert_eq!(s.selection, Some(Rect::new(110, 120, 100, 100)));
         // The bottom-right node: resize.
         at(&mut s, 210, 220);
-        s.press(false);
+        s.press();
         at(&mut s, 230, 240);
         s.release();
         assert_eq!(s.selection, Some(Rect::new(110, 120, 120, 120)));
@@ -1505,7 +1567,7 @@ mod tests {
         assert_eq!(s.outcome, Some(Outcome::Region(Rect::new(2560, 0, 2560, 1440))), "Mouse 5: active monitor");
         // Right click with nothing selected cancels; while drawing it only drops the area.
         let mut s = session(Point::new(10, 10), vec![]);
-        s.press(false);
+        s.press();
         at(&mut s, 100, 100);
         s.right_press();
         s.right_release();
@@ -1552,15 +1614,46 @@ mod tests {
         let mut s = session(Point::new(130, 160), vec![control, window(100, 100, 800, 600)]);
         assert_eq!(s.snap_target(), Some(control.rect));
         // A picked control names the capture after the window holding the pointer.
-        s.press(false);
+        s.press();
         s.release();
         assert_eq!(s.outcome, Some(Outcome::Region(control.rect)));
         assert_eq!(s.window_for(&control.rect), Some(1));
         // A picked window is that window even if another lies on top at the centre.
         let mut s = session(Point::new(105, 105), vec![SnapRect { rect: Rect::new(400, 300, 50, 50), hwnd: 7, window: true }, window(100, 100, 800, 600)]);
-        s.press(false);
+        s.press();
         s.release();
         assert_eq!(s.window_for(&Rect::new(100, 100, 800, 600)), Some(1));
+    }
+
+    #[test]
+    fn ctrl_drag_from_a_hovered_window_draws_a_new_area() {
+        let mut s = session(Point::new(150, 150), vec![window(100, 100, 800, 600)]);
+        s.ctrl = true;
+        s.press();
+        s.set_cursor(Point::new(170, 160), true, false);
+        assert_eq!(s.selection, Some(Rect::new(150, 150, 21, 11)), "Ctrl held at the press does not move");
+        assert_eq!(s.window_for(&Rect::new(150, 150, 21, 11)), Some(1), "named after the window under the pointer");
+    }
+
+    #[test]
+    fn a_double_click_inside_the_selection_completes() {
+        let mut s = session(Point::new(10, 10), vec![]);
+        s.set_opts(RegionOpts { quick_capture: false, ..Default::default() }, 1.0);
+        s.press();
+        at(&mut s, 60, 60);
+        s.release();
+        assert_eq!(s.outcome, None);
+        at(&mut s, 30, 30);
+        s.press(); // starts moving
+        s.release();
+        s.press();
+        assert_eq!(s.outcome, Some(Outcome::Region(Rect::new(10, 10, 51, 51))));
+    }
+
+    #[test]
+    fn codes_in_text_with_letters_that_change_length() {
+        assert_eq!(pixel_info("İ $x K $R $r1{2}", [0, 0, 255, 255], 7, 8), "İ 7 K 255 1.00");
+        assert_eq!(pixel_info("İİ $X$Y", [0, 0, 0, 255], 1, 2), "İİ 12");
     }
 
     #[test]
@@ -1591,7 +1684,7 @@ mod tests {
         s.set_opts(RegionOpts { multi_region: true, ..Default::default() }, 1.0);
         let drag = |s: &mut Session, a: (i32, i32), b: (i32, i32)| {
             at(s, a.0, a.1);
-            s.press(false);
+            s.press();
             at(s, b.0, b.1);
             s.release();
         };
@@ -1665,7 +1758,7 @@ mod ruler_tests {
         let m = vec![MonitorInfo { id: "M".into(), rect: Rect::new(0, 0, 1920, 1080), scale: 1.0, primary: true, hdr: false, refresh_hz: 60.0 }];
         let mut s = Session::new(m, Point::new(100, 100));
         s.purpose = Purpose::Ruler;
-        s.press(false);
+        s.press();
         s.set_cursor(Point::new(400, 500), false, false);
         s.release();
         assert_eq!(s.outcome, None, "releasing keeps the ruler open");
