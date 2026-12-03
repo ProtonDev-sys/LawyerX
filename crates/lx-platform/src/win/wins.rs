@@ -194,3 +194,26 @@ pub fn reveal_in_folder(path: &std::path::Path) {
     let arg = format!("/select,\"{}\"", path.display());
     let _ = std::process::Command::new("explorer.exe").raw_arg(arg).spawn();
 }
+
+const RUN_KEY: windows::core::PCWSTR = windows::core::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const RUN_VALUE: windows::core::PCWSTR = windows::core::w!("LawyerX");
+
+/// Is LawyerX registered to start when the user signs in?
+pub fn autostart_enabled() -> bool {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE, RRF_RT_REG_SZ, None, None, None).is_ok() }
+}
+
+/// Adds or removes the per-user "run at sign-in" entry for this executable.
+pub fn set_autostart(enabled: bool) -> bool {
+    use windows::Win32::System::Registry::{RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
+    unsafe {
+        if !enabled {
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE);
+            return true;
+        }
+        let Ok(exe) = std::env::current_exe() else { return false };
+        let value = super::wide(&format!("\"{}\"", exe.display()));
+        RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE, REG_SZ.0, Some(value.as_ptr() as *const _), (value.len() * 2) as u32).is_ok()
+    }
+}

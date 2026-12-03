@@ -23,6 +23,7 @@ lucide-icons = "1"
 log.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 dirs = "6"
+memmap2 = "0.9"
 serde.workspace = true
 serde_json.workspace = true
 

@@ -41,4 +41,8 @@ pub fn init(dir: &Path) {
     if log::set_boxed_logger(Box::new(logger)).is_ok() {
         log::set_max_level(log::LevelFilter::Info);
     }
+    // A windowed app has no console, so a panic would otherwise vanish without a trace.
+    std::panic::set_hook(Box::new(|info| {
+        log::error!("panic: {info}");
+    }));
 }

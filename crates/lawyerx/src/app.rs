@@ -7,6 +7,8 @@
 
 use crate::editor::{Editor, Gpu, Request};
 use crate::gfx::{Painter, Surface};
+use crate::mainwin::{self, MainWin, Page};
+use crate::services::{Job, LoadPurpose, Reply, Services};
 use crate::overlay::{self, FrameTex, Outcome, Session};
 use crate::pipeline::{self, Capture};
 use crate::settings::{Settings, ThemePref};
@@ -42,6 +44,10 @@ pub enum UserEvent {
     Repaint(WindowId, Duration),
     /// Something queued work that needs the event loop (creating a window).
     Wake,
+    /// A background service finished something.
+    Service(Reply),
+    /// The tray icon was clicked.
+    TrayClick,
     Saved { path: PathBuf, ms: f64 },
     SaveFailed(String),
 }
@@ -54,6 +60,8 @@ pub mod command {
     pub const CANCEL: u32 = 4;
     pub const QUIT: u32 = 5;
     pub const EDIT: u32 = 6;
+    pub const SHOW: u32 = 7;
+    pub const SETTINGS: u32 = 8;
 
     pub fn parse(arg: &str) -> Option<u32> {
         Some(match arg.trim_start_matches('-') {
@@ -63,12 +71,14 @@ pub mod command {
             "cancel" => CANCEL,
             "quit" | "exit" => QUIT,
             "edit" => EDIT,
+            "show" | "history" => SHOW,
+            "settings" => SETTINGS,
             _ => return None,
         })
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
     Region,
     Fullscreen,
@@ -83,6 +93,8 @@ enum WinKind {
     Editor(u64),
     /// The post-capture card.
     Toast,
+    /// Launcher, history and settings.
+    Main,
 }
 
 struct Win {
@@ -124,6 +136,13 @@ pub struct App {
     /// A capture waiting for its card to be shown on the next turn of the event loop.
     pending_toast: Option<(Capture, bool)>,
     pending_edit: Option<Capture>,
+    services: Option<Services>,
+    main: Option<MainWin>,
+    hotkey_errors: HashMap<Action, String>,
+    registered: Vec<HotKey>,
+    modifiers: winit::keyboard::ModifiersState,
+    pending_action: Option<(Action, Instant)>,
+    system_dark: bool,
     hotkeys: Option<GlobalHotKeyManager>,
     hotkey_actions: HashMap<u32, Action>,
     _tray: Option<TrayIcon>,
@@ -159,6 +178,13 @@ impl App {
             toast: None,
             pending_toast: None,
             pending_edit: None,
+            services: None,
+            main: None,
+            hotkey_errors: HashMap::new(),
+            registered: Vec::new(),
+            modifiers: Default::default(),
+            pending_action: None,
+            system_dark: true,
             hotkeys: None,
             hotkey_actions: HashMap::new(),
             _tray: None,
@@ -200,6 +226,7 @@ impl App {
             ThemePref::Light => false,
             ThemePref::System => el.system_theme().map(|t| t == winit::window::Theme::Dark).unwrap_or(true),
         };
+        self.system_dark = el.system_theme().map(|t| t == winit::window::Theme::Dark).unwrap_or(true);
         let monitors = gfx.monitors();
         let device_of: Vec<usize> = monitors.iter().map(|m| gfx.device_index_for_monitor(&m.id)).collect();
         self.gfx = Some(gfx);
@@ -208,6 +235,7 @@ impl App {
             self.ensure_overlay_window(el, m, device);
         }
         let t_windows = t.elapsed();
+        self.services = Some(Services::start(&crate::settings::home(), self.proxy.clone()));
         self.register_hotkeys();
         self.create_tray();
         self.ready = true;
@@ -221,14 +249,32 @@ impl App {
         );
     }
 
+    /// Registers the global shortcuts from settings. Safe to call again after a change:
+    /// the previous set is released first.
     fn register_hotkeys(&mut self) {
-        let manager = match GlobalHotKeyManager::new() {
-            Ok(m) => m,
-            Err(e) => {
-                log::error!("global hotkeys unavailable: {e}");
-                return;
+        if self.hotkeys.is_none() {
+            match GlobalHotKeyManager::new() {
+                Ok(m) => {
+                    let proxy = self.proxy.clone();
+                    GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
+                        if e.state() == HotKeyState::Pressed {
+                            let _ = proxy.send_event(UserEvent::Hotkey(e.id()));
+                        }
+                    }));
+                    self.hotkeys = Some(m);
+                }
+                Err(e) => {
+                    log::error!("global hotkeys unavailable: {e}");
+                    return;
+                }
             }
-        };
+        }
+        let Some(manager) = self.hotkeys.as_ref() else { return };
+        for hk in self.registered.drain(..) {
+            let _ = manager.unregister(hk);
+        }
+        self.hotkey_actions.clear();
+        self.hotkey_errors.clear();
         let bindings = [
             (Action::Region, self.settings.hotkeys.region.clone()),
             (Action::Fullscreen, self.settings.hotkeys.fullscreen.clone()),
@@ -242,31 +288,36 @@ impl App {
                 Ok(hk) => match manager.register(hk) {
                     Ok(()) => {
                         self.hotkey_actions.insert(hk.id(), action);
+                        self.registered.push(hk);
                     }
-                    // Usually another program already owns the combination.
-                    Err(e) => log::warn!("hotkey {text} for {action:?} could not be registered: {e}"),
+                    Err(e) => {
+                        // Usually another program already owns the combination.
+                        log::warn!("hotkey {text} for {action:?} could not be registered: {e}");
+                        self.hotkey_errors.insert(action, "In use by another app".to_string());
+                    }
                 },
-                Err(e) => log::warn!("hotkey {text:?} for {action:?} is not valid: {e}"),
+                Err(e) => {
+                    log::warn!("hotkey {text:?} for {action:?} is not valid: {e}");
+                    self.hotkey_errors.insert(action, "Not a valid shortcut".to_string());
+                }
             }
         }
-        let proxy = self.proxy.clone();
-        GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
-            if e.state() == HotKeyState::Pressed {
-                let _ = proxy.send_event(UserEvent::Hotkey(e.id()));
-            }
-        }));
-        self.hotkeys = Some(manager);
+        if let Some(main) = self.main.as_mut() {
+            main.hotkey_errors = self.hotkey_errors.clone();
+        }
     }
-
     fn create_tray(&mut self) {
         let menu = Menu::new();
         let item = |id: &str, label: &str| MenuItem::with_id(id, label, true, None);
         let _ = menu.append_items(&[
+            &item("show", "Open LawyerX"),
+            &PredefinedMenuItem::separator(),
             &item("region", "Capture region"),
             &item("window", "Capture active window"),
             &item("fullscreen", "Capture all screens"),
             &PredefinedMenuItem::separator(),
             &item("folder", "Open screenshots folder"),
+            &item("settings", "Settings"),
             &PredefinedMenuItem::separator(),
             &item("quit", "Quit LawyerX"),
         ]);
@@ -276,7 +327,13 @@ impl App {
         })));
         let size = 32;
         let icon = tray_icon::Icon::from_rgba(crate::logo::rgba(size), size, size).ok();
-        let mut builder = TrayIconBuilder::new().with_tooltip("LawyerX").with_menu(Box::new(menu));
+        let proxy = self.proxy.clone();
+        tray_icon::TrayIconEvent::set_event_handler(Some(move |e: tray_icon::TrayIconEvent| {
+            if let tray_icon::TrayIconEvent::Click { button: tray_icon::MouseButton::Left, button_state: tray_icon::MouseButtonState::Up, .. } = e {
+                let _ = proxy.send_event(UserEvent::TrayClick);
+            }
+        }));
+        let mut builder = TrayIconBuilder::new().with_tooltip("LawyerX").with_menu(Box::new(menu)).with_menu_on_left_click(false);
         if let Some(icon) = icon {
             builder = builder.with_icon(icon);
         }
@@ -571,8 +628,14 @@ impl App {
             capture.app,
             ms(since.elapsed()),
         );
-        if self.settings.save_to_disk {
-            pipeline::save_async(capture.bitmap.clone(), self.settings.save_dir(), generation, self.proxy.clone());
+        if let Some(services) = &self.services {
+            services.send(Job::Add {
+                capture: capture.clone(),
+                save_dir: self.settings.save_to_disk.then(|| self.settings.save_dir()),
+                clipboard_generation: generation,
+                remember: self.settings.history,
+                index_text: self.settings.index_text,
+            });
         }
         if self.settings.show_card {
             self.pending_toast = Some((capture, generation.is_some()));
@@ -603,6 +666,19 @@ impl App {
                     outcome = ov.session.outcome.take();
                 }
                 out
+            }
+            WinKind::Main => {
+                let painter = &self.painters[win.device];
+                let surface = &mut win.surface;
+                let mut main = self.main.as_mut();
+                let settings = &mut self.settings;
+                let dark = self.dark;
+                win.egui.run_ui(raw, |ui| {
+                    if let Some(m) = main.as_deref_mut() {
+                        let mut gpu = Gpu { painter, surface: &mut *surface };
+                        m.ui(ui, &mut gpu, settings, dark);
+                    }
+                })
             }
             WinKind::Toast => {
                 let painter = &self.painters[win.device];
@@ -671,6 +747,9 @@ impl App {
         }
         if let Some(action) = toast_action {
             self.toast_action(action);
+        }
+        if kind == WinKind::Main {
+            self.main_requests();
         }
     }
 
@@ -809,8 +888,270 @@ impl App {
         }
     }
 
-    // ---- editor ----
-    /// Opens the editor on a capture, on the monitor the capture came from.
+    // ---- main window ----
+
+    fn main_window(&self) -> Option<WindowId> {
+        self.wins.iter().find(|(_, w)| w.kind == WinKind::Main).map(|(id, _)| *id)
+    }
+
+    fn redraw_main(&self) {
+        if let Some(w) = self.main_window().and_then(|id| self.wins.get(&id)) {
+            w.window.request_redraw();
+        }
+    }
+
+    /// Opens the main window on the given page, or brings it forward if it is open.
+    pub fn open_main(&mut self, el: &ActiveEventLoop, page: Page) {
+        let no_focus = std::env::var_os("LAWYERX_TEST_NOFOCUS").is_some();
+        if let Some(id) = self.main_window() {
+            if let Some(m) = self.main.as_mut() {
+                m.page = page;
+            }
+            if let Some(w) = self.wins.get(&id) {
+                w.window.set_minimized(false);
+                if !no_focus {
+                    w.window.focus_window();
+                }
+                w.window.request_redraw();
+            }
+            return;
+        }
+        let Some(gfx) = self.gfx.as_ref() else { return };
+        let monitors = gfx.monitors();
+        // Open where the pointer is: that is the screen the user is looking at.
+        let cursor = wins::cursor_pos();
+        let Some(m) = monitors.iter().find(|m| m.rect.contains(cursor)).or_else(|| monitors.iter().find(|m| m.primary)).or(monitors.first()).cloned() else { return };
+        let device = gfx.device_index_for_monitor(&m.id);
+        let w = ((1080.0 * m.scale) as u32).min((m.rect.w as f32 * 0.9) as u32);
+        let h = ((700.0 * m.scale) as u32).min((m.rect.h as f32 * 0.86) as u32);
+        let pos = PhysicalPosition::new(m.rect.x + (m.rect.w - w as i32) / 2, m.rect.y + (m.rect.h - h as i32) / 2);
+        let icon = winit::window::Icon::from_rgba(crate::logo::rgba(48), 48, 48).ok();
+        let attrs = Window::default_attributes()
+            .with_title("LawyerX")
+            .with_visible(false)
+            .with_active(!no_focus)
+            .with_position(pos)
+            .with_inner_size(PhysicalSize::new(w, h))
+            .with_min_inner_size(PhysicalSize::new((760.0 * m.scale) as u32, (460.0 * m.scale) as u32))
+            .with_theme(Some(if self.dark { winit::window::Theme::Dark } else { winit::window::Theme::Light }))
+            .with_window_icon(icon);
+        let window = match el.create_window(attrs) {
+            Ok(w) => Arc::new(w),
+            Err(e) => {
+                log::error!("could not create the main window: {e}");
+                return;
+            }
+        };
+        let size = window.inner_size();
+        let surface = match self.painters[device].create_surface(hwnd_of(&window), size.width, size.height) {
+            Ok(s) => s,
+            Err(e) => {
+                log::error!("could not create the main window surface: {e}");
+                return;
+            }
+        };
+        let id = window.id();
+        let (egui, input) = self.new_egui(&window, id);
+        log::info!("main window: created, drawing first frame");
+        let mut main = MainWin::new(page);
+        main.hotkey_errors = self.hotkey_errors.clone();
+        main.autostart = wins::autostart_enabled();
+        self.main = Some(main);
+        self.wins.insert(id, Win { window, kind: WinKind::Main, egui, input, surface, device, repaint_at: None, last_present: Instant::now(), frame_tex: None, monitor: Some(m) });
+        self.render(id);
+        log::info!("main window: first frame drawn");
+        if let Some(win) = self.wins.get(&id) {
+            win.window.set_visible(true);
+            win.window.request_redraw();
+        }
+    }
+
+    fn main_requests(&mut self) {
+        let requests = match self.main.as_mut() {
+            Some(m) if !m.requests.is_empty() => std::mem::take(&mut m.requests),
+            _ => return,
+        };
+        for request in requests {
+            match request {
+                mainwin::Request::Search { query, serial } => self.service(Job::Search { query, serial }),
+                mainwin::Request::Thumbnail(id) => self.service(Job::Thumbnail { id }),
+                mainwin::Request::Open(id, purpose) => self.service(Job::Load { id, purpose }),
+                mainwin::Request::Delete(id) => self.service(Job::Delete { id }),
+                mainwin::Request::ClearHistory => self.service(Job::Clear),
+                mainwin::Request::Reveal(path) => wins::reveal_in_folder(std::path::Path::new(&path)),
+                mainwin::Request::OpenFolder => {
+                    let dir = self.settings.save_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    wins::shell_open(&dir);
+                }
+                mainwin::Request::SaveSettings => {
+                    if let Err(e) = self.settings.save() {
+                        log::error!("could not save settings: {e}");
+                    }
+                }
+                mainwin::Request::Rebind => self.register_hotkeys(),
+                mainwin::Request::SetAutostart(on) => {
+                    if !wins::set_autostart(on) {
+                        log::warn!("could not change the start-with-Windows setting");
+                    }
+                }
+                mainwin::Request::ThemeChanged => self.apply_theme(None),
+                mainwin::Request::Capture(action) => {
+                    // Get the window out of the picture before capturing.
+                    if let Some(w) = self.main_window().and_then(|id| self.wins.get(&id)) {
+                        w.window.set_minimized(true);
+                    }
+                    self.pending_action = Some((action, Instant::now() + Duration::from_millis(220)));
+                    let _ = self.proxy.send_event(UserEvent::Wake);
+                }
+            }
+        }
+    }
+
+    fn service(&self, job: Job) {
+        if let Some(s) = &self.services {
+            s.send(job);
+        }
+    }
+
+    /// Recomputes dark or light from settings (and the system, when following it) and
+    /// restyles every open window.
+    fn apply_theme(&mut self, system_dark: Option<bool>) {
+        let dark = match self.settings.theme {
+            ThemePref::Dark => true,
+            ThemePref::Light => false,
+            ThemePref::System => system_dark.unwrap_or(self.system_dark),
+        };
+        if let Some(d) = system_dark {
+            self.system_dark = d;
+        }
+        if dark == self.dark {
+            return;
+        }
+        self.dark = dark;
+        for win in self.wins.values() {
+            theme::apply_style(&win.egui, dark);
+            if !matches!(win.kind, WinKind::Overlay(_) | WinKind::Toast) {
+                win.window.set_theme(Some(if dark { winit::window::Theme::Dark } else { winit::window::Theme::Light }));
+            }
+            win.window.request_redraw();
+        }
+        for editor in self.editors.values_mut() {
+            editor.dark = dark;
+        }
+    }
+
+    fn service_reply(&mut self, el: &ActiveEventLoop, reply: Reply) {
+        match reply {
+            Reply::Added { id, path, error, ms } => {
+                if let Some(p) = &path {
+                    log::info!("saved {} ({ms:.1} ms){}", p.display(), id.map(|i| format!(", history entry {i}")).unwrap_or_default());
+                }
+                if let Some(e) = &error {
+                    log::error!("save failed: {e}");
+                }
+                if let Some(t) = self.toast.as_mut() {
+                    t.saved = path;
+                    if error.is_some() {
+                        t.error = Some("Could not save".into());
+                    }
+                    if let Some(w) = self.toast_window().and_then(|id| self.wins.get(&id)) {
+                        w.window.request_redraw();
+                    }
+                }
+            }
+            Reply::Results { serial, entries, total, apps } => {
+                if let Some(m) = self.main.as_mut() {
+                    m.set_results(serial, entries, total, apps);
+                    self.redraw_main();
+                }
+            }
+            Reply::Thumbnail { id, bitmap } => {
+                if let Some(m) = self.main.as_mut() {
+                    m.set_thumbnail(id, bitmap);
+                    self.redraw_main();
+                }
+            }
+            Reply::Changed => {
+                if let Some(m) = self.main.as_mut() {
+                    m.refresh();
+                    self.redraw_main();
+                }
+            }
+            Reply::Loaded { purpose, capture, error, .. } => {
+                if let Some(m) = self.main.as_mut() {
+                    m.notice = error;
+                    self.redraw_main();
+                }
+                if let Some(capture) = capture {
+                    match purpose {
+                        LoadPurpose::Edit => self.open_editor(el, &capture),
+                        LoadPurpose::Copy => {
+                            os::clipboard::set_image(capture.bitmap.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// While a shortcut is being recorded in settings, key presses belong to it.
+    /// Returns true when the event was consumed.
+    fn record_hotkey(&mut self, event: &winit::event::KeyEvent) -> bool {
+        use winit::keyboard::{KeyCode, PhysicalKey};
+        let Some(action) = self.main.as_ref().and_then(|m| m.recording) else { return false };
+        let PhysicalKey::Code(code) = event.physical_key else { return true };
+        let is_modifier = matches!(code, KeyCode::ControlLeft | KeyCode::ControlRight | KeyCode::ShiftLeft | KeyCode::ShiftRight | KeyCode::AltLeft | KeyCode::AltRight | KeyCode::SuperLeft | KeyCode::SuperRight);
+        if is_modifier {
+            return true;
+        }
+        // Print Screen only ever sends a key-up on Windows; everything else is taken on key-down.
+        let wanted = if code == KeyCode::PrintScreen { !event.state.is_pressed() } else { event.state.is_pressed() && !event.repeat };
+        if !wanted {
+            return true;
+        }
+        if code == KeyCode::Escape {
+            if let Some(m) = self.main.as_mut() {
+                m.recording = None;
+            }
+            self.redraw_main();
+            return true;
+        }
+        let mut parts: Vec<String> = Vec::new();
+        if self.modifiers.control_key() {
+            parts.push("ctrl".into());
+        }
+        if self.modifiers.shift_key() {
+            parts.push("shift".into());
+        }
+        if self.modifiers.alt_key() {
+            parts.push("alt".into());
+        }
+        if self.modifiers.super_key() {
+            parts.push("super".into());
+        }
+        parts.push(format!("{code:?}"));
+        let combo = parts.join("+");
+        if HotKey::from_str(&combo).is_err() {
+            return true;
+        }
+        match action {
+            Action::Region => self.settings.hotkeys.region = combo,
+            Action::ActiveWindow => self.settings.hotkeys.window = combo,
+            Action::Fullscreen => self.settings.hotkeys.fullscreen = combo,
+        }
+        if let Some(m) = self.main.as_mut() {
+            m.recording = None;
+        }
+        if let Err(e) = self.settings.save() {
+            log::error!("could not save settings: {e}");
+        }
+        self.register_hotkeys();
+        self.redraw_main();
+        true
+    }
+
+    // ---- editor ----    /// Opens the editor on a capture, on the monitor the capture came from.
     pub fn open_editor(&mut self, el: &ActiveEventLoop, capture: &Capture) {
         let Some(gfx) = self.gfx.as_ref() else { return };
         let monitors = gfx.monitors();
@@ -889,7 +1230,12 @@ impl App {
                 }
                 Request::Save => {
                     if let Some(bitmap) = self.export_editor(eid, device) {
-                        pipeline::save_async(Arc::new(bitmap), self.settings.save_dir(), None, self.proxy.clone());
+                        let source = self.editors.get(&eid).map(|e| e.source.clone()).unwrap_or_default();
+                        let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
+                        let capture = Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: source };
+                        if let Some(services) = &self.services {
+                            services.send(Job::Add { capture, save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.history, index_text: self.settings.index_text });
+                        }
                     }
                 }
             }
@@ -910,6 +1256,9 @@ impl App {
         if let Some(win) = self.wins.remove(&id) {
             if let WinKind::Editor(eid) = win.kind {
                 self.editors.remove(&eid);
+            }
+            if win.kind == WinKind::Main {
+                self.main = None;
             }
             // Release the swap chain before its window goes away.
             let Win { surface, window, .. } = win;
@@ -941,10 +1290,17 @@ impl ApplicationHandler<UserEvent> for App {
                     let _ = std::fs::create_dir_all(&dir);
                     wins::shell_open(&dir);
                 }
+                "show" => self.open_main(el, Page::History),
+                "settings" => self.open_main(el, Page::Settings),
                 "quit" => el.exit(),
                 _ => {}
             },
+            UserEvent::TrayClick => self.open_main(el, Page::History),
+            UserEvent::Service(reply) => self.service_reply(el, reply),
             UserEvent::Command(code) => match code {
+                _ if { log::info!("command {code}"); false } => {}
+                command::SHOW => self.open_main(el, Page::History),
+                command::SETTINGS => self.open_main(el, Page::Settings),
                 command::REGION => self.run_action(el, Action::Region),
                 command::FULLSCREEN => self.run_action(el, Action::Fullscreen),
                 command::WINDOW => self.run_action(el, Action::ActiveWindow),
@@ -972,6 +1328,12 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 if let Some(capture) = self.pending_edit.take() {
                     self.open_editor(el, &capture);
+                }
+                if let Some((action, at)) = self.pending_action {
+                    if Instant::now() >= at {
+                        self.pending_action = None;
+                        self.run_action(el, action);
+                    }
                 }
             }
             UserEvent::Saved { path, ms } => {
@@ -1022,6 +1384,18 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
             WindowEvent::Resized(_) => win.window.request_redraw(),
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::ThemeChanged(t) => {
+                let dark = *t == winit::window::Theme::Dark;
+                self.apply_theme(Some(dark));
+                return;
+            }
+            WindowEvent::KeyboardInput { event: key, .. } if win.kind == WinKind::Main => {
+                let key = key.clone();
+                if self.record_hotkey(&key) {
+                    return;
+                }
+            }
             WindowEvent::Focused(false) => {
                 // Losing focus (Alt+Tab, Win key) must not leave a frozen screen behind.
                 if matches!(win.kind, WinKind::Overlay(_)) && self.overlay.is_some() {
@@ -1044,6 +1418,13 @@ impl ApplicationHandler<UserEvent> for App {
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let now = Instant::now();
         let mut next: Option<Instant> = None;
+        if let Some((_, at)) = self.pending_action {
+            if at <= now {
+                let _ = self.proxy.send_event(UserEvent::Wake);
+            } else {
+                next = Some(at);
+            }
+        }
         for win in self.wins.values_mut() {
             if let Some(at) = win.repaint_at {
                 if at <= now {

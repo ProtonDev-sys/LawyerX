@@ -44,11 +44,15 @@ pub struct Settings {
     pub show_card: bool,
     /// How long the card stays, in seconds.
     pub card_seconds: f32,
+    /// Keep a local, searchable list of captures.
+    pub history: bool,
+    /// Read the text in captures (on this machine) so history can be searched by it.
+    pub index_text: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { hotkeys: Hotkeys::default(), theme: ThemePref::System, save_dir: None, copy_to_clipboard: true, save_to_disk: true, show_card: true, card_seconds: 5.0 }
+        Self { hotkeys: Hotkeys::default(), theme: ThemePref::System, save_dir: None, copy_to_clipboard: true, save_to_disk: true, show_card: true, card_seconds: 5.0, history: true, index_text: true }
     }
 }
 

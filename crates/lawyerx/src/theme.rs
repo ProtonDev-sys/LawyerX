@@ -5,7 +5,7 @@
 //! focus ring). Everything else is neutral, so the screenshot is always the loudest thing
 //! on screen. See docs/design-system.md.
 
-use egui::epaint::text::VariationCoords;
+use egui::epaint::text::{Blob, VariationCoords};
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke};
 use lucide_icons::Icon;
 use std::sync::Arc;
@@ -118,16 +118,31 @@ pub fn icon(i: Icon) -> String {
     char::from(i).to_string()
 }
 
-/// Font files, loaded once and shared (by reference count) between every window.
+/// Font files, shared between every window.
+///
+/// Files are memory-mapped, not read: the OS pages in only the glyph data that is
+/// actually used, and every window shares the same mapping. That matters for the
+/// fallback fonts, which cover emoji and CJK and are tens of megabytes on disk.
 #[derive(Clone)]
 pub struct Fonts {
-    ui: Option<(Arc<Vec<u8>>, bool)>,
-    semibold: Option<Arc<Vec<u8>>>,
-    mono: Option<Arc<Vec<u8>>>,
+    ui: Option<(Blob, bool)>,
+    semibold: Option<Blob>,
+    mono: Option<Blob>,
+    /// Fonts consulted, in order, for characters the interface font lacks. Window
+    /// titles and recognised text can contain any script.
+    fallbacks: Vec<Blob>,
 }
 
-fn read(paths: &[&str]) -> Option<(Arc<Vec<u8>>, usize)> {
-    paths.iter().enumerate().find_map(|(i, p)| std::fs::read(p).ok().map(|b| (Arc::new(b), i)))
+fn map(path: &str) -> Option<Blob> {
+    let file = std::fs::File::open(path).ok()?;
+    // Safety: system font files are not modified while mapped; a truncated mapping
+    // would at worst produce garbled glyphs, as with any corrupt font.
+    let mmap = unsafe { memmap2::Mmap::map(&file).ok()? };
+    Some(Arc::new(mmap))
+}
+
+fn first(paths: &[&str]) -> Option<(Blob, usize)> {
+    paths.iter().enumerate().find_map(|(i, p)| map(p).map(|b| (b, i)))
 }
 
 impl Fonts {
@@ -139,29 +154,32 @@ impl Fonts {
             let root = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
             let f = |n: &str| format!("{root}\\Fonts\\{n}");
             // Segoe UI Variable is one file with a weight axis; older systems have static files.
-            let ui = read(&[&f("SegUIVar.ttf"), &f("segoeui.ttf")]);
+            let ui = first(&[&f("SegUIVar.ttf"), &f("segoeui.ttf")]);
             let variable = matches!(ui, Some((_, 0)));
-            let semibold = if variable { None } else { read(&[&f("seguisb.ttf")]).map(|x| x.0) };
-            let mono = read(&[&f("CascadiaMono.ttf"), &f("consola.ttf")]).map(|x| x.0);
-            Self { ui: ui.map(|(b, _)| (b, variable)), semibold, mono }
+            let semibold = if variable { None } else { map(&f("seguisb.ttf")) };
+            let mono = first(&[&f("CascadiaMono.ttf"), &f("consola.ttf")]).map(|x| x.0);
+            let fallbacks = ["seguisym.ttf", "seguiemj.ttf", "msyh.ttc", "YuGothM.ttc", "malgun.ttf", "Nirmala.ttc"].iter().filter_map(|n| map(&f(n))).collect();
+            Self { ui: ui.map(|(b, _)| (b, variable)), semibold, mono, fallbacks }
         }
         #[cfg(target_os = "macos")]
         {
-            let ui = read(&["/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Helvetica.ttc"]);
+            let ui = first(&["/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Helvetica.ttc"]);
             let variable = matches!(ui, Some((_, 0)));
-            let mono = read(&["/System/Library/Fonts/SFNSMono.ttf", "/System/Library/Fonts/Menlo.ttc"]).map(|x| x.0);
-            Self { ui: ui.map(|(b, _)| (b, variable)), semibold: None, mono }
+            let mono = first(&["/System/Library/Fonts/SFNSMono.ttf", "/System/Library/Fonts/Menlo.ttc"]).map(|x| x.0);
+            let fallbacks = ["/System/Library/Fonts/Apple Symbols.ttf", "/System/Library/Fonts/PingFang.ttc"].iter().filter_map(|n| map(n)).collect();
+            Self { ui: ui.map(|(b, _)| (b, variable)), semibold: None, mono, fallbacks }
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            let ui = read(&[
+            let ui = first(&[
                 "/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
                 "/usr/share/fonts/cantarell/Cantarell-VF.otf",
                 "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
                 "/usr/share/fonts/TTF/DejaVuSans.ttf",
             ]);
-            let mono = read(&["/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", "/usr/share/fonts/TTF/DejaVuSansMono.ttf"]).map(|x| x.0);
-            Self { ui: ui.map(|(b, _)| (b, false)), semibold: None, mono }
+            let mono = first(&["/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", "/usr/share/fonts/TTF/DejaVuSansMono.ttf"]).map(|x| x.0);
+            let fallbacks = ["/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf"].iter().filter_map(|n| map(n)).collect();
+            Self { ui: ui.map(|(b, _)| (b, false)), semibold: None, mono, fallbacks }
         }
     }
 
@@ -172,26 +190,26 @@ impl Fonts {
         let mut semi: Vec<String> = Vec::new();
         let mut monos: Vec<String> = Vec::new();
 
-        if let Some((bytes, variable)) = &self.ui {
-            let mut regular = FontData::from_owned(bytes.as_ref().clone());
+        if let Some((blob, variable)) = &self.ui {
+            let mut regular = FontData::from_blob(blob.clone(), 0);
             if *variable {
                 regular.tweak.coords = weight(400.0);
             }
             defs.font_data.insert("lx-ui".into(), Arc::new(regular));
             prop.push("lx-ui".into());
             if *variable {
-                let mut sb = FontData::from_owned(bytes.as_ref().clone());
+                let mut sb = FontData::from_blob(blob.clone(), 0);
                 sb.tweak.coords = weight(600.0);
                 defs.font_data.insert("lx-ui-semibold".into(), Arc::new(sb));
                 semi.push("lx-ui-semibold".into());
             }
         }
-        if let Some(bytes) = &self.semibold {
-            defs.font_data.insert("lx-ui-semibold".into(), Arc::new(FontData::from_owned(bytes.as_ref().clone())));
+        if let Some(blob) = &self.semibold {
+            defs.font_data.insert("lx-ui-semibold".into(), Arc::new(FontData::from_blob(blob.clone(), 0)));
             semi.push("lx-ui-semibold".into());
         }
-        if let Some(bytes) = &self.mono {
-            defs.font_data.insert("lx-mono".into(), Arc::new(FontData::from_owned(bytes.as_ref().clone())));
+        if let Some(blob) = &self.mono {
+            defs.font_data.insert("lx-mono".into(), Arc::new(FontData::from_blob(blob.clone(), 0)));
             monos.push("lx-mono".into());
         }
         let mut icons = FontData::from_static(lucide_icons::LUCIDE_FONT_BYTES);
@@ -199,26 +217,32 @@ impl Fonts {
         icons.tweak.y_offset_factor = 0.08;
         defs.font_data.insert("lx-icons".into(), Arc::new(icons));
 
-        // Our fonts first, then egui's built-ins as a fallback for missing glyphs.
-        let fallback = |family: &FontFamily| defs.families.get(family).cloned().unwrap_or_default();
-        let prop_fallback = fallback(&FontFamily::Proportional);
-        let mono_fallback = fallback(&FontFamily::Monospace);
+        let mut extra: Vec<String> = Vec::new();
+        for (n, blob) in self.fallbacks.iter().enumerate() {
+            let name = format!("lx-fallback-{n}");
+            defs.font_data.insert(name.clone(), Arc::new(FontData::from_blob(blob.clone(), 0)));
+            extra.push(name);
+        }
 
+        // Our fonts, then icons, then the system fallbacks, then egui's built-ins.
+        let builtin = |family: &FontFamily| defs.families.get(family).cloned().unwrap_or_default();
+        let prop_builtin = builtin(&FontFamily::Proportional);
+        let mono_builtin = builtin(&FontFamily::Monospace);
         if semi.is_empty() {
             semi = prop.clone();
         }
         let chain = |mut own: Vec<String>, rest: &[String]| {
             own.push("lx-icons".into());
+            own.extend(extra.iter().cloned());
             own.extend(rest.iter().cloned());
             own
         };
-        defs.families.insert(FontFamily::Proportional, chain(prop, &prop_fallback));
-        defs.families.insert(FontFamily::Name(FAMILY_SEMIBOLD.into()), chain(semi, &prop_fallback));
-        defs.families.insert(FontFamily::Monospace, chain(monos, &mono_fallback));
+        defs.families.insert(FontFamily::Proportional, chain(prop, &prop_builtin));
+        defs.families.insert(FontFamily::Name(FAMILY_SEMIBOLD.into()), chain(semi, &prop_builtin));
+        defs.families.insert(FontFamily::Monospace, chain(monos, &mono_builtin));
         defs
     }
 }
-
 /// Applies fonts and the LawyerX style to an egui context.
 pub fn install(ctx: &egui::Context, fonts: &Fonts, dark: bool) {
     ctx.set_fonts(fonts.definitions());

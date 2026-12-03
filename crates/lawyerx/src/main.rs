@@ -9,17 +9,27 @@ mod editor;
 mod gfx;
 mod logger;
 mod logo;
+mod mainwin;
 mod overlay;
 mod pipeline;
+mod services;
 mod settings;
 mod theme;
 mod toast;
+mod widgets;
 
 use std::time::Instant;
 use winit::event_loop::EventLoop;
 
 fn main() {
     let start = Instant::now();
+    // Development builds only run with an explicit settings folder (tools/dev.ps1 sets
+    // it). Without this, a test launch would use the real profile: real hotkeys, every
+    // monitor, the user's Pictures folder and clipboard.
+    if cfg!(debug_assertions) && std::env::var_os("LAWYERX_HOME").is_none() {
+        eprintln!("development build: start it with tools/dev.ps1 (LAWYERX_HOME is not set)");
+        return;
+    }
     let command = std::env::args().nth(1).and_then(|a| app::command::parse(&a));
     lx_platform::os::init_process();
     if lx_platform::os::ipc::is_running() {
