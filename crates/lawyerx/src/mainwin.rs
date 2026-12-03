@@ -20,6 +20,8 @@ pub enum Page {
     History,
     /// What happens to every capture, as a checklist (ShareX's "After capture tasks").
     AfterCapture,
+    /// Upload targets (ShareX's "Destinations").
+    Destinations,
     Shortcuts,
     Settings,
 }
@@ -39,6 +41,8 @@ pub enum Request {
     OpenFolder,
     SetAutostart(bool),
     ThemeChanged,
+    /// Ask the user for a ShareX uploader file and add it.
+    ImportDestination,
 }
 
 struct Thumb {
@@ -195,7 +199,7 @@ impl MainWin {
         child.set_clip_rect(content);
         match self.page {
             Page::History => self.history(&mut child, &p),
-            Page::AfterCapture | Page::Shortcuts | Page::Settings => self.settings(&mut child, settings, &p),
+            Page::AfterCapture | Page::Destinations | Page::Shortcuts | Page::Settings => self.settings(&mut child, settings, &p),
         }
     }
 
@@ -242,7 +246,7 @@ impl MainWin {
         ui.painter().hline((side.min.x + 14.0)..=(side.max.x - 14.0), y, Stroke::new(1.0, p.line));
         y += 12.0;
 
-        let nav = [(Page::History, Icon::History, "History"), (Page::AfterCapture, Icon::Workflow, "After capture"), (Page::Shortcuts, Icon::Keyboard, "Shortcuts"), (Page::Settings, Icon::Settings, "Settings")];
+        let nav = [(Page::History, Icon::History, "History"), (Page::AfterCapture, Icon::Workflow, "After capture"), (Page::Destinations, Icon::Upload, "Destinations"), (Page::Shortcuts, Icon::Keyboard, "Shortcuts"), (Page::Settings, Icon::Settings, "Settings")];
         for (page, icon, label) in nav {
             let row = ERect::from_min_size(pos2(side.min.x + 8.0, y), vec2(side.width() - 16.0, 32.0));
             let resp = ui.interact(row, ui.id().with(("nav", label)), Sense::click());
@@ -445,6 +449,7 @@ impl MainWin {
             let heading = match page {
                 Page::AfterCapture => "After capture",
                 Page::Shortcuts => "Shortcuts",
+                Page::Destinations => "Destinations",
                 _ => "Settings",
             };
             ui.label(egui::RichText::new(heading).font(theme::semibold(18.0)).color(p.text));
@@ -456,7 +461,62 @@ impl MainWin {
             let mut changed = false;
             let mut rebind = false;
 
-            if page == Page::Shortcuts {
+            if page == Page::Destinations {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Places a capture can be uploaded to. Nothing is uploaded until you choose one below.").font(theme::ui(12.5)).color(p.dim));
+                ui.add_space(10.0);
+                let names: Vec<String> = s.destinations.iter().map(|d| d.name.clone()).collect();
+                let current = s.upload_to.clone();
+                let mut pick: Option<Option<String>> = None;
+                widgets::setting_row(ui, p, "Upload every capture to", "", |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for name in names.iter().rev() {
+                        if widgets::chip(ui, p, name, current.as_deref() == Some(name.as_str())).clicked() {
+                            pick = Some(Some(name.clone()));
+                        }
+                    }
+                    if widgets::chip(ui, p, "Nowhere", current.is_none()).clicked() {
+                        pick = Some(None);
+                    }
+                });
+                if let Some(choice) = pick {
+                    s.upload_to = choice;
+                    changed = true;
+                }
+                widgets::setting_row(ui, p, "Copy the link when an upload finishes", "The link replaces the image on the clipboard", |ui| {
+                    changed |= widgets::toggle(ui, p, &mut s.copy_link);
+                });
+
+                widgets::section(ui, p, "Your destinations");
+                let mut remove = None;
+                for (n, d) in s.destinations.iter().enumerate() {
+                    let host = d.url.split("://").nth(1).unwrap_or(&d.url).split('/').next().unwrap_or("").to_string();
+                    widgets::setting_row(ui, p, &d.name, &format!("{} {}", d.method, host), |ui| {
+                        if widgets::icon_button(ui, p, Icon::Trash2, "Remove").clicked() {
+                            remove = Some(n);
+                        }
+                    });
+                }
+                if let Some(n) = remove {
+                    let gone = s.destinations.remove(n);
+                    if s.upload_to.as_deref() == Some(gone.name.as_str()) {
+                        s.upload_to = None;
+                    }
+                    changed = true;
+                }
+                if s.destinations.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new("None yet. LawyerX reads ShareX custom uploader files, so an uploader you already use can be brought over as it is.").font(theme::ui(12.5)).color(p.dim));
+                }
+                ui.add_space(12.0);
+                if widgets::button(ui, p, ButtonKind::Normal, Some(Icon::Plus), "Import a ShareX uploader (.sxcu)…").clicked() {
+                    self.requests.push(Request::ImportDestination);
+                }
+                if let Some(notice) = self.notice.clone() {
+                    ui.add_space(10.0);
+                    ui.label(egui::RichText::new(notice).font(theme::ui(12.0)).color(p.dim));
+                }
+            }            if page == Page::Shortcuts {
             let rows: [(Action, &str, &str); 4] = [
                 (Action::Palette, "Open command palette", "Search captures and run any command from the keyboard"),
                 (Action::Region, "Capture region", "Drag an area, or click a window to take all of it"),

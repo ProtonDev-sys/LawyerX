@@ -170,6 +170,8 @@ pub struct App {
     modifiers: winit::keyboard::ModifiersState,
     pending_action: Option<(Action, Instant)>,
     pending_command: Option<palette::Command>,
+    /// The capture about to get its card is also being uploaded.
+    pending_upload: bool,
     system_dark: bool,
     hotkeys: Option<GlobalHotKeyManager>,
     hotkey_actions: HashMap<u32, Action>,
@@ -217,6 +219,7 @@ impl App {
             modifiers: Default::default(),
             pending_action: None,
             pending_command: None,
+            pending_upload: false,
             system_dark: true,
             hotkeys: None,
             hotkey_actions: HashMap::new(),
@@ -665,9 +668,11 @@ impl App {
                 clipboard_generation: generation,
                 remember: self.settings.history,
                 index_text: self.settings.index_text,
+                upload: self.settings.upload_destination().cloned(),
             });
         }
         if self.settings.show_card {
+            self.pending_upload = self.settings.upload_destination().is_some();
             self.pending_toast = Some((capture, generation.is_some()));
             let _ = self.proxy.send_event(UserEvent::Wake);
         }
@@ -869,7 +874,7 @@ impl App {
             }
         }
         let seconds = self.settings.card_seconds.clamp(1.0, 60.0);
-        self.toast = Some(Toast { capture, tex: None, copied, saved: None, error: None, deadline: Instant::now() + Duration::from_secs_f32(seconds), hovered: false });
+        self.toast = Some(Toast { capture, tex: None, copied, saved: None, error: None, deadline: Instant::now() + Duration::from_secs_f32(seconds), hovered: false, uploading: std::mem::take(&mut self.pending_upload), link: None, link_copied: false });
         if let Some(win) = self.wins.get_mut(&id) {
             win.window.set_outer_position(pos);
             let _ = win.window.request_inner_size(size);
@@ -918,8 +923,8 @@ impl App {
         if Instant::now() < t.deadline {
             return;
         }
-        if t.hovered {
-            // Reading it or about to click: give it another moment.
+        if t.hovered || t.uploading {
+            // Being read, about to be clicked, or still uploading: give it another moment.
             t.deadline = Instant::now() + Duration::from_millis(1500);
             let at = t.deadline;
             if let Some(id) = self.toast_window() {
@@ -1176,6 +1181,7 @@ impl App {
                     }
                 }
                 mainwin::Request::ThemeChanged => self.apply_theme(None),
+                mainwin::Request::ImportDestination => self.import_destination(),
                 mainwin::Request::Capture(action) => {
                     // Get the window out of the picture before capturing.
                     if let Some(w) = self.main_window().and_then(|id| self.wins.get(&id)) {
@@ -1188,8 +1194,36 @@ impl App {
         }
     }
 
-    fn service(&self, job: Job) {
-        if let Some(s) = &self.services {
+    /// Lets the user pick a ShareX custom uploader file and adds it as a destination.
+    fn import_destination(&mut self) {
+        let owner = self.main_window().and_then(|id| self.wins.get(&id)).map(|w| hwnd_of(&w.window).0 as isize).unwrap_or(0);
+        let Some(path) = wins::pick_file(owner, "Import a ShareX uploader", "ShareX custom uploader", "*.sxcu;*.json") else { return };
+        let notice = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|text| lx_core::upload::import_sxcu(&text).map_err(|e| e.to_string())) {
+            Ok((mut dest, warnings)) => {
+                if dest.name.trim().is_empty() {
+                    dest.name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Uploader".into());
+                }
+                let name = dest.name.clone();
+                self.settings.destinations.retain(|d| d.name != name);
+                self.settings.destinations.push(dest);
+                if let Err(e) = self.settings.save() {
+                    log::error!("could not save settings: {e}");
+                }
+                if warnings.is_empty() {
+                    format!("Added “{name}”.")
+                } else {
+                    format!("Added “{name}”. Not everything in the file is supported: {}", warnings.join("; "))
+                }
+            }
+            Err(e) => format!("That file could not be imported: {e}"),
+        };
+        if let Some(m) = self.main.as_mut() {
+            m.notice = Some(notice);
+        }
+        self.redraw_main();
+    }
+
+    fn service(&self, job: Job) {        if let Some(s) = &self.services {
             s.send(job);
         }
     }
@@ -1266,6 +1300,30 @@ impl App {
                 if let Some(m) = self.main.as_mut() {
                     m.refresh();
                     self.redraw_main();
+                }
+            }
+            Reply::Uploaded { destination, result } => {
+                let ok = result.is_ok();
+                let mut copied = false;
+                if let Ok(url) = &result {
+                    if self.settings.copy_link {
+                        copied = os::clipboard::set_text(url);
+                    }
+                }
+                if let Some(t) = self.toast.as_mut() {
+                    t.uploading = false;
+                    t.link_copied = copied;
+                    match result {
+                        Ok(url) => t.link = Some(url),
+                        Err(_) => t.error = Some(format!("Upload to {destination} failed")),
+                    }
+                    // Leave the outcome on screen long enough to read.
+                    t.deadline = Instant::now() + Duration::from_millis(if ok { 3000 } else { 6000 });
+                    let at = t.deadline;
+                    if let Some(w) = self.toast_window().and_then(|id| self.wins.get_mut(&id)) {
+                        w.repaint_at = Some(at);
+                        w.window.request_redraw();
+                    }
                 }
             }
             Reply::Recognized { tag, result } => {
@@ -1438,7 +1496,7 @@ impl App {
                         let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
                         let capture = Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: source };
                         if let Some(services) = &self.services {
-                            services.send(Job::Add { capture, save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.history, index_text: self.settings.index_text });
+                            services.send(Job::Add { capture, save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.history, index_text: self.settings.index_text, upload: None });
                         }
                     }
                 }

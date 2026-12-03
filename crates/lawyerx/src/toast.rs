@@ -26,6 +26,12 @@ pub struct Toast {
     pub error: Option<String>,
     pub deadline: Instant,
     pub hovered: bool,
+    /// An upload of this capture is in progress.
+    pub uploading: bool,
+    /// Link from a finished upload.
+    pub link: Option<String>,
+    /// The link was also put on the clipboard.
+    pub link_copied: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +99,8 @@ pub fn ui(ui: &mut egui::Ui, toast: &mut Toast, gpu: &mut Gpu, dark: bool) -> Op
     let y = foot.center().y;
     let (icon, text, ink) = match (&toast.error, toast.copied, &toast.saved) {
         (Some(e), _, _) => (Icon::Info, e.clone(), p.danger),
+        _ if toast.link.is_some() => (Icon::Link, if toast.link_copied { "Uploaded · link copied" } else { "Uploaded" }.to_string(), p.dim),
+        _ if toast.uploading => (Icon::Upload, "Uploading…".to_string(), p.dim),
         (None, true, Some(_)) => (Icon::Check, "Copied · Saved".to_string(), p.dim),
         (None, true, None) => (Icon::Check, "Copied".to_string(), p.dim),
         (None, false, Some(_)) => (Icon::Check, "Saved".to_string(), p.dim),

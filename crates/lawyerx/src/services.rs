@@ -13,6 +13,7 @@
 use crate::app::UserEvent;
 use crate::pipeline::{self, Capture};
 use lx_core::history::{Entry, History, MediaKind, NewEntry, Query};
+use lx_core::upload::{self, Destination};
 use lx_core::{encode, Bitmap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
@@ -22,7 +23,8 @@ use winit::event_loop::EventLoopProxy;
 
 pub enum Job {
     /// Record a new capture: optionally save it, add it to history, index its text.
-    Add { capture: Capture, save_dir: Option<PathBuf>, clipboard_generation: Option<u64>, remember: bool, index_text: bool },
+    Add { capture: Capture, save_dir: Option<PathBuf>, clipboard_generation: Option<u64>, remember: bool, index_text: bool, upload: Option<Destination> },
+    SetUrl { id: i64, url: String },
     Search { query: Query, serial: u64 },
     Thumbnail { id: i64 },
     /// Load the full image of a history entry (to edit or copy it).
@@ -54,6 +56,8 @@ pub enum Reply {
     /// The index changed (text recognised, entry deleted); open views should refresh.
     Changed,
     Recognized { tag: u64, result: Result<lx_core::ocr::OcrResult, String> },
+    /// An upload finished: the link, or a message safe to show.
+    Uploaded { destination: String, result: Result<String, String> },
 }
 
 #[derive(Clone)]
@@ -105,6 +109,7 @@ impl Services {
             })
             .ok();
 
+        let upload_tx = tx.clone();
         std::thread::Builder::new()
             .name("lx-store".into())
             .spawn(move || {
@@ -121,13 +126,15 @@ impl Services {
                 };
                 for job in rx {
                     match job {
-                        Job::Add { capture, save_dir, clipboard_generation, remember, index_text } => {
+                        Job::Add { capture, save_dir, clipboard_generation, remember, index_text, upload } => {
                             let t = Instant::now();
                             let mut path = None;
                             let mut error = None;
                             let mut bytes = 0u64;
-                            if let Some(dir) = save_dir {
-                                match save(&capture.bitmap, &dir, clipboard_generation) {
+                            // Encode once; the file, the clipboard and the upload share the bytes.
+                            let png = if save_dir.is_some() || upload.is_some() { encode::png_bytes(&capture.bitmap, encode::PngEffort::Fast).ok().map(Arc::new) } else { None };
+                            if let (Some(dir), Some(png)) = (save_dir, png.as_ref()) {
+                                match save(png, &dir, clipboard_generation) {
                                     Ok((p, n)) => {
                                         path = Some(p);
                                         bytes = n;
@@ -161,6 +168,10 @@ impl Services {
                                     Err(e) => log::error!("could not add capture to history: {e}"),
                                 }
                             }
+                            if let (Some(dest), Some(png)) = (upload, png) {
+                                let name = path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| pipeline::file_name(chrono::Local::now()));
+                                spawn_upload(dest, name, png, id, upload_tx.clone(), proxy.clone());
+                            }
                             reply(Reply::Added { id, path, error, ms: t.elapsed().as_secs_f64() * 1000.0 });
                             if id.is_some() {
                                 reply(Reply::Changed);
@@ -168,6 +179,12 @@ impl Services {
                         }
                         Job::Recognize { tag, bitmap } => {
                             let _ = ocr_tx.send(OcrJob::Read(tag, bitmap));
+                        }
+                        Job::SetUrl { id, url } => {
+                            if let Some(h) = history.as_ref() {
+                                let _ = h.set_url(id, Some(&url));
+                            }
+                            reply(Reply::Changed);
                         }
                         Job::SetText { id, text } => {
                             if let Some(h) = history.as_ref() {
@@ -231,9 +248,8 @@ impl Services {
     }
 }
 
-/// Encodes and writes a capture. Returns the path and the file size.
-fn save(bitmap: &Arc<Bitmap>, dir: &Path, clipboard_generation: Option<u64>) -> Result<(PathBuf, u64), String> {
-    let png = Arc::new(encode::png_bytes(bitmap, encode::PngEffort::Fast).map_err(|e| e.to_string())?);
+/// Writes an encoded capture. Returns the path and the file size.
+fn save(png: &Arc<Vec<u8>>, dir: &Path, clipboard_generation: Option<u64>) -> Result<(PathBuf, u64), String> {
     if let Some(generation) = clipboard_generation {
         // A paste of the "PNG" clipboard format now costs nothing.
         lx_platform::os::clipboard::provide_png(generation, png.clone());
@@ -244,4 +260,27 @@ fn save(bitmap: &Arc<Bitmap>, dir: &Path, clipboard_generation: Option<u64>) -> 
     let path = pipeline::unique_path(&dir, &pipeline::file_name(now));
     std::fs::write(&path, png.as_slice()).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok((path, png.len() as u64))
+}
+
+/// Uploads on its own thread: a slow server must not hold up saving or searching.
+fn spawn_upload(dest: Destination, name: String, png: Arc<Vec<u8>>, history_id: Option<i64>, store: Sender<Job>, proxy: EventLoopProxy<UserEvent>) {
+    let _ = std::thread::Builder::new().name("lx-upload".into()).spawn(move || {
+        let t = Instant::now();
+        let file = upload::File { name: &name, mime: "image/png", bytes: &png };
+        let result = match upload::upload(&dest, &file, std::time::Duration::from_secs(60)) {
+            Ok(done) => {
+                log::info!("uploaded to {} in {:.0} ms", dest.name, t.elapsed().as_secs_f64() * 1000.0);
+                if let Some(id) = history_id {
+                    let _ = store.send(Job::SetUrl { id, url: done.url.clone() });
+                }
+                Ok(done.url)
+            }
+            Err(e) => {
+                // `Display` of the error never includes the response body or credentials.
+                log::warn!("upload to {} failed: {e}", dest.name);
+                Err(e.to_string())
+            }
+        };
+        let _ = proxy.send_event(UserEvent::Service(Reply::Uploaded { destination: dest.name.clone(), result }));
+    });
 }

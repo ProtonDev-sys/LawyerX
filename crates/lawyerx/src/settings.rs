@@ -50,11 +50,18 @@ pub struct Settings {
     pub history: bool,
     /// Read the text in captures (on this machine) so history can be searched by it.
     pub index_text: bool,
+    /// Upload destinations the user has added. Nothing is uploaded unless one is
+    /// chosen in `upload_to`.
+    pub destinations: Vec<lx_core::upload::Destination>,
+    /// Name of the destination every capture is uploaded to, if any.
+    pub upload_to: Option<String>,
+    /// After an upload, put the link on the clipboard (replacing the image).
+    pub copy_link: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { hotkeys: Hotkeys::default(), theme: ThemePref::System, save_dir: None, copy_to_clipboard: true, save_to_disk: true, show_card: true, card_seconds: 5.0, history: true, index_text: true }
+        Self { hotkeys: Hotkeys::default(), theme: ThemePref::System, save_dir: None, copy_to_clipboard: true, save_to_disk: true, show_card: true, card_seconds: 5.0, history: true, index_text: true, destinations: Vec::new(), upload_to: None, copy_link: true }
     }
 }
 
@@ -104,6 +111,12 @@ impl Settings {
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)?;
         std::fs::rename(tmp, path)
+    }
+
+    /// The destination captures are uploaded to, when uploading is switched on.
+    pub fn upload_destination(&self) -> Option<&lx_core::upload::Destination> {
+        let name = self.upload_to.as_ref()?;
+        self.destinations.iter().find(|d| &d.name == name)
     }
 
     pub fn save_dir(&self) -> PathBuf {
