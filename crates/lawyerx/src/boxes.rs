@@ -62,6 +62,9 @@ pub enum Common {
     PrintSettings,
     /// Stats > Share: a picture of the Stats page through the after capture tasks.
     ShareStats,
+    /// Display diagnostics: read the displays again; save the report.
+    DiagnosticsRefresh,
+    DiagnosticsSave,
 }
 
 /// What to do with the answer.

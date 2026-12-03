@@ -36,6 +36,7 @@ $windows = @{
     'ColorPickerWindow' = 'Ported'
     'PrintWindow' = 'Ported'
     'StatsWindow' = 'Ported'
+    'DisplayDiagnosticsWindow' = 'Ported'
     'RegionCaptureWindow' = 'Old'
     'EditorWindow' = 'Old'
     'ScrollingCaptureWindow' = 'Old'

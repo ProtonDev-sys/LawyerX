@@ -139,6 +139,12 @@ pub fn mono_box(ui: &mut egui::Ui, sx: &Sx, rect: Rect, id: Id, text: &str, pad:
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body));
     child.set_clip_rect(body);
     let mut shown: &str = text;
+    let ink = sx.text;
+    // TextWrapping="NoWrap": long lines scroll sideways.
+    let mut layouter = |ui: &egui::Ui, t: &dyn egui::TextBuffer, _w: f32| {
+        let job = egui::text::LayoutJob::simple(t.as_str().to_owned(), theme::mono(12.0), ink, f32::INFINITY);
+        ui.ctx().fonts_mut(|f| f.layout_job(job))
+    };
     egui::ScrollArea::both().id_salt(id.with("scroll")).auto_shrink([false, false]).stick_to_bottom(caret_end).show(&mut child, |ui| {
         let out = egui::TextEdit::multiline(&mut shown)
             .id(id)
@@ -147,6 +153,7 @@ pub fn mono_box(ui: &mut egui::Ui, sx: &Sx, rect: Rect, id: Id, text: &str, pad:
             .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(pad.0, pad.1)))
             .min_size(body.size())
             .desired_width(f32::INFINITY)
+            .layouter(&mut layouter)
             .show(ui);
         let mut st = out.state.clone();
         st.clear_undoer();

@@ -327,3 +327,49 @@ capture tasks as a capture from "LawyerX".
 
 LawyerX: `crates/lawyerx/src/stats.rs` (counting and text), `crates/lawyerx/src/statswin.rs`. LawyerX's history
 does not record which uploader a file went to, so Destinations shows "No data yet". Dates use English formats.
+
+## 9. Display diagnostics (`DDW`, `DDC`, `MLV`)
+
+Window (`DDW.axaml:1-13`): title "ShareX - Display diagnostics", 900 x 740, Min 640 x 540, centred on the screen;
+one at a time (`DisplayDiagnosticsWindowIntegration.cs`). Opened from the main window's Debug > "Display
+diagnostics..." (`MainMenuBuilder.cs:570`). Escape closes. The report is read when it opens and on Refresh.
+
+Layout, margin 12,0,12,12, rows 8 apart:
+1. Toolbar (`tool-panel docked-top-toolbar`: padding 8, no top border, bottom corners 4): "Copy to clipboard"
+   (`ClipboardCopy`), "Save as .txt..." (`SaveAs`), and "Refresh" (`Refresh`) on the right; `compact` 34 high,
+   padding 10,4, icon and text 7 apart, 6 between.
+2. `tool-panel`, padding 16,14, rows 10 apart: the `Monitor` icon (20, `Accent.Icon`) beside "Display layout"
+   (`section-heading` 15) over "Include this report when you report a problem with scaling, multiple monitors or
+   captures in the wrong place." (secondary, wrapping); the layout view (200 high); the legend, centred, 18 apart,
+   12 px secondary text: "Primary monitor" (16 x 11, 2 px accent border), "Taskbar or app bar" (16 x 11 with a 3 px
+   strip at 30 % text), "Mouse cursor" (8 px accent dot).
+3. The report: `tool-panel` padding 1 around a read-only, unwrapped "Cascadia Mono, Consolas" 12 px box, padding 9.
+4. Status: `CircleCheck` (success) and the text (secondary, trimmed), fading in over 0.15 s, gone after 4 s:
+   "Copied the report to the clipboard." / "Saved the report to {path}".
+
+Layout view (`MLV`): the monitors scaled to fit with 8 px padding, each shrunk by 1.5 px (3 px gaps), corners
+min(6, a quarter of the shorter side), filled with `Control.Background.Hover`; the parts outside the working area
+(taskbars, app bars) shaded with the text colour at 30 %, at least 4 px; the border 2 px accent for the primary, 1 px
+text at 28 % otherwise; the number (SemiBold, 28 % of the shorter side, 11..30) with "W × H  ·  S%" (11 px) under it
+when it fits; the cursor an accent dot (r 4) ringed in the panel colour.
+
+Report (`DDC`): "ShareX display diagnostics", 26 "=", "Generated", then Findings (or "Nothing unusual detected."),
+then sections: the app, Windows (edition, Windows 11 from build 22000, version, build.UBR), DPI awareness (thread and
+process, system DPI, compatibility layers for the exe in HKCU and HKLM), Virtual screen (GDI, monitors combined,
+UI screens combined, capture bounds, counts, same display format), each Monitor N (name, device, adapter, bounds,
+working area and insets, display mode, scale, effective/angular/raw DPI, Windows scale factor, size in logical
+pixels, the UI toolkit's view), Arrangement (left of / right of / above / below with edge offsets, overlaps, gaps),
+Taskbars and app bars (main, secondary, other insets), Graphics adapters (with driver version and date), Cursor
+(position, physical position, monitor), This window, Recent capture windows, Capture settings. Labels are padded to
+30 characters after two spaces. Findings cover: not per-monitor v2, a DPI compatibility override, disagreeing
+desktop bounds, a different screen count, a desktop left of / above the primary, virtualised modes, rotation, the UI
+scale or position differing from Windows', mixed scaling (first), unaligned mixed-scale neighbours, overlaps, gaps,
+a non-bottom taskbar, unexplained app bars, a logical / physical cursor mismatch.
+
+Save (`DDW.cs:116-144`): "Save display diagnostics", file name "ShareX-display-diagnostics-yyyy-MM-dd-HHmmss.txt",
+"Text file (*.txt)"; an error is shown in a message box (Error).
+
+LawyerX: `crates/lawyerx/src/displaydiag.rs`, `crates/lx-platform/src/win/display.rs`. Where ShareX reports
+Avalonia's view LawyerX reports its own (its monitor list, scaling, refresh rate and HDR). Not reported: the display
+configuration's friendly name and connection type (the monitor's device name is used), and recent capture windows
+(LawyerX does not record them: "Not recorded by LawyerX.").

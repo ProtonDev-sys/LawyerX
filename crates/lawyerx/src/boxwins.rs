@@ -65,6 +65,8 @@ impl App {
                 self.boxes.show(crate::boxes::Kind::Color(p), Then::Nothing);
             }
             crate::boxes::Common::ShareStats => self.share_stats(),
+            crate::boxes::Common::DiagnosticsRefresh => self.diagnostics_refresh(),
+            crate::boxes::Common::DiagnosticsSave => self.diagnostics_save(),
             // ApplicationSettingsViewModel.cs:877-884: the active screen, preview only.
             crate::boxes::Common::PrintSettings => {
                 let cursor = wins::cursor_pos();
@@ -114,6 +116,55 @@ impl App {
             }
             Err(e) => log::warn!("could not read the stats picture: {e}"),
         }
+    }
+
+    /// DisplayDiagnosticsWindow.RefreshReport: what Windows and LawyerX see now.
+    fn diagnostics_refresh(&mut self) {
+        let win = self.dialog_window(Dialog::DisplayDiagnostics).and_then(|id| self.wins.get(&id));
+        let window = win.map(|w| {
+            let (b, d) = os::display::window_bounds_and_dpi(hwnd_of(&w.window).0 as isize);
+            (b, d, w.window.scale_factor() as f32)
+        });
+        let t = self.settings.task_doc();
+        let yn = |k: &str| if t.bool(k) { "Yes".to_string() } else { "No".to_string() };
+        let rc = |k: &str| yn(&format!("CaptureSettings.RegionCaptureOptions.{k}"));
+        let toast = t.str("GeneralSettings.ToastWindowMonitor").to_string();
+        let device = t.str("GeneralSettings.ToastWindowMonitorDeviceName").to_string();
+        let extra = crate::displaydiag::Extra {
+            generated: chrono::Local::now().format("%Y-%m-%d %H:%M:%S %:z").to_string(),
+            monitors: self.gfx.as_ref().map(|g| g.monitors()).unwrap_or_default(),
+            capture_bounds: self.gfx.as_ref().map(|g| g.virtual_desktop()).unwrap_or_default(),
+            window: window.unwrap_or((None, None, 1.0)),
+            capture: vec![
+                ("Show cursor", yn("CaptureSettings.ShowCursor")),
+                ("Capture transparent", yn("CaptureSettings.CaptureTransparent")),
+                ("HDR colour correction", yn("CaptureSettings.HDRScreenshotColorCorrection")),
+                ("Restrict to active monitor", rc("ActiveMonitorMode")),
+                ("Detect windows", rc("DetectWindows")),
+                ("Detect controls", rc("DetectControls")),
+                ("Show magnifier", rc("ShowMagnifier")),
+                ("Screen recorder", "LawyerX (native)".into()),
+                ("Toast monitor", if device.is_empty() { toast } else { format!("{toast} ({device})") }),
+            ],
+        };
+        let report = crate::displaydiag::build(&os::display::collect_info(), &extra);
+        self.dialogs.displaydiag.report = Some(report);
+        self.redraw_dialogs();
+    }
+
+    /// "Save as .txt..." (DisplayDiagnosticsWindow.axaml.cs:116-144).
+    fn diagnostics_save(&mut self) {
+        let Some(text) = self.dialogs.displaydiag.report.as_ref().map(|r| r.text.clone()) else { return };
+        let owner = self.dialog_window(Dialog::DisplayDiagnostics).and_then(|id| self.wins.get(&id)).map(|w| hwnd_of(&w.window).0 as isize).unwrap_or(0);
+        let name = format!("LawyerX-display-diagnostics-{}.txt", chrono::Local::now().format("%Y-%m-%d-%H%M%S"));
+        let Some(path) = wins::save_file(owner, "Save display diagnostics", &name, None, &[("Text file", "*.txt")], 0, "txt") else { return };
+        match std::fs::write(&path, text) {
+            Ok(()) => self.dialogs.displaydiag.status(format!("Saved the report to {}", path.display())),
+            Err(e) => {
+                self.boxes.ask(crate::boxes::Ask::message(e.to_string(), "LawyerX - Display diagnostics", crate::msgbox::Icon::Error), Then::Nothing);
+            }
+        }
+        self.redraw_dialogs();
     }
 
     /// The "Print image" after capture task (TaskHelpers.PrintImage, TaskHelpers.cs:735-753):

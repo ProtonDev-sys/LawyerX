@@ -1265,3 +1265,26 @@ fn shots_stats_window() {
     }
     rig.save("stats-share-light.png");
 }
+
+/// ShareX's Display diagnostics window for two monitors at different scales.
+#[test]
+#[ignore]
+fn shots_display_diagnostics() {
+    let (info, extra) = crate::displaydiag::tests::sample();
+    for (name, dark) in [("display-diagnostics.png", true), ("display-diagnostics-light.png", false)] {
+        let mut w = crate::displaydiag::DisplayDiagWin::default();
+        w.report = Some(crate::displaydiag::build(&info, &extra));
+        let (sw, sh) = crate::displaydiag::SIZE;
+        let Some(mut rig) = Rig::new(sw, sh, dark) else { return };
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| w.ui(ui, dark));
+        }
+        if !dark {
+            w.status("Copied the report to the clipboard.");
+            for _ in 0..2 {
+                rig.frame(vec![], |ui, _| w.ui(ui, dark));
+            }
+        }
+        rig.save(name);
+    }
+}

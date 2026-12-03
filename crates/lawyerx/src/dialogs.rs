@@ -35,6 +35,7 @@ pub fn title(d: Dialog) -> &'static str {
         Dialog::AutoCapture => "LawyerX - Auto capture",
         Dialog::ImportShareX => "LawyerX - Import from ShareX",
         Dialog::Stats => "LawyerX - Stats",
+        Dialog::DisplayDiagnostics => "LawyerX - Display diagnostics",
     }
 }
 
@@ -48,6 +49,7 @@ pub fn min_size(d: Dialog) -> (f32, f32) {
         Dialog::AutoCapture => (460.0, 430.0),
         Dialog::ImageHistory => (720.0, 500.0),
         Dialog::Stats => crate::statswin::MIN,
+        Dialog::DisplayDiagnostics => crate::displaydiag::MIN,
         _ => {
             let (w, h) = size(d);
             (w * 0.75, h * 0.75)
@@ -68,6 +70,7 @@ pub fn size(d: Dialog) -> (f32, f32) {
         Dialog::AutoCapture => (460.0, 430.0),
         Dialog::ImportShareX => (640.0, 600.0),
         Dialog::Stats => crate::statswin::SIZE,
+        Dialog::DisplayDiagnostics => crate::displaydiag::SIZE,
     }
 }
 
@@ -110,6 +113,8 @@ pub struct Dialogs {
     autocapture: crate::autocapture::AutoCaptureWin,
     /// ShareX's Stats window (its picture is taken by the app for Share).
     pub statswin: crate::statswin::StatsWin,
+    /// ShareX's Display diagnostics window (the app fills in its report).
+    pub displaydiag: crate::displaydiag::DisplayDiagWin,
     /// The auto capture run as the window shows it, its count, and the virtual screen.
     pub auto_running: Option<crate::autocapture::Running>,
     pub auto_total: u64,
@@ -189,6 +194,7 @@ impl Dialogs {
             aboutwin: Default::default(),
             autocapture: Default::default(),
             statswin: Default::default(),
+            displaydiag: Default::default(),
             auto_running: None,
             auto_total: 0,
             desktop: lx_core::Rect::default(),
@@ -246,6 +252,7 @@ impl Dialogs {
             Dialog::About => self.aboutwin = Default::default(),
             Dialog::AutoCapture => self.autocapture = Default::default(),
             Dialog::Stats => self.statswin = Default::default(),
+            Dialog::DisplayDiagnostics => self.displaydiag = Default::default(),
             Dialog::History => {
                 // A new window each time, as ShareX.
                 self.historywin = crate::historywin::HistoryWin::new();
@@ -343,6 +350,19 @@ impl Dialogs {
                         S::Load => Request::Search { query: Query { limit: 0, ..Default::default() }, serial: STATS_SERIAL },
                         S::Share => Request::Cmd(crate::commands::Cmd::Common(crate::boxes::Common::ShareStats)),
                         S::Close => Request::CloseDialog(Dialog::Stats),
+                    });
+                }
+            }
+            Dialog::DisplayDiagnostics => {
+                self.displaydiag.ui(ui, dark);
+                for r in std::mem::take(&mut self.displaydiag.requests) {
+                    use crate::displaydiag::DiagRequest as D;
+                    use crate::boxes::Common;
+                    self.requests.push(match r {
+                        D::Refresh => Request::Cmd(crate::commands::Cmd::Common(Common::DiagnosticsRefresh)),
+                        D::Copy(t) => Request::CopyText(t),
+                        D::Save(_) => Request::Cmd(crate::commands::Cmd::Common(Common::DiagnosticsSave)),
+                        D::Close => Request::CloseDialog(Dialog::DisplayDiagnostics),
                     });
                 }
             }

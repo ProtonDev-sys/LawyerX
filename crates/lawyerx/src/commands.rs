@@ -25,6 +25,8 @@ pub enum Dialog {
     ImportShareX,
     /// ShareX's Stats window.
     Stats,
+    /// ShareX's Display diagnostics window.
+    DisplayDiagnostics,
 }
 
 /// A flag in "After capture tasks" or "After upload tasks" (ShareX's flag name), or Capture >
@@ -350,7 +352,7 @@ impl Builder {
     pub fn debug(&mut self) -> Vec<Entry> {
         vec![
             self.item("file-text", "Show debug log...", Cmd::DebugLog),
-            Self::soon("monitor", "Display diagnostics..."),
+            self.item("monitor", "Display diagnostics...", Cmd::Dialog(Dialog::DisplayDiagnostics)),
             Self::soon("image-upload", "Test image upload"),
             Self::soon("file-upload", "Test text upload"),
             Self::soon("upload", "Test file upload"),

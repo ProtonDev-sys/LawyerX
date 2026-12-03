@@ -21,6 +21,7 @@ mod colors;
 mod commands;
 mod debuglog;
 mod dialogs;
+mod displaydiag;
 mod dlgui;
 mod editor;
 mod errorwin;
