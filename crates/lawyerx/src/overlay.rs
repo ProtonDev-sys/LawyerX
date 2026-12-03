@@ -34,6 +34,8 @@ pub enum Purpose {
     Pin,
     /// The text in the area is read and copied.
     Ocr,
+    /// QR codes in the area are read and copied.
+    QrCode,
     /// A click copies the colour under the pointer; there is no selection.
     ColorPicker,
     /// Drag to measure; the measurement stays until the next drag, Enter or C copies it.

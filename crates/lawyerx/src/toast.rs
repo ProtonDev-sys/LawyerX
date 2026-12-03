@@ -102,7 +102,8 @@ pub fn ui(ui: &mut egui::Ui, toast: &mut Toast, gpu: &mut Gpu, _dark: bool) -> O
 
     let resp = ui.interact(full, ui.scope_id().with("toast"), Sense::click_and_drag());
     let (text, is_error) = content_text(toast);
-    if resp.hovered() || is_error || toast.uploading {
+    // Results worth reading (a link, text read from the area, an error) stay visible.
+    if resp.hovered() || is_error || toast.uploading || toast.link.is_some() {
         let bar = ERect::from_min_size(inner.min, vec2(inner.width(), BAR_H.min(inner.height())));
         ui.painter().rect_filled(bar, 0.0, if is_error { Color32::from_rgba_unmultiplied(120, 20, 20, 200) } else { Color32::from_black_alpha(100) });
         let shown = crate::mainwin::truncate(ui.painter(), &text, theme::ui(12.5), bar.width() - 16.0);

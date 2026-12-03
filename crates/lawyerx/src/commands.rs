@@ -45,6 +45,7 @@ pub enum Cmd {
     /// Region capture whose result is pinned / read as text / used for its colour.
     PinRegion,
     OcrRegion,
+    QrScan,
     ScreenColorPicker,
     /// Measure on screen.
     Ruler,
@@ -159,6 +160,7 @@ impl Builder {
             self.item("image-editor", "Image editor...", Cmd::OpenImageEditor),
             Entry::Sep,
             self.item("text-recognition", "OCR...", Cmd::OcrRegion),
+            self.item("qr-scan", "Scan QR code...", Cmd::QrScan),
             Entry::Sep,
             self.keyed("search", "Command palette...", Cmd::Palette, &s.hotkeys.palette),
         ]

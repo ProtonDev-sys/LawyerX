@@ -57,6 +57,8 @@ pub enum UserEvent {
     TrayClick(bool),
     /// The pointer moved onto the tray icon; the menu is refreshed before it can open.
     TrayHover,
+    /// Text read from a selected area (QR codes), or why there was none.
+    TextResult(Box<Capture>, Result<String, String>),
     /// A recording was finalised (or failed).
     Recorded(Box<Capture>, Result<recording::Recorded, String>),
 }
@@ -238,6 +240,8 @@ pub struct App {
     pins: HashMap<u64, Pin>,
     next_pin: u64,
     pending_pin: Option<Capture>,
+    /// The area of a Tools > OCR request, shown with the text once it is read.
+    pending_ocr: Option<Capture>,
     /// Area of the last region screenshot, for "capture last region again".
     last_region: Option<Rect>,
     /// Screen area of the most recent capture, kept after its pixels are released.
@@ -274,7 +278,7 @@ enum Delayed {
 
 /// Commands that capture the screen, so the main window must leave it first.
 fn takes_screen(cmd: &Cmd) -> bool {
-    matches!(cmd, Cmd::Capture(_) | Cmd::CaptureMonitor(_) | Cmd::CaptureWindow(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::Workflow(_)) && !matches!(cmd, Cmd::Capture(Action::Palette | Action::Workflow(_)))
+    matches!(cmd, Cmd::Capture(_) | Cmd::CaptureMonitor(_) | Cmd::CaptureWindow(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::Workflow(_)) && !matches!(cmd, Cmd::Capture(Action::Palette | Action::Workflow(_)))
 }
 
 /// Text-recognition requests with this tag put the text on the clipboard.
@@ -394,6 +398,7 @@ impl App {
             pins: HashMap::new(),
             next_pin: 1,
             pending_pin: None,
+            pending_ocr: None,
             last_region: None,
             last_capture_rect: None,
             pin_rect_pending: None,
@@ -1024,7 +1029,19 @@ impl App {
                     self.pending_pin = Some(c);
                     let _ = self.proxy.send_event(UserEvent::Wake);
                 }
-                Purpose::Ocr => self.service(Job::Recognize { tag: COPY_TEXT_TAG, bitmap: c.bitmap.clone() }),
+                Purpose::Ocr => {
+                    // The toast shows what was read when the result comes back.
+                    self.pending_ocr = Some(c.clone());
+                    self.service(Job::Recognize { tag: COPY_TEXT_TAG, bitmap: c.bitmap.clone() });
+                }
+                Purpose::QrCode => {
+                    let proxy = self.proxy.clone();
+                    let _ = std::thread::Builder::new().name("lx-qr".into()).spawn(move || {
+                        let found = lx_core::qr::decode(&c.bitmap);
+                        let result = if found.is_empty() { Err("No QR code found in the area".to_string()) } else { Ok(found.join("\n")) };
+                        let _ = proxy.send_event(UserEvent::TextResult(Box::new(c), result));
+                    });
+                }
                 Purpose::Screenshot => {
                     self.last_region = Some(c.rect);
                     self.deliver(c, t)
@@ -1167,7 +1184,7 @@ impl App {
         match cmd {
             Cmd::Capture(a @ (Action::Region | Action::Fullscreen | Action::ActiveWindow | Action::LastRegion)) => self.schedule_capture(Cmd::Capture(a), Duration::ZERO),
             Cmd::Capture(a) => self.run_action(el, a),
-            Cmd::CaptureMonitor(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::ScreenColorPicker | Cmd::Ruler => self.schedule_capture(cmd, Duration::ZERO),
+            Cmd::CaptureMonitor(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler => self.schedule_capture(cmd, Duration::ZERO),
             Cmd::CaptureWindow(id) => {
                 // As ShareX: bring the window forward, give it a moment to draw, then capture it.
                 wins::bring_to_front(id as isize);
@@ -1246,6 +1263,7 @@ impl App {
             },
             Cmd::PinRegion => self.begin_region(el, Purpose::Pin),
             Cmd::OcrRegion => self.begin_region(el, Purpose::Ocr),
+            Cmd::QrScan => self.begin_region(el, Purpose::QrCode),
             Cmd::ScreenColorPicker => self.begin_region(el, Purpose::ColorPicker),
             Cmd::Ruler => self.begin_region(el, Purpose::Ruler),
             other => self.run_cmd(el, other),
@@ -1590,6 +1608,30 @@ impl App {
             wins::show_no_activate(hwnd_of(&win.window).0 as isize);
             win.repaint_at = Some(Instant::now() + Duration::from_secs_f32(seconds));
             win.window.request_redraw();
+        }
+    }
+
+    /// Copies text read from an area and shows the area in the toast, with the text (or
+    /// why there was none) along its top.
+    fn show_text_toast(&mut self, el: &ActiveEventLoop, capture: Capture, result: Result<String, String>) {
+        let copied = result.as_ref().map(|t| os::clipboard::set_text(t)).unwrap_or(false);
+        self.capture_seq += 1;
+        self.show_toast(el, capture, false);
+        if let Some(t) = self.toast.as_mut() {
+            match result {
+                Ok(text) => {
+                    t.link = Some(text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("  ·  "));
+                    t.link_copied = copied;
+                }
+                Err(e) => t.error = Some(e),
+            }
+            // Long enough to read.
+            t.deadline = Instant::now() + Duration::from_secs(6);
+            let at = t.deadline;
+            if let Some(w) = self.toast_window().and_then(|id| self.wins.get_mut(&id)) {
+                w.repaint_at = Some(at);
+                w.window.request_redraw();
+            }
         }
     }
 
@@ -2267,14 +2309,28 @@ impl App {
                     }
                 }
             }
-            Reply::Recognized { tag: COPY_TEXT_TAG, result } => match result {
-                Ok(ocr) if !ocr.text().trim().is_empty() => {
-                    os::clipboard::set_text(&ocr.text());
-                    log::info!("copied {} lines of recognised text", ocr.lines.len());
+            Reply::Recognized { tag: COPY_TEXT_TAG, result } => {
+                let shown = match result {
+                    Ok(ocr) if !ocr.text().trim().is_empty() => {
+                        let text = ocr.text();
+                        log::info!("copied {} lines of recognised text", ocr.lines.len());
+                        Ok(text)
+                    }
+                    Ok(_) => Err("No text found in the area".to_string()),
+                    Err(e) => {
+                        log::warn!("text recognition failed: {e}");
+                        Err("Text recognition failed".to_string())
+                    }
+                };
+                match self.pending_ocr.take() {
+                    Some(c) => self.show_text_toast(el, c, shown),
+                    None => {
+                        if let Ok(text) = &shown {
+                            os::clipboard::set_text(text);
+                        }
+                    }
                 }
-                Ok(_) => log::info!("no text found in the capture"),
-                Err(e) => log::warn!("text recognition failed: {e}"),
-            },
+            }
             Reply::Recognized { tag, result } => {
                 if let Some(editor) = self.editors.get_mut(&tag) {
                     editor.set_text_result(result);
@@ -2538,6 +2594,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::TrayClick(double) => self.tray_click(el, double),
             UserEvent::TrayHover => self.refresh_tray(),
             UserEvent::Recorded(capture, result) => self.recorded(el, *capture, result),
+            UserEvent::TextResult(capture, result) => self.show_text_toast(el, *capture, result),
             UserEvent::Service(reply) => self.service_reply(el, reply),
             UserEvent::Command(code) => match code {
                 command::SHOW => self.open_main(el),
