@@ -28,7 +28,7 @@ Set before measuring.
 | Metric | Target | Measured | Result |
 |---|---|---|---|
 | Hotkey to overlay visible (p95) | 50 ms | 16-32 ms from command arrival, one monitor; key press to compositor not yet measured | **Not yet shown.** Needs `bench/compare.ps1 -Run` |
-| Selection released to image on clipboard | 20 ms | Headless stages: 3.9 ms readback of a full 2560x1440 monitor, clipboard copy moved off the path. Was 16-31 ms in-app before; the remainder is not yet explained | **Pending**: the next hand test logs each stage |
+| Selection released to image on clipboard | 20 ms | Headless stages: 1.5 ms readback of a full 2560x1440 monitor, clipboard copy moved off the path (made real 1.5 ms later). Was 16-31 ms in-app before; the remainder is not yet explained | **Pending**: the next hand test logs each stage |
 | Capture to editor window visible | 100 ms | 22-30 ms | **Met** |
 | Cold start to ready | 150 ms | 55.5 ms in-process (median of 10), 98 ms timed from outside (three monitors); overlays warm shortly after | **Met**, stretch (100 ms) met too |
 | Idle memory | 40 MB | 36 MB private, 52 MB working set | **Met** for private memory; **missed** for working set |
