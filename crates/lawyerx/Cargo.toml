@@ -10,6 +10,10 @@ publish = false
 name = "lawyerx"
 path = "src/main.rs"
 
+[[bin]]
+name = "lx"
+path = "src/bin/lx.rs"
+
 [build-dependencies]
 embed-resource = "3"
 

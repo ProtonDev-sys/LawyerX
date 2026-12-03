@@ -11,7 +11,7 @@ pub mod record;
 pub mod video;
 pub mod wins;
 
-pub use capture::{capture_all, compose, CaptureJob, Frame};
+pub use capture::{capture_all, capture_area, compose, CaptureJob, Frame};
 pub use gfx::{Device, Gfx, Output};
 
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};

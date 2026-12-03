@@ -611,7 +611,7 @@ impl App {
         if os::ipc::take_display_changed() {
             gfx.invalidate_outputs();
         }
-        let frames = os::capture_all(gfx);
+        let frames = os::capture_area(gfx, rect);
         let desktop = gfx.virtual_desktop();
         let area = rect.and_then(|r| r.intersect(&desktop)).unwrap_or(desktop);
         let refs: Vec<&Frame> = frames.iter().collect();

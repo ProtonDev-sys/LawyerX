@@ -26,10 +26,27 @@ target\release\lawyerx.exe            # start the resident app (tray icon)
 target\release\lawyerx.exe region     # ask the running app for a region capture
 ```
 
-Other commands: `window`, `fullscreen`, `cancel`, `quit`.
+Other commands: `window`, `fullscreen`, `record`, `gif`, `palette`, `edit`, `pin`, `show`,
+`settings`, `cancel`, `quit`.
+
+### Command line: `lx`
+
+`lx.exe` is a console companion for scripts. Captures and text recognition run in it directly,
+with no window and no running app needed:
+
+```powershell
+lx capture region -2560,0,1280,720 -o shot.png   # a rectangle in screen pixels
+lx capture monitor 1 -o left.png
+lx capture window --time                         # timing to stderr
+lx ocr shot.png                                  # print the text in an image
+lx ocr region 0,0,800,200                        # ... or on screen
+lx monitors                                      # numbering and coordinates
+```
+
+Any app command also works through it (`lx region`, `lx record`), sent to the running LawyerX.
 
 Default hotkeys: `PrintScreen` region, `Alt+PrintScreen` active window, `Ctrl+PrintScreen` all
-screens. They are set in `settings.json` (see [docs/architecture.md](docs/architecture.md) for where
+screens, `Shift+PrintScreen` record, `Ctrl+Shift+PrintScreen` GIF, `Alt+Shift+Space` command palette. They are set in `settings.json` (see [docs/architecture.md](docs/architecture.md) for where
 that lives).
 
 ## Documentation

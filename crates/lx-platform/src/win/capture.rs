@@ -171,6 +171,12 @@ const DUPLICATION_DEADLINE: std::time::Duration = std::time::Duration::from_mill
 
 impl CaptureJob {
     pub fn start(gfx: &mut Gfx) -> Self {
+        Self::start_for(gfx, None)
+    }
+
+    /// Like `start`, but only monitors that overlap `area` are captured; the others
+    /// are skipped at no cost. `None` means every monitor.
+    pub fn start_for(gfx: &mut Gfx, area: Option<Rect>) -> Self {
         if let Err(e) = gfx.refresh_outputs() {
             log::error!("display enumeration failed: {e}");
         }
@@ -178,6 +184,9 @@ impl CaptureJob {
             .outputs()
             .iter()
             .map(|out| {
+                if area.map(|a| a.intersect(&out.info.rect).is_none()).unwrap_or(false) {
+                    return Slot::Taken;
+                }
                 if out.rotation != DXGI_MODE_ROTATION_IDENTITY && out.rotation != DXGI_MODE_ROTATION_UNSPECIFIED {
                     return Slot::Fallback;
                 }
@@ -285,7 +294,12 @@ fn try_take(gfx: &Gfx, out: &Output, dup: &IDXGIOutputDuplication) -> Result<Opt
 /// Freezes every monitor and waits until all are captured. Frames are returned left to
 /// right. Use `CaptureJob` directly to act on each monitor as soon as it is ready.
 pub fn capture_all(gfx: &mut Gfx) -> Vec<Frame> {
-    let mut job = CaptureJob::start(gfx);
+    capture_area(gfx, None)
+}
+
+/// Captures the monitors that overlap `area` (all of them for `None`).
+pub fn capture_area(gfx: &mut Gfx, area: Option<Rect>) -> Vec<Frame> {
+    let mut job = CaptureJob::start_for(gfx, area);
     let mut frames: Vec<(usize, Frame)> = Vec::new();
     while job.pending() {
         frames.extend(job.poll(gfx));
