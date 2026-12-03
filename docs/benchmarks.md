@@ -65,26 +65,67 @@ machine was in use. Measured 2026-12-03 with `tools/dev.ps1 -Release`.
 | GIF conversion, 2.4 s of 800x450 at 15 fps | 471 ms, 349 KB | 1 |
 | Recording CPU, 1280x720 at 60 fps, hardware H.264 | 6.8% of one core, 0 dropped frames | 1 |
 
-Memory (working set / private bytes):
+### All three monitors, nothing on screen
 
-| State | Result |
+Measured 2026-12-03 with no window shown and no input (other work was running on the
+machine). The settings folder was temporary, there was no tray icon (`LAWYERX_TEST_NOTRAY`), and
+the release build was used.
+
+| Metric | Result | Runs |
+|---|---|---|
+| Launch to ready, timed from outside | first 702 ms (cold file cache), then median 188 ms (161-204) | 11 |
+| Launch to ready, in-process | median 159 ms (137-174) | 10 |
+| Idle, 5 s after start | 52 MB working set, 36 MB private, 30 threads | 1 |
+| CPU over 30 s idle | 0 ms | 1 |
+| Executable | 11.1 MB, one file (ShareX 22.5 install: 571 MB in 1,763 files) | |
+
+### Command-line capture (`lx capture`, nothing on screen)
+
+A new process each time, so creating the graphics device is included.
+
+| Area | Capture | PNG encode | Total, process start to file written |
+|---|---|---|---|
+| 1280x720 region | 62-70 ms | 5-6 ms | 77-87 ms |
+| One 2560x1440 monitor | 62 ms | 20 ms | 158 ms |
+| All three monitors, 7680x1440 | 114 ms | 57 ms | 181 ms |
+
+### Memory, by stage (`memprobe`, headless)
+
+`cargo test -p lawyerx --release memprobe -- --ignored --nocapture`. Figures are private bytes.
+
+| Stage | Change |
+|---|---|
+| Direct3D device (driver) | +22-27 MB |
+| Renderer | +2-3 MB |
+| Each window's interface context, text drawn | +0.4 to +8 MB (7 contexts: about 20 MB) |
+| A 2560x1440 GPU surface | +15 MB, given back on close (it was kept before the fix) |
+| Editor on a 2560x1440 capture | +29 MB, all 29 MB given back on close (none before) |
+
+Before the fix, closed windows' GPU memory stayed charged to the process, because the driver
+pools freed allocations. `Gfx::release_unused` now waits for the GPU to finish, then calls
+`IDXGIDevice3::Trim`. Textures are uploaded through a staging copy, because textures created
+with initial data were never handed back.
+
+In the running app, before that fix (one monitor):
+
+| State | Working set / private |
 |---|---|
 | Idle, 4-6 s after start | 44 MB / 29 MB |
-| After 5 overlays | 52 MB / 52 MB |
 | After a capture, card closed | 72 MB / 58 MB |
 | Editor open on a 2560x1440 capture | 103 MB / 106 MB |
-| CPU while idle (10 s, after use) | 0.000 s |
-
-The idle figure meets the 40 MB private-memory target; the working set does not (44 MB). Memory
-after use stays raised. The GPU driver keeps freed allocations in its pools, and the post-capture
-card's window is kept for reuse. See roadmap.
 ## Not measured yet
 
-- **Head-to-head with ShareX 22.5.0.** The harness (`bench/latency`) is written: it presses the
-  hotkey with SendInput and takes "overlay visible" from the compositor's own present timestamp,
-  so both apps are timed by Windows, not by themselves. It has to flash every screen and move the
-  pointer, so it waits for a moment when the machine is free. Until it runs, LawyerX makes no
-  claim against ShareX.
+- **Head-to-head with ShareX 22.5.0.** Ready to run as one command when nothing else uses the
+  screens. With ShareX and LawyerX both quit, run:
+
+  ```powershell
+  .\bench\compare.ps1 -Run
+  ```
+
+  Without `-Run` it only checks and prints the plan. It triggers both apps the same way, through
+  their own command line, and times them by the compositor and the clipboard, not by the apps.
+  ShareX runs with `-sandbox` and uploads are blocked during the run. The report goes to
+  `bench/results/compare-<date>.md`. Until it has run, LawyerX makes no speed claim against ShareX.
 - Hotkey to overlay with all three monitors, externally timed.
 - Selection release to clipboard, externally timed.
 - Selection frame pacing while dragging.

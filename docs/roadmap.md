@@ -26,6 +26,9 @@ Updated 2026-12-03.
   capture. The file goes on the clipboard as a file, into history, and to the upload destination.
 - Pin to screen (overlay P, card, editor, palette, `lawyerx pin`): opens where it was taken; drag,
   wheel zoom, Esc closes. Capture last region again.
+- Workflows: named captures with their own shortcut, delay and steps (copy, save, upload, editor,
+  pin, copy text, card). Delayed region capture (3 or 10 s) from the palette.
+- `lx.exe` console tool: capture to file, OCR, monitor list, app commands. Works with no window.
 - First-run welcome with the shortcuts, and a check of whether Windows owns Print Screen.
 - Executable icon, version info and manifest (per-monitor DPI v2, long paths, UTF-8).
 - GDI fallback when Desktop Duplication is unavailable.
@@ -42,17 +45,16 @@ Updated 2026-12-03.
 
 ## Next, in order
 
-1. Head-to-head benchmark against ShareX with `bench/latency`, when every screen can be used.
+1. Run `bench/compare.ps1 -Run` (head-to-head with ShareX) when every screen can be used.
 2. Colour picker mode, ruler, capture delay.
-3. Workflows: named capture plus task lists bound to their own hotkeys.
 4. Drag the capture card into other apps.
 5. HDR capture path (FP16 duplication, tone-map with the display's SDR white level).
 6. Installer, executable icon, update check that is off by default.
 7. macOS and Linux backends (see platforms.md).
 ## Known gaps and debts
 
-- Memory rises after use (idle 29 MB private, 58 MB after a capture, 106 MB with the editor open)
-  and does not fully come back down.
+- Each window has its own interface context (fonts, glyph atlas): about 20 MB for seven windows.
+  Sharing one context across windows would save most of it.
 - Shaders are compiled at start (5 ms). Could be precompiled.
 - Rotated monitors use the slower GDI path.
 - DRM-protected video captures as black. This is Windows' doing and cannot be worked around.

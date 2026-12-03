@@ -102,3 +102,29 @@ the roadmap, not done blind.
 `lawyerx region` posts a command to the resident instance through a hidden window. It is the
 command-line interface, and it is how tests drive the app without injecting keystrokes into
 whatever the user is doing.
+
+## D12. Give GPU memory back when a window closes
+
+A tray app spends most of its life idle, so what it holds while idle matters more than its peak.
+The AMD driver pools freed allocations and keeps charging them to the process. Closing the
+editor once left 29 MB behind for good (`memprobe`). `Gfx::release_unused` runs after any window
+closes: it waits up to 50 ms for the GPU to finish with released resources, then calls
+`IDXGIDevice3::Trim`. Textures are uploaded through a staging copy, because ones created with
+initial data were never released, trim or not.
+
+## D13. GIFs are recorded as video, then converted
+
+Colour quantisation is the expensive part of a GIF. Doing it per frame while recording would
+compete with whatever is being recorded. LawyerX records an MP4 with the hardware encoder
+(about 7% of one core at 720p60), then decodes it with Media Foundation and quantises after
+recording stops: 0.5 s for a 2.4 s clip. ShareX converts in the same order, using ffmpeg;
+LawyerX needs no external tool.
+
+## D14. How the ShareX comparison is made fair
+
+Both apps are triggered the same way, through their own command line (`lawyerx region`,
+`ShareX -RectangleRegion`). Both are timed by Windows: overlay visible is the compositor's
+present timestamp, and on clipboard is the clipboard sequence number. LawyerX's hotkey path is
+measured as well, and reported separately. ShareX runs with `-sandbox`, so it uses its own
+defaults and none of the user's settings. Uploads are blocked with ShareX's documented
+`DisableUpload` registry switch for the length of the run.
