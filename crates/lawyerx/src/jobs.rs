@@ -143,7 +143,6 @@ impl Job {
             Job::OCR => CaptureKind::Ocr,
             Job::QRCodeScanRegion => CaptureKind::QrScan,
             Job::ScreenColorPicker => CaptureKind::ColorPicker,
-            Job::Ruler => CaptureKind::Ruler,
             Job::PinToScreenFromScreen => CaptureKind::PinRegion,
             Job::ClipboardUpload => CaptureKind::UploadClipboard,
             _ => return None,
@@ -157,6 +156,10 @@ impl Job {
             Job::ImageEditor => Cmd::OpenImageEditor,
             Job::QRCode => Cmd::QrFromClipboard,
             Job::PinToScreenFromFile => Cmd::PinFile,
+            Job::PinToScreen => Cmd::Dialog(Dialog::PinToScreen),
+            // ShareX's Measure window, not a region capture.
+            Job::Ruler => Cmd::Ruler,
+            Job::BackgroundRemover => Cmd::Dialog(Dialog::BackgroundRemover),
             Job::AutoCapture => Cmd::ToggleAutoCapture,
             Job::StartAutoCapture => Cmd::SetAutoCapture(true),
             Job::StopAutoCapture => Cmd::SetAutoCapture(false),

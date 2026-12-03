@@ -34,6 +34,9 @@ pub fn title(d: Dialog) -> &'static str {
         Dialog::DebugLog => "LawyerX - Debug log",
         Dialog::AutoCapture => "LawyerX - Auto capture",
         Dialog::ImportShareX => "LawyerX - Import from ShareX",
+        Dialog::PinToScreen => "LawyerX - Pin to Screen",
+        Dialog::PinOptions(_) => "LawyerX - Pin to Screen options",
+        Dialog::BackgroundRemover => "LawyerX - Background Remover",
     }
 }
 
@@ -46,6 +49,10 @@ pub fn min_size(d: Dialog) -> (f32, f32) {
         // Not resizable in ShareX.
         Dialog::AutoCapture => (460.0, 430.0),
         Dialog::ImageHistory => (720.0, 500.0),
+        Dialog::PinOptions(_) => crate::pinopts::MIN_SIZE,
+        Dialog::BackgroundRemover => crate::bgremove::MIN_SIZE,
+        // Not resizable in ShareX.
+        Dialog::PinToScreen => size(d),
         _ => {
             let (w, h) = size(d);
             (w * 0.75, h * 0.75)
@@ -65,6 +72,9 @@ pub fn size(d: Dialog) -> (f32, f32) {
         Dialog::DebugLog => (850.0, 600.0),
         Dialog::AutoCapture => (460.0, 430.0),
         Dialog::ImportShareX => (640.0, 600.0),
+        Dialog::PinToScreen => (crate::pinstart::WIDTH, 16.0 + 67.0 + 12.0 + 88.0 + 16.0),
+        Dialog::PinOptions(_) => crate::pinopts::SIZE,
+        Dialog::BackgroundRemover => crate::bgremove::SIZE,
     }
 }
 
@@ -105,6 +115,12 @@ pub struct Dialogs {
     debuglog: crate::debuglog::DebugLogWin,
     aboutwin: crate::about::AboutWin,
     autocapture: crate::autocapture::AutoCaptureWin,
+    /// The Pin to screen window.
+    pub pinstart: crate::pinstart::PinStartWin,
+    /// The open pin options window and its pin.
+    pub pinopts: Option<(u64, crate::pinopts::PinOptsWin)>,
+    /// The Background remover window.
+    pub bgremove: crate::bgremove::BgRemoverWin,
     /// The auto capture run as the window shows it, its count, and the virtual screen.
     pub auto_running: Option<crate::autocapture::Running>,
     pub auto_total: u64,
@@ -182,6 +198,9 @@ impl Dialogs {
             debuglog: Default::default(),
             aboutwin: Default::default(),
             autocapture: Default::default(),
+            pinstart: Default::default(),
+            pinopts: None,
+            bgremove: Default::default(),
             auto_running: None,
             auto_total: 0,
             desktop: lx_core::Rect::default(),
@@ -231,6 +250,14 @@ impl Dialogs {
             // The clicker is never saved: a new game with every window.
             Dialog::About => self.aboutwin = Default::default(),
             Dialog::AutoCapture => self.autocapture = Default::default(),
+            Dialog::PinToScreen => self.pinstart = Default::default(),
+            // A new window each time (its textures went with its surface; the worker ends).
+            Dialog::BackgroundRemover => self.bgremove = Default::default(),
+            Dialog::PinOptions(pid) => {
+                if self.pinopts.as_ref().is_some_and(|(p, _)| *p == pid) {
+                    self.pinopts = None;
+                }
+            }
             Dialog::History => {
                 // A new window each time, as ShareX.
                 self.historywin = crate::historywin::HistoryWin::new();
@@ -319,6 +346,31 @@ impl Dialogs {
                 }
             }
             Dialog::ImportShareX => self.import_sharex(ui, full, s, &p),
+            Dialog::PinToScreen => {
+                self.pinstart.show(ui, dark);
+                for r in std::mem::take(&mut self.pinstart.requests) {
+                    self.requests.push(Request::PinStart(r));
+                }
+            }
+            Dialog::BackgroundRemover => {
+                self.bgremove.show(ui, gpu, s, dark);
+                for r in std::mem::take(&mut self.bgremove.requests) {
+                    use crate::bgremove::BgRequest as B;
+                    self.requests.push(match r {
+                        B::OpenPath(p) => Request::OpenPath(p),
+                        B::SaveSettings => Request::SaveSettings,
+                        r => Request::BgRemover(r),
+                    });
+                }
+            }
+            Dialog::PinOptions(pid) => {
+                if let Some((p, w)) = self.pinopts.as_mut().filter(|(p, _)| *p == pid) {
+                    w.show(ui, dark);
+                    for r in std::mem::take(&mut w.requests) {
+                        self.requests.push(Request::PinOptions(*p, r));
+                    }
+                }
+            }
         }
     }
 

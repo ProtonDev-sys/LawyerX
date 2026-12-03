@@ -73,6 +73,12 @@ pub enum Request {
     WorkflowsReplaced,
     /// Close this dialog window (Escape in Hotkey settings, as ShareX).
     CloseDialog(crate::commands::Dialog),
+    /// From the Pin to screen window.
+    PinStart(crate::pinstart::StartRequest),
+    /// From a pin's options window.
+    PinOptions(u64, crate::pinopts::OptsRequest),
+    /// From the Background remover window.
+    BgRemover(crate::bgremove::BgRequest),
 }
 
 /// What the main window's title bar and edges ask of its window.

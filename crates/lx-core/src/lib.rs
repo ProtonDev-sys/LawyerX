@@ -6,6 +6,7 @@
 
 pub mod annotate;
 pub mod beautify;
+pub mod bgremove;
 pub mod bitmap;
 pub mod fastpng;
 pub mod qr;

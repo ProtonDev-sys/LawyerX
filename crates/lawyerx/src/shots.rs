@@ -1074,3 +1074,138 @@ fn shots_after_capture_window() {
     rig.save("after-capture-url.png");
 }
 
+
+/// A pinned image at 100% with the toolbar (pointer over it), then at 150% minimised and with
+/// no border; the Pin to screen options and the Pin to screen window, with an error.
+#[test]
+#[ignore]
+fn shots_pin_windows() {
+    use crate::pin::{Pin, PinOptions};
+    use crate::pipeline::Capture;
+    let mut b = Bitmap::new(420, 260);
+    for y in 0..260u32 {
+        for x in 0..420u32 {
+            b.set_pixel(x, y, [(x * 255 / 420) as u8, (y * 255 / 260) as u8, 160, 255]);
+        }
+    }
+    let capture = Capture { bitmap: std::sync::Arc::new(b), rect: Rect::new(0, 0, 420, 260), app: String::new(), title: String::new() };
+    let mut pin = Pin::new(capture, PinOptions::default(), None);
+    let (w, h) = pin.window_px(1.0);
+    let Some(mut rig) = Rig::new(w as f32, h as f32, true) else { return };
+    for ev in hover(pos2(200.0, 150.0)) {
+        rig.frame(ev, |ui, gpu| {
+            pin.ui(ui, gpu, true);
+        });
+    }
+    rig.save("pin.png");
+
+    pin.toggle_minimized();
+    let (w, h) = pin.window_px(1.0);
+    let Some(mut rig) = Rig::new(w as f32, h as f32, true) else { return };
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| {
+            pin.ui(ui, gpu, true);
+        });
+    }
+    rig.save("pin-minimized.png");
+
+    let mut opts = crate::pinopts::PinOptsWin::new(PinOptions::default());
+    let Some(mut rig) = Rig::new(crate::pinopts::SIZE.0, crate::pinopts::SIZE.1, true) else { return };
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, _| opts.show(ui, true));
+    }
+    rig.save("pin-options.png");
+    let Some(mut rig) = Rig::new(crate::pinopts::SIZE.0, crate::pinopts::SIZE.1, false) else { return };
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, _| opts.show(ui, false));
+    }
+    rig.save("pin-options-light.png");
+
+    let mut start = crate::pinstart::PinStartWin::default();
+    let (sw, sh) = dialogs::size(Dialog::PinToScreen);
+    let Some(mut rig) = Rig::new(sw, sh, true) else { return };
+    for ev in hover(pos2(100.0, 140.0)) {
+        rig.frame(ev, |ui, _| start.show(ui, true));
+    }
+    rig.save("pin-start.png");
+    start.error = crate::pinstart::NO_REGION.into();
+    let h = start.height(&rig.ctx);
+    let Some(mut rig) = Rig::new(sw, h, true) else { return };
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, _| start.show(ui, true));
+    }
+    rig.save("pin-start-error.png");
+}
+
+/// The Measure window over a made-up screen: a kept line, a snapped box and the hover line.
+#[test]
+#[ignore]
+fn shots_ruler_window() {
+    use crate::ruler::Session;
+    let (w, h) = (900u32, 560u32);
+    let mut b = Bitmap::filled(w, h, [0xF3, 0xF3, 0xF3, 255]);
+    let mut fill = |r: Rect, c: [u8; 4]| {
+        for y in r.y..r.y + r.h {
+            for x in r.x..r.x + r.w {
+                b.set_pixel(x as u32, y as u32, c);
+            }
+        }
+    };
+    fill(Rect::new(0, 0, 900, 48), [0x30, 0x30, 0x30, 255]);
+    fill(Rect::new(60, 110, 340, 200), [0xE0, 0x9A, 0x3B, 255]);
+    fill(Rect::new(480, 140, 300, 120), [0x55, 0x99, 0x22, 255]);
+    fill(Rect::new(500, 330, 180, 40), [0xFF, 0xFF, 0xFF, 255]);
+    let mut s = Session::new(Rect::new(0, 0, w as i32, h as i32), &b, vec![Rect::new(0, 0, w as i32, h as i32)]);
+    s.ruler.press_left(lx_core::Point::new(200, 200));
+    s.ruler.release_left(lx_core::Point::new(200, 200));
+    s.ruler.press_left(lx_core::Point::new(470, 120));
+    s.ruler.pointer_moved(lx_core::Point::new(800, 280));
+    s.ruler.release_left(lx_core::Point::new(800, 280));
+    s.ruler.set_axis(crate::ruler::Axis::Vertical);
+    let Some(mut rig) = Rig::new(w as f32, h as f32, true) else { return };
+    for ev in hover(pos2(590.0, 200.0)) {
+        rig.frame(ev, |ui, gpu| {
+            s.ui(0, ui, gpu, true);
+        });
+    }
+    rig.save("ruler.png");
+}
+
+/// The Background remover: empty (no models, the guide button lit), then an image with its
+/// result half compared, and the notification.
+#[test]
+#[ignore]
+fn shots_background_remover_window() {
+    use crate::bgremove::BgRemoverWin;
+    let dir = std::env::temp_dir().join(format!("lx-bg-shot-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut s = settings();
+    let mut w = BgRemoverWin::new(dir.clone());
+    let (sw, sh) = crate::bgremove::SIZE;
+    let Some(mut rig) = Rig::new(sw, sh, true) else { return };
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| w.show(ui, gpu, &mut s, true));
+    }
+    rig.save("bg-remover.png");
+    std::fs::write(dir.join("u2netp.onnx"), vec![0u8; 4_574_861]).unwrap();
+    let mut w = BgRemoverWin::new(dir.clone());
+    let mut src = Bitmap::filled(640, 420, [0x40, 0x90, 0x30, 255]);
+    let mut out = Bitmap::filled(640, 420, [0, 0, 0, 0]);
+    for y in 0..420u32 {
+        for x in 0..640u32 {
+            let (dx, dy) = (x as f32 - 320.0, y as f32 - 210.0);
+            if dx * dx / 160.0f32.powi(2) + dy * dy / 150.0f32.powi(2) < 1.0 {
+                src.set_pixel(x, y, [0x30, 0x60, 0xE0, 255]);
+                out.set_pixel(x, y, [0x30, 0x60, 0xE0, 255]);
+            }
+        }
+    }
+    w.set_images(r"C:\Users\me\Pictures\photo.jpg", src, Some(out), 0.45);
+    w.notify_for_test("Background removed in 412 ms.");
+    let Some(mut rig) = Rig::new(sw, sh, true) else { return };
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| w.show(ui, gpu, &mut s, true));
+    }
+    rig.save("bg-remover-result.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}

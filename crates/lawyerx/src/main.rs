@@ -12,6 +12,7 @@ mod aftercapture;
 mod actionedit;
 mod app;
 mod autocapture;
+mod bgremove;
 mod appsettings;
 mod appwin;
 mod bind;
@@ -33,9 +34,12 @@ mod mainwin;
 mod overlay;
 mod palette;
 mod pin;
+mod pinopts;
+mod pinstart;
 mod pipeline;
 mod recbar;
 mod recsetup;
+mod ruler;
 mod services;
 mod settings;
 mod settingsui;
@@ -46,6 +50,7 @@ mod sx;
 #[cfg(test)]
 mod shots;
 mod theme;
+mod toolctl;
 mod toast;
 mod widgets;
 

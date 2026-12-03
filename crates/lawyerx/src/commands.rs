@@ -23,6 +23,12 @@ pub enum Dialog {
     AutoCapture,
     /// Bring hotkeys, settings, uploaders and history over from ShareX.
     ImportShareX,
+    /// ShareX's Pin to screen window (the PinToScreen hotkey).
+    PinToScreen,
+    /// ShareX's Pin to screen options window, for the pin with this number.
+    PinOptions(u64),
+    /// ShareX's Background remover window.
+    BackgroundRemover,
 }
 
 /// A flag in "After capture tasks" or "After upload tasks" (ShareX's flag name), or Capture >

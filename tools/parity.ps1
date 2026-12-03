@@ -31,9 +31,14 @@ $windows = @{
     'RegionCaptureWindow' = 'Old'
     'EditorWindow' = 'Old'
     'ScrollingCaptureWindow' = 'Old'
+    'PinToScreenWindow' = 'Ported'
+    'PinToScreenOptionsWindow' = 'Ported'
+    'PinToScreenStartupWindow' = 'Ported'
+    'RulerWindow' = 'Ported'
+    'BackgroundRemoverWindow' = 'Ported'
 }
 # Hotkey tasks LawyerX can run (HotkeyType names; jobs.rs Job::supported).
-$jobs = 'FileUpload','ClipboardUpload','PrintScreen','ActiveWindow','CustomWindow','ActiveMonitor','RectangleRegion','RectangleTransparent','CustomRegion','LastRegion','ScrollingCapture','AutoCapture','ScreenRecorder','ScreenRecorderGIF','ScreenColorPicker','Ruler','PinToScreenFromScreen','PinToScreenFromFile','ImageEditor','StartAutoCapture','StopAutoCapture','ScreenRecorderActiveWindow','ScreenRecorderCustomRegion','StartScreenRecorder','ScreenRecorderGIFActiveWindow','ScreenRecorderGIFCustomRegion','StartScreenRecorderGIF','StopScreenRecording','PauseScreenRecording','AbortScreenRecording','PinToScreenFromClipboard','PinToScreenCloseAll','ActiveWindowTopMost','OCR','QRCode','QRCodeScanRegion','DisableHotkeys','OpenMainWindow','OpenScreenshotsFolder','OpenHistory','OpenImageHistory','ExitShareX','ToggleTrayMenu'
+$jobs = 'FileUpload','ClipboardUpload','PrintScreen','ActiveWindow','CustomWindow','ActiveMonitor','RectangleRegion','RectangleTransparent','CustomRegion','LastRegion','ScrollingCapture','AutoCapture','ScreenRecorder','ScreenRecorderGIF','ScreenColorPicker','Ruler','PinToScreen','PinToScreenFromScreen','PinToScreenFromFile','BackgroundRemover','ImageEditor','StartAutoCapture','StopAutoCapture','ScreenRecorderActiveWindow','ScreenRecorderCustomRegion','StartScreenRecorder','ScreenRecorderGIFActiveWindow','ScreenRecorderGIFCustomRegion','StartScreenRecorderGIF','StopScreenRecording','PauseScreenRecording','AbortScreenRecording','PinToScreenFromClipboard','PinToScreenCloseAll','ActiveWindowTopMost','OCR','QRCode','QRCodeScanRegion','DisableHotkeys','OpenMainWindow','OpenScreenshotsFolder','OpenHistory','OpenImageHistory','ExitShareX','ToggleTrayMenu'
 $after_capture = 'ShowAfterCaptureWindow','BeautifyImage','AnnotateImage','CopyImageToClipboard','PinToScreen','SaveImageToFile','SaveImageToFileWithDialog','SaveThumbnailImageToFile','PerformActions','CopyFileToClipboard','CopyFilePathToClipboard','CopyFolderPathToClipboard','ShowInExplorer','DoOCR','UploadImageToHost','DeleteFile'
 $after_upload = 'CopyURLToClipboard','OpenURL'
 $destinations = 'CustomImageUploader','CustomTextUploader','CustomFileUploader'

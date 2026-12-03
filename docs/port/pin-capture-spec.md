@@ -28,7 +28,7 @@ Shared styles (`ShareX.Avalonia/Theming/ToolStyles.axaml`, `ControlStyles.axaml`
 
 ## 1. Pinned image window (`PinToScreenWindow`)
 
-### 1.1 Opening (`PTM:12-28`, `TH:2209-2330`)
+### 1.1 Opening (`PTM:35-59`, `TH:2209-2330`)
 
 - `PinToScreenManager.Pin(imageData, options, copyImage, location?)` makes a new window per image and keeps it in a set
   for Close all. Empty data does nothing.
@@ -90,7 +90,7 @@ not drag. Horizontal, spacing 2, `picker-button`s 32 high:
 - Scale changes resize around the centre when `KeepCenterLocation` (default true), else keep the top-left.
 - ResetImage: scale 100, opacity 100.
 
-### 1.6 Options (`PTC:12-29`)
+### 1.6 Options (`PTC:31-48`)
 
 | Field | Default | Range |
 |---|---|---|
@@ -112,8 +112,11 @@ not drag. Horizontal, spacing 2, `picker-button`s 32 high:
 
 ### 1.7 LawyerX differences
 
-- LawyerX's old pin (zoom 10-800 %, hover strip with Edit, native right-click menu, Esc/double-click closes) is replaced by
-  this behaviour. Right-click closes as ShareX does.
+- LawyerX's old pin (zoom 10-800 %, hover strip with Edit, native right-click menu with Save/Upload/OCR, Esc and
+  double-click to close) is replaced by this behaviour. Right-click closes as ShareX does.
+- Windows here have no per-pixel transparency, so the 10 px transparent shadow margin is the system's own window
+  shadow (Shadow option on/off); a pin from the screen is placed with only the border as inset.
+- No notification sounds (LawyerX plays none yet).
 
 ---
 
@@ -148,7 +151,7 @@ Right column:
 Row 1 (columns `*,Auto,Auto` spacing 8): hint text "Mouse wheel changes scale, Ctrl + mouse wheel changes opacity."
 (Text.Secondary, margin top 4), buttons **Save** and **Cancel**.
 
-### 2.3 Behaviour (`PTOVM:50-110`)
+### 2.3 Behaviour (`PTOVM:74-119`)
 
 Edits a copy. Save writes every field back (casts to int) and closes with true; the pin re-applies (topmost, opacity,
 background, border, shadow, interpolation, size). Cancel / window close discards.
@@ -177,7 +180,7 @@ Background.Main, margin 16:
    All disabled while busy.
 3. Error text (margin top 12), visible when not empty, normal weight, colour `TaskMode.Cancel.Border`, wraps.
 
-### 3.3 Behaviour (`PTSVM:30-81`, `PTS.cs:47-78`)
+### 3.3 Behaviour (`PTSVM:54-105`, `PTS.cs:47-77`)
 
 - Select region: the window hides, waits 200 ms, runs region capture. Cancelled: error "No region selected." and the window
   shows again. Selected: pins at the region's location.
@@ -232,6 +235,10 @@ the accent; black for the default). Accent pen 2 px.
 - Status capsule: 16 right-down of the pointer, flipped left/up near the edges.
 
 LawyerX's old ruler (a region overlay purpose) stays in the overlay code; the Ruler hotkey and menu item open this window.
+
+LawyerX difference: no per-pixel transparency, so each monitor gets its own window showing the screenshot the
+measurements come from (ShareX shows the live desktop through a transparent window but measures the same screenshot).
+Labels are kept inside their monitor's window.
 
 ---
 
@@ -290,8 +297,9 @@ Background.Main, margin 16, rows `Auto,*,Auto` spacing 12. `remover-panel` = Bac
 - Save and Save as are enabled only after processing, not while processing or saving.
 - Options (`ToolsSettings.BackgroundRemoverOptions`): SelectedModelFileName, SelectedDevice (Auto/GPU/CPU), written on change.
 
-LawyerX: the models folder is `%APPDATA%\LawyerX\Models` (ShareX's `PersonalFolder\Models`). WebP save is greyed
-("Not in LawyerX yet") as LawyerX has no WebP encoder; Save on a .webp source goes to Save as.
+LawyerX: the models folder is `%APPDATA%\LawyerX\Models` (ShareX's `PersonalFolder\Models`). Saving is PNG only (no WebP
+encoder here): Save as offers PNG, and Save on a .webp source goes to Save as. Errors (a model Windows ML cannot load, a
+failed run) show in the notification as well as the log; ShareX only logs them. Verified with rembg's u2netp.onnx.
 
 ---
 
