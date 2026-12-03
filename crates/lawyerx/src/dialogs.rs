@@ -36,6 +36,7 @@ pub fn title(d: Dialog) -> &'static str {
         Dialog::ImportShareX => "LawyerX - Import from ShareX",
         Dialog::Stats => "LawyerX - Stats",
         Dialog::DisplayDiagnostics => "LawyerX - Display diagnostics",
+        Dialog::IconPackPrompt => "Choose your icons",
     }
 }
 
@@ -50,6 +51,8 @@ pub fn min_size(d: Dialog) -> (f32, f32) {
         Dialog::ImageHistory => (720.0, 500.0),
         Dialog::Stats => crate::statswin::MIN,
         Dialog::DisplayDiagnostics => crate::displaydiag::MIN,
+        // Not resizable in ShareX.
+        Dialog::IconPackPrompt => (crate::iconpack::WIDTH, crate::iconpack::HEIGHT),
         _ => {
             let (w, h) = size(d);
             (w * 0.75, h * 0.75)
@@ -71,6 +74,7 @@ pub fn size(d: Dialog) -> (f32, f32) {
         Dialog::ImportShareX => (640.0, 600.0),
         Dialog::Stats => crate::statswin::SIZE,
         Dialog::DisplayDiagnostics => crate::displaydiag::SIZE,
+        Dialog::IconPackPrompt => (crate::iconpack::WIDTH, crate::iconpack::HEIGHT),
     }
 }
 
@@ -115,6 +119,7 @@ pub struct Dialogs {
     pub statswin: crate::statswin::StatsWin,
     /// ShareX's Display diagnostics window (the app fills in its report).
     pub displaydiag: crate::displaydiag::DisplayDiagWin,
+    iconpack: crate::iconpack::IconPackPrompt,
     /// The auto capture run as the window shows it, its count, and the virtual screen.
     pub auto_running: Option<crate::autocapture::Running>,
     pub auto_total: u64,
@@ -195,6 +200,7 @@ impl Dialogs {
             autocapture: Default::default(),
             statswin: Default::default(),
             displaydiag: Default::default(),
+            iconpack: Default::default(),
             auto_running: None,
             auto_total: 0,
             desktop: lx_core::Rect::default(),
@@ -351,6 +357,26 @@ impl Dialogs {
                         S::Share => Request::Cmd(crate::commands::Cmd::Common(crate::boxes::Common::ShareStats)),
                         S::Close => Request::CloseDialog(Dialog::Stats),
                     });
+                }
+            }
+            Dialog::IconPackPrompt => {
+                // IPP.cs:131-136: asked once (ShareX notes it when the window closes).
+                if s.app_doc().bool("ShowIconPackPrompt") {
+                    s.app_mut().set("ShowIconPackPrompt", false);
+                    self.requests.push(Request::SaveSettings);
+                }
+                let legacy = s.app_doc().str("ThemeOptions.IconPack") == "Legacy";
+                self.iconpack.ui(ui, legacy, dark);
+                for r in std::mem::take(&mut self.iconpack.requests) {
+                    match r {
+                        // Applied at once, so the windows behind change too (IPP.cs:111-115).
+                        crate::iconpack::PackRequest::Choose(l) => {
+                            s.app_mut().set("ThemeOptions.IconPack", if l { "Legacy" } else { "Modern" });
+                            self.requests.push(Request::SaveSettings);
+                            self.requests.push(Request::ThemeChanged);
+                        }
+                        crate::iconpack::PackRequest::Close => self.requests.push(Request::CloseDialog(Dialog::IconPackPrompt)),
+                    }
                 }
             }
             Dialog::DisplayDiagnostics => {

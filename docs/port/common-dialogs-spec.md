@@ -373,3 +373,44 @@ LawyerX: `crates/lawyerx/src/displaydiag.rs`, `crates/lx-platform/src/win/displa
 Avalonia's view LawyerX reports its own (its monitor list, scaling, refresh rate and HDR). Not reported: the display
 configuration's friendly name and connection type (the monitor's device name is used), and recent capture windows
 (LawyerX does not record them: "Not recorded by LawyerX.").
+
+## 10. Icon pack prompt (`IPP`)
+
+Window (`IPP.axaml:1-14`): title "Choose your icons", Width 620, `SizeToContent="Height"`, not resizable, in the
+taskbar, centred on its owner (the main window).
+
+Layout (`IPP.axaml:76-161`):
+1. Header: `Background.Toolbar`, padding 18,14; a 40 px tile (8 px corners, `Background.Panel`) with the `Theme`
+   icon (20, `Accent.Icon`); 12 apart, "Choose your icons" (19 SemiBold, `Text`) over "ShareX has new icons. Pick the
+   look you prefer." (secondary, wrapping), 2 apart.
+2. Two cards, margin 18,16,18,0, 12 apart (`Button.pack-card`: `Background.Panel`, 2 px border, `Accent.Border` when
+   selected, 10 px corners, padding 12; the hover fill on hover). Each: a preview (`Background.Main`, 8 px corners,
+   padding 10,12) of eight icons in four columns (22 px, margin 0,6, `Text`) drawn in that card's pack (Region,
+   Screen recording, Image upload, Image editor, Clipboard, History, Screen color picker, Settings); 10 below, the
+   pack's name (15 SemiBold) with a `CircleCheck` (18, `Accent.Icon`) on the right when selected; 10 below, its line
+   (12, secondary, wrapping): Modern "Clean line icons that follow your theme colors.", Legacy "Colorful, detailed
+   icons in a classic style."
+3. Margin 18,16,18,18: "You can change this anytime in Application settings." (11, secondary, wrapping) and
+   "Continue" (primary, default; 8 px corners, MinHeight 38, padding 20,6, SemiBold).
+
+Behaviour (`IPP.cs`): clicking a card sets `ThemeOptions.IconPack` at once (every window changes); Continue closes;
+on close `ShowIconPackPrompt` is cleared and the settings saved. Shown once with the main window while
+`ShowIconPackPrompt` is set (when ShareX starts hidden, the first time the main window opens).
+
+Icon packs (`ShareX.Icons/README.md`, `LegacyIcons.cs`): every icon has the same key in both packs; Legacy icons are
+full colour and some have a "-white" version used on dark backgrounds (a light foreground); the title bar buttons
+(and the photo / pixel editors) always use Modern.
+
+LawyerX: `crates/lawyerx/src/iconpack.rs`; both packs are embedded (`res/modern`, `res/legacy`) and
+`crates/lawyerx/src/icons.rs` draws the chosen one. Application settings > Theme > "Icon pack" is now live. The
+subtitle reads "LawyerX has new icons. Pick the look you prefer."
+
+## 11. Downloader and UpdateMessage (not ported)
+
+`DownloaderWindow` (560 x 310, "File downloader": download a file with progress and speed, verify an installer's
+signature, Install) and `UpdateMessageWindow` (400 wide, "ShareX update is available": current and latest version,
+View changelog, Yes / No) are only opened by ShareX's update checker (`UpdateChecker.cs:97`,
+`GitHubUpdateManager.cs:83-88`, About's and the tray's "Check for updates", `TaskHelpers.cs:2830-2849`) and by the
+FFmpeg download (`FFmpegDownloader.cs`, `FFmpegGitHubDownloader.cs`). LawyerX has no auto-updater and never
+downloads FFmpeg (it uses one already on the PC), so nothing would open these windows; they are not ported, and
+nothing in LawyerX points to them (no "Check for updates" entries are shown).

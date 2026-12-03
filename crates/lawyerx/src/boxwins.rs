@@ -342,6 +342,15 @@ impl App {
         }
     }
 
+    /// Application settings > Theme > Icon pack (ThemeOptions.IconPack), in every window at once.
+    pub(super) fn sync_icon_pack(&mut self) {
+        if crate::icons::set_legacy(self.settings.app_doc().str("ThemeOptions.IconPack") == "Legacy") {
+            for w in self.wins.values() {
+                w.window.request_redraw();
+            }
+        }
+    }
+
     /// ShareX's ErrorWindow for the crash the last run ended with (errorwin::save_crash), with
     /// that run's log.
     pub(super) fn show_last_crash(&mut self) {

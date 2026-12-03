@@ -42,6 +42,8 @@ pub struct Report {
     pub text: String,
     pub monitors: Vec<LayoutMonitor>,
     pub cursor: Option<Point>,
+    /// DisplayDiagnosticsResult.Findings (also in the text).
+    #[allow(dead_code)]
     pub findings: Vec<String>,
 }
 

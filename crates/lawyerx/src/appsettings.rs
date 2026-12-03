@@ -66,6 +66,7 @@ pub const HONOURED: &[&str] = &[
     "TrayMiddleClickAction",
     "ThemeOptions.UseSystemTheme",
     "ThemeOptions.Theme",
+    "ThemeOptions.IconPack",
     "UseCustomScreenshotsPath",
     "CustomScreenshotsPath",
     "SaveImageSubFolderPattern",

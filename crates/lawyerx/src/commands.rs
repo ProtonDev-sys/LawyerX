@@ -27,6 +27,8 @@ pub enum Dialog {
     Stats,
     /// ShareX's Display diagnostics window.
     DisplayDiagnostics,
+    /// ShareX's icon pack prompt, shown once with the main window.
+    IconPackPrompt,
 }
 
 /// A flag in "After capture tasks" or "After upload tasks" (ShareX's flag name), or Capture >

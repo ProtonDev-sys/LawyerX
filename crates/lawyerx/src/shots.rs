@@ -1288,3 +1288,17 @@ fn shots_display_diagnostics() {
         rig.save(name);
     }
 }
+
+/// ShareX's icon pack prompt, Modern chosen (dark), then Legacy (light).
+#[test]
+#[ignore]
+fn shots_icon_pack_prompt() {
+    for (name, legacy, dark) in [("icon-pack-prompt.png", false, true), ("icon-pack-prompt-legacy-light.png", true, false)] {
+        let Some(mut rig) = Rig::new(crate::iconpack::WIDTH, crate::iconpack::HEIGHT, dark) else { return };
+        let mut w = crate::iconpack::IconPackPrompt::default();
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| w.ui(ui, legacy, dark));
+        }
+        rig.save(name);
+    }
+}

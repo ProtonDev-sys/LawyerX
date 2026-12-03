@@ -11,7 +11,8 @@ $ref = Join-Path $root 'reference\sharex'
 if (-not (Test-Path $ref)) { throw "ShareX's source is not at reference\sharex (git worktree add --detach reference/sharex upstream/master)" }
 
 # Status of each ShareX window in LawyerX: Ported (1:1 from the .axaml), Old (exists, classic look,
-# not yet ported), or Missing. Windows not listed are Missing.
+# not yet ported), Not needed (only ShareX's updater opens it; LawyerX has none), or Missing. Windows
+# not listed are Missing.
 $windows = @{
     'MainWindow' = 'Ported'
     'HotkeySettingsWindow' = 'Ported'
@@ -37,6 +38,9 @@ $windows = @{
     'PrintWindow' = 'Ported'
     'StatsWindow' = 'Ported'
     'DisplayDiagnosticsWindow' = 'Ported'
+    'IconPackPromptWindow' = 'Ported'
+    'DownloaderWindow' = 'Not needed'
+    'UpdateMessageWindow' = 'Not needed'
     'RegionCaptureWindow' = 'Old'
     'EditorWindow' = 'Old'
     'ScrollingCaptureWindow' = 'Old'

@@ -28,6 +28,7 @@ mod errorwin;
 mod gfx;
 mod historywin;
 mod hotkeys;
+mod iconpack;
 mod icons;
 mod imageviewer;
 mod inputbox;

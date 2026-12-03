@@ -664,6 +664,7 @@ impl App {
             ms(t_waited - t_other),
             ms(t.elapsed() - t_waited),
         );
+        self.sync_icon_pack();
         self.show_last_crash();
     }
 
@@ -3582,7 +3583,12 @@ impl App {
                     w.window.set_decorations(false);
                     w.window.set_undecorated_shadow(true);
                 }
-                self.show_new(id)
+                self.show_new(id);
+                // IconPackPromptWindow.ShowOnceWithMainWindow.
+                if self.settings.app_doc().bool("ShowIconPackPrompt") {
+                    self.pending_cmds.push(Cmd::Dialog(Dialog::IconPackPrompt));
+                    let _ = self.proxy.send_event(UserEvent::Wake);
+                }
             }
             None => self.main = None,
         }
@@ -3869,6 +3875,7 @@ impl App {
     /// Recomputes dark or light from settings (and the system, when following it) and
     /// restyles every open window.
     fn apply_theme(&mut self, system_dark: Option<bool>) {
+        self.sync_icon_pack();
         let dark = match self.settings.app().theme {
             ThemePref::Dark => true,
             ThemePref::Light => false,
