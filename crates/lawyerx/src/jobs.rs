@@ -180,6 +180,7 @@ impl Job {
             Job::IndexFolder => Cmd::IndexFolder,
             Job::ClipboardViewer => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::ClipboardViewer)),
             Job::MonitorTest => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::MonitorTest)),
+            Job::NetworkMonitor => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::NetworkMonitor)),
             Job::ExitShareX => Cmd::Exit,
             _ => return None,
         })

@@ -270,7 +270,7 @@ impl Builder {
                 self.item("clipboard-viewer", "Clipboard viewer...", Cmd::Dialog(Dialog::Tool(Tool::ClipboardViewer))),
                 Self::soon("inspect-window", "Inspect window..."),
                 self.item("monitor-test", "Monitor test...", Cmd::Dialog(Dialog::Tool(Tool::MonitorTest))),
-                Self::soon("activity", "Network monitor..."),
+                self.item("activity", "Network monitor...", Cmd::Dialog(Dialog::Tool(Tool::NetworkMonitor))),
             ]),
         ]
     }

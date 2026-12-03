@@ -30,6 +30,7 @@ mod logger;
 mod logo;
 mod memprobe;
 mod monitortest;
+mod netmon;
 mod menus;
 mod mainwin;
 mod overlay;

@@ -1035,3 +1035,34 @@ fn shots_monitor_test() {
         rig.save(name);
     }
 }
+
+/// ShareX's Network monitor with a made-up hour: latency, two drops, the events.
+#[test]
+#[ignore]
+fn shots_network_monitor() {
+    use lx_core::netmon::{Event, Sample};
+    let now = chrono::Local::now().timestamp_millis();
+    let samples: Vec<Sample> = (0..150)
+        .map(|i| {
+            let at = now - (150 - i) * 2000;
+            let down = (40..44).contains(&i) || (110..112).contains(&i);
+            Sample { at_ms: at, success: !down, latency: (!down).then_some(12.0 + ((i * 7) % 23) as f64 + if i % 31 == 0 { 40.0 } else { 0.0 }) }
+        })
+        .collect();
+    let events = vec![
+        Event { at_ms: now - 38 * 2000, connected: true },
+        Event { at_ms: now - 40 * 2000, connected: false },
+        Event { at_ms: now - 106 * 2000, connected: true },
+        Event { at_ms: now - 110 * 2000, connected: false },
+        Event { at_ms: now - 150 * 2000, connected: true },
+    ];
+    for (name, dark, empty) in [("network-monitor.png", true, false), ("network-monitor-light.png", false, false), ("network-monitor-empty.png", true, true)] {
+        let Some(mut rig) = Rig::new(1080.0, 760.0, dark) else { return };
+        let mut w = if empty { crate::netmon::NetMonWin::sample(vec![], vec![], None) } else { crate::netmon::NetMonWin::sample(samples.clone(), events.clone(), Some(true)) };
+        let mut out = crate::tools::Out::default();
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| w.show(ui, dark, &mut out));
+        }
+        rig.save(name);
+    }
+}

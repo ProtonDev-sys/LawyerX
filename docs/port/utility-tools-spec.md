@@ -334,3 +334,62 @@ Files: `MonitorTest/MonitorTestWindow.axaml` (`MTW.axaml`), `.axaml.cs` (`MTW.cs
 - The colour flyout is LawyerX's own compact colour view (a saturation and value square, a hue strip, the hex value);
   Avalonia's ColorView also has palette and component tabs that are not reproduced.
 - The pattern is drawn as a texture at the screen's own pixels, so one-pixel cells stay sharp at any scale.
+
+## 6. Network monitor
+
+Files: `NetworkMonitor/NetworkMonitorWindow.axaml` (`NMW.axaml`), `.axaml.cs`, `NetworkMonitorViewModel.cs` (`NMVM`),
+`NetworkMonitorProbe.cs`, `NetworkMonitorEventLog.cs`, `NetworkMonitorContracts.cs`,
+`ShareX.Tools/Controls/NetworkMonitorChart.cs` (`NMC`). Opened by `TaskHelpers.OpenNetworkMonitor`
+(`ShareX/TaskHelpers.cs:1787-1798`) for the `NetworkMonitor` hotkey task and Tools > Network monitor...; one window,
+brought forward when opened again (`ToolsIntegration.cs:115-134`). The log file is `<Logs>/NetworkMonitor.log`.
+
+### 6.1 Window
+
+- Title "ShareX - Network Monitor"; 1080 x 760, min 840 x 620, centred. Margin 16, rows `Auto,Auto,*,1.15*`, spacing 12.
+- Row 0, `tool-panel` (`NMW.axaml:93-144`), grid `*,Auto,Auto,Auto` spacing 8: a status dot (11, radius 6, margin
+  8,0,6,0; `Text.Secondary`, `Status.Success` when connected, `Status.Error` when disconnected; on every probe it
+  pulses: opacity 1, 0.2 at 35 %, 1 at 70 % over 0.6 s) and the status text (18 SemiBold, 14 from the dot):
+  "Checking...", "Connected.", "Disconnected.", "Paused"; "Target" over a 235 wide combo; "Check every" over a 78
+  wide combo (labels `metric-label`: Normal, `Text.Secondary`, spacing 3); at the bottom "Start" (`play`) or "Pause"
+  (`pause`), icon and text 7 apart.
+- Row 1: four `metric-card`s (panel fill, border 1, radius 6, padding 14,11), spacing 10: a `metric-label` over the
+  value (21 SemiBold), spacing 2: Current latency, Average latency, Availability, Disconnects.
+- Row 2, `tool-panel` padding 0: header (margin 12,10): `line-chart` icon (`Accent.Icon`) and "Latency history" 8
+  apart; "Range" label and a 150 wide combo (Last 5 minutes, Last 15 minutes, Last hour, Last 6 hours, Session).
+  The chart, margin 10,0,10,10.
+- Row 3, `tool-panel` padding 0: header (margin 12,10): `list-restart` icon and "Connection events"; "Copy all"
+  (`copy`), "Clear log" (`trash`), both enabled with events; "Open log..." (`file-text`). A column bar
+  (`Background.Toolbar`, borders, margin 10,7, columns 165 and *, spacing 12): "Date", "Status". The list: rows
+  padded 10,8 with a bottom border; the date (Normal) and the status (SemiBold, `Status.Success` / `Status.Error`);
+  selected rows take the accent fill. With no events: `activity` 34 over "No connection changes recorded yet."
+  (spacing 7).
+
+### 6.2 Behaviour (`NMVM`, `NetworkMonitorProbe.cs`)
+
+- Monitoring starts when the window opens. Each round: probe; if it failed and the state is not already
+  disconnected, wait 1 s and probe again; then record the result; then wait the interval (default 2 s; 1, 2, 5, 10,
+  30 s). Pause stops (status "Paused" only if nothing was settled yet).
+- A probe pings every server of the target at once (two second timeout) and the fastest answer wins. Targets:
+  Automatic (recommended) = Cloudflare 1.1.1.1, Google DNS 8.8.8.8, Quad9 9.9.9.9; or one of them.
+- Every probe is a sample (kept 24 hours); the cards: current latency "{0:0} ms" or "—"; average and availability
+  ("{0:0.0}%") over the samples in the chosen range; disconnects = disconnect events.
+- A change of state inserts an event at the top (at most 1000) and appends "yyyy-MM-dd HH:mm:ss - Connected." to the
+  log. The list shows the date as "G" (e.g. 12/3/2026 10:44:56 PM).
+- Copy all: the events oldest first, one log line each. Clear log empties the log file, then the list. Open log...
+  creates the file if needed and opens it.
+
+### 6.3 Chart (`NMC`)
+
+- Nothing under 120 x 80. Plot area: from (52, 12), size (w - 64, h - 42). Colours: text (142,148,158), grid
+  (142,148,158) at alpha 55, good line (48,187,108), failure (235,78,78), 2 px lines.
+- The span: the range back from now, or for Session from the first sample (a minute when none); under a second it
+  becomes the last minute. No samples in it: "No latency samples yet." (12) centred.
+- Scale: the highest good latency rounded up to 25, at least 50; five grid lines with "{0:0} ms" labels (11) at
+  (2, y - 7); times ("t", e.g. 10:43 PM) under the left, centre and right.
+- Samples are joined by lines; a failed sample sits on the bottom line; a segment is red unless both ends succeeded.
+
+### 6.4 LawyerX
+
+- Pings use Windows' ICMP API (`IcmpSendEcho`) on worker threads. ShareX's "no network interface" check is not made
+  (it only changes an error text the window never shows).
+- The log is `NetworkMonitor.log` in LawyerX's `logs` folder.

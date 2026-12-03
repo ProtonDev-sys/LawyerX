@@ -14,6 +14,7 @@ pub enum Tool {
     DirectoryIndexer,
     ClipboardViewer,
     MonitorTest,
+    NetworkMonitor,
 }
 
 impl Tool {
@@ -29,6 +30,7 @@ impl Tool {
             Tool::DirectoryIndexer => "LawyerX - Directory Indexer",
             Tool::ClipboardViewer => "LawyerX - Clipboard Viewer",
             Tool::MonitorTest => "LawyerX - Monitor Test",
+            Tool::NetworkMonitor => "LawyerX - Network Monitor",
         }
     }
 
@@ -39,6 +41,7 @@ impl Tool {
             Tool::DirectoryIndexer => (980.0, 680.0),
             Tool::ClipboardViewer => (900.0, 580.0),
             Tool::MonitorTest => (1200.0, 760.0),
+            Tool::NetworkMonitor => (1080.0, 760.0),
         }
     }
 
@@ -49,6 +52,7 @@ impl Tool {
             Tool::DirectoryIndexer => (820.0, 580.0),
             Tool::ClipboardViewer => (720.0, 460.0),
             Tool::MonitorTest => (100.0, 100.0),
+            Tool::NetworkMonitor => (840.0, 620.0),
         }
     }
 }
@@ -116,6 +120,7 @@ pub struct Tools {
     dirindex: crate::dirindex::DirIndexWin,
     clipview: crate::clipview::ClipViewWin,
     monitortest: crate::monitortest::MonitorTestWin,
+    netmon: crate::netmon::NetMonWin,
 }
 
 impl Tools {
@@ -126,6 +131,7 @@ impl Tools {
             Tool::DirectoryIndexer => self.dirindex.show(ui, s, dark, &mut out),
             Tool::ClipboardViewer => self.clipview.show(ui, dark),
             Tool::MonitorTest => self.monitortest.show(ui, dark, &mut out),
+            Tool::NetworkMonitor => self.netmon.show(ui, dark, &mut out),
         }
         requests.append(&mut out.requests);
     }
@@ -137,6 +143,7 @@ impl Tools {
             Tool::DirectoryIndexer => self.dirindex = Default::default(),
             Tool::ClipboardViewer => self.clipview = Default::default(),
             Tool::MonitorTest => self.monitortest = Default::default(),
+            Tool::NetworkMonitor => self.netmon = Default::default(),
         }
     }
 

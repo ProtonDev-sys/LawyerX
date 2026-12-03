@@ -17,6 +17,7 @@ pub mod gifenc;
 pub mod hash;
 pub mod indexer;
 pub mod history;
+pub mod netmon;
 pub mod ocr;
 pub mod redact;
 pub mod sharex;

@@ -236,6 +236,31 @@ fn drop_files() -> Vec<String> {
     files
 }
 
+/// One ICMP echo (ping) of an IPv4 address: the round trip in milliseconds, or why it failed
+/// ("timed out" or the IP status code). Blocks up to `timeout_ms`.
+pub fn ping(ip: [u8; 4], timeout_ms: u32) -> Result<f64, String> {
+    use windows::Win32::NetworkManagement::IpHelper::{IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho, ICMP_ECHO_REPLY};
+    const IP_REQ_TIMED_OUT: u32 = 11010;
+    let started = std::time::Instant::now();
+    let data = *b"LawyerX ping 32 bytes of payload";
+    let mut reply = vec![0u8; std::mem::size_of::<ICMP_ECHO_REPLY>() + data.len() + 8 + 64];
+    unsafe {
+        let h = IcmpCreateFile().map_err(|e| e.to_string())?;
+        let n = IcmpSendEcho(h, u32::from_le_bytes(ip), data.as_ptr() as *const _, data.len() as u16, None, reply.as_mut_ptr() as *mut _, reply.len() as u32, timeout_ms);
+        let err = windows::Win32::Foundation::GetLastError();
+        let _ = IcmpCloseHandle(h);
+        if n == 0 {
+            return Err(if err.0 == IP_REQ_TIMED_OUT { "timed out".into() } else { format!("{}", err.0) });
+        }
+        let r = std::ptr::read_unaligned(reply.as_ptr() as *const ICMP_ECHO_REPLY);
+        match r.Status {
+            0 => Ok(if r.RoundTripTime > 0 { r.RoundTripTime as f64 } else { started.elapsed().as_secs_f64() * 1000.0 }),
+            IP_REQ_TIMED_OUT => Err("timed out".into()),
+            s => Err(format!("{s}")),
+        }
+    }
+}
+
 /// Empties the clipboard (the Clipboard viewer's Clear).
 pub fn clear_clipboard() {
     use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard};
