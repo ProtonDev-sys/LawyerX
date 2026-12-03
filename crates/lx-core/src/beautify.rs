@@ -263,6 +263,12 @@ mod tests {
         v.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let out = beautify(&src, &Beautify::default());
         println!("beautify 2560x1440 -> {}x{}: median {:.1} ms (min {:.1})", out.width(), out.height(), v[7], v[0]);
+        let o = Beautify::default();
+        let t = std::time::Instant::now();
+        for _ in 0..10 {
+            std::hint::black_box(Shadow::new(&o, 2560, 1440, out.width(), out.height()));
+        }
+        println!("of which the shadow (one core, before the rows): {:.2} ms", t.elapsed().as_secs_f64() * 100.0);
     }
 
     /// FNV-1a of the output for a patterned image under several settings: any change to
