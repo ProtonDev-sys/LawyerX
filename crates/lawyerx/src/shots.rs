@@ -1157,3 +1157,19 @@ fn shots_video_trimmer() {
     drop(w);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The Video thumbnailer at ShareX's minimum size, with the custom folder row: rows are cut at
+/// the panel's edge, not drawn over the footer.
+#[test]
+#[ignore]
+fn shots_video_thumbnailer_small() {
+    use crate::videothumb::VideoThumbnailerWin;
+    let Some(mut rig) = Rig::new(760.0, 580.0, true) else { return };
+    let mut s = Settings::default();
+    let mut w = VideoThumbnailerWin::default();
+    w.set_for_test(&s, r"C:\Users\me\Videos\clip.mp4", "");
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.show(ui, &mut s, true));
+    }
+    rig.save("video-thumbnailer-small.png");
+}

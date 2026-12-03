@@ -200,6 +200,7 @@ impl VideoTrimmerWin {
         self.texture = None;
         self.input = path.to_string_lossy().into_owned();
         self.output.clear();
+        self.last_seek = None;
         self.loading = true;
         self.status = "Preparing timeline previews\u{2026}".into();
         if !path.is_file() {
@@ -229,7 +230,7 @@ impl VideoTrimmerWin {
         }
         let t = if t.is_finite() { t.clamp(0.0, self.duration) } else { 0.0 };
         // Position only "changes" (and seeks) when the value does (ObservableProperty).
-        if t == self.position && self.last_seek == Some(t) {
+        if self.last_seek == Some(t) {
             return;
         }
         self.last_seek = Some(t);
@@ -268,6 +269,7 @@ impl VideoTrimmerWin {
             }
             p.play();
             self.playing = true;
+            self.last_seek = None;
         }
     }
 
@@ -275,6 +277,7 @@ impl VideoTrimmerWin {
         if !self.can_edit() {
             return;
         }
+        self.last_seek = None;
         if let Some(p) = &self.player {
             p.step(fwd);
         }
@@ -420,8 +423,8 @@ impl VideoTrimmerWin {
         }
         self.sync(&ctx);
         self.poll_export(&ctx);
-        if self.player.is_some() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(if self.playing { 16 } else { 100 }));
+        if self.player.is_some() && self.playing {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
         let full = ui.max_rect();
         let p = ui.painter().clone();

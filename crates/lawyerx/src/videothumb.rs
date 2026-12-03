@@ -505,37 +505,49 @@ impl VideoThumbnailerWin {
         y += 50.0;
         k::switch_row(ui, &sx, ERect::from_min_size(pos2(t.min.x, y), vec2(t.width(), 30.0)), "random", "Choose a random frame for each thumbnail", &mut o.random, !modal);
 
-        // Output panel.
+        // Output panel. In a small window its rows scroll inside it rather than run over the footer.
         let out = ERect::from_min_max(pos2(left.min.x, thumbs.max.y + 12.0), left.max);
         k::panel(ui, &sx, out);
-        let t = out.shrink(12.0);
-        let mut y = t.min.y;
-        k::label(ui, ERect::from_min_size(pos2(t.min.x, y), vec2(t.width(), 20.0)), "Output", k::semi(15.0), sx.text);
-        y += 30.0;
-        lab(ui, y, t.min.x, 125.0, "Save to");
-        let lr = ERect::from_min_size(pos2(ex, y), vec2(ew, k::H));
-        if k::combo_box(ui, &sx, lr, "location", LOCATIONS[o.location].1, !modal).clicked() {
-            let names: Vec<String> = LOCATIONS.iter().map(|f| f.1.to_string()).collect();
-            self.dd.open("location", lr, &names, o.location, &[]);
-        }
-        y += k::H;
-        if o.location == 2 {
-            y += 10.0;
-            let bw = k::button_w(ui, None, "Browse...");
-            let br = ERect::from_min_size(pos2(t.max.x - bw, y), vec2(bw, k::H));
-            k::text_box(ui, &sx, ERect::from_min_max(pos2(t.min.x, y), pos2(br.min.x - 8.0, y + k::H)), "custom", &mut o.custom_dir, "Choose an output folder", !modal, false);
-            if k::button(ui, &sx, br, "custom-browse", None, "Browse...", idle, None).clicked() {
-                self.requests.push(VtRequest::Pick(Pick::new(Dialog::VideoThumbnailer, "folder", PickKind::Folder, "Select output folder").start(Some(PathBuf::from(&o.custom_dir)))));
+        let outer_clip = ui.clip_rect();
+        let custom = o.location == 2;
+        let content_h = 12.0 + 30.0 + k::H + if custom { 10.0 + k::H } else { 0.0 } + 10.0 + 38.0 + 30.0 + 12.0;
+        let view = out.shrink(1.0);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(view).id_salt("thumb-output"));
+        child.set_clip_rect(view.intersect(outer_clip));
+        egui::ScrollArea::vertical().id_salt("thumb-output-scroll").auto_shrink([false, false]).show(&mut child, |ui| {
+            let (all, _) = ui.allocate_exact_size(vec2(view.width(), content_h.max(view.height())), egui::Sense::hover());
+            let t = ERect::from_min_max(all.min + vec2(11.0, 11.0), pos2(all.max.x - 11.0, all.max.y - 11.0));
+            let ex = t.min.x + 125.0 + 10.0;
+            let ew = t.max.x - ex;
+            let mut y = t.min.y;
+            k::label(ui, ERect::from_min_size(pos2(t.min.x, y), vec2(t.width(), 20.0)), "Output", k::semi(15.0), sx.text);
+            y += 30.0;
+            k::label(ui, ERect::from_min_size(pos2(t.min.x, y), vec2(125.0, k::H)), "Save to", k::normal(13.0), sx.text_secondary);
+            let lr = ERect::from_min_size(pos2(ex, y), vec2(ew, k::H));
+            if k::combo_box(ui, &sx, lr, "location", LOCATIONS[o.location].1, !modal).clicked() {
+                let names: Vec<String> = LOCATIONS.iter().map(|f| f.1.to_string()).collect();
+                self.dd.open("location", lr, &names, o.location, &[]);
             }
             y += k::H;
-        }
-        y += 10.0;
-        k::switch_row(ui, &sx, ERect::from_min_size(pos2(t.min.x, y), vec2(t.width(), 30.0)), "upload", "Upload created thumbnails", &mut o.upload, !modal);
-        y += 38.0;
-        k::switch_row(ui, &sx, ERect::from_min_size(pos2(t.min.x, y), vec2(t.width(), 30.0)), "open", "Open output folder when finished", &mut o.open_dir, !modal);
+            if custom {
+                y += 10.0;
+                let bw = k::button_w(ui, None, "Browse...");
+                let br = ERect::from_min_size(pos2(t.max.x - bw, y), vec2(bw, k::H));
+                k::text_box(ui, &sx, ERect::from_min_max(pos2(t.min.x, y), pos2(br.min.x - 8.0, y + k::H)), "custom", &mut o.custom_dir, "Choose an output folder", !modal, false);
+                if k::button(ui, &sx, br, "custom-browse", None, "Browse...", idle, None).clicked() {
+                    self.requests.push(VtRequest::Pick(Pick::new(Dialog::VideoThumbnailer, "folder", PickKind::Folder, "Select output folder").start(Some(PathBuf::from(&o.custom_dir)))));
+                }
+                y += k::H;
+            }
+            y += 10.0;
+            k::switch_row(ui, &sx, ERect::from_min_size(pos2(t.min.x, y), vec2(t.width(), 30.0)), "upload", "Upload created thumbnails", &mut o.upload, !modal);
+            y += 38.0;
+            k::switch_row(ui, &sx, ERect::from_min_size(pos2(t.min.x, y), vec2(t.width(), 30.0)), "open", "Open output folder when finished", &mut o.open_dir, !modal);
+        });
 
         // Contact sheet panel.
         k::panel(ui, &sx, right);
+        ui.set_clip_rect(right.shrink(1.0).intersect(outer_clip));
         let t = right.shrink(12.0);
         let mut y = t.min.y;
         k::label(ui, ERect::from_min_size(pos2(t.min.x, y), vec2(t.width() - 48.0, 30.0)), "Combined contact sheet", k::semi(15.0), sx.text);
@@ -558,6 +570,7 @@ impl VideoThumbnailerWin {
             k::switch_row(ui, &sx, ERect::from_min_size(pos2(t.min.x, y), vec2(t.width(), 30.0)), id, text, v, en);
             y += 40.0;
         }
+        ui.set_clip_rect(outer_clip);
 
         // Footer.
         if busy {
@@ -617,6 +630,11 @@ impl VideoThumbnailerWin {
     pub fn set_for_test(&mut self, s: &Settings, video: &str, error: &str) {
         let mut o = Options::read(s);
         o.video = video.into();
+        if error.is_empty() {
+            // The custom folder row shows too.
+            o.location = 2;
+            o.custom_dir = r"D:\Thumbnails".into();
+        }
         self.o = Some(o);
         self.ffmpeg = Some(PathBuf::from("ffmpeg.exe"));
         self.error = error.into();

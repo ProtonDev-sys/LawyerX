@@ -98,7 +98,6 @@ buffer; progress = `time=` / `Duration:` as `FCM:149-174`; stop = write `q` to s
 - Screen recording options: everything except the FFmpeg executable card, the tab strip, Refresh devices and the
   device status line, and Reset options. LawyerX's recorder is Media Foundation and reads none of these fields.
 - Screen recording options: `Get recorder devices` (it opens a download page for ffmpeg recorder devices).
-- File drag and drop onto these windows: see 0.3.
 
 ### 0.3 File drag and drop
 
@@ -303,7 +302,8 @@ Margin 16, rows `Auto,*,Auto`, spacing 12.
      three must match, else no info), video stream codec / WxH / fps, audio codec. No info or zero duration -> no
      thumbnails.
   2. For i in 0..count: t = `RandomFrame` ? random in slice i of count+2 slices (`VTH:188-198`) : `(int)(duration_s / count) * (i+1)`;
-     file `{video name}-{t}.{ext}` in the output folder (DefaultFolder = screenshots folder, ParentFolder = the video's
+     file `{video name}-{t}.{ext}` in the output folder (DefaultFolder = the task's screenshots folder, i.e. the
+     screenshots folder plus its sub folder pattern (`TH.GetScreenshotsFolder`), ParentFolder = the video's
      folder, CustomFolder = the custom folder with ShareX's folder variables expanded; the folder is created);
      `ffmpeg -ss {t} -i "<video>" -f image2 -vframes 1 -y "<file>"`, waiting up to 30 s; kept if the file exists.
      Progress (i+1)/count.
@@ -320,12 +320,13 @@ Margin 16, rows `Auto,*,Auto`, spacing 12.
 - Each image is scaled to `MaxThumbnailWidth` (height kept in proportion, `(int)`) when wider; the first image's size
   is the cell size for all.
 - Info line (when `AddVideoInfo`): `Filename: {name}, Duration: {hh:mm:s}, Bitrate: {N} kb/s` + `, Video codec: {c},
-  Resolution: {w}x{h}, FPS: {0.##}` + `, Audio codec: {a}` (`VideoInfo.cs:49-65`); Arial 12; its measured height.
+  Resolution: {w}x{h}, FPS: {0.##}` + `, Audio codec: {a}` (`VideoInfo.cs:49-65`); Arial 12 pt (`ImageFont` sizes are
+  points: 16 px at 96 dpi); its measured height.
 - Size: width = 2*padding + cols*w + (cols-1)*spacing; height = 3*padding + info height + rows*h + (rows-1)*spacing.
 - Fill `WhiteSmoke` (#F5F5F5); the info text black at (padding, padding) (top of the text box).
 - Cells from (padding, 2*padding + info height), left to right, rows down: shadow rect black 75/255 alpha offset 3,3;
   the image; a 1 px black border on the cell edge (`DrawRectangleProper`: inside the w x h box); timestamp
-  `TimeSpan.ToString()` (`hh:mm:ss`) Arial 10 Bold, black at +11,+11 and white at +10,+10.
+  `TimeSpan.ToString()` (`hh:mm:ss`) Arial 10 pt Bold (13 px), black at +11,+11 and white at +10,+10.
 
 ## 3. Screen recording options (FFmpegOptionsWindow)
 
@@ -499,7 +500,9 @@ Margin 16, rows `*,Auto`, spacing 12. Row 0 columns `360,320,*` spacing 12.
 
 - Add: `Add images` file dialog, multi-select, image files. Existing files are appended (duplicates allowed); the
   first becomes selected when none is. Drop adds all dropped files.
-- Remove: the selected items (multi-select), else the current one; selection goes to the first image.
+- The list is `SelectionMode="Multiple"`: a click selects that image alone, Ctrl+click adds or removes it,
+  Shift+click selects the range from the last clicked one.
+- Remove: the selected items, else the current one; selection goes to the first image.
 - Move up / down: the current (last clicked) item.
 - Any list change clears the output and the message and rebuilds the preview; any option change clears them too.
 - Preview (`GMVM:292-407`): 100 ms after a change, with 2+ images, off the UI thread: every image loaded and fitted
@@ -564,7 +567,8 @@ Margin 16, rows `Auto,*,Auto`, spacing 12.
 - Mouse (left, when editable): press within 3 px of the track height and within 12 px of a handle drags the nearer
   handle (start if closer), else seeks; dragging keeps doing so; position = clamp((x-14)/trackWidth, 0, 1) * duration.
 - Keys (when focused): GIF: Left/Right step one frame (Shift: 10); video: Left/Right move 0.1 s (Shift: 1 s), Space
-  plays. Home = go to start, End = go to end, I = set start here, O = set end here.
+  plays, `,` and `.` step one frame back and forward. Home = go to start, End = go to end, I = set start here,
+  O = set end here.
 
 ### 5.4 Crop overlay (`GTC`)
 
@@ -655,7 +659,8 @@ likewise. 960 x 600, min 540 x 320, centred. Opened from the Tools menu (no hotk
   format and that the Windows media components are installed. {0}`. Open dialog `Open video…`, filter `Video files`
   (`*.mp4;*.mkv;*.webm;*.mov;*.avi;*.m4v;*.wmv;*.ts;*.mts;*.m2ts`) + `All files (*.*)`.
 - Click on the video toggles play. Play at the end restarts from 0.
-- Seek slider: pressing pauses (resumes on release if it was playing); dragging moves the position; release seeks.
+- Seek slider: pressing pauses (resumes on release if playback was asked for); dragging seeks as it goes, so the
+  picture follows (`VPVM.OnPositionChanged`); a click seeks there.
 - Mute toggle: when sound is off (muted or volume 0): volume 0 -> 1, unmute; else mute.
 - Keys (no modifiers): Space play/pause, Left/Right -5/+5 s, Up/Down volume ±0.05, M mute; F11 or Alt+Enter
   fullscreen; Escape leaves fullscreen.
@@ -725,6 +730,12 @@ MP4 for exact cut points.`), both enabled when not exporting; primary button `Sa
 - **GIF colours.** LawyerX's GIF writer picks each frame's palette exactly when it has 256 colours or fewer, else with
   NeuQuant; ShareX's `GIFQuality.Adaptive` uses its own quantizer. Delays, loop count, disposal and sizes match.
 - **WebP and GIF contact sheets** are encoded by ffmpeg from a PNG (LawyerX has no WebP encoder of its own).
+- **Size limits.** GIFs whose screen is over 100 million pixels are refused (a small file can otherwise ask for
+  gigabytes), and so is a GIF trimmer output size over that; the GIF trimmer keeps its frame checkpoints within
+  256 MB.
+- **Small windows.** The thumbnailer's Output panel scrolls when the window is too small for it.
+- **Screen recording options** opened again from another task's settings raises the open window, which keeps the
+  task it was opened for (ShareX opens a new modal window each time).
 - **The player's controls** are drawn over the video in the same window (ShareX needs a popup above its video HWND).
 - **Greyed:** every Screen recording option except the FFmpeg executable card, the tabs, Refresh devices and Reset
   (LawyerX records with Media Foundation), and `Get recorder devices`.

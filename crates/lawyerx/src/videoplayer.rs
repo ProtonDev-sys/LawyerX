@@ -207,8 +207,9 @@ impl VideoPlayerWin {
             self.load(p, &ctx);
         }
         self.sync(&ctx);
-        if self.player.is_some() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(if self.playing { 16 } else { 100 }));
+        // While playing the bar's timer needs frames; otherwise the engine asks when something changes.
+        if self.player.is_some() && self.playing {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
         let full = ui.max_rect();
         let p = ui.painter().clone();
