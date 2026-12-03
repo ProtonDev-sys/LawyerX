@@ -53,17 +53,29 @@ pub fn measure(text: &str, face: &str, px: i32, bold: bool) -> (i32, i32) {
     (size.cx, size.cy)
 }
 
-/// Draws one line of text with its top-left at (x, y) in `bgr`, onto an opaque bitmap.
+/// Draws one line of text with its top-left at (x, y) in `rgb`, onto an opaque bitmap. Only the
+/// pixels under the text are copied through GDI.
 #[allow(clippy::too_many_arguments)]
 pub fn draw(bmp: &mut Bitmap, x: i32, y: i32, text: &str, face: &str, px: i32, bold: bool, rgb: [u8; 3]) {
-    let (w, h) = (bmp.width() as i32, bmp.height() as i32);
-    if w == 0 || h == 0 {
+    let Some(dc) = Dc::new(face, px, bold) else { return };
+    let t: Vec<u16> = text.encode_utf16().collect();
+    let mut size = SIZE::default();
+    unsafe {
+        let _ = GetTextExtentPoint32W(dc.dc, &t, &mut size);
+    }
+    // The text's box, with room for overhangs (italic and bold glyphs), inside the bitmap.
+    let pad = px / 2 + 2;
+    let x0 = (x - pad).max(0);
+    let y0 = (y - pad).max(0);
+    let x1 = (x + size.cx + pad).min(bmp.width() as i32);
+    let y1 = (y + size.cy + pad).min(bmp.height() as i32);
+    if x1 <= x0 || y1 <= y0 {
         return;
     }
-    let Some(dc) = Dc::new(face, px, bold) else { return };
+    let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
     unsafe {
         let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
+            bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w as i32, biHeight: -(h as i32), biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
             ..Default::default()
         };
         let mut bits = std::ptr::null_mut();
@@ -72,23 +84,23 @@ pub fn draw(bmp: &mut Bitmap, x: i32, y: i32, text: &str, face: &str, px: i32, b
             let _ = DeleteObject(HGDIOBJ(dib.0));
             return;
         }
-        let len = (w * h * 4) as usize;
-        let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, len);
+        let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, w * h * 4);
         let stride = bmp.stride();
-        for row in 0..h as usize {
-            let src = &bmp.bgra()[row * stride..row * stride + w as usize * 4];
-            pixels[row * w as usize * 4..(row + 1) * w as usize * 4].copy_from_slice(src);
+        let row_bytes = w * 4;
+        for row in 0..h {
+            let at = (y0 as usize + row) * stride + x0 as usize * 4;
+            pixels[row * row_bytes..(row + 1) * row_bytes].copy_from_slice(&bmp.bgra()[at..at + row_bytes]);
         }
         let old_bmp = SelectObject(dc.dc, HGDIOBJ(dib.0));
         SetBkMode(dc.dc, TRANSPARENT);
         SetTextColor(dc.dc, windows::Win32::Foundation::COLORREF(rgb[0] as u32 | (rgb[1] as u32) << 8 | (rgb[2] as u32) << 16));
-        let t: Vec<u16> = text.encode_utf16().collect();
-        let _ = TextOutW(dc.dc, x, y, &t);
+        let _ = TextOutW(dc.dc, x - x0, y - y0, &t);
         let _ = GdiFlush();
-        for row in 0..h as usize {
-            let dst = &mut bmp.bgra_mut()[row * stride..row * stride + w as usize * 4];
-            dst.copy_from_slice(&pixels[row * w as usize * 4..(row + 1) * w as usize * 4]);
-            // GDI leaves the alpha byte as it was, or zero where it drew; the sheet is opaque.
+        for row in 0..h {
+            let at = (y0 as usize + row) * stride + x0 as usize * 4;
+            let dst = &mut bmp.bgra_mut()[at..at + row_bytes];
+            dst.copy_from_slice(&pixels[row * row_bytes..(row + 1) * row_bytes]);
+            // GDI leaves the alpha byte zero where it drew; the sheet is opaque.
             for a in dst.iter_mut().skip(3).step_by(4) {
                 *a = 255;
             }
@@ -107,6 +119,8 @@ mod tests {
         let dark = b.bgra().chunks(4).filter(|p| p[0] < 0x80).count();
         assert!(dark > 10, "no text drawn");
         assert!(b.bgra().chunks(4).all(|p| p[3] == 255));
+        // Text near an edge is clipped, not a crash.
+        super::draw(&mut b, 70, 15, "Edge", "Arial", 16, true, [255, 255, 255]);
         let (w, h) = super::measure("Hello", "Arial", 12, false);
         assert!(w > 20 && (12..=16).contains(&h), "{w}x{h}");
     }

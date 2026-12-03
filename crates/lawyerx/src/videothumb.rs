@@ -71,14 +71,15 @@ impl Options {
             timestamp: b("AddTimestamp"),
             shadow: b("DrawShadow"),
             border: b("DrawBorder"),
-            default_dir: s.save_dir(),
+            // GetScreenshotsFolder: the screenshots folder and its sub folder pattern.
+            default_dir: {
+                let dir = s.save_dir();
+                crate::pipeline::folder_from_pattern(&s.app().sub_folder, chrono::Local::now(), "", "").map(|sub| dir.join(sub)).unwrap_or(dir)
+            },
         }
     }
 
-    fn write(&self, s: &mut Settings) -> bool {
-        if Options::read(s) == *self {
-            return false;
-        }
+    fn write(&self, s: &mut Settings) {
         let t = s.task_mut();
         let k = |f: &str| format!("{OPTIONS}.{f}");
         t.set(&k("LastVideoPath"), self.video.clone());
@@ -100,7 +101,6 @@ impl Options {
         t.set(&k("AddTimestamp"), self.timestamp);
         t.set(&k("DrawShadow"), self.shadow);
         t.set(&k("DrawBorder"), self.border);
-        true
     }
 
     /// GetOutputDirectory (VTH:160-181).
@@ -139,6 +139,10 @@ pub fn timespan(seconds: i64) -> String {
     }
 }
 
+/// ShareX's ImageFont sizes are points: Arial 12 pt and 10 pt bold at 96 dpi.
+const INFO_PX: i32 = 16;
+const STAMP_PX: i32 = 13;
+
 /// CombineScreenshots (VTH:200-340): the contact sheet.
 pub fn contact_sheet(o: &Options, info: Option<&VideoInfo>, images: &[(Bitmap, i64)]) -> Option<Bitmap> {
     let first = images.first()?;
@@ -158,7 +162,7 @@ pub fn contact_sheet(o: &Options, info: Option<&VideoInfo>, images: &[(Bitmap, i
     let _ = first;
     let (tw, th) = (images[0].0.width() as i64, images[0].0.height() as i64);
     let info_text = if o.add_info { info.map(VideoInfo::summary).unwrap_or_default() } else { String::new() };
-    let info_h = if o.add_info { crate::gditext::measure(&info_text, "Arial", 12, false).1 as i64 } else { 0 };
+    let info_h = if o.add_info { crate::gditext::measure(&info_text, "Arial", INFO_PX, false).1 as i64 } else { 0 };
     let rows = (images.len() as i64 + cols - 1) / cols;
     let w = pad * 2 + tw * cols + (cols - 1) * spacing;
     let h = pad * 3 + info_h + th * rows + (rows - 1) * spacing;
@@ -167,7 +171,7 @@ pub fn contact_sheet(o: &Options, info: Option<&VideoInfo>, images: &[(Bitmap, i
     }
     let mut sheet = Bitmap::filled(w as u32, h as u32, [0xF5, 0xF5, 0xF5, 0xFF]);
     if !info_text.is_empty() {
-        crate::gditext::draw(&mut sheet, pad as i32, pad as i32, &info_text, "Arial", 12, false, [0, 0, 0]);
+        crate::gditext::draw(&mut sheet, pad as i32, pad as i32, &info_text, "Arial", INFO_PX, false, [0, 0, 0]);
     }
     let mut y = pad * 2 + info_h;
     let mut i = 0;
@@ -183,8 +187,8 @@ pub fn contact_sheet(o: &Options, info: Option<&VideoInfo>, images: &[(Bitmap, i
             }
             if o.timestamp {
                 let t = timespan(images[i].1);
-                crate::gditext::draw(&mut sheet, (x + 11) as i32, (y + 11) as i32, &t, "Arial", 10, true, [0, 0, 0]);
-                crate::gditext::draw(&mut sheet, (x + 10) as i32, (y + 10) as i32, &t, "Arial", 10, true, [255, 255, 255]);
+                crate::gditext::draw(&mut sheet, (x + 11) as i32, (y + 11) as i32, &t, "Arial", STAMP_PX, true, [0, 0, 0]);
+                crate::gditext::draw(&mut sheet, (x + 10) as i32, (y + 10) as i32, &t, "Arial", STAMP_PX, true, [255, 255, 255]);
             }
             i += 1;
             if i >= images.len() {
@@ -353,6 +357,9 @@ pub struct VideoThumbnailerWin {
     dd: Dropdowns,
     missing: Option<String>,
     ffmpeg: Option<PathBuf>,
+    saved: Option<Options>,
+    gate: k::SaveGate,
+    video_ok: Option<(String, bool)>,
 }
 
 impl VideoThumbnailerWin {
@@ -386,10 +393,16 @@ impl VideoThumbnailerWin {
     fn poll(&mut self) {
         let Some(job) = &self.job else { return };
         let mut done = None;
-        while let Ok(m) = job.rx.try_recv() {
-            match m {
-                Msg::Progress(i, n) => self.progress = (i, n.max(1)),
-                Msg::Done(r) => done = Some(r),
+        loop {
+            match job.rx.try_recv() {
+                Ok(Msg::Progress(i, n)) => self.progress = (i, n.max(1)),
+                Ok(Msg::Done(r)) => done = Some(r),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                // The worker ended without an answer.
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    done = done.or_else(|| Some(Err("The thumbnails could not be made.".into())));
+                    break;
+                }
             }
         }
         let Some(r) = done else { return };
@@ -552,7 +565,11 @@ impl VideoThumbnailerWin {
             let h = k::wrapped_height(ui, &self.error, k::normal(13.0), br.min.x - 12.0 - foot.min.x);
             k::wrapped(ui, ERect::from_min_max(pos2(foot.min.x, foot.center().y - h / 2.0), pos2(br.min.x - 12.0, foot.max.y)), &self.error, k::normal(13.0), k::ERROR_RED);
         }
-        let can_start = Path::new(&o.video).is_file() && self.ffmpeg.as_ref().is_some_and(|f| f.is_file()) && !busy && !modal;
+        // Checked when the path changes, not every frame (a share can be slow to answer).
+        if self.video_ok.as_ref().is_none_or(|(p, _)| *p != o.video) {
+            self.video_ok = Some((o.video.clone(), Path::new(&o.video).is_file()));
+        }
+        let can_start = self.video_ok.as_ref().is_some_and(|v| v.1) && self.ffmpeg.is_some() && !busy && !modal;
         let video_changed = self.o.as_ref().is_some_and(|old| old.video != o.video);
         if video_changed {
             self.error.clear();
@@ -576,7 +593,17 @@ impl VideoThumbnailerWin {
                 self.requests.push(VtRequest::Close);
             }
         }
-        if self.o.as_ref().expect("loaded").write(s) {
+        // Only this window's own edits are written (the folder it was given is not one).
+        let mut now = self.o.clone().expect("loaded");
+        now.default_dir = PathBuf::new();
+        if self.saved.as_ref() != Some(&now) {
+            if self.saved.is_some() {
+                now.write(s);
+                self.gate.changed();
+            }
+            self.saved = Some(now);
+        }
+        if self.gate.due(ui.ctx()) {
             self.requests.push(VtRequest::Save);
         }
     }

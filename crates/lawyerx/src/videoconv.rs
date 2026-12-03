@@ -110,7 +110,7 @@ impl Choice {
             return String::new();
         }
         let path = Path::new(&self.folder).join(&self.name);
-        if Path::new(&self.name).extension().is_some() {
+        if Path::new(&self.name).extension().is_some_and(|e| !e.is_empty()) {
             path.to_string_lossy().into_owned()
         } else {
             path.with_extension(self.codec.extension()).to_string_lossy().into_owned()
@@ -205,7 +205,7 @@ pub fn output_info(ffmpeg_output: &str, size: u64) -> OutputInfo {
 }
 
 enum Done {
-    Ok(OutputInfo),
+    Ok(Option<OutputInfo>),
     Stopped,
     Failed(Option<String>),
 }
@@ -234,6 +234,9 @@ pub struct VideoConverterWin {
     job: Option<Job>,
     dd: Dropdowns,
     missing: Option<String>,
+    #[allow(clippy::type_complexity)]
+    saved: Option<(String, String, String, String, f64, bool, f64, bool)>,
+    gate: k::SaveGate,
 }
 
 impl Default for VideoConverterWin {
@@ -248,6 +251,8 @@ impl Default for VideoConverterWin {
             job: None,
             dd: Dropdowns::default(),
             missing: None,
+            saved: None,
+            gate: k::SaveGate::default(),
         }
     }
 }
@@ -277,14 +282,25 @@ impl VideoConverterWin {
     }
 
     /// PersistSettings (VCVM:347-357), saved when anything changed.
-    fn persist(&mut self, s: &mut Settings) {
-        let d = s.task_doc();
-        let before = (d.str(&format!("{OPTIONS}.InputFilePath")).to_string(), d.str(&format!("{OPTIONS}.OutputFolderPath")).to_string(), d.str(&format!("{OPTIONS}.OutputFileName")).to_string(), d.str(&format!("{OPTIONS}.VideoCodec")).to_string(), d.num(&format!("{OPTIONS}.VideoQuality")), d.bool(&format!("{OPTIONS}.VideoQualityUseBitrate")), d.num(&format!("{OPTIONS}.VideoQualityBitrate")), d.bool(&format!("{OPTIONS}.AutoOpenFolder")));
+    fn persist(&mut self, s: &mut Settings, ctx: &egui::Context) {
         let codec = CODECS[codec_index(self.c.codec)].2.to_string();
         let now = (self.c.input.clone(), self.c.folder.clone(), self.c.name.clone(), codec.clone(), self.c.quality.round(), self.c.use_bitrate, self.c.bitrate.trunc(), self.c.auto_open);
-        if before == now {
-            return;
+        // Only this window's own edits are written, never a stale copy over other changes.
+        if self.saved.as_ref() != Some(&now) {
+            let first = self.saved.is_none();
+            self.saved = Some(now.clone());
+            if !first {
+                self.write(s, now, codec);
+                self.gate.changed();
+            }
         }
+        if self.gate.due(ctx) {
+            self.requests.push(VtRequest::Save);
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn write(&self, s: &mut Settings, now: (String, String, String, String, f64, bool, f64, bool), codec: String) {
         let t = s.task_mut();
         t.set(&format!("{OPTIONS}.InputFilePath"), now.0);
         t.set(&format!("{OPTIONS}.OutputFolderPath"), now.1);
@@ -294,7 +310,6 @@ impl VideoConverterWin {
         t.set(&format!("{OPTIONS}.VideoQualityUseBitrate"), now.5);
         t.set(&format!("{OPTIONS}.VideoQualityBitrate"), now.6 as i64);
         t.set(&format!("{OPTIONS}.AutoOpenFolder"), now.7);
-        self.requests.push(VtRequest::Save);
     }
 
     /// LoadInput (VCVM:223-239).
@@ -360,14 +375,21 @@ impl VideoConverterWin {
             let done = match ffmpeg::Run::start(&exe, &args, None, Some(ctx2.clone())) {
                 Err(e) => Done::Failed(Some(e.to_string())),
                 Ok(mut run) => {
-                    let mut asked = false;
+                    let mut asked: Option<std::time::Instant> = None;
                     let ok = loop {
                         if let Some(ok) = run.finished() {
                             break ok;
                         }
-                        if s2.load(Ordering::SeqCst) && !asked {
-                            run.stop();
-                            asked = true;
+                        if s2.load(Ordering::SeqCst) {
+                            match asked {
+                                None => {
+                                    run.stop();
+                                    asked = Some(std::time::Instant::now());
+                                }
+                                // ffmpeg did not stop on "q": end it.
+                                Some(t) if t.elapsed() > std::time::Duration::from_secs(5) => run.kill(),
+                                _ => {}
+                            }
                         }
                         if let Some(pc) = run.percent() {
                             *p2.lock().unwrap_or_else(|e| e.into_inner()) = pc.clamp(0.0, 100.0);
@@ -376,9 +398,11 @@ impl VideoConverterWin {
                     };
                     let stopped = s2.load(Ordering::SeqCst);
                     if ok && !stopped {
-                        let size = std::fs::metadata(&out2).map(|m| m.len()).unwrap_or(0);
-                        let (_, probe) = ffmpeg::run_to_end(&exe, &format!("-hide_banner -i \"{out2}\""), std::time::Duration::from_secs(30));
-                        Done::Ok(output_info(&probe, size))
+                        // GetVideoConversionOutputInfo: no result when the file is not there.
+                        Done::Ok(std::fs::metadata(&out2).ok().filter(|m| m.is_file()).map(|m| {
+                            let (_, probe) = ffmpeg::run_to_end(&exe, &format!("-hide_banner -i \"{out2}\""), std::time::Duration::from_secs(30));
+                            output_info(&probe, m.len())
+                        }))
                     } else if stopped {
                         Done::Stopped
                     } else {
@@ -395,14 +419,19 @@ impl VideoConverterWin {
     fn poll(&mut self) {
         let Some(job) = &self.job else { return };
         self.progress = *job.progress.lock().unwrap_or_else(|e| e.into_inner());
-        let Ok(done) = job.done.try_recv() else { return };
+        let done = match job.done.try_recv() {
+            Ok(d) => d,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            // The worker ended without an answer.
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Done::Failed(None),
+        };
         let output = job.output.clone();
         // The worker has finished; dropping the job no longer touches ffmpeg.
         self.job = None;
         match done {
             Done::Ok(info) => {
                 self.progress = 100.0;
-                self.result = Some(info);
+                self.result = info;
                 self.status = format!("Conversion complete: {output}");
                 if self.c.auto_open {
                     self.requests.push(VtRequest::Reveal(PathBuf::from(&output)));
@@ -588,7 +617,7 @@ impl VideoConverterWin {
                 self.requests.push(VtRequest::Close);
             }
         }
-        self.persist(s);
+        self.persist(s, &ui.ctx().clone());
     }
 
     #[cfg(test)]

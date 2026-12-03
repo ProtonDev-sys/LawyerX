@@ -222,6 +222,10 @@ pub fn number(ui: &mut Ui, sx: &Sx, r: ERect, id: impl std::hash::Hash + std::fm
     child.visuals_mut().override_text_color = Some(if enabled { sx.text } else { dim(sx.text) });
     child.style_mut().override_font_id = Some(normal(13.0));
     child.add_enabled(enabled, egui::DragValue::new(value).range(min..=max).speed(step.max(1.0) * 0.25).max_decimals(0));
+    if step.fract() == 0.0 {
+        // FormatString "0": the boxes hold whole numbers, whatever is typed.
+        *value = value.round().clamp(min, max);
+    }
     let up = ERect::from_min_max(pos2(r.max.x - spin_w, r.min.y + 2.0), pos2(r.max.x - 2.0, r.center().y));
     let down = ERect::from_min_max(pos2(r.max.x - spin_w, r.center().y), pos2(r.max.x - 2.0, r.max.y - 2.0));
     for (rect, dir, icon) in [(up, 1.0, "chevron-up"), (down, -1.0, "chevron-down")] {
@@ -534,4 +538,26 @@ pub fn message_card(ui: &mut Ui, sx: &Sx, full: ERect, id: &str, title: &str, te
         done = true;
     }
     done
+}
+
+/// Saving the settings file while someone types would write it on every key; a window's edits
+/// go into the settings at once and are saved when no text box has the keyboard.
+#[derive(Default)]
+pub struct SaveGate {
+    pending: bool,
+}
+
+impl SaveGate {
+    pub fn changed(&mut self) {
+        self.pending = true;
+    }
+
+    /// True when the settings should be saved now.
+    pub fn due(&mut self, ctx: &egui::Context) -> bool {
+        if self.pending && !ctx.text_edit_focused() {
+            self.pending = false;
+            return true;
+        }
+        false
+    }
 }

@@ -174,6 +174,11 @@ impl Run {
     fn spawn(mut cmd: Command, total: Option<f64>, repaint: Option<egui::Context>) -> std::io::Result<Run> {
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW);
         let mut child = cmd.spawn()?;
+        // ffmpeg ends with LawyerX, however LawyerX ends.
+        {
+            use std::os::windows::io::AsRawHandle;
+            lx_platform::os::jobobj::end_with_app(child.as_raw_handle() as isize);
+        }
         let state = Arc::new(Mutex::new(State::default()));
         let mut readers = Vec::new();
         let outs: Vec<Box<dyn Read + Send>> = vec![Box::new(child.stdout.take().expect("piped")), Box::new(child.stderr.take().expect("piped"))];

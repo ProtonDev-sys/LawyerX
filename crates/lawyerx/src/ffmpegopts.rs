@@ -237,11 +237,18 @@ pub struct FFmpegOptionsWin {
     preview: Preview,
     /// Tests skip running ffmpeg for the device list.
     pub no_device_scan: bool,
+    /// The FFmpegOptions last written, so only this window's own edits are written.
+    saved: Option<serde_json::Value>,
+    /// The device list should be read again (with the options as they are now).
+    rescan: bool,
+    /// The hotkey row's keys and task when the window opened: a row that moved is not written.
+    row_key: Option<(String, crate::jobs::Job)>,
+    gate: k::SaveGate,
 }
 
 impl Default for FFmpegOptionsWin {
     fn default() -> Self {
-        Self { requests: Vec::new(), row: None, doc: None, tab: 0, confirm_reset: false, devices: None, looking: None, preview: Preview { fps: 30, area: (0, 0, 1920, 1080), duration: 0.0, cursor: true, output: "output.mp4".into() }, no_device_scan: false }
+        Self { requests: Vec::new(), row: None, doc: None, tab: 0, confirm_reset: false, devices: None, looking: None, preview: Preview { fps: 30, area: (0, 0, 1920, 1080), duration: 0.0, cursor: true, output: "output.mp4".into() }, no_device_scan: false, saved: None, rescan: false, row_key: None, gate: k::SaveGate::default() }
     }
 }
 
@@ -257,15 +264,25 @@ impl FFmpegOptionsWin {
         }
     }
 
-    fn write(&self, s: &mut Settings, doc: &TaskDoc) -> bool {
-        if self.read(s) == *doc {
-            return false;
+    /// The hotkey row this window edits is still where it was.
+    fn row_valid(&self, s: &Settings) -> bool {
+        match self.row {
+            None => true,
+            Some(i) => s.workflows.get(i).map(|w| (w.hotkey.clone(), w.job)) == self.row_key,
         }
-        match self.row.filter(|i| *i < s.workflows.len()) {
-            Some(i) => s.workflows[i].task = ts::cleaned(doc),
-            None => *s.task_mut() = doc.clone(),
+    }
+
+    /// Writes only CaptureSettings.FFmpegOptions into the task, leaving everything else as it is.
+    fn write(&self, s: &mut Settings, options: &serde_json::Value) {
+        match self.row {
+            Some(i) if self.row_valid(s) => {
+                let mut d = s.row_doc(&s.workflows[i]);
+                d.set(P, options.clone());
+                s.workflows[i].task = ts::cleaned(&d);
+            }
+            Some(_) => {}
+            None => s.task_mut().set(P, options.clone()),
         }
-        true
     }
 
     /// The window has been shown (it read its task).
@@ -279,12 +296,12 @@ impl FFmpegOptionsWin {
             doc.set(&format!("{P}.OverrideCLIPath"), true);
             doc.set(&format!("{P}.CLIPath"), p.to_string_lossy().into_owned());
             self.devices = None;
+            self.rescan = true;
         }
     }
 
     /// RefreshSourcesAsync (FOW.cs:361-461): lists DirectShow devices with ffmpeg, off the UI thread.
-    fn refresh(&mut self, ctx: &egui::Context) {
-        let Some(doc) = &self.doc else { return };
+    fn refresh(&mut self, doc: &TaskDoc, ctx: &egui::Context) {
         let path = ffmpeg::configured(doc);
         let found = ffmpeg::locate(doc);
         let (tx, rx) = channel();
@@ -340,8 +357,15 @@ impl FFmpegOptionsWin {
                 cursor: d.bool("CaptureSettings.ScreenRecordShowCursor"),
                 output: "output.mp4".into(),
             };
+            self.saved = doc.get(P).cloned();
+            self.row_key = self.row.and_then(|i| s.workflows.get(i)).map(|w| (w.hotkey.clone(), w.job));
             self.doc = Some(doc);
-            self.refresh(ui.ctx());
+            self.rescan = true;
+        }
+        if !self.row_valid(s) {
+            // The hotkey was removed or moved: its options window closes rather than write elsewhere.
+            self.requests.push(VtRequest::Close);
+            return;
         }
         if let Some(rx) = &self.looking {
             if let Ok(d) = rx.try_recv() {
@@ -358,7 +382,11 @@ impl FFmpegOptionsWin {
                 }
             }
         }
-        let mut doc = self.doc.clone().expect("loaded");
+        // The task as it is now, with this window's own FFmpegOptions over it.
+        let mut doc = self.read(s);
+        if let Some(mine) = self.doc.as_ref().and_then(|d| d.get(P)).cloned() {
+            doc.set(P, mine);
+        }
         let full = ui.max_rect();
         let p = ui.painter().clone();
         p.rect_filled(full, 0.0, sx.bg_main);
@@ -395,8 +423,7 @@ impl FFmpegOptionsWin {
                 doc.set(&format!("{P}.OverrideCLIPath"), keep.0);
                 doc.set(&format!("{P}.CLIPath"), keep.1);
                 self.confirm_reset = false;
-                self.devices = None;
-                self.refresh(ui.ctx());
+                self.rescan = true;
             }
         } else {
             let w = k::button_w(ui, Some("reset"), "Reset options");
@@ -450,8 +477,18 @@ impl FFmpegOptionsWin {
                 self.requests.push(VtRequest::Close);
             }
         }
-        if self.write(s, &doc) {
+        let mine = doc.get(P).cloned().unwrap_or_default();
+        if self.saved.as_ref() != Some(&mine) {
+            self.write(s, &mine);
+            self.saved = Some(mine);
+            self.gate.changed();
+        }
+        if self.gate.due(ui.ctx()) {
             self.requests.push(VtRequest::Save);
+        }
+        if std::mem::take(&mut self.rescan) {
+            self.devices = None;
+            self.refresh(&doc, ui.ctx());
         }
         self.doc = Some(doc);
     }
@@ -470,8 +507,7 @@ impl FFmpegOptionsWin {
         let t = "Use a custom FFmpeg path";
         if k::check(ui, sx, ERect::from_min_size(pos2(c.min.x, y), vec2(k::check_w(ui, t, &k::normal(13.0)), 32.0)), "custom-path", t, &mut over, true, k::normal(13.0)) {
             doc.set(&format!("{P}.OverrideCLIPath"), over);
-            self.devices = None;
-            self.refresh(ui.ctx());
+            self.rescan = true;
         }
         y += 32.0 + 14.0;
         let br = ERect::from_min_size(pos2(c.max.x - 40.0, y), vec2(40.0, 40.0));
@@ -493,8 +529,7 @@ impl FFmpegOptionsWin {
         k::label(ui, ERect::from_min_size(pos2(c.min.x, y), vec2(c.width() - rw - 12.0, 40.0)), "Capture sources", k::semi(16.0), sx.text);
         let looking = self.looking.is_some();
         if k::button(ui, sx, ERect::from_min_size(pos2(c.max.x - rw, y), vec2(rw, 40.0)), "refresh", Some("refresh"), "Refresh devices", !looking, None).clicked() {
-            self.devices = None;
-            self.refresh(ui.ctx());
+            self.rescan = true;
         }
         y += 40.0 + 14.0;
         let half = (c.width() - 12.0) / 2.0;
@@ -814,13 +849,19 @@ mod tests {
     #[test]
     fn edits_the_row_being_edited() {
         let mut s = Settings::default();
-        let mut w = FFmpegOptionsWin { row: None, ..Default::default() };
-        let mut doc = w.read(&s);
-        doc.set(&format!("{P}.OverrideCLIPath"), true);
-        assert!(w.write(&mut s, &doc));
+        let mut w = FFmpegOptionsWin::default();
+        // Only FFmpegOptions is written; another change to the task stays.
+        s.task_mut().set("CaptureSettings.ScreenRecordFPS", 60);
+        let mut v = s.task_doc().get(P).cloned().unwrap();
+        v["OverrideCLIPath"] = true.into();
+        w.write(&mut s, &v);
         assert!(get_b(s.task_doc(), "OverrideCLIPath"));
-        assert!(!w.write(&mut s, &doc));
-        w.picked("ffmpeg", vec![PathBuf::from(r"D:\ff\ffmpeg.exe")]);
+        assert_eq!(s.task_doc().num("CaptureSettings.ScreenRecordFPS"), 60.0);
+        // A hotkey row that moved away is not written.
+        w.row = Some(0);
+        w.row_key = Some(("Ctrl + Nothing".into(), crate::jobs::Job::None));
+        assert!(!w.row_valid(&s));
+        w.picked("ffmpeg", vec![PathBuf::from(r"D:ffmpeg.exe")]);
         assert!(w.doc.is_none());
     }
 }
