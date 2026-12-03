@@ -65,6 +65,8 @@ pub(super) struct ActiveRecording {
     confirm_abort: bool,
     /// The frame colour last drawn, so the sides redraw when it changes.
     accent: Option<Color32>,
+    /// The state last seen, so a change hides the abort question.
+    status: Option<recbar::Status>,
 }
 
 impl App {
@@ -81,7 +83,7 @@ impl App {
         }
         if self.recording.is_some() {
             self.recbar_action(recbar::Action::StartStop);
-        } else if self.overlay.is_none() {
+        } else if self.overlay.is_none() && self.pending_recording.is_none() {
             self.begin_region(el, if gif { Purpose::RecordGif } else { Purpose::Record });
         }
     }
@@ -148,10 +150,10 @@ impl App {
         let now = chrono::Local::now();
         let stem = pipeline::file_name(now).trim_end_matches(".png").to_string();
         if gif {
-            // A restart within the same second must not reuse the file being thrown away.
+            // Unique even for two recordings in one second (Restart, or a GIF still converting).
             static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            return Some(std::env::temp_dir().join(format!("{stem} {} {} {n}.mp4", std::process::id(), self.capture_seq)));
+            return Some(std::env::temp_dir().join(format!("{stem} {} {n}.mp4", std::process::id())));
         }
         let dir = self.settings.video_dir().join(now.format("%Y-%m").to_string());
         if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -167,7 +169,7 @@ impl App {
         let passed = std::mem::take(&mut self.setup_passed);
         let row = self.record_row.take();
         let view = self.record_view.take().unwrap_or_else(|| self.settings.task().clone());
-        if self.recording.is_some() {
+        if self.recording.is_some() || self.rec_setup.is_some() {
             log::warn!("a recording is already running; the new one was not started");
             return;
         }
@@ -200,9 +202,15 @@ impl App {
             let device = self.gfx.as_ref().map(|g| g.device_index_for_monitor(&monitor.id)).unwrap_or(0);
             // The start delay counts down in the window (ScreenRecordManager.cs:305-313).
             let starts_at = view.start_delay.map(|d| Instant::now() + Duration::from_secs_f32(d));
-            self.recording = Some(ActiveRecording { recorder: None, gif, capture: Capture { rect: area, ..capture }, path, bar: None, frame: Vec::new(), shown_at: Instant::now(), view, starts_at, monitor: monitor.clone(), area, confirm_abort: false, accent: None });
+            self.recording = Some(ActiveRecording { recorder: None, gif, capture: Capture { rect: area, ..capture }, path, bar: None, frame: Vec::new(), shown_at: Instant::now(), view, starts_at, monitor: monitor.clone(), area, confirm_abort: false, accent: None, status: None });
             let frame = self.create_record_frame(el, area, &monitor, device);
             let bar = self.create_record_bar(el, area, &monitor, device);
+            // Drawn once more now they are known, in the state's colour.
+            for (id, _) in &frame {
+                if let Some(w) = self.wins.get(id) {
+                    w.window.request_redraw();
+                }
+            }
             if let Some(r) = self.recording.as_mut() {
                 r.frame = frame;
                 r.bar = bar;
@@ -365,7 +373,8 @@ impl App {
     pub(super) fn recording_health(&mut self) {
         #[cfg(feature = "record")]
         {
-            if self.recording.as_ref().and_then(|r| r.starts_at).is_some_and(|at| Instant::now() >= at) {
+            // The countdown ends (not over an open capture overlay, which would be recorded).
+            if self.overlay.is_none() && self.recording.as_ref().and_then(|r| r.starts_at).is_some_and(|at| Instant::now() >= at) {
                 self.launch_recorder();
             }
             let failed = self.recording.as_ref().and_then(|r| r.recorder.as_ref()).map(|rec| matches!(rec.status(), os::record::Status::Failed(_))).unwrap_or(false);
@@ -377,7 +386,20 @@ impl App {
             }
         }
         let accent = self.recbar_view().map(|v| v.accent());
+        let status = self.record_status().map(|s| s.0);
+        let mut replace = false;
         if let Some(r) = self.recording.as_mut() {
+            // Every state change hides the abort question (UpdateUI).
+            if r.status != status {
+                r.status = status;
+                if r.confirm_abort {
+                    r.confirm_abort = false;
+                    replace = true;
+                }
+                if let Some(w) = r.bar.and_then(|id| self.wins.get(&id)) {
+                    w.window.request_redraw();
+                }
+            }
             if r.accent != accent {
                 r.accent = accent;
                 for (id, _) in &r.frame {
@@ -387,6 +409,19 @@ impl App {
                 }
             }
         }
+        if replace {
+            self.place_record_bar();
+        }
+    }
+
+    /// When the recording needs looking at next: the end of the countdown, or soon while
+    /// recording (fixed duration, a failed recorder).
+    pub(super) fn recording_next_check(&self, now: Instant) -> Option<Instant> {
+        let r = self.recording.as_ref()?;
+        Some(match r.starts_at {
+            Some(at) if at > now => at,
+            _ => now + Duration::from_millis(100),
+        })
     }
 
     /// The toolbar's buttons and the recording hotkeys (SRW.cs:251-333, 579-589).
@@ -529,6 +564,9 @@ impl App {
                 let copied = self.settings.task().copy_image && os::clipboard::set_files(std::slice::from_ref(&rec.path));
                 let upload = self.settings.upload_destination().filter(|_| self.settings.task().upload).cloned();
                 self.pending_upload = upload.is_some();
+                if upload.is_some() {
+                    self.uploads_in_flight.borrow_mut().insert(self.capture_seq);
+                }
                 if let Some(services) = &self.services {
                     services.send(Job::AddFile {
                         seq: self.capture_seq,
@@ -666,6 +704,11 @@ impl App {
         let (egui, input) = self.new_egui(&window, id);
         self.wins.insert(id, Win { window, kind: WinKind::RecSetup, egui, input, surface, device, repaint_at: None, last_present: Instant::now(), frame_tex: None, monitor: Some(monitor.clone()) });
         let frame = self.create_record_frame(el, area, monitor, device);
+        for (fid, _) in &frame {
+            if let Some(w) = self.wins.get(fid) {
+                w.window.request_redraw();
+            }
+        }
         self.rec_setup = Some(SetupBar { win: id, frame, capture, gif, row, area, work, scale: monitor.scale, size: (size.width, size.height), placed: false, ui: crate::recsetup::RecSetup::new(draft, gif) });
         // The first frame measures the bar; it is then sized, placed and shown.
         self.render(id);

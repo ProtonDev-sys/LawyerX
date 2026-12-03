@@ -68,7 +68,7 @@ const COMMANDS: &[CommandInfo] = &[
     CommandInfo { command: Command::Capture(Action::Record), icon: "screen-recording", title: "Screen recording", keywords: "video mp4 screencast record" },
     CommandInfo { command: Command::Capture(Action::RecordGif), icon: "animated-gif-maker", title: "Screen recording (GIF)", keywords: "animation animated gif record" },
     CommandInfo { command: Command::Cmd(Cmd::ScrollingCapture), icon: "scrolling-capture", title: "Scrolling capture", keywords: "long page web stitch scroll" },
-    CommandInfo { command: Command::Cmd(Cmd::ToggleAutoCapture), icon: "timer", title: "Auto capture (start or stop)", keywords: "repeat interval every minutes" },
+    CommandInfo { command: Command::Cmd(Cmd::ToggleAutoCapture), icon: "timer", title: "Auto capture...", keywords: "repeat interval every minutes" },
     CommandInfo { command: Command::EditLast, icon: "image-editor", title: "Edit last capture", keywords: "annotate draw arrow blur redact" },
     CommandInfo { command: Command::PinLast, icon: "pin", title: "Pin last capture to screen", keywords: "float reference always on top" },
     CommandInfo { command: Command::Cmd(Cmd::PinRegion), icon: "pin", title: "Pin region to screen", keywords: "float reference always on top" },

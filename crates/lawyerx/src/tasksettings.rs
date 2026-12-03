@@ -404,7 +404,8 @@ impl TaskView {
             auto_jpeg_kb: doc.num("ImageSettings.ImageAutoUseJPEGSize").clamp(1.0, u32::MAX as f64) as u32,
             show_cursor: doc.bool("CaptureSettings.ShowCursor"),
             delay_s: doc.num("CaptureSettings.ScreenshotDelay").clamp(0.0, 60.0) as f32,
-            fps: (doc.num("CaptureSettings.ScreenRecordFPS") as u32).clamp(1, 240),
+            // The recorder takes up to 120.
+            fps: (doc.num("CaptureSettings.ScreenRecordFPS") as u32).clamp(1, 120),
             gif_fps: (doc.num("CaptureSettings.GIFFPS") as u32).clamp(1, 60),
             record_cursor: doc.bool("CaptureSettings.ScreenRecordShowCursor"),
             system_audio: doc.bool("CaptureSettings.ScreenRecordSystemAudio"),

@@ -41,6 +41,25 @@ pub enum Shape {
     Pixelate { a: Pt, b: Pt },
     /// Opaque box. The only effect that cannot be reversed; used for secrets.
     Redact { a: Pt, b: Pt },
+    /// ShareX's Magnify: the middle of the box, zoomed by `Style::strength`.
+    Magnify { a: Pt, b: Pt },
+    /// ShareX's Smart eraser: the box filled from its own edges.
+    SmartEraser { a: Pt, b: Pt },
+    /// ShareX's Spotlight: everything else is darkened (one overlay for all of them).
+    Spotlight { a: Pt, b: Pt },
+    /// A picture stretched over its box: an inserted image, a clone of part of the image, a
+    /// cursor or an emoji. `key` names its pixels in the document's picture store.
+    Picture { a: Pt, b: Pt, key: u64, kind: PictureKind },
+}
+
+/// What a picture annotation is (ShareX's ImageAnnotation tool types).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PictureKind {
+    Image,
+    Clone,
+    /// The cursor type, as `CURSOR_TYPES` lists them.
+    Cursor(u8),
+    Emoji,
 }
 
 /// ShareX's border styles (BorderStyleDashHelper): dash lengths in stroke widths.
@@ -142,6 +161,18 @@ pub struct Style {
     pub shadow: bool,
     #[serde(default)]
     pub freehand_arrow: bool,
+    /// Magnify: the zoom (1..10). Spotlight: the darkness (1..100).
+    #[serde(default)]
+    pub strength: f32,
+    /// Spotlight: blur of the rest of the image (0..200).
+    #[serde(default)]
+    pub blur: f32,
+    /// Magnify and Spotlight: an ellipse rather than a rectangle.
+    #[serde(default)]
+    pub ellipse: bool,
+    /// Smart eraser: where it was started (the colour sampled), kept through resizes.
+    #[serde(default)]
+    pub sample: Option<Pt>,
 }
 
 fn white_text() -> [u8; 4] {
@@ -155,7 +186,7 @@ fn opaque() -> u8 {
 impl Default for Style {
     /// ShareX's rectangle defaults: border #F23C3C, thickness 4, corner radius 4.
     fn default() -> Self {
-        Self { rgb: [0xF2, 0x3C, 0x3C], width: 4.0, size: 48.0, fill: [0, 0, 0, 0], text: white_text(), alpha: 255, radius: 4.0, dash: Dash::Solid, arrow: ArrowHead::Classic, rounded: true, bold: true, italic: false, shadow: false, freehand_arrow: false }
+        Self { rgb: [0xF2, 0x3C, 0x3C], width: 4.0, size: 48.0, fill: [0, 0, 0, 0], text: white_text(), alpha: 255, radius: 4.0, dash: Dash::Solid, arrow: ArrowHead::Classic, rounded: true, bold: true, italic: false, shadow: false, freehand_arrow: false, strength: 0.0, blur: 0.0, ellipse: false, sample: None }
     }
 }
 
@@ -273,14 +304,14 @@ pub fn arrow_shape(from: Pt, to: Pt, width: f32, style: ArrowHead) -> ArrowShape
 
 impl Shape {
     pub fn is_effect(&self) -> bool {
-        matches!(self, Shape::Highlight { .. } | Shape::Blur { .. } | Shape::Pixelate { .. } | Shape::Redact { .. })
+        matches!(self, Shape::Highlight { .. } | Shape::Blur { .. } | Shape::Pixelate { .. } | Shape::Redact { .. } | Shape::Magnify { .. } | Shape::SmartEraser { .. } | Shape::Spotlight { .. })
     }
 
     /// The two defining points, for shapes that have exactly two.
     pub fn ends(&self) -> Option<(Pt, Pt)> {
         match self {
             Shape::Arrow { from, to } | Shape::Line { from, to } => Some((*from, *to)),
-            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } => Some((*a, *b)),
+            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } | Shape::Picture { a, b, .. } => Some((*a, *b)),
             _ => None,
         }
     }
@@ -291,7 +322,7 @@ impl Shape {
                 *from = p;
                 *to = q;
             }
-            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } => {
+            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } | Shape::Picture { a, b, .. } => {
                 *a = p;
                 *b = q;
             }
@@ -309,7 +340,7 @@ impl Shape {
                 mv(from);
                 mv(to);
             }
-            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } => {
+            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } | Shape::Picture { a, b, .. } => {
                 mv(a);
                 mv(b);
             }
@@ -317,6 +348,162 @@ impl Shape {
             Shape::Text { at, .. } | Shape::Step { at, .. } => mv(at),
         }
     }
+}
+
+impl Shape {
+    /// Moves every point of the shape through `f`.
+    pub fn map_points(&mut self, f: impl Fn(Pt) -> Pt) {
+        match self {
+            Shape::Arrow { from, to } | Shape::Line { from, to } => {
+                *from = f(*from);
+                *to = f(*to);
+            }
+            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } | Shape::Picture { a, b, .. } => {
+                *a = f(*a);
+                *b = f(*b);
+            }
+            Shape::Pen { points } => points.iter_mut().for_each(|p| *p = f(*p)),
+            Shape::Text { at, .. } | Shape::Step { at, .. } => *at = f(*at),
+        }
+    }
+}
+
+/// ShareX's CursorType in its picker order: the setting name and the name shown.
+pub const CURSOR_TYPES: [(&str, &str); 28] = [
+    ("AppStarting", "App starting"),
+    ("Arrow", "Arrow"),
+    ("Cross", "Cross"),
+    ("Default", "Default"),
+    ("Hand", "Hand"),
+    ("Help", "Help"),
+    ("HSplit", "H split"),
+    ("IBeam", "I-beam"),
+    ("No", "No"),
+    ("NoMove2D", "No move 2D"),
+    ("NoMoveHoriz", "No move horiz"),
+    ("NoMoveVert", "No move vert"),
+    ("PanEast", "Pan east"),
+    ("PanNE", "Pan NE"),
+    ("PanNorth", "Pan north"),
+    ("PanNW", "Pan NW"),
+    ("PanSE", "Pan SE"),
+    ("PanSouth", "Pan south"),
+    ("PanSW", "Pan SW"),
+    ("PanWest", "Pan west"),
+    ("SizeAll", "Size all"),
+    ("SizeNESW", "Size NESW"),
+    ("SizeNS", "Size NS"),
+    ("SizeNWSE", "Size NWSE"),
+    ("SizeWE", "Size WE"),
+    ("UpArrow", "Up arrow"),
+    ("VSplit", "V split"),
+    ("WaitCursor", "Wait cursor"),
+];
+
+/// `CursorType.Default`.
+pub const DEFAULT_CURSOR: u8 = 3;
+
+/// The first image of a 1-bit `.cur` file, premultiplied BGRA: the AND mask makes a pixel
+/// transparent, else it takes its palette colour (as Skia decodes ShareX's bundled cursors).
+pub fn mono_cur(data: &[u8]) -> Option<Bitmap> {
+    let u16_at = |i: usize| data.get(i..i + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let u32_at = |i: usize| data.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    if u16_at(2)? != 2 || u16_at(4)? == 0 {
+        return None;
+    }
+    let off = u32_at(18)? as usize;
+    let w = u32_at(off + 4)? as i32;
+    let h2 = u32_at(off + 8)? as i32;
+    if u16_at(off + 14)? != 1 || w <= 0 || h2 <= 0 || w > 256 || h2 > 512 {
+        return None;
+    }
+    let h = h2 / 2;
+    let header = u32_at(off)? as usize;
+    let palette = off + header;
+    let colour = |k: usize| data.get(palette + k * 4..palette + k * 4 + 3).map(|c| [c[0], c[1], c[2]]);
+    let (c0, c1) = (colour(0)?, colour(1)?);
+    let stride = (w as usize).div_ceil(32) * 4;
+    let xor = palette + 8;
+    let and = xor + stride * h as usize;
+    data.get(and..and + stride * h as usize)?;
+    let bit = |base: usize, x: i32, row: i32| {
+        // Rows are stored bottom-up.
+        let byte = data[base + (h - 1 - row) as usize * stride + x as usize / 8];
+        byte >> (7 - x % 8) & 1 == 1
+    };
+    let mut out = Bitmap::new(w as u32, h as u32);
+    for y in 0..h {
+        for x in 0..w {
+            if !bit(and, x, y) {
+                let c = if bit(xor, x, y) { c1 } else { c0 };
+                out.set_pixel(x as u32, y as u32, [c[0], c[1], c[2], 255]);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The pixels of `rect` (rounded out: floor left/top, ceil right/bottom), for Clone.
+pub fn clone_rect(base: &Bitmap, a: Pt, b: Pt) -> Option<(Rect, Bitmap)> {
+    let (l, t) = (a.x.min(b.x).floor() as i32, a.y.min(b.y).floor() as i32);
+    let (r, bt) = (a.x.max(b.x).ceil() as i32, a.y.max(b.y).ceil() as i32);
+    let rect = Rect::new(l, t, r - l, bt - t).intersect(&base.bounds())?;
+    Some((rect, base.crop(rect)))
+}
+
+/// ShareX's Cut out (EIC:687-749): from the press and the pointer, the strip to remove:
+/// (vertical, start, length) in image pixels. A vertical strip removes columns. None while
+/// both moves are under 15, or when the strip is empty or the whole image.
+pub fn cut_out_strip(from: Pt, to: Pt, width: u32, height: u32) -> Option<(bool, i32, i32)> {
+    let (dx, dy) = ((to.x - from.x).abs(), (to.y - from.y).abs());
+    if dx < 15.0 && dy < 15.0 {
+        return None;
+    }
+    let vertical = dx >= dy;
+    let (a, b, size) = if vertical { (from.x, to.x, width as i32) } else { (from.y, to.y, height as i32) };
+    let lo = a.min(b).max(0.0);
+    let hi = a.max(b).min(size as f32);
+    let start = lo.round() as i32;
+    let end = hi.round() as i32;
+    let len = end - start;
+    (len > 0 && len < size).then_some((vertical, start, len))
+}
+
+/// Where a coordinate lands once a strip [start, start + len) is cut out: before it stays,
+/// inside it goes to its start, after it moves back by its length.
+pub fn cut_map(v: f32, start: i32, len: i32) -> f32 {
+    let (s, e) = (start as f32, (start + len) as f32);
+    if v < s {
+        v
+    } else if v < e {
+        s
+    } else {
+        v - len as f32
+    }
+}
+
+/// The image without the strip, the two parts joined.
+pub fn cut_strip(base: &Bitmap, vertical: bool, start: i32, len: i32) -> Bitmap {
+    let (w, h) = (base.width() as i32, base.height() as i32);
+    let (nw, nh) = if vertical { (w - len, h) } else { (w, h - len) };
+    let mut out = Bitmap::new(nw.max(1) as u32, nh.max(1) as u32);
+    let src = base.bgra();
+    let dst = out.bgra_mut();
+    for y in 0..nh {
+        let sy = if !vertical && y >= start { y + len } else { y };
+        if vertical {
+            let row = (sy * w * 4) as usize;
+            let orow = (y * nw * 4) as usize;
+            dst[orow..orow + (start * 4) as usize].copy_from_slice(&src[row..row + (start * 4) as usize]);
+            let rest = (nw - start) * 4;
+            dst[orow + (start * 4) as usize..orow + (start * 4 + rest) as usize].copy_from_slice(&src[row + ((start + len) * 4) as usize..row + ((start + len) * 4 + rest) as usize]);
+        } else {
+            let row = (sy * w * 4) as usize;
+            let orow = (y * nw * 4) as usize;
+            dst[orow..orow + (w * 4) as usize].copy_from_slice(&src[row..row + (w * 4) as usize]);
+        }
+    }
+    out
 }
 
 impl Item {
@@ -330,7 +517,7 @@ impl Item {
             Shape::Arrow { from, to } => grow(norm(*from, *to), self.style.width * 3.3),
             Shape::Line { from, to } => grow(norm(*from, *to), half),
             Shape::Rect { a, b } | Shape::Ellipse { a, b } => grow(norm(*a, *b), half),
-            Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } => norm(*a, *b),
+            Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } | Shape::Picture { a, b, .. } => norm(*a, *b),
             Shape::Pen { points } => {
                 let mut mn = Pt::new(f32::MAX, f32::MAX);
                 let mut mx = Pt::new(f32::MIN, f32::MIN);
@@ -390,7 +577,7 @@ impl Item {
                 1 => p.dist(points[0]) <= half,
                 _ => points.windows(2).any(|w| seg_dist(p, w[0], w[1]) <= half),
             },
-            Shape::Text { .. } | Shape::Step { .. } | Shape::Highlight { .. } | Shape::Blur { .. } | Shape::Pixelate { .. } | Shape::Redact { .. } => inside(self.bounds(text_size), tol),
+            Shape::Text { .. } | Shape::Step { .. } | Shape::Highlight { .. } | Shape::Blur { .. } | Shape::Pixelate { .. } | Shape::Redact { .. } | Shape::Magnify { .. } | Shape::SmartEraser { .. } | Shape::Spotlight { .. } | Shape::Picture { .. } => inside(self.bounds(text_size), tol),
         }
     }
 }
@@ -434,13 +621,46 @@ pub struct Document {
     next_id: u64,
     /// Changes whenever anything visible changes; lets caches know to refresh.
     revision: u64,
+    /// The pixels of picture annotations, by key. Kept for the document's life, so undo and
+    /// redo can bring a picture back.
+    pictures: std::collections::HashMap<u64, std::sync::Arc<Bitmap>>,
+    next_picture: u64,
 }
 
 const UNDO_LIMIT: usize = 200;
 
 impl Document {
     pub fn new(width: u32, height: u32) -> Self {
-        Self { width, height, state: State::default(), undo: Vec::new(), redo: Vec::new(), next_id: 1, revision: 0 }
+        Self { width, height, state: State::default(), undo: Vec::new(), redo: Vec::new(), next_id: 1, revision: 0, pictures: Default::default(), next_picture: 1 }
+    }
+
+    /// Keeps a picture's pixels; the key goes in its `Shape::Picture`.
+    pub fn add_picture(&mut self, bitmap: Bitmap) -> u64 {
+        let key = self.next_picture;
+        self.next_picture += 1;
+        self.pictures.insert(key, std::sync::Arc::new(bitmap));
+        key
+    }
+
+    /// Keeps a shared picture (a cursor), once however many times it is placed.
+    pub fn add_shared_picture(&mut self, bitmap: std::sync::Arc<Bitmap>) -> u64 {
+        if let Some((key, _)) = self.pictures.iter().find(|(_, b)| std::sync::Arc::ptr_eq(b, &bitmap)) {
+            return *key;
+        }
+        let key = self.next_picture;
+        self.next_picture += 1;
+        self.pictures.insert(key, bitmap);
+        key
+    }
+
+    pub fn picture(&self, key: u64) -> Option<&std::sync::Arc<Bitmap>> {
+        self.pictures.get(&key)
+    }
+
+    /// Carries pictures over to a new document (after a canvas change).
+    pub fn copy_pictures_from(&mut self, other: &Document) {
+        self.pictures = other.pictures.clone();
+        self.next_picture = other.next_picture;
     }
 
     pub fn width(&self) -> u32 {
@@ -673,6 +893,71 @@ pub fn highlight(base: &Bitmap, rect: Rect, rgb: [u8; 3]) -> Bitmap {
     out
 }
 
+/// MagnifyAnnotation.cs:67-175: the middle `1/zoom` of the box drawn over the whole box.
+pub fn magnify(base: &Bitmap, rect: Rect, zoom: f32) -> Bitmap {
+    let zoom = zoom.max(1.0);
+    let (w, h) = (rect.w.max(1) as u32, rect.h.max(1) as u32);
+    let mut out = Bitmap::new(w, h);
+    let sw = rect.w as f32 / zoom;
+    let sh = rect.h as f32 / zoom;
+    let sx0 = rect.x as f32 + (rect.w as f32 - sw) / 2.0;
+    let sy0 = rect.y as f32 + (rect.h as f32 - sh) / 2.0;
+    let (bw, bh) = (base.width() as i32, base.height() as i32);
+    let src = base.bgra();
+    let px = |x: i32, y: i32| -> [f32; 4] {
+        let i = ((y.clamp(0, bh - 1) * bw + x.clamp(0, bw - 1)) * 4) as usize;
+        [src[i] as f32, src[i + 1] as f32, src[i + 2] as f32, src[i + 3] as f32]
+    };
+    let dst = out.bgra_mut();
+    for y in 0..h {
+        for x in 0..w {
+            // Bilinear from the source rectangle, centre-aligned samples.
+            let fx = sx0 + (x as f32 + 0.5) / zoom - 0.5;
+            let fy = sy0 + (y as f32 + 0.5) / zoom - 0.5;
+            let (x0, y0) = (fx.floor() as i32, fy.floor() as i32);
+            let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+            let (a, b, c, d) = (px(x0, y0), px(x0 + 1, y0), px(x0, y0 + 1), px(x0 + 1, y0 + 1));
+            let i = ((y * w + x) * 4) as usize;
+            for k in 0..4 {
+                let top = a[k] + (b[k] - a[k]) * tx;
+                let bot = c[k] + (d[k] - c[k]) * tx;
+                dst[i + k] = (top + (bot - top) * ty).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// SmartEraserAnnotation.cs:67-125: when the left and right edge columns match, the left
+/// column stretched across; else when the top and bottom rows match, the top row stretched
+/// down; else the colour at `sample` (opaque).
+pub fn smart_erase(base: &Bitmap, rect: Rect, sample: Pt) -> Bitmap {
+    let (w, h) = (rect.w.max(1) as u32, rect.h.max(1) as u32);
+    let (bw, bh) = (base.width() as i32, base.height() as i32);
+    let src = base.bgra();
+    let at = |x: i32, y: i32| -> [u8; 4] {
+        let i = ((y.clamp(0, bh - 1) * bw + x.clamp(0, bw - 1)) * 4) as usize;
+        [src[i], src[i + 1], src[i + 2], src[i + 3]]
+    };
+    let (l, t) = (rect.x, rect.y);
+    let (r, b) = (rect.x + rect.w - 1, rect.y + rect.h - 1);
+    let cols_match = (t..=b).all(|y| at(l, y) == at(r, y));
+    let rows_match = !cols_match && (l..=r).all(|x| at(x, t) == at(x, b));
+    let (sx, sy) = (sample.x.round() as i32, sample.y.round() as i32);
+    let mut colour = if sx >= 0 && sy >= 0 && sx < bw && sy < bh { at(sx, sy) } else { at(0, 0) };
+    colour[3] = 255;
+    let mut out = Bitmap::new(w, h);
+    let dst = out.bgra_mut();
+    for y in 0..h as i32 {
+        for x in 0..w as i32 {
+            let c = if cols_match { at(l, t + y) } else if rows_match { at(l + x, t) } else { colour };
+            let i = ((y as u32 * w + x as u32) * 4) as usize;
+            dst[i..i + 4].copy_from_slice(&c);
+        }
+    }
+    out
+}
+
 /// Block size and blur radius scale with the region, so a small box over one word and
 /// a large box over a paragraph both end up unreadable.
 pub fn effect_strength(rect: Rect) -> u32 {
@@ -682,6 +967,18 @@ pub fn effect_strength(rect: Rect) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_cursor_files_decode() {
+        let east = mono_cur(include_bytes!("../../lawyerx/res/cursors/east.cur")).unwrap();
+        assert_eq!((east.width(), east.height()), (32, 32));
+        let px: Vec<[u8; 4]> = (0..32).flat_map(|y| (0..32).map(move |x| (x, y))).map(|(x, y)| east.pixel(x, y)).collect();
+        assert!(px.iter().any(|p| p[3] == 0), "has transparent pixels");
+        assert!(px.iter().any(|p| p[3] == 255 && p[0] < 40), "has black pixels");
+        assert!(px.iter().any(|p| p[3] == 255 && p[0] > 215), "has white pixels");
+        assert!(mono_cur(b"not a cursor").is_none());
+        assert_eq!(CURSOR_TYPES[DEFAULT_CURSOR as usize].0, "Default");
+    }
 
     fn style() -> Style {
         Style::default()
@@ -810,4 +1107,50 @@ mod tests {
         assert_eq!(poly[3], Pt::new(100.0, 0.0));
         assert!(arrow_polygon(Pt::new(5.0, 5.0), Pt::new(5.0, 5.0), 4.0).is_empty());
     }
+
+    #[test]
+    fn magnify_and_smart_eraser_as_sharex() {
+        // A 4 x 4 image: left half black, right half white.
+        let mut b = Bitmap::filled(4, 4, [255, 255, 255, 255]);
+        for y in 0..4 {
+            for x in 0..2 {
+                b.set_pixel(x, y, [0, 0, 0, 255]);
+            }
+        }
+        let m = magnify(&b, Rect::new(0, 0, 4, 4), 2.0);
+        assert_eq!((m.width(), m.height()), (4, 4));
+        // The middle half (columns 1..3) fills the box: the outer columns keep their colours.
+        assert_eq!(&m.bgra()[0..4], &[0, 0, 0, 255]);
+        assert_eq!(&m.bgra()[12..16], &[255, 255, 255, 255]);
+        // Top and bottom rows match: the top row is stretched down.
+        let e = smart_erase(&b, Rect::new(0, 0, 4, 4), Pt::new(3.0, 3.0));
+        assert_eq!(&e.bgra()[(3 * 4) * 4..(3 * 4) * 4 + 4], &[0, 0, 0, 255]);
+        assert_eq!(&e.bgra()[(3 * 4 + 3) * 4..(3 * 4 + 3) * 4 + 4], &[255, 255, 255, 255]);
+        // Nothing matches: the sampled colour.
+        let mut c = b.clone();
+        c.set_pixel(0, 0, [9, 9, 9, 255]);
+        c.set_pixel(3, 3, [7, 7, 7, 255]);
+        let f = smart_erase(&c, Rect::new(0, 0, 4, 4), Pt::new(3.0, 3.0));
+        assert_eq!(&f.bgra()[0..4], &[7, 7, 7, 255]);
+    }
+
+    #[test]
+    fn cut_out_as_sharex() {
+        // Mostly sideways: columns 10..40 of a 100 x 50 image.
+        assert_eq!(cut_out_strip(Pt::new(10.0, 20.0), Pt::new(40.0, 30.0), 100, 50), Some((true, 10, 30)));
+        // Mostly down: rows.
+        assert_eq!(cut_out_strip(Pt::new(10.0, 5.0), Pt::new(12.0, 30.0), 100, 50), Some((false, 5, 25)));
+        // Too small, or the whole image.
+        assert_eq!(cut_out_strip(Pt::new(10.0, 5.0), Pt::new(20.0, 15.0), 100, 50), None);
+        assert_eq!(cut_out_strip(Pt::new(0.0, 5.0), Pt::new(100.0, 6.0), 100, 50), None);
+        assert_eq!((cut_map(5.0, 10, 30), cut_map(20.0, 10, 30), cut_map(60.0, 10, 30)), (5.0, 10.0, 30.0));
+        let mut b = Bitmap::filled(6, 2, [0, 0, 0, 255]);
+        b.set_pixel(4, 0, [9, 9, 9, 255]);
+        let c = cut_strip(&b, true, 1, 2);
+        assert_eq!((c.width(), c.height()), (4, 2));
+        assert_eq!(c.pixel(2, 0), [9, 9, 9, 255]);
+        let r = cut_strip(&b, false, 0, 1);
+        assert_eq!((r.width(), r.height()), (6, 1));
+    }
 }
+

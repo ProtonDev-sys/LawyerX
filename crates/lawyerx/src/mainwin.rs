@@ -49,6 +49,8 @@ pub enum Request {
     UploadText(String),
     /// From the Auto capture window.
     Auto(crate::autocapture::AutoRequest),
+    /// The Actions toolbar's list changed: rebuild it and save.
+    ActionsToolbarChanged,
     /// Add or remove Explorer's right-click entries.
     SetExplorerMenu(bool),
     ThemeChanged,

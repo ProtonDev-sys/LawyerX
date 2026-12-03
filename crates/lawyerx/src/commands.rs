@@ -21,6 +21,8 @@ pub enum Dialog {
     DebugLog,
     /// ShareX's Auto capture window.
     AutoCapture,
+    /// The Actions toolbar's editor.
+    ActionsToolbarEditor,
     /// Bring hotkeys, settings, uploaders and history over from ShareX.
     ImportShareX,
     /// ShareX's Pin to screen window (the PinToScreen hotkey).
@@ -105,6 +107,8 @@ pub enum Cmd {
     Exit,
     /// Open the tray icon's menu (ShareX's Toggle tray menu).
     ShowTrayMenu,
+    /// Show or close ShareX's Actions toolbar.
+    ToggleActionsToolbar,
 }
 
 /// Builds menus: entries refer to commands by index into `cmds`.
@@ -333,21 +337,16 @@ impl Builder {
             .collect()
     }
 
-    /// Destinations (MainMenuBuilder.BuildDestinationsMenu): the image uploader is the custom
-    /// uploader chosen (LawyerX has custom uploaders only, so far).
+    /// Destinations (MainMenuBuilder.BuildDestinationsMenu). LawyerX uploads through custom
+    /// uploaders only (ShareX's built-in services are out of scope), and the one chosen here
+    /// takes images, text and files alike, so there is one choice.
     pub fn destinations(&mut self, s: &Settings) -> Vec<Entry> {
         let current = s.upload_to.clone().unwrap_or_else(|| "None".into());
         let mut uploaders = vec![self.check("None", s.upload_to.is_none(), Cmd::SetDestination(None))];
         for d in &s.destinations {
             uploaders.push(self.check(&d.name, s.upload_to.as_deref() == Some(d.name.as_str()), Cmd::SetDestination(Some(d.name.clone()))));
         }
-        vec![
-            Entry::sub("image", format!("Image uploader: {current}"), uploaders),
-            Self::soon("file-text", "Text uploader"),
-            Self::soon("file-upload", "File uploader"),
-            Self::soon("short-link", "URL shortener"),
-            Self::soon("share", "URL sharing service"),
-        ]
+        vec![Entry::sub("image", format!("Uploader: {current}"), uploaders)]
     }
 
     /// Debug (MainMenuBuilder.BuildDebugMenu).
@@ -394,7 +393,7 @@ impl Builder {
             self.item("image-history", "Image history...", Cmd::Dialog(Dialog::ImageHistory)),
             Entry::Sep,
             Self::soon("restart-as-admin", "Restart as administrator"),
-            Self::soon("toolbar", "Actions toolbar"),
+            self.item("toolbar", "Actions toolbar", Cmd::ToggleActionsToolbar),
             self.item("window", "Show LawyerX", Cmd::OpenMain),
             self.item("exit", "Exit", Cmd::Exit),
         ]

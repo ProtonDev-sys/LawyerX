@@ -191,6 +191,8 @@ enum WinKind {
     RecSetup,
     /// ShareX's After capture window for one capture; the number keys into `App::afters`.
     AfterCapture(u64),
+    /// ShareX's Actions toolbar.
+    ActionsBar,
     /// One edge of the frame around the recorded area.
     RecFrame,
     /// A capture pinned to the screen; the number keys into `App::pins`.
@@ -264,6 +266,10 @@ pub struct App {
     toast_next: Option<Instant>,
     /// The screen recorder setup bar, while it is open.
     rec_setup: Option<recording::SetupBar>,
+    /// The Actions toolbar's window, files dragged over it, tasks its buttons asked for.
+    actions_bar: Option<WindowId>,
+    atb_drop: bool,
+    pending_jobs: Vec<crate::jobs::Job>,
     /// Captures waiting in their After capture window.
     afters: HashMap<u64, PendingAfter>,
     after_seq: u64,
@@ -271,7 +277,9 @@ pub struct App {
     pending_after: Vec<u64>,
     /// The After capture window's choice for the capture delivered next: its hotkey row,
     /// settings, steps and file name.
-    after_override: Option<(Option<usize>, crate::tasksettings::TaskView, crate::settings::Tasks, String)>,
+    after_override: Option<(Option<usize>, crate::tasksettings::TaskView, crate::settings::Tasks, String, bool)>,
+    /// Captures whose upload is still running ("Wait until tasks complete").
+    uploads_in_flight: std::cell::RefCell<std::collections::HashSet<u64>>,
     /// The hotkey row a recording runs for (its settings are the ones the bar edits).
     record_row: Option<usize>,
     /// The setup bar was just confirmed: the next start records at once.
@@ -552,10 +560,14 @@ impl App {
             toast_config: None,
             toast_next: None,
             rec_setup: None,
+            actions_bar: None,
+            atb_drop: false,
+            pending_jobs: Vec::new(),
             afters: HashMap::new(),
             after_seq: 0,
             pending_after: Vec::new(),
             after_override: None,
+            uploads_in_flight: Default::default(),
             record_row: None,
             setup_passed: false,
             pending_setup_action: None,
@@ -672,6 +684,10 @@ impl App {
         self.create_tray();
         self.ready = true;
         self.pending_warm = true;
+        // "Open at startup" (Program.cs:158-161).
+        if self.settings.app_doc().bool("ActionsToolbarRunAtStartup") {
+            self.pending_cmds.push(Cmd::ToggleActionsToolbar);
+        }
         let _ = self.proxy.send_event(UserEvent::Wake);
         if !self.settings.welcomed {
             // First run: show the main window once, with its list of hotkeys.
@@ -1047,7 +1063,8 @@ impl App {
         if self.recording_active() {
             self.pending_tray_click = None;
             if !double {
-                self.stop_recording();
+                // As the recording window's tray icon: Start/Stop.
+                self.recbar_action(crate::recbar::Action::StartStop);
             }
             return;
         }
@@ -1361,9 +1378,12 @@ impl App {
             return;
         };
         // "Wait until tasks complete": an upload still running puts the capture off a second.
-        if wait && self.pending_upload {
-            self.auto_next = Some(Instant::now() + Duration::from_secs(1));
-            self.auto_run = Some((delay, wait, None));
+        if wait && !self.uploads_in_flight.borrow().is_empty() {
+            let now = Instant::now();
+            self.auto_next = Some(now + Duration::from_secs(1));
+            // Shows 0.0 s at 100 % while it waits.
+            self.auto_run = Some((delay, wait, now.checked_sub(delay)));
+            self.redraw_dialogs();
             return;
         }
         let now = Instant::now();
@@ -1858,11 +1878,11 @@ impl App {
             Outcome::Color(_) | Outcome::Text(_) => {}
             Outcome::Cancelled => {
                 if ov.session.purpose == Purpose::PickCustomRegion {
-                    // A cancelled pick must not reach the next one (Auto capture's or a task's).
-                    self.pick_for_auto = false;
+                    // A cancelled pick must not reach the next one.
                     self.custom_region_for = None;
                 }
                 self.active_workflow = None;
+                self.pick_for_auto = false;
                 // A recording's row settings must not reach the next one.
                 self.record_view = None;
                 self.record_row = None;
@@ -1963,11 +1983,8 @@ impl App {
     }
 
     fn deliver(&mut self, capture: Capture, since: Instant) {
-        self.capture_seq += 1;
-        let seq = self.capture_seq;
-        self.last_capture = Some(capture.clone());
-        self.last_capture_at = Some(Instant::now());
-        self.last_capture_rect = Some(capture.rect);
+        // Only this capture is a window capture.
+        let window_capture = std::mem::take(&mut self.window_capture);
         // A workflow's own steps, or the defaults from After capture.
         let after = self.after_override.take();
         let row = match &after {
@@ -1983,23 +2000,28 @@ impl App {
         };
         // ShareX's After capture window comes first (UploadManager.RunImageTask); never for
         // auto capture.
+        // (Before this counts as the latest capture: it may yet be cancelled.)
         if after.is_none() && self.forced_tasks.is_none() && view.after_capture_window {
-            self.ask_after_capture(capture, since, row, workflow.as_ref());
+            self.ask_after_capture(capture, since, row, workflow.as_ref(), window_capture);
             return;
         }
-        let (tasks, name) = match after {
-            Some((_, _, tasks, name)) => (tasks, Some(name).filter(|n| !n.is_empty())),
-            None => (self.forced_tasks.take().unwrap_or_else(|| crate::settings::Tasks::of(&view, self.settings.upload_to.as_deref())), None),
+        self.capture_seq += 1;
+        let seq = self.capture_seq;
+        self.last_capture = Some(capture.clone());
+        self.last_capture_at = Some(Instant::now());
+        self.last_capture_rect = Some(capture.rect);
+        let (tasks, name, window_capture) = match after {
+            Some((_, _, tasks, name, window)) => (tasks, Some(name).filter(|n| !n.is_empty()), window),
+            None => (self.forced_tasks.take().unwrap_or_else(|| crate::settings::Tasks::of(&view, self.settings.upload_to.as_deref())), None, window_capture),
         };
         let mut format = self.settings.format_of(&view);
-        // The name typed in the After capture window.
-        if let Some(n) = name {
-            format.pattern = n;
-            self.window_capture = false;
-        }
         // ShareX names window captures with their own pattern ("%pn_%ra{10}").
-        if std::mem::take(&mut self.window_capture) && !view.name_pattern_window.trim().is_empty() {
+        if window_capture && !view.name_pattern_window.trim().is_empty() {
             format.pattern = view.name_pattern_window.clone();
+        }
+        // The name typed in the After capture window, taken as it is ('%' is not a pattern).
+        if let Some(n) = name {
+            format.pattern = n.replace('%', "%%");
         }
         // A capture with a window title goes in the window sub folder, when one is set
         // (TaskHelpers.GetScreenshotsFolder).
@@ -2049,6 +2071,9 @@ impl App {
         // With a save dialog or actions, the file steps wait for the file those leave.
         if tasks.save_as || tasks.save && !tasks.actions.is_empty() {
             self.actions_pending.insert(seq);
+        }
+        if upload.is_some() {
+            self.uploads_in_flight.borrow_mut().insert(seq);
         }
         if let Some(services) = &self.services {
             services.send(Job::Add {
@@ -2140,6 +2165,9 @@ impl App {
         // Row numbers changed: what was saved for a row must not land in another.
         self.record_row = None;
         self.forget_setup_row();
+        for a in self.afters.values_mut() {
+            a.row = None;
+        }
     }
 
     /// The settings of the capture under way: its hotkey row's, or the defaults.
@@ -2308,6 +2336,7 @@ impl App {
                 self.settings_changed();
             }
             Cmd::CustomWindow => self.capture_custom_window(el),
+            Cmd::ToggleActionsToolbar => self.toggle_actions_bar(el),
             Cmd::ShowTrayMenu => {
                 if let Some(t) = &self._tray {
                     t.show_menu();
@@ -2656,6 +2685,7 @@ impl App {
         let mut setup_action = None;
         let mut pin_actions = Vec::new();
         let mut ruler_out = (Vec::new(), false);
+        let mut atb_out: Option<(Option<crate::actionsbar::BarAction>, f32)> = None;
         let kind = win.kind.clone();
         let recbar_view = if kind == WinKind::RecBar { self.recbar_view() } else { None };
         let frame_info = if kind == WinKind::RecFrame { self.record_frame_info(id) } else { None };
@@ -2808,6 +2838,14 @@ impl App {
                     }
                 })
             }
+            WinKind::ActionsBar => {
+                let items = crate::actionsbar::items(self.settings.app_doc());
+                let locked = self.settings.app_doc().bool("ActionsToolbarLockPosition");
+                let view = crate::actionsbar::BarView { items: &items, locked, dark: self.dark, drop_hover: self.atb_drop };
+                win.egui.run_ui(raw, |ui| {
+                    atb_out = Some(crate::actionsbar::ui(ui, &view));
+                })
+            }
             WinKind::AfterCapture(aid) => {
                 let painter = &self.painters[win.device];
                 let surface = &mut win.surface;
@@ -2843,8 +2881,7 @@ impl App {
         let size = win.window.inner_size();
         let is_overlay = matches!(kind, WinKind::Overlay(_));
         let bg = theme::Palette::of(self.dark).bg0;
-        let accent = theme::ACCENT;
-        let clear = if kind == WinKind::RecFrame { [accent.r() as f32 / 255.0, accent.g() as f32 / 255.0, accent.b() as f32 / 255.0, 1.0] } else if is_overlay { [0.0, 0.0, 0.0, 1.0] } else { [bg.r() as f32 / 255.0, bg.g() as f32 / 255.0, bg.b() as f32 / 255.0, 1.0] };
+        let clear = if kind == WinKind::RecFrame { [20.0 / 255.0, 20.0 / 255.0, 20.0 / 255.0, 1.0] } else if is_overlay { [0.0, 0.0, 0.0, 1.0] } else { [bg.r() as f32 / 255.0, bg.g() as f32 / 255.0, bg.b() as f32 / 255.0, 1.0] };
         let painter = &mut self.painters[win.device];
         let _ = painter.resize(&mut win.surface, size.width, size.height);
         if let Err(e) = painter.paint(&mut win.surface, clear, ppp, &prims, &mut output.textures_delta) {
@@ -2902,6 +2939,9 @@ impl App {
                 self.after_capture_done(id, aid);
                 return;
             }
+        }
+        if let (WinKind::ActionsBar, Some((action, width))) = (&kind, atb_out) {
+            self.actions_bar_after_frame(id, action, width);
         }
         if kind == WinKind::RecSetup {
             self.setup_after_frame(id, setup_action);
@@ -4071,6 +4111,14 @@ impl App {
                     Some(dest) => self.upload_path(dest, std::path::PathBuf::from(path)),
                     None => log::warn!("no upload destination is set"),
                 },
+                R::ActionsToolbarChanged => {
+                    if let Err(e) = self.settings.save() {
+                        log::error!("could not save settings: {e}");
+                    }
+                    if let Some(w) = self.actions_bar.and_then(|id| self.wins.get(&id)) {
+                        w.window.request_redraw();
+                    }
+                }
                 R::Auto(a) => {
                     use crate::autocapture::AutoRequest as A;
                     match a {
@@ -4078,7 +4126,6 @@ impl App {
                         A::Stop => self.stop_auto_capture(),
                         A::SelectRegion => {
                             self.pick_for_auto = true;
-                            self.custom_region_for = None;
                             self.pending_pick_region = true;
                             let _ = self.proxy.send_event(UserEvent::Wake);
                         }
@@ -4326,9 +4373,20 @@ impl App {
         }
     }
 
-    fn service(&self, job: Job) {        if let Some(s) = &self.services {
+    fn service(&self, job: Job) {
+        self.track_upload(&job);
+        if let Some(s) = &self.services {
             s.send(job);
         }
+    }
+
+    /// Notes a job that uploads, until its result comes back.
+    fn track_upload(&self, job: &Job) {
+        let seq = match job {
+            Job::Add { seq, upload: Some(_), .. } | Job::AddFile { seq, upload: Some(_), .. } | Job::UploadBytes { seq, .. } => *seq,
+            _ => return,
+        };
+        self.uploads_in_flight.borrow_mut().insert(seq);
     }
 
     /// Recomputes dark or light from settings (and the system, when following it) and
@@ -4481,6 +4539,7 @@ impl App {
                 self.redraw_dialogs();
             }
             Reply::Uploaded { seq, destination, result } => {
+                self.uploads_in_flight.borrow_mut().remove(&seq);
                 let ok = result.is_ok();
                 if let Some(p) = self.delete_after_upload.remove(&seq) {
                     if let Err(e) = std::fs::remove_file(&p) {
@@ -4906,6 +4965,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.run_action(el, action);
                 }
             }
+            UserEvent::Menu(id) if id.starts_with("atb:") => self.actions_bar_menu(el, &id[4..]),
             UserEvent::Menu(id) => {
                 let cmd = id.strip_prefix("cmd:").and_then(|n| n.parse::<usize>().ok()).and_then(|n| self.tray_cmds.get(n).cloned());
                 if let Some(cmd) = cmd {
@@ -4967,6 +5027,9 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 if let Some((capture, copied)) = self.pending_toast.take() {
                     self.show_toast(el, capture, copied);
+                }
+                for job in std::mem::take(&mut self.pending_jobs) {
+                    self.run_job(el, job);
                 }
                 for id in std::mem::take(&mut self.pending_after) {
                     if let Some(w) = self.open_app_window(el, WinKind::AfterCapture(id), "LawyerX - After capture", (1040.0, 680.0), (820.0, 540.0)) {
@@ -5072,7 +5135,31 @@ impl ApplicationHandler<UserEvent> for App {
             // Minimising the Auto capture window hides it to the tray when that is set.
             WindowEvent::Resized(_) if win.kind == WinKind::Dialog(Dialog::AutoCapture) && win.window.is_minimized() == Some(true) && self.settings.app_doc().bool("AutoCaptureMinimizeToTray") => {
                 win.window.set_visible(false);
-                win.window.set_minimized(false);
+            }
+            WindowEvent::Moved(_) if win.kind == WinKind::ActionsBar => {
+                self.clamp_actions_bar();
+            }
+            WindowEvent::HoveredFile(_) if win.kind == WinKind::ActionsBar => {
+                self.atb_drop = true;
+                win.window.request_redraw();
+            }
+            WindowEvent::HoveredFileCancelled if win.kind == WinKind::ActionsBar => {
+                self.atb_drop = false;
+                win.window.request_redraw();
+            }
+            WindowEvent::DroppedFile(path) if win.kind == WinKind::ActionsBar => {
+                self.atb_drop = false;
+                win.window.request_redraw();
+                // UploadManager.DragDropUpload: files are uploaded.
+                match self.settings.upload_destination().cloned() {
+                    Some(dest) if path.is_file() => self.upload_path(dest, path.clone()),
+                    Some(_) => {}
+                    None => {
+                        self.pending_text_notice = Some("No uploader is set up. Add one in Destinations first.".into());
+                        let _ = self.proxy.send_event(UserEvent::Wake);
+                    }
+                }
+                return;
             }
             WindowEvent::Focused(false) if win.kind == WinKind::RecSetup => {
                 // Losing focus closes the open settings panel.
@@ -5198,6 +5285,11 @@ impl ApplicationHandler<UserEvent> for App {
         if self.toast_next.is_some_and(|at| at <= now) {
             self.toast_tick();
         }
+        // The recording's countdown, fixed duration and health, whether or not its toolbar
+        // window draws.
+        if self.recording.is_some() {
+            self.recording_health();
+        }
         // Recording a shortcut gives up after 20 s without a key; wake for that.
         if let Some(t) = self.keyrec_since {
             next = Some(t + Duration::from_secs(20) + Duration::from_millis(50));
@@ -5285,6 +5377,9 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(at) = self.toast_next {
             next = Some(next.map_or(at, |n: Instant| n.min(at)));
         }
+        if let Some(at) = self.recording_next_check(now) {
+            next = Some(next.map_or(at, |n: Instant| n.min(at)));
+        }
         el.set_control_flow(match next {
             Some(at) => ControlFlow::WaitUntil(at),
             None => ControlFlow::Wait,
@@ -5314,22 +5409,25 @@ struct PendingAfter {
     row: Option<usize>,
     /// The task's settings (the hotkey's own, or the defaults), changed on Continue.
     doc: crate::tasksettings::TaskDoc,
+    /// A window capture (named with the window pattern).
+    window: bool,
 }
 
 impl App {
     /// Opens the After capture window for this capture (TaskHelpers.ShowAfterCaptureWindow).
-    fn ask_after_capture(&mut self, capture: Capture, since: Instant, row: Option<usize>, workflow: Option<&crate::settings::Workflow>) {
+    fn ask_after_capture(&mut self, capture: Capture, since: Instant, row: Option<usize>, workflow: Option<&crate::settings::Workflow>, window: bool) {
         let doc = workflow.filter(|w| w.custom()).map(|w| self.settings.row_doc(w)).unwrap_or_else(|| self.settings.task_doc().clone());
         let flags: Vec<String> = doc.flags("AfterCaptureJob").into_iter().map(String::from).collect();
         let upload: Vec<String> = doc.flags("AfterUploadJob").into_iter().map(String::from).collect();
         let destinations: Vec<String> = self.settings.destinations.iter().map(|d| d.name.clone()).collect();
         let view = crate::tasksettings::TaskView::of(&doc);
-        let full = pipeline::name_from_pattern(&self.settings.format_of(&view).pattern, chrono::Local::now(), &capture.app, &capture.title, "x");
+        let pattern = if window && !view.name_pattern_window.trim().is_empty() { view.name_pattern_window.clone() } else { self.settings.format_of(&view).pattern };
+        let full = pipeline::name_from_pattern(&pattern, chrono::Local::now(), &capture.app, &capture.title, "x");
         let name = full.strip_suffix(".x").unwrap_or(&full).to_string();
         let ui = crate::aftercapture::AfterWin::new(Some(capture.bitmap.clone()), false, flags, upload, destinations, self.settings.upload_to.as_deref(), name);
         self.after_seq += 1;
         let id = self.after_seq;
-        self.afters.insert(id, PendingAfter { ui, capture, since, row, doc });
+        self.afters.insert(id, PendingAfter { ui, capture, since, row, doc, window });
         self.pending_after.push(id);
         let _ = self.proxy.send_event(UserEvent::Wake);
     }
@@ -5345,7 +5443,7 @@ impl App {
                 let view = crate::tasksettings::TaskView::of(&a.doc);
                 let dest = destination.or_else(|| self.settings.upload_to.clone());
                 let tasks = crate::settings::Tasks::of(&view, dest.as_deref());
-                self.after_override = Some((a.row, view, tasks, name));
+                self.after_override = Some((a.row, view, tasks, name, a.window));
                 self.deliver(a.capture, a.since);
             }
             Some(crate::aftercapture::AfterResult::CopyImage) => {
@@ -5354,6 +5452,168 @@ impl App {
             }
             _ => {}
         }
+    }
+}
+
+impl App {
+    /// ATWI.Toggle: open the Actions toolbar, or close it.
+    fn toggle_actions_bar(&mut self, el: &ActiveEventLoop) {
+        if let Some(id) = self.actions_bar.take() {
+            self.close_window(id);
+            if let Err(e) = self.settings.save() {
+                log::error!("could not save settings: {e}");
+            }
+            return;
+        }
+        let Some(gfx) = self.gfx.as_ref() else { return };
+        let monitors = gfx.monitors();
+        let d = self.settings.app_doc();
+        let saved = crate::tasksettings::parse_rect(&format!("{}, 0, 0", d.str("ActionsToolbarPosition")));
+        let saved = lx_core::Point::new(saved.x, saved.y);
+        let topmost = d.bool("ActionsToolbarStayTopMost");
+        // A saved spot inside a work area, else the bottom-right of the screen under the pointer.
+        let cursor = wins::cursor_pos();
+        let m = monitors.iter().find(|m| m.rect.contains(cursor)).or_else(|| monitors.iter().find(|m| m.primary)).or(monitors.first()).cloned();
+        let Some(m) = m else { return };
+        let device = gfx.device_index_for_monitor(&m.id);
+        let size = PhysicalSize::new((300.0 * m.scale) as u32, (crate::actionsbar::HEIGHT * m.scale).round() as u32);
+        let use_saved = (saved.x != 0 || saved.y != 0) && wins::work_area_at(saved).is_some_and(|w| w.contains(saved));
+        let work = wins::work_area_at(m.rect.center()).unwrap_or(m.rect);
+        let pos = if use_saved { PhysicalPosition::new(saved.x, saved.y) } else { PhysicalPosition::new(work.right() - size.width as i32, work.bottom() - size.height as i32) };
+        let attrs = Window::default_attributes()
+            .with_title("LawyerX - Actions toolbar")
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_visible(false)
+            .with_position(pos)
+            .with_inner_size(size)
+            .with_window_level(if topmost { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal })
+            .with_skip_taskbar(true)
+            .with_undecorated_shadow(true)
+            .with_corner_preference(CornerPreference::RoundSmall);
+        let window = match el.create_window(attrs) {
+            Ok(w) => Arc::new(w),
+            Err(e) => {
+                log::error!("could not create the actions toolbar: {e}");
+                return;
+            }
+        };
+        let hwnd = hwnd_of(&window);
+        let Some(surface) = self.painters.get(device).and_then(|p| p.create_surface(hwnd, size.width, size.height).map_err(|e| log::error!("could not create the actions toolbar surface: {e}")).ok()) else { return };
+        let id = window.id();
+        let (egui, input) = self.new_egui(&window, id);
+        self.wins.insert(id, Win { window, kind: WinKind::ActionsBar, egui, input, surface, device, repaint_at: None, last_present: Instant::now(), frame_tex: None, monitor: Some(m.clone()) });
+        self.actions_bar = Some(id);
+        // The first frame measures it; it is then sized, shown and activated.
+        self.render(id);
+        if let Some(w) = self.wins.get(&id) {
+            if !use_saved {
+                // Bottom-right, now its width is known.
+                let s = w.window.outer_size();
+                w.window.set_outer_position(PhysicalPosition::new(work.right() - s.width as i32, work.bottom() - s.height as i32));
+            }
+            w.window.set_visible(true);
+            // Out of Alt+Tab, after winit has set its own styles.
+            wins::make_tool_window(hwnd_of(&w.window).0 as isize, false);
+            w.window.focus_window();
+        }
+        self.clamp_actions_bar();
+    }
+
+    /// After a frame: fit the width, then act on the click.
+    fn actions_bar_after_frame(&mut self, id: WindowId, action: Option<crate::actionsbar::BarAction>, width: f32) {
+        use crate::actionsbar::BarAction as B;
+        if let Some(w) = self.wins.get(&id) {
+            let s = w.window.scale_factor() as f32;
+            let want = PhysicalSize::new((width * s).round().max(1.0) as u32, (crate::actionsbar::HEIGHT * s).round() as u32);
+            if w.window.inner_size() != want {
+                // Grows to the left when it sits at the bottom-right (it keeps inside the screen).
+                let _ = w.window.request_inner_size(want);
+                w.window.request_redraw();
+                self.clamp_actions_bar();
+            }
+        }
+        match action {
+            Some(B::Drag) => {
+                if let Some(w) = self.wins.get(&id) {
+                    let _ = w.window.drag_window();
+                }
+            }
+            Some(B::Close) => {
+                self.actions_bar = Some(id);
+                self.pending_cmds.push(Cmd::ToggleActionsToolbar);
+                let _ = self.proxy.send_event(UserEvent::Wake);
+            }
+            Some(B::Run(job)) => {
+                self.pending_jobs.push(job);
+                let _ = self.proxy.send_event(UserEvent::Wake);
+            }
+            Some(B::Menu) => {
+                let Some(hwnd) = self.wins.get(&id).map(|w| hwnd_of(&w.window).0 as isize) else { return };
+                use tray_icon::menu::ContextMenu;
+                let d = self.settings.app_doc();
+                let menu = Menu::new();
+                let _ = menu.append(&MenuItem::with_id("atb:close", "Close", true, None));
+                let _ = menu.append(&PredefinedMenuItem::separator());
+                let _ = menu.append(&CheckMenuItem::with_id("atb:lock", "Lock position", true, d.bool("ActionsToolbarLockPosition"), None));
+                let _ = menu.append(&CheckMenuItem::with_id("atb:top", "Stay on top", true, d.bool("ActionsToolbarStayTopMost"), None));
+                let _ = menu.append(&CheckMenuItem::with_id("atb:startup", "Open at LawyerX startup", true, d.bool("ActionsToolbarRunAtStartup"), None));
+                let _ = menu.append(&PredefinedMenuItem::separator());
+                let _ = menu.append(&MenuItem::with_id("atb:edit", "Edit...", true, None));
+                unsafe {
+                    menu.show_context_menu_for_hwnd(hwnd, None);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// The toolbar's menu (ATW.cs:147-206).
+    fn actions_bar_menu(&mut self, el: &ActiveEventLoop, what: &str) {
+        let flip = |s: &mut crate::settings::Settings, key: &str| {
+            let on = !s.app_doc().bool(key);
+            s.app_mut().set(key, on);
+            on
+        };
+        match what {
+            "close" => {
+                if self.actions_bar.is_some() {
+                    self.toggle_actions_bar(el);
+                }
+            }
+            "lock" => {
+                flip(&mut self.settings, "ActionsToolbarLockPosition");
+            }
+            "top" => {
+                let on = flip(&mut self.settings, "ActionsToolbarStayTopMost");
+                if let Some(w) = self.actions_bar.and_then(|id| self.wins.get(&id)) {
+                    w.window.set_window_level(if on { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal });
+                    wins::make_tool_window(hwnd_of(&w.window).0 as isize, false);
+                }
+            }
+            "startup" => {
+                flip(&mut self.settings, "ActionsToolbarRunAtStartup");
+            }
+            "edit" => self.open_dialog(el, Dialog::ActionsToolbarEditor),
+            _ => return,
+        }
+        if let Err(e) = self.settings.save() {
+            log::error!("could not save settings: {e}");
+        }
+    }
+
+    /// Keeps the toolbar inside the work area of its screen and remembers where it is.
+    fn clamp_actions_bar(&mut self) {
+        let Some(w) = self.actions_bar.and_then(|id| self.wins.get(&id)) else { return };
+        let Ok(p) = w.window.outer_position() else { return };
+        let size = w.window.outer_size();
+        let work = wins::work_area_at(lx_core::Point::new(p.x, p.y)).unwrap_or(Rect::new(p.x, p.y, size.width as i32, size.height as i32));
+        let x = p.x.clamp(work.x, (work.right() - size.width as i32).max(work.x));
+        let y = p.y.clamp(work.y, (work.bottom() - size.height as i32).max(work.y));
+        if (x, y) != (p.x, p.y) {
+            w.window.set_outer_position(PhysicalPosition::new(x, y));
+        }
+        self.settings.app_mut().set("ActionsToolbarPosition", format!("{x}, {y}"));
     }
 }
 

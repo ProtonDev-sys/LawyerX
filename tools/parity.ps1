@@ -1,6 +1,6 @@
 <#
 Writes docs/parity.md: everything ShareX 22.5 has (its windows, hotkey tasks, after capture and
-after upload tasks, upload destinations), read from its source in reference/sharex, each with
+after upload tasks; built-in upload destinations are listed as out of scope), read from its source in reference/sharex, each with
 LawyerX's status. The statuses are kept below by hand as windows and features are ported.
 
   .\tools\parity.ps1
@@ -24,6 +24,8 @@ $windows = @{
     'NotificationWindow' = 'Ported'
     'AutoCaptureWindow' = 'Ported'
     'AfterCaptureWindow' = 'Ported'
+    'ActionsToolbarWindow' = 'Ported'
+    'ActionsToolbarEditorWindow' = 'Ported'
     'ScreenRecordWindow' = 'Ported'
     'ScreenRecorderBarWindow' = 'Ported'
     'ScreenColorPickerWindow' = 'Ported'
@@ -39,7 +41,7 @@ $windows = @{
     'BackgroundRemoverWindow' = 'Ported'
 }
 # Hotkey tasks LawyerX can run (HotkeyType names; jobs.rs Job::supported).
-$jobs = 'FileUpload','ClipboardUpload','PrintScreen','ActiveWindow','CustomWindow','ActiveMonitor','RectangleRegion','RectangleTransparent','CustomRegion','LastRegion','ScrollingCapture','AutoCapture','ScreenRecorder','ScreenRecorderGIF','ScreenColorPicker','Ruler','PinToScreen','PinToScreenFromScreen','PinToScreenFromFile','BackgroundRemover','ImageEditor','StartAutoCapture','StopAutoCapture','ScreenRecorderActiveWindow','ScreenRecorderCustomRegion','StartScreenRecorder','ScreenRecorderGIFActiveWindow','ScreenRecorderGIFCustomRegion','StartScreenRecorderGIF','StopScreenRecording','PauseScreenRecording','AbortScreenRecording','PinToScreenFromClipboard','PinToScreenCloseAll','ActiveWindowTopMost','OCR','QRCode','QRCodeScanRegion','DisableHotkeys','OpenMainWindow','OpenScreenshotsFolder','OpenHistory','OpenImageHistory','ExitShareX','ToggleTrayMenu'
+$jobs = 'FileUpload','ClipboardUpload','PrintScreen','ActiveWindow','CustomWindow','ActiveMonitor','RectangleRegion','RectangleTransparent','CustomRegion','LastRegion','ScrollingCapture','AutoCapture','ScreenRecorder','ScreenRecorderGIF','ScreenColorPicker','Ruler','PinToScreen','PinToScreenFromScreen','PinToScreenFromFile','BackgroundRemover','ImageEditor','StartAutoCapture','StopAutoCapture','ScreenRecorderActiveWindow','ScreenRecorderCustomRegion','StartScreenRecorder','ScreenRecorderGIFActiveWindow','ScreenRecorderGIFCustomRegion','StartScreenRecorderGIF','StopScreenRecording','PauseScreenRecording','AbortScreenRecording','PinToScreenFromClipboard','PinToScreenCloseAll','ActiveWindowTopMost','OCR','QRCode','QRCodeScanRegion','DisableHotkeys','OpenMainWindow','OpenScreenshotsFolder','OpenHistory','OpenImageHistory','ExitShareX','ToggleTrayMenu','ToggleActionsToolbar'
 $after_capture = 'ShowAfterCaptureWindow','BeautifyImage','AnnotateImage','CopyImageToClipboard','PinToScreen','SaveImageToFile','SaveImageToFileWithDialog','SaveThumbnailImageToFile','PerformActions','CopyFileToClipboard','CopyFilePathToClipboard','CopyFolderPathToClipboard','ShowInExplorer','DoOCR','UploadImageToHost','DeleteFile'
 $after_upload = 'CopyURLToClipboard','OpenURL'
 $destinations = 'CustomImageUploader','CustomTextUploader','CustomFileUploader'
@@ -93,8 +95,13 @@ function Section($title, $members, $have) {
 Section 'Hotkey tasks' (Enum-Members 'HotkeyType') $jobs
 Section 'After capture tasks' (Enum-Members 'AfterCaptureTasks') $after_capture
 Section 'After upload tasks' (Enum-Members 'AfterUploadTasks') $after_upload
+# ShareX's built-in upload services (Imgur, Dropbox and the rest) are out of scope for good:
+# LawyerX uploads through custom uploaders only. Listed for reference, not counted.
 $dest = @(Enum-Members 'ImageDestination') + @(Enum-Members 'TextDestination') + @(Enum-Members 'FileDestination') + @(Enum-Members 'UrlShortenerType') + @(Enum-Members 'URLSharingServices') | Sort-Object -Unique
-Section 'Upload destinations' $dest $destinations
+[void]$sb.AppendLine("## Upload destinations (out of scope)")
+[void]$sb.AppendLine('')
+[void]$sb.AppendLine("ShareX's built-in upload services are not ported, by decision. LawyerX uploads through custom uploaders ($($destinations -join ', ')), which work. The other $(($dest | Where-Object { $destinations -notcontains $_ }).Count) services are not counted toward the goal.")
+[void]$sb.AppendLine('')
 
 $summary = ($score | ForEach-Object { "- $_" }) -join "`n"
 $text = $sb.ToString().Replace("## Windows", "## Summary`n`n$summary`n`n## Windows")
