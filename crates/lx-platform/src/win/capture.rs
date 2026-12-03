@@ -33,15 +33,40 @@ pub struct Frame {
     pub device_index: usize,
     pub texture: ID3D11Texture2D,
     pub source: Source,
+    /// A CPU-readable copy of the whole frame, made while the user is still selecting so
+    /// that releasing the mouse only copies rows (see `prepare_readback`).
+    staging: Option<ID3D11Texture2D>,
 }
 
 impl Frame {
+    pub fn new(monitor: MonitorInfo, device_index: usize, texture: ID3D11Texture2D, source: Source) -> Self {
+        Self { monitor, device_index, texture, source, staging: None }
+    }
+
     pub fn width(&self) -> u32 {
         self.monitor.rect.w as u32
     }
 
     pub fn height(&self) -> u32 {
         self.monitor.rect.h as u32
+    }
+
+    /// Starts copying the whole frame into CPU-readable memory, without waiting for it.
+    /// Called once the overlay is on screen: the GPU finishes the copy long before the
+    /// user lets go of the mouse, so `read` no longer creates a texture or waits for the
+    /// GPU, and single-pixel reads (the magnifier's colour) cost a memory read.
+    pub fn prepare_readback(&mut self, gfx: &Gfx) -> Result<()> {
+        if self.staging.is_some() {
+            return Ok(());
+        }
+        let dev = gfx.device(self.device_index);
+        let staging = staging_texture(&dev.device, self.width(), self.height())?;
+        unsafe {
+            dev.ctx.CopyResource(&staging, &self.texture);
+            dev.ctx.Flush();
+        }
+        self.staging = Some(staging);
+        Ok(())
     }
 
     /// Reads back the part of the frame inside `local` (coordinates relative to the
@@ -52,48 +77,55 @@ impl Frame {
             return Ok(Bitmap::new(0, 0));
         };
         let dev = gfx.device(self.device_index);
-        let desc = D3D11_TEXTURE2D_DESC {
-            Width: r.w as u32,
-            Height: r.h as u32,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Usage: D3D11_USAGE_STAGING,
-            BindFlags: 0,
-            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-            MiscFlags: 0,
-        };
-        let mut staging = None;
-        unsafe { dev.device.CreateTexture2D(&desc, None, Some(&mut staging))? };
-        let staging = staging.unwrap();
-        let src_box = D3D11_BOX {
-            left: r.x as u32,
-            top: r.y as u32,
-            front: 0,
-            right: r.right() as u32,
-            bottom: r.bottom() as u32,
-            back: 1,
-        };
-        let mut out = Bitmap::new(r.w as u32, r.h as u32);
-        unsafe {
-            dev.ctx.CopySubresourceRegion(&staging, 0, 0, 0, 0, &self.texture, 0, Some(&src_box));
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            dev.ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
-            let row = r.w as usize * 4;
-            let src = mapped.pData as *const u8;
-            let dst = out.bgra_mut();
-            for y in 0..r.h as usize {
-                std::ptr::copy_nonoverlapping(src.add(y * mapped.RowPitch as usize), dst.as_mut_ptr().add(y * row), row);
+        // With a prepared copy, map it and take the rows; otherwise copy just the region.
+        let (tex, origin) = match &self.staging {
+            Some(s) => (s.clone(), (r.x as usize, r.y as usize)),
+            None => {
+                let staging = staging_texture(&dev.device, r.w as u32, r.h as u32)?;
+                let src_box = D3D11_BOX { left: r.x as u32, top: r.y as u32, front: 0, right: r.right() as u32, bottom: r.bottom() as u32, back: 1 };
+                unsafe { dev.ctx.CopySubresourceRegion(&staging, 0, 0, 0, 0, &self.texture, 0, Some(&src_box)) };
+                (staging, (0, 0))
             }
-            dev.ctx.Unmap(&staging, 0);
+        };
+        let row = r.w as usize * 4;
+        let mut data = Vec::<u8>::with_capacity(row * r.h as usize);
+        unsafe {
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            dev.ctx.Map(&tex, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            let pitch = mapped.RowPitch as usize;
+            let base = (mapped.pData as *const u8).add(origin.1 * pitch + origin.0 * 4);
+            // Each row is written once, opaque, straight from the mapped memory: no
+            // zero-fill of the destination and no second pass for alpha.
+            let spare = data.spare_capacity_mut();
+            for y in 0..r.h as usize {
+                let src = std::slice::from_raw_parts(base.add(y * pitch), row);
+                let dst = std::slice::from_raw_parts_mut(spare.as_mut_ptr().add(y * row) as *mut u8, row);
+                lx_core::bitmap::copy_opaque(dst, src);
+            }
+            data.set_len(row * r.h as usize);
+            dev.ctx.Unmap(&tex, 0);
         }
-        // Duplication does not promise a meaningful alpha channel; screens are opaque.
-        out.make_opaque();
-        Ok(out)
+        Ok(Bitmap::from_bgra(r.w as u32, r.h as u32, data).expect("size matches"))
     }
 }
 
+fn staging_texture(device: &ID3D11Device, w: u32, h: u32) -> Result<ID3D11Texture2D> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: w,
+        Height: h,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_STAGING,
+        BindFlags: 0,
+        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+        MiscFlags: 0,
+    };
+    let mut staging = None;
+    unsafe { device.CreateTexture2D(&desc, None, Some(&mut staging))? };
+    Ok(staging.unwrap())
+}
 /// Captures a screen rectangle with GDI. Works everywhere a desktop exists.
 pub fn gdi_capture(rect: Rect) -> Option<Bitmap> {
     if rect.is_empty() {
@@ -143,7 +175,7 @@ fn gdi_frame(gfx: &Gfx, out: &Output) -> Option<Frame> {
     let bitmap = gdi_capture(out.info.rect)?;
     let dev = gfx.device(out.device_index);
     let texture = texture_from_bgra(&dev.device, bitmap.width(), bitmap.height(), bitmap.bgra()).ok()?;
-    Some(Frame { monitor: out.info.clone(), device_index: out.device_index, texture, source: Source::Gdi })
+    Some(Frame::new(out.info.clone(), out.device_index, texture, Source::Gdi))
 }
 
 enum Slot {
@@ -287,7 +319,7 @@ fn try_take(gfx: &Gfx, out: &Output, dup: &IDXGIOutputDuplication) -> Result<Opt
         // Submit the copy before the surface goes back to the compositor.
         dev.ctx.Flush();
         dup.ReleaseFrame()?;
-        Ok(Some(Frame { monitor: out.info.clone(), device_index: out.device_index, texture: own, source: Source::DesktopDuplication }))
+        Ok(Some(Frame::new(out.info.clone(), out.device_index, own, Source::DesktopDuplication)))
     }
 }
 
@@ -328,4 +360,77 @@ pub fn compose(gfx: &Gfx, frames: &[&Frame], area: Rect) -> Result<Bitmap> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn stats(label: &str, mut v: Vec<f64>) {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let p = |q: f64| v[((v.len() - 1) as f64 * q).round() as usize];
+        println!("{label:<44} median {:6.2} ms   p95 {:6.2}   min {:6.2}   max {:6.2}   (n={})", p(0.5), p(0.95), v[0], v[v.len() - 1], v.len());
+    }
+
+    /// What happens between releasing the mouse and the image being on the clipboard,
+    /// for a full monitor: the old readback, the staged readback, and building the DIB.
+    /// Reads the screen only; nothing is shown and the clipboard is not touched.
+    /// `cargo test -p lx-platform --release release_path -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn release_path() {
+        let mut gfx = Gfx::new().expect("graphics device");
+        let mut frames = capture_all(&mut gfx);
+        let i = frames.iter().position(|f| f.monitor.primary).unwrap_or(0);
+        let mut frame = frames.swap_remove(i);
+        let full = Rect::new(0, 0, frame.monitor.rect.w, frame.monitor.rect.h);
+        let half = Rect::new(frame.monitor.rect.w / 4, frame.monitor.rect.h / 4, frame.monitor.rect.w / 2, frame.monitor.rect.h / 2);
+        println!("monitor {} {}x{}", frame.monitor.id, full.w, full.h);
+        let n = 25;
+        for (name, r) in [("full monitor", full), ("half-size region", half)] {
+            let mut direct = Vec::new();
+            for _ in 0..n {
+                let t = Instant::now();
+                let b = frame.read(&gfx, r).unwrap();
+                direct.push(t.elapsed().as_secs_f64() * 1000.0);
+                assert_eq!(b.width() as i32, r.w);
+            }
+            stats(&format!("readback, region copy on release ({name})"), direct);
+        }
+        let t = Instant::now();
+        frame.prepare_readback(&gfx).unwrap();
+        println!("prepare_readback (while the overlay is up)    {:.2} ms", t.elapsed().as_secs_f64() * 1000.0);
+        std::thread::sleep(Duration::from_millis(100));
+        let mut last = None;
+        for (name, r) in [("full monitor", full), ("half-size region", half)] {
+            let mut staged = Vec::new();
+            for _ in 0..n {
+                let t = Instant::now();
+                let b = frame.read(&gfx, r).unwrap();
+                staged.push(t.elapsed().as_secs_f64() * 1000.0);
+                last = Some(b);
+            }
+            stats(&format!("readback, staged ({name})"), staged);
+        }
+        let mut pixel = Vec::new();
+        for k in 0..n {
+            let t = Instant::now();
+            let _ = frame.read(&gfx, Rect::new(10 + k, 10, 1, 1)).unwrap();
+            pixel.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        stats("magnifier pixel, staged", pixel);
+        let bitmap = frame.read(&gfx, full).unwrap();
+        let mut dib = Vec::new();
+        for _ in 0..n {
+            let t = Instant::now();
+            let h = super::super::clipboard::build_dib(&bitmap).unwrap();
+            dib.push(t.elapsed().as_secs_f64() * 1000.0);
+            unsafe {
+                let _ = windows::Win32::Foundation::GlobalFree(Some(h));
+            }
+        }
+        stats("build CF_DIB (full monitor)", dib);
+        drop(last);
+    }
 }

@@ -11,7 +11,8 @@ Note anything that is not as described, with the line number.
 1. Press `PrtSc` with the pointer on the left monitor. The overlay appears on all three at once,
    and the left one has the keyboard: `Esc` closes it.
 2. Press `PrtSc`, drag from the left monitor across to the middle one, and release. Paste into
-   Paint: the image spans both monitors with no gap or shift at the seam.
+   Paint: the image spans both monitors with no gap or shift at the seam. (The image is put on
+   the clipboard as a promise and built on paste; also paste once into a browser or Word.)
 3. Press `PrtSc` and click a window without dragging. Exactly that window is copied, without its
    shadow.
 4. Press `PrtSc`, hover a word, and nudge with the arrow keys. The round magnifier moves one pixel

@@ -6,6 +6,38 @@
 
 use crate::geom::Rect;
 
+/// Alpha bytes of four BGRA pixels, for or-ing 16 bytes at a time.
+const ALPHA16: u128 = 0xFF000000_FF000000_FF000000_FF000000;
+
+/// Sets every pixel's alpha to 255, 16 bytes per step (the compiler turns this into one
+/// vector OR per step; the byte-at-a-time loop it replaces was not vectorised).
+pub fn set_opaque(bgra: &mut [u8]) {
+    let mut chunks = bgra.chunks_exact_mut(16);
+    for c in &mut chunks {
+        let v = u128::from_le_bytes(c.try_into().unwrap()) | ALPHA16;
+        c.copy_from_slice(&v.to_le_bytes());
+    }
+    for px in chunks.into_remainder().chunks_exact_mut(4) {
+        px[3] = 255;
+    }
+}
+
+/// Copies BGRA pixels and makes them opaque in the same pass, while the row is in cache.
+/// Screen captures do not promise a meaningful alpha channel.
+pub fn copy_opaque(dst: &mut [u8], src: &[u8]) {
+    debug_assert_eq!(dst.len(), src.len());
+    let mut d = dst.chunks_exact_mut(16);
+    let mut s = src.chunks_exact(16);
+    for (dc, sc) in (&mut d).zip(&mut s) {
+        let v = u128::from_le_bytes(sc.try_into().unwrap()) | ALPHA16;
+        dc.copy_from_slice(&v.to_le_bytes());
+    }
+    for (dp, sp) in d.into_remainder().chunks_exact_mut(4).zip(s.remainder().chunks_exact(4)) {
+        dp.copy_from_slice(sp);
+        dp[3] = 255;
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Bitmap {
     width: u32,
@@ -130,9 +162,7 @@ impl Bitmap {
     /// Sets every alpha byte to 255. Captured desktops are opaque, but some capture
     /// paths leave alpha undefined, which makes pasted images transparent in some apps.
     pub fn make_opaque(&mut self) {
-        for px in self.data.chunks_exact_mut(4) {
-            px[3] = 255;
-        }
+        set_opaque(&mut self.data);
     }
 
     /// Channel-swapped copy for encoders that need RGBA.

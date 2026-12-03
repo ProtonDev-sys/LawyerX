@@ -94,6 +94,19 @@ the release build was used.
 | After an all-screens capture (7680x1440), saving off | 80 MB private while the capture is kept for "edit last"; 38 MB once it is released (2 min) | 1 |
 | Executable | 11.1 MB, one file (ShareX 22.5 install: 571 MB in 1,763 files) | |
 
+### Release to clipboard, by stage (`release_path`, headless)
+
+`cargo test -p lx-platform --release release_path -- --ignored --nocapture`. Primary monitor
+2048x1152, 25 runs each, 2026-12-03. Reads the screen only; the clipboard is not touched.
+
+| Stage | Before | After |
+|---|---|---|
+| Read back a full monitor on release | 4.42 ms median, 7.14 p95 | 1.93 ms median, 2.38 p95 (staged while selecting) |
+| Read back a half-size region | 1.39 ms median, 3.11 p95 | 0.46 ms median, 0.61 p95 |
+| Staging the frame, once per overlay | | 0.15 ms of CPU, after every monitor is shown |
+| Magnifier colour per pointer move | a 1x1 texture and a GPU wait | 0.00 ms (memory read) |
+| Building CF_DIB for the clipboard | 2.14 ms on release | 0 on release; built on first paste (delayed rendering) |
+
 ### Command-line capture (`lx capture`, nothing on screen)
 
 A new process each time, so creating the graphics device is included.
