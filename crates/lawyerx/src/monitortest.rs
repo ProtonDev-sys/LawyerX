@@ -84,7 +84,9 @@ pub struct MonitorTestWin {
     texture: Option<((usize, u32, u32, u32), TextureHandle)>,
     menus: tu::Menus,
     /// The open colour flyout: which colour (0 RGB, 1 start, 2 end), its button and hex text.
-    flyout: Option<(u32, Rect, String)>,
+    flyout: Option<(u32, Rect, tu::ColorEdit)>,
+    /// A press closed a popup: its release is not a click on the surface.
+    swallow: bool,
 }
 
 impl Default for MonitorTestWin {
@@ -106,6 +108,7 @@ impl Default for MonitorTestWin {
             texture: None,
             menus: Default::default(),
             flyout: None,
+            swallow: false,
         }
     }
 }
@@ -156,18 +159,23 @@ impl MonitorTestWin {
                 let (w, h) = ((r.width() * ppp).round() as u32, (r.height() * ppp).round() as u32);
                 let key = (self.pattern, self.pattern_size.round() as u32, w, h);
                 if self.texture.as_ref().map(|(k, _)| *k) != Some(key) && w > 0 && h > 0 {
-                    let mut px = vec![255u8; (w * h * 4) as usize];
                     let (pattern, size) = (self.pattern, self.pattern_size);
-                    for y in 0..h {
-                        let yd = (y as f64 + 0.5) / ppp as f64;
-                        for x in 0..w {
-                            if pattern_black(pattern, size, (x as f64 + 0.5) / ppp as f64, yd) {
-                                let i = ((y * w + x) * 4) as usize;
-                                px[i..i + 3].fill(0);
-                            }
-                        }
+                    // Black where the first half of the period is, along each axis.
+                    let half = |i: u32| pattern_black(1, size, (i as f64 + 0.5) / ppp as f64, 0.0);
+                    let cols: Vec<bool> = (0..w).map(half).collect();
+                    let rows: Vec<bool> = (0..h).map(half).collect();
+                    let mut px = Vec::with_capacity((w * h) as usize);
+                    for &row in &rows {
+                        px.extend(cols.iter().map(|&col| {
+                            let black = match pattern {
+                                0 => row,
+                                1 => col,
+                                _ => row == col,
+                            };
+                            if black { Color32::BLACK } else { Color32::WHITE }
+                        }));
                     }
-                    let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px);
+                    let img = egui::ColorImage::new([w as usize, h as usize], px);
                     self.texture = Some((key, ui.ctx().load_texture("monitor-test-pattern", img, egui::TextureOptions::NEAREST)));
                 }
                 if let Some((_, t)) = &self.texture {
@@ -230,7 +238,14 @@ impl MonitorTestWin {
         let on_panel = |p: Option<egui::Pos2>| p.is_some_and(|p| panel.is_some_and(|r| r.contains(p)));
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let popup_open = self.flyout.is_some() || self.menus.is_open();
-        if !popup_open && !on_panel(pointer) {
+        if popup_open && ui.input(|i| i.pointer.any_pressed()) {
+            self.swallow = true;
+        }
+        if self.swallow {
+            if ui.input(|i| i.pointer.any_released()) {
+                self.swallow = false;
+            }
+        } else if !popup_open && !on_panel(pointer) {
             if surface.clicked() {
                 self.controls = !self.controls;
             } else if surface.secondary_clicked() {
@@ -266,20 +281,20 @@ impl MonitorTestWin {
                 _ => self.motion = i as usize,
             }
         }
-        if let Some((which, anchor, mut text)) = self.flyout.take() {
+        if let Some((which, anchor, mut edit)) = self.flyout.take() {
             let mut c = match which {
                 0 => self.rgb(),
                 1 => self.start,
                 _ => self.end,
             };
-            let keep = tu::color_flyout(ui.ctx(), &sx, id.with(("flyout", which)), anchor, &mut c, &mut text);
+            let keep = tu::color_flyout(ui.ctx(), &sx, id.with(("flyout", which)), anchor, &mut c, &mut edit);
             match which {
                 0 => self.rgb = [c[0] as f64, c[1] as f64, c[2] as f64],
                 1 => self.start = c,
                 _ => self.end = c,
             }
             if keep {
-                self.flyout = Some((which, anchor, text));
+                self.flyout = Some((which, anchor, edit));
             }
         }
     }
@@ -333,7 +348,7 @@ impl MonitorTestWin {
                 tu::row_label(&p, x0, y + CONTROL_H / 2.0, "Color", sx);
                 let b = Rect::from_min_max(pos2(vx, y), pos2(x1, y + CONTROL_H));
                 if tu::color_button(ui, sx, b, id.with("rgb"), self.rgb()).clicked() && !popup_open {
-                    self.flyout = Some((0, b, tu::hex(self.rgb())));
+                    self.flyout = Some((0, b, tu::ColorEdit::new(self.rgb())));
                 }
                 y += CONTROL_H + 8.0;
                 for (i, label) in ["Red", "Green", "Blue"].into_iter().enumerate() {
@@ -355,10 +370,10 @@ impl MonitorTestWin {
                 let a = Rect::from_min_size(pos2(vx, y), vec2(half, CONTROL_H));
                 let b = Rect::from_min_size(pos2(vx + half + 8.0, y), vec2(half, CONTROL_H));
                 if tu::color_button(ui, sx, a, id.with("start"), self.start).clicked() && !popup_open {
-                    self.flyout = Some((1, a, tu::hex(self.start)));
+                    self.flyout = Some((1, a, tu::ColorEdit::new(self.start)));
                 }
                 if tu::color_button(ui, sx, b, id.with("end"), self.end).clicked() && !popup_open {
-                    self.flyout = Some((2, b, tu::hex(self.end)));
+                    self.flyout = Some((2, b, tu::ColorEdit::new(self.end)));
                 }
             }
             Mode::Pattern => {
@@ -418,6 +433,21 @@ mod tests {
         assert_eq!(gradient_t(r, 3, pos2(200.0, 0.0)), 0.0);
         assert_eq!(motion_start(0.0), -50.0);
         assert_eq!(motion_start(130.0), -20.0);
+    }
+
+    #[test]
+    fn the_masks_give_the_same_pattern() {
+        for pattern in 0..3 {
+            for (x, y) in [(0.5, 0.5), (6.5, 0.5), (0.5, 6.5), (6.5, 6.5), (12.5, 3.5)] {
+                let (c, r) = (pattern_black(1, 5.0, x, 0.0), pattern_black(1, 5.0, y, 0.0));
+                let masked = match pattern {
+                    0 => r,
+                    1 => c,
+                    _ => r == c,
+                };
+                assert_eq!(masked, pattern_black(pattern, 5.0, x, y), "pattern {pattern} at {x},{y}");
+            }
+        }
     }
 
     #[test]

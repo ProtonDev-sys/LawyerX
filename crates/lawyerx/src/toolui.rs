@@ -433,10 +433,24 @@ pub fn color_button(ui: &mut Ui, sx: &Sx, r: Rect, id: Id, c: [u8; 3]) -> Respon
     resp
 }
 
+/// What an open colour flyout keeps: the hex being typed, and hue, saturation and value (so a
+/// grey or black keeps the hue and saturation it was given).
+#[derive(Clone, Debug)]
+pub struct ColorEdit {
+    pub hex: String,
+    pub hsv: (f32, f32, f32),
+}
+
+impl ColorEdit {
+    pub fn new(c: [u8; 3]) -> Self {
+        Self { hex: hex(c), hsv: to_hsv(c) }
+    }
+}
+
 /// The colour flyout of a colour button (Avalonia's ColorView, 320 x 320): a saturation and
 /// value square, a hue strip and the hex value. Shown below `anchor`; returns false once it is
 /// dismissed (a click outside or Escape).
-pub fn color_flyout(ctx: &egui::Context, sx: &Sx, id: Id, anchor: Rect, c: &mut [u8; 3], hex_text: &mut String) -> bool {
+pub fn color_flyout(ctx: &egui::Context, sx: &Sx, id: Id, anchor: Rect, c: &mut [u8; 3], edit: &mut ColorEdit) -> bool {
     let size = vec2(320.0, 320.0) + vec2(16.0, 16.0);
     let screen = ctx.content_rect();
     let x = (anchor.center().x - size.x / 2.0).clamp(screen.min.x, (screen.max.x - size.x).max(screen.min.x));
@@ -452,7 +466,11 @@ pub fn color_flyout(ctx: &egui::Context, sx: &Sx, id: Id, anchor: Rect, c: &mut 
         p.rect_filled(r, CornerRadius::same(8), sx.bg_popup);
         p.rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, sx.border), StrokeKind::Inside);
         let inner = r.shrink(16.0);
-        let (mut h, mut s, mut v) = to_hsv(*c);
+        // Hue and saturation stay as set even where the colour cannot show them (grey, black).
+        if from_hsv(edit.hsv.0, edit.hsv.1, edit.hsv.2) != *c {
+            edit.hsv = to_hsv(*c);
+        }
+        let (mut h, mut s, mut v) = edit.hsv;
         let sq = Rect::from_min_size(inner.min, vec2(inner.width(), 222.0));
         // The square: white to the hue across, to black down.
         let hue = from_hsv(h, 1.0, 1.0);
@@ -472,7 +490,8 @@ pub fn color_flyout(ctx: &egui::Context, sx: &Sx, id: Id, anchor: Rect, c: &mut 
             s = ((pt.x - sq.min.x) / sq.width()).clamp(0.0, 1.0);
             v = 1.0 - ((pt.y - sq.min.y) / sq.height()).clamp(0.0, 1.0);
             *c = from_hsv(h, s, v);
-            *hex_text = hex(*c);
+            edit.hex = hex(*c);
+            edit.hsv = (h, s, v);
         }
         let knob = pos2(sq.min.x + s * sq.width(), sq.min.y + (1.0 - v) * sq.height());
         p.circle_stroke(knob, 6.0, Stroke::new(2.0, Color32::WHITE));
@@ -495,8 +514,9 @@ pub fn color_flyout(ctx: &egui::Context, sx: &Sx, id: Id, anchor: Rect, c: &mut 
         let hr = ui.interact(strip, id.with("hue"), Sense::click_and_drag());
         if let Some(pt) = hr.interact_pointer_pos().filter(|_| hr.is_pointer_button_down_on() || hr.clicked()) {
             h = ((pt.x - strip.min.x) / strip.width()).clamp(0.0, 0.9999) * 360.0;
-            *c = from_hsv(h, s.max(0.0001), v);
-            *hex_text = hex(*c);
+            *c = from_hsv(h, s, v);
+            edit.hex = hex(*c);
+            edit.hsv = (h, s, v);
         }
         let hx = strip.min.x + h / 360.0 * strip.width();
         p.rect_stroke(Rect::from_center_size(pos2(hx, strip.center().y), vec2(6.0, 20.0)), CornerRadius::same(2), Stroke::new(2.0, Color32::WHITE), StrokeKind::Middle);
@@ -505,9 +525,10 @@ pub fn color_flyout(ctx: &egui::Context, sx: &Sx, id: Id, anchor: Rect, c: &mut 
         p.rect_filled(sw, CornerRadius::same(4), Color32::from_rgb(c[0], c[1], c[2]));
         p.rect_stroke(sw, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
         let tb = Rect::from_min_max(pos2(sw.max.x + 8.0, row.min.y), row.max);
-        if text_box(ui, sx, tb, id.with("hex"), hex_text, BoxOpts { mono: true, ..Default::default() }).changed() {
-            if let Some(n) = parse_hex(hex_text) {
+        if text_box(ui, sx, tb, id.with("hex"), &mut edit.hex, BoxOpts { mono: true, ..Default::default() }).changed() {
+            if let Some(n) = parse_hex(&edit.hex) {
                 *c = n;
+                edit.hsv = to_hsv(n);
             }
         }
     });

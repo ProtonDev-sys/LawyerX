@@ -193,6 +193,15 @@ impl Tools {
         }
     }
 
+    /// A tool window opened: its own handle (left out of window lists and picks).
+    pub fn opened(&mut self, tool: Tool, hwnd: isize) {
+        match tool {
+            Tool::InspectWindow => self.inspect.set_own(hwnd),
+            Tool::BorderlessWindow => self.borderless.set_own(hwnd),
+            _ => {}
+        }
+    }
+
     /// The window's title when it changed since the last call (the Metadata window names its
     /// file).
     pub fn title_change(&mut self, tool: Tool) -> Option<String> {

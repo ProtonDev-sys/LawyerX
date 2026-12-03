@@ -100,6 +100,13 @@ pub fn window_icon(h: isize, px: u32) -> Option<Bitmap> {
         icon = unsafe { GetClassLongPtrW(h, GCLP_HICONSM) } as isize;
     }
     if icon == 0 {
+        let mut out = 0usize;
+        unsafe {
+            let _ = SendMessageTimeoutW(h, WM_QUERYDRAGICON, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 1000, Some(&mut out));
+        }
+        icon = out as isize;
+    }
+    if icon == 0 {
         icon = ask(ICON_BIG as usize);
     }
     if icon == 0 {
@@ -379,6 +386,11 @@ unsafe extern "system" fn picker_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             done(Picked::Cancelled);
             LRESULT(0)
         }
+        // Closed another way (Alt+F4): the pick ends too.
+        WM_CLOSE => {
+            done(Picked::Cancelled);
+            LRESULT(0)
+        }
         WM_SETCURSOR => {
             if let Ok(c) = LoadCursorW(None, IDC_CROSS) {
                 SetCursor(Some(c));
@@ -401,21 +413,28 @@ impl PickOverlay {
             let wc = WNDCLASSW { lpfnWndProc: Some(picker_proc), hInstance: inst.into(), lpszClassName: CLASS, hCursor: LoadCursorW(None, IDC_CROSS).unwrap_or_default(), ..Default::default() };
             RegisterClassW(&wc);
             for (r, panel, top) in monitors {
+                // A monitor whose panel could not be drawn still gets the dim.
+                let panel = if panel.width() == 0 { &Bitmap::new(0, 0) } else { panel };
                 let Ok(h) = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, CLASS, windows::core::w!("LawyerX - Inspect"), WS_POPUP, r.x, r.y, r.w, r.h, None, None, Some(inst.into()), None) else { continue };
                 paint_layer(h, *r, panel, *top);
                 let _ = ShowWindow(h, SW_SHOW);
-                windows.push(h.0 as isize);
+                windows.push((h.0 as isize, *r));
             }
             // Keys go to the overlay under the pointer.
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
-            let under = monitors.iter().position(|(r, _, _)| r.contains(lx_core::Point::new(p.x, p.y))).unwrap_or(0);
-            if let Some(&h) = windows.get(under) {
+            let under = windows.iter().position(|(_, r)| r.contains(lx_core::Point::new(p.x, p.y))).unwrap_or(0);
+            if let Some(&(h, _)) = windows.get(under) {
                 let _ = SetForegroundWindow(hwnd(h));
                 let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(hwnd(h)));
             }
         }
-        Self { windows, shared }
+        Self { windows: windows.into_iter().map(|(h, _)| h).collect(), shared }
+    }
+
+    /// No overlay window could be made.
+    pub fn is_empty(&self) -> bool {
+        self.windows.is_empty()
     }
 
     pub fn result(&self) -> Option<Picked> {

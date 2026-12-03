@@ -87,13 +87,13 @@ fn probe(target: usize) -> Sample {
 }
 
 /// MonitorAsync: probe, confirm a loss a second later, wait the interval, again.
-fn run(target: Arc<AtomicU64>, interval: Arc<AtomicU64>, stop: Arc<AtomicBool>, tx: Sender<Msg>, ctx: egui::Context) {
+fn run(target: Arc<AtomicU64>, interval: Arc<AtomicU64>, stop: Arc<AtomicBool>, tx: Sender<Msg>, ctx: egui::Context, known: Option<bool>) {
     let send = |m: Msg| {
         let ok = tx.send(m).is_ok();
         ctx.request_repaint();
         ok
     };
-    let mut connected: Option<bool> = None;
+    let mut connected: Option<bool> = known;
     let sleep = |d: Duration| {
         let end = std::time::Instant::now() + d;
         while std::time::Instant::now() < end && !stop.load(Ordering::Relaxed) {
@@ -135,7 +135,9 @@ pub struct NetMonWin {
     started: bool,
     status: String,
     current: String,
-    selected: Option<usize>,
+    selected: Option<i64>,
+    /// The cards' average and availability, kept until the samples, range or second change.
+    summary: Option<((usize, usize, i64), String, String)>,
     ping_at: Option<f64>,
     /// Where connection changes are written (none in tests).
     log: Option<std::path::PathBuf>,
@@ -156,6 +158,7 @@ impl Default for NetMonWin {
             status: "Checking...".into(),
             current: "\u{2014}".into(),
             selected: None,
+            summary: None,
             ping_at: None,
             log: Some(log_path()),
             menus: Default::default(),
@@ -170,8 +173,8 @@ impl NetMonWin {
         }
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
-        let (t, i, s, c) = (self.target_shared.clone(), self.interval_shared.clone(), stop.clone(), ctx.clone());
-        if std::thread::Builder::new().name("lx-netmon".into()).spawn(move || run(t, i, s, tx, c)).is_ok() {
+        let (t, i, s, c, known) = (self.target_shared.clone(), self.interval_shared.clone(), stop.clone(), ctx.clone(), self.monitor.connected);
+        if std::thread::Builder::new().name("lx-netmon".into()).spawn(move || run(t, i, s, tx, c, known)).is_ok() {
             self.worker = Some(Worker { stop, rx });
         }
     }
@@ -283,10 +286,15 @@ impl NetMonWin {
 
         // The cards.
         let range = RANGES[self.range].1;
-        let visible = self.monitor.visible(range, now_ms());
+        let key = (self.monitor.samples.len(), self.range, now_ms() / 1000);
+        if self.summary.as_ref().map(|s| s.0) != Some(key) {
+            let visible = self.monitor.visible(range, now_ms());
+            self.summary = Some((key, netmon::average_text(&visible), netmon::availability_text(&visible)));
+        }
+        let (avg, avail) = self.summary.as_ref().map(|s| (s.1.clone(), s.2.clone())).unwrap_or_default();
         let cards = Rect::from_min_size(pos2(inner.min.x, head.max.y + 12.0), vec2(inner.width(), 1.0 + 11.0 + 17.0 + 2.0 + 28.0 + 11.0 + 1.0));
         let cw = (cards.width() - 30.0) / 4.0;
-        let values = [("Current latency", self.current.clone()), ("Average latency", netmon::average_text(&visible)), ("Availability", netmon::availability_text(&visible)), ("Disconnects", self.monitor.disconnects().to_string())];
+        let values = [("Current latency", self.current.clone()), ("Average latency", avg), ("Availability", avail), ("Disconnects", self.monitor.disconnects().to_string())];
         for (i, (label, value)) in values.iter().enumerate() {
             let r = Rect::from_min_size(pos2(cards.min.x + i as f32 * (cw + 10.0), cards.min.y), vec2(cw, cards.height()));
             p.rect_filled(r, CornerRadius::same(6), sx.bg_panel);
@@ -381,7 +389,7 @@ impl NetMonWin {
                 for (i, e) in self.monitor.events.iter().enumerate() {
                     let (r, resp) = ui.allocate_exact_size(vec2(list.width(), 8.0 + 17.0 + 8.0 + 1.0), Sense::click());
                     let p = ui.painter();
-                    let sel = self.selected == Some(i);
+                    let sel = self.selected == Some(e.at_ms);
                     if sel {
                         p.rect_filled(r, CornerRadius::same(4), sx.accent);
                         p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, sx.accent_border), StrokeKind::Inside);
@@ -394,8 +402,9 @@ impl NetMonWin {
                     p.text(pos2(r.min.x + 10.0, r.center().y), Align2::LEFT_CENTER, event_time(e.at_ms), tu::font(), ink);
                     p.text(pos2(r.min.x + 10.0 + 165.0 + 12.0, r.center().y), Align2::LEFT_CENTER, if e.connected { "Connected." } else { "Disconnected." }, crate::theme::semibold(13.0), status_c);
                     if resp.clicked() {
-                        clicked = Some(i);
+                        clicked = Some(e.at_ms);
                     }
+                    let _ = i;
                 }
             });
             if clicked.is_some() {
@@ -444,14 +453,16 @@ fn draw_chart(p: &egui::Painter, area: Rect, m: &Monitor, range: Option<i64>, no
         Some(r) => now - r,
         None => first.unwrap_or(now - 60_000),
     };
-    let visible: Vec<Sample> = m.samples.iter().copied().filter(|s| s.at_ms >= start0 && s.at_ms <= now).collect();
+    let lo = m.samples.partition_point(|s| s.at_ms < start0);
+    let hi = m.samples.partition_point(|s| s.at_ms <= now);
+    let visible: &[Sample] = &m.samples[lo..hi.max(lo)];
     let small = egui::FontId::proportional(11.0);
     if visible.is_empty() {
         p.text(plot.center(), Align2::CENTER_CENTER, "No latency samples yet.", egui::FontId::proportional(12.0), CHART_TEXT);
         return;
     }
     let (start, end) = netmon::chart_span(range, first, now);
-    let max = netmon::chart_max(&visible);
+    let max = netmon::chart_max(visible);
     for i in 0..=4 {
         let ratio = i as f32 / 4.0;
         let y = plot.max.y - plot.height() * ratio;
@@ -463,13 +474,18 @@ fn draw_chart(p: &egui::Painter, area: Rect, m: &Monitor, range: Option<i64>, no
     p.text(pos2(plot.center().x, plot.max.y + 8.0), Align2::CENTER_TOP, t(start + (end - start) / 2), small.clone(), CHART_TEXT);
     p.text(pos2(plot.max.x, plot.max.y + 8.0), Align2::RIGHT_TOP, t(end), small, CHART_TEXT);
     let mut prev: Option<(egui::Pos2, bool)> = None;
-    for s in visible {
+    let last = visible.len() - 1;
+    for (i, s) in visible.iter().enumerate() {
         let xr = ((s.at_ms - start) as f64 / (end - start).max(1) as f64).clamp(0.0, 1.0) as f32;
         let x = plot.min.x + plot.width() * xr;
         let ok = s.success && s.latency.is_some();
         let y = if ok { plot.max.y - plot.height() * (s.latency.unwrap_or(0.0) / max).clamp(0.0, 1.0) as f32 } else { plot.max.y };
         let pt = pos2(x, y);
         if let Some((pp, pok)) = prev {
+            // Many samples to a point: skip the ones that would not show.
+            if pt.x - pp.x < 1.0 && pok == ok && i != last {
+                continue;
+            }
             p.line_segment([pp, pt], Stroke::new(2.0, if pok && ok { CHART_OK } else { CHART_FAIL }));
         }
         prev = Some((pt, ok));

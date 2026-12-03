@@ -64,13 +64,17 @@ pub struct BorderlessWin {
 }
 
 impl BorderlessWin {
+    /// This window's own handle, left out of the list.
+    pub fn set_own(&mut self, own: isize) {
+        self.own = own;
+    }
+
     pub fn show(&mut self, ui: &mut Ui, s: &mut Settings, dark: bool, out: &mut Out) {
         let sx = Sx::of(dark);
         if self.opts.is_none() {
             let o = options(s.task_doc());
             self.title = if o.remember_title { o.title.clone() } else { String::new() };
             self.opts = Some(o);
-            self.own = lx_platform::os::wins::foreground_window().map(|w| w.id as isize).unwrap_or(0);
         }
         let id = Id::NULL.with("borderless-window");
         let full = ui.max_rect();

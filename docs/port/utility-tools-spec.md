@@ -401,6 +401,8 @@ brought forward when opened again (`ToolsIntegration.cs:115-134`). The log file 
 - Pings use Windows' ICMP API (`IcmpSendEcho`) on worker threads. ShareX's "no network interface" check is not made
   (it only changes an error text the window never shows).
 - The log is `NetworkMonitor.log` in LawyerX's `logs` folder.
+- Dates in the list and the chart's times use the en-US forms of "G" and "t" (ShareX follows the current culture).
+- Where many samples fall on one point of the chart's width, only those that change the line's colour are drawn.
 
 ## 7. Inspect window and its picker overlay
 

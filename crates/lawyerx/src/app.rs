@@ -3193,6 +3193,10 @@ impl App {
         if d == Dialog::TaskSettings {
             return self.open_task_settings(el, None);
         }
+        // A tool window hidden while it works (the Inspect window's pick) shows again.
+        if let Some(w) = self.dialog_window(d).and_then(|id| self.wins.get(&id)).filter(|w| w.window.is_visible() == Some(false) && matches!(d, Dialog::Tool(_))) {
+            w.window.set_visible(true);
+        }
         if self.raise(self.dialog_window(d)) {
             return;
         }
@@ -3211,6 +3215,9 @@ impl App {
         }
         let (w, h) = dialogs::size(d);
         if let Some(id) = self.open_app_window(el, WinKind::Dialog(d), dialogs::title(d), (w, h), dialogs::min_size(d)) {
+            if let (Dialog::Tool(t), Some(w)) = (d, self.wins.get(&id)) {
+                self.dialogs.tools.opened(t, hwnd_of(&w.window).0 as isize);
+            }
             if let Some(c) = match d {
                 Dialog::Tool(t) => t.cover(),
                 _ => None,
@@ -3242,6 +3249,13 @@ impl App {
         let overlay = lx_platform::os::inspect::PickOverlay::start(&layers, Box::new(move || {
             let _ = proxy.send_event(UserEvent::Wake);
         }));
+        // No overlay could be made: the window comes back at once.
+        if overlay.is_empty() {
+            if let Some(w) = self.wins.get(&id) {
+                w.window.set_visible(true);
+            }
+            return;
+        }
         self.dialogs.tools.inspect.start_pick(overlay, top_level);
     }
 

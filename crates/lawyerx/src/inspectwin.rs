@@ -69,11 +69,6 @@ fn texture(ctx: &egui::Context, name: &str, b: &lx_core::Bitmap) -> TextureHandl
     ctx.load_texture(name, img, egui::TextureOptions::LINEAR)
 }
 
-/// This window's handle: the one in front while it is being used.
-fn own_window() -> isize {
-    lx_platform::os::wins::foreground_window().map(|w| w.id as isize).unwrap_or(0)
-}
-
 /// The window list combo of the Inspect and Borderless windows (InspectWindowListItem): each
 /// window's icon and "title  —  process"; the list is read again whenever it opens.
 #[derive(Default)]
@@ -140,11 +135,16 @@ impl WindowList {
     fn popup(&mut self, ui: &mut Ui, sx: &Sx, anchor: Rect, id: Id, size: f32) -> Option<isize> {
         let ctx = ui.ctx().clone();
         let rows = self.items.len().max(1);
-        let h = (rows as f32 * 36.0 + 8.0).min(420.0);
-        let at = pos2(anchor.min.x, anchor.max.y + 4.0);
+        let screen = ctx.content_rect();
+        let below = screen.max.y - anchor.max.y - 8.0;
+        let above = anchor.min.y - screen.min.y - 8.0;
+        let want = (rows as f32 * 36.0 + 8.0).min(420.0);
+        // Below the combo, or above it when there is more room there.
+        let (h, at) = if want <= below || below >= above { (want.min(below).max(44.0), pos2(anchor.min.x, anchor.max.y + 4.0)) } else { (want.min(above), pos2(anchor.min.x, anchor.min.y - 4.0 - want.min(above))) };
         let mut chosen = None;
-        let area = egui::Area::new(id.with("popup")).order(egui::Order::Foreground).fixed_pos(at).fade_in(false).constrain(true).show(&ctx, |ui| {
+        let area = egui::Area::new(id.with("popup")).order(egui::Order::Foreground).fixed_pos(at).fade_in(false).constrain(false).show(&ctx, |ui| {
             let r = Rect::from_min_size(at, vec2(anchor.width(), h));
+            ui.allocate_rect(r, Sense::hover());
             let p = ui.painter().clone();
             p.rect_filled(r, CornerRadius::same(4), sx.bg_menu);
             p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
@@ -279,9 +279,6 @@ impl InspectWin {
             x = r.max.x + 8.0;
         }
         let combo = Rect::from_min_max(pos2(x, y), pos2(bar.max.x - tu::PANEL_PAD, y + CONTROL_H));
-        if self.own == 0 {
-            self.own = own_window();
-        }
         if let Some(h) = self.list.show(ui, &sx, combo, id.with("windows"), 20.0, self.own) {
             let choice = self.list.choice;
             self.select(h, true, Some(ui.ctx()));
