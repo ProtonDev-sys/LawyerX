@@ -1268,6 +1268,14 @@ impl App {
                     self.redraw_main();
                 }
             }
+            Reply::Recognized { tag, result } => {
+                if let Some(editor) = self.editors.get_mut(&tag) {
+                    editor.set_text_result(result);
+                    if let Some(w) = self.wins.values().find(|w| w.kind == WinKind::Editor(tag)) {
+                        w.window.request_redraw();
+                    }
+                }
+            }
             Reply::Loaded { purpose, capture, error, .. } => {
                 if let Some(m) = self.main.as_mut() {
                     m.notice = error;
@@ -1401,6 +1409,16 @@ impl App {
                 Request::Close => {
                     self.close_window(id);
                     return;
+                }
+                Request::Recognize => {
+                    if let Some(bitmap) = self.editors.get(&eid).map(|e| e.base.clone()) {
+                        self.service(Job::Recognize { tag: eid, bitmap });
+                    }
+                }
+                Request::CopyText => {
+                    if let Some(text) = self.editors.get_mut(&eid).and_then(|e| e.text_to_copy.take()) {
+                        os::clipboard::set_text(&text);
+                    }
                 }
                 Request::Copy { close } => {
                     let t = Instant::now();

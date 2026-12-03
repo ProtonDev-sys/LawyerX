@@ -30,6 +30,13 @@ pub enum Job {
     Delete { id: i64 },
     Clear,
     SetText { id: i64, text: String },
+    /// Read the text of an image for a window (	ag says which one asked).
+    Recognize { tag: u64, bitmap: Arc<Bitmap> },
+}
+
+enum OcrJob {
+    Index(i64, Arc<Bitmap>),
+    Read(u64, Arc<Bitmap>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +53,7 @@ pub enum Reply {
     Loaded { id: i64, purpose: LoadPurpose, capture: Option<Capture>, error: Option<String> },
     /// The index changed (text recognised, entry deleted); open views should refresh.
     Changed,
+    Recognized { tag: u64, result: Result<lx_core::ocr::OcrResult, String> },
 }
 
 #[derive(Clone)]
@@ -65,7 +73,7 @@ const THUMB_H: u32 = 360;
 impl Services {
     pub fn start(home: &Path, proxy: EventLoopProxy<UserEvent>) -> Self {
         let (tx, rx) = channel::<Job>();
-        let (ocr_tx, ocr_rx) = channel::<(i64, Arc<Bitmap>)>();
+        let (ocr_tx, ocr_rx) = channel::<OcrJob>();
         let db_path = home.join("history.db");
         let _ = std::fs::create_dir_all(home);
 
@@ -74,19 +82,25 @@ impl Services {
         std::thread::Builder::new()
             .name("lx-ocr".into())
             .spawn(move || {
-                for (id, bitmap) in ocr_rx {
+                for job in ocr_rx {
                     let t = Instant::now();
-                    match lx_platform::os::ocr::recognize(&bitmap, None) {
-                        Ok(result) => {
-                            let text = result.text();
-                            log::info!("indexed text of capture {id}: {} characters in {:.0} ms", text.len(), t.elapsed().as_secs_f64() * 1000.0);
-                            if !text.is_empty() {
-                                let _ = store_tx.send(Job::SetText { id, text });
+                    match job {
+                        OcrJob::Index(id, bitmap) => match lx_platform::os::ocr::recognize(&bitmap, None) {
+                            Ok(result) => {
+                                let text = result.text();
+                                log::info!("indexed text of capture {id}: {} characters in {:.0} ms", text.len(), t.elapsed().as_secs_f64() * 1000.0);
+                                if !text.is_empty() {
+                                    let _ = store_tx.send(Job::SetText { id, text });
+                                }
                             }
+                            Err(e) => log::warn!("text recognition failed for capture {id}: {e}"),
+                        },
+                        OcrJob::Read(tag, bitmap) => {
+                            let result = lx_platform::os::ocr::recognize(&bitmap, None).map_err(|e| e.to_string());
+                            log::info!("read text for a window in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+                            let _ = ocr_proxy.send_event(UserEvent::Service(Reply::Recognized { tag, result }));
                         }
-                        Err(e) => log::warn!("text recognition failed for capture {id}: {e}"),
                     }
-                    let _ = &ocr_proxy;
                 }
             })
             .ok();
@@ -141,7 +155,7 @@ impl Services {
                                             let _ = h.set_thumbnail(new_id, &png);
                                         }
                                         if index_text {
-                                            let _ = ocr_tx.send((new_id, capture.bitmap.clone()));
+                                            let _ = ocr_tx.send(OcrJob::Index(new_id, capture.bitmap.clone()));
                                         }
                                     }
                                     Err(e) => log::error!("could not add capture to history: {e}"),
@@ -151,6 +165,9 @@ impl Services {
                             if id.is_some() {
                                 reply(Reply::Changed);
                             }
+                        }
+                        Job::Recognize { tag, bitmap } => {
+                            let _ = ocr_tx.send(OcrJob::Read(tag, bitmap));
                         }
                         Job::SetText { id, text } => {
                             if let Some(h) = history.as_ref() {

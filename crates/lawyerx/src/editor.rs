@@ -13,6 +13,8 @@ use crate::theme::{self, Palette};
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, Key, Pos2, Rect as ERect, Sense, Shape as EShape, Stroke, StrokeKind, TextureId, Vec2};
 use lucide_icons::Icon;
 use lx_core::annotate::{self, Document, Item, Pt, Shape, Style};
+use lx_core::ocr::OcrResult;
+use lx_core::redact;
 use lx_core::{Bitmap, Rect};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -96,8 +98,18 @@ const WIDTHS: &[f32] = &[2.0, 4.0, 8.0];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
     Copy { close: bool },
+    /// Read the text in the image; the host answers with `set_text_result`.
+    Recognize,
+    /// Put this text on the clipboard.
+    CopyText,
     Save,
     Close,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TextPurpose {
+    Copy,
+    FindSensitive,
 }
 
 enum Drag {
@@ -139,6 +151,13 @@ pub struct Editor {
     text: Option<TextEditing>,
     pub requests: Vec<Request>,
     pub dark: bool,
+    /// Why text recognition was asked for, while it is running.
+    waiting: Option<TextPurpose>,
+    /// Sensitive items found and not yet redacted or dismissed.
+    findings: Vec<redact::Finding>,
+    /// Text ready for the host to copy.
+    pub text_to_copy: Option<String>,
+    notice: Option<String>,
 }
 
 /// Maps image pixels to interface points.
@@ -292,6 +311,10 @@ impl Editor {
             text: None,
             requests: Vec::new(),
             dark,
+            waiting: None,
+            findings: Vec::new(),
+            text_to_copy: None,
+            notice: None,
         }
     }
 
@@ -338,6 +361,57 @@ impl Editor {
         }
     }
 
+    fn ask_text(&mut self, purpose: TextPurpose) {
+        if self.waiting.is_none() {
+            self.waiting = Some(purpose);
+            self.notice = Some(match purpose {
+                TextPurpose::Copy => "Reading text…".into(),
+                TextPurpose::FindSensitive => "Looking for sensitive information…".into(),
+            });
+            self.requests.push(Request::Recognize);
+        }
+    }
+
+    /// The host calls this with the result of the text recognition it was asked for.
+    pub fn set_text_result(&mut self, result: Result<OcrResult, String>) {
+        let Some(purpose) = self.waiting.take() else { return };
+        match (purpose, result) {
+            (_, Err(e)) => self.notice = Some(format!("Could not read text: {e}")),
+            (TextPurpose::Copy, Ok(ocr)) => {
+                let text = ocr.text();
+                if text.trim().is_empty() {
+                    self.notice = Some("No text found in this image".into());
+                } else {
+                    self.notice = Some(format!("Copied {} lines of text", ocr.lines.len()));
+                    self.text_to_copy = Some(text);
+                    self.requests.push(Request::CopyText);
+                }
+            }
+            (TextPurpose::FindSensitive, Ok(ocr)) => {
+                self.findings = redact::scan(&ocr);
+                self.notice = if self.findings.is_empty() { Some("Nothing sensitive found. Check by eye before sharing.".into()) } else { None };
+            }
+        }
+    }
+
+    /// Covers one finding with opaque boxes, slightly larger than the text.
+    fn redact_finding(&mut self, finding: &redact::Finding) {
+        for r in &finding.rects {
+            let r = r.inflate(2);
+            self.doc.add(Shape::Redact { a: Pt::new(r.x as f32, r.y as f32), b: Pt::new(r.right() as f32, r.bottom() as f32) }, self.style);
+        }
+    }
+
+    fn redact_all(&mut self) {
+        if self.findings.is_empty() {
+            return;
+        }
+        self.doc.checkpoint();
+        for f in std::mem::take(&mut self.findings) {
+            self.redact_finding(&f);
+        }
+        self.notice = Some("Redacted. Check by eye before sharing.".into());
+    }
     fn set_tool(&mut self, tool: Tool) {
         self.commit_text();
         self.tool = tool;
@@ -416,6 +490,7 @@ impl Editor {
         }
         let mut tool = None;
         let mut requests = Vec::new();
+        let mut text_purpose = None;
         let (undo, redo, delete, nudge, width_step, color_pick, escape) = ui.input(|i| {
             let cmd = i.modifiers.command;
             for t in TOOLS {
@@ -428,6 +503,12 @@ impl Editor {
             }
             if cmd && i.key_pressed(Key::S) {
                 requests.push(Request::Save);
+            }
+            if cmd && i.key_pressed(Key::T) {
+                text_purpose = Some(TextPurpose::Copy);
+            }
+            if cmd && i.key_pressed(Key::R) {
+                text_purpose = Some(TextPurpose::FindSensitive);
             }
             if !cmd && i.key_pressed(Key::Enter) {
                 requests.push(Request::Copy { close: true });
@@ -456,6 +537,9 @@ impl Editor {
             )
         });
         self.requests.extend(requests);
+        if let Some(purpose) = text_purpose {
+            self.ask_text(purpose);
+        }
         if let Some(t) = tool {
             self.set_tool(t);
         }
@@ -565,6 +649,18 @@ impl Editor {
         rx -= size + 7.0;
         Self::divider(ui, rx, bar, p);
         rx -= 7.0;
+        let shield = ERect::from_min_size(pos2(rx - size, y), vec2(size, size));
+        if self.icon_button(ui, shield, Icon::ShieldCheck, "Find sensitive information   Ctrl+R", !self.findings.is_empty(), true, p) {
+            self.ask_text(TextPurpose::FindSensitive);
+        }
+        rx -= size + 2.0;
+        let scan = ERect::from_min_size(pos2(rx - size, y), vec2(size, size));
+        if self.icon_button(ui, scan, Icon::ScanText, "Copy the text in this image   Ctrl+T", false, true, p) {
+            self.ask_text(TextPurpose::Copy);
+        }
+        rx -= size + 7.0;
+        Self::divider(ui, rx, bar, p);
+        rx -= 7.0;
         let redo = ERect::from_min_size(pos2(rx - size, y), vec2(size, size));
         if self.icon_button(ui, redo, Icon::Redo2, "Redo   Ctrl+Y", false, self.doc.can_redo(), p) {
             self.doc.redo();
@@ -641,7 +737,9 @@ impl Editor {
         let right_start = bar.max.x - 12.0 - rg.size().x;
         ui.painter().galley(pos2(right_start, y - rg.size().y / 2.0), rg, p.dim);
 
+        let notice = self.notice.clone();
         let hint = match self.tool {
+            _ if notice.is_some() => notice.as_deref().unwrap_or_default(),
             _ if self.text.is_some() => "Type, then click away or press Esc",
             Tool::Select => "Click to select · drag to move · Delete removes",
             Tool::Text => "Click where the text should start",
@@ -759,6 +857,54 @@ impl Editor {
             } else {
                 let (mn, mx) = item.bounds(measure(item));
                 painter.rect_stroke(ERect::from_min_max(xf.p(mn), xf.p(mx)).expand(3.0), CornerRadius::same(3), Stroke::new(1.0, theme::ACCENT), StrokeKind::Outside);
+            }
+        }
+
+        // ---- sensitive-information suggestions ----
+        if !self.findings.is_empty() {
+            let mut redact_one = None;
+            for (n, f) in self.findings.iter().enumerate() {
+                for r in &f.rects {
+                    let sr = xf.rect(r.inflate(2));
+                    painter.rect_filled(sr, CornerRadius::same(2), theme::ACCENT.gamma_multiply(0.22));
+                    painter.rect_stroke(sr, CornerRadius::same(2), Stroke::new(1.5, theme::ACCENT), StrokeKind::Outside);
+                    let hit = ui.interact(sr.intersect(canvas), ui.id().with(("finding", n, r.x, r.y)), Sense::click());
+                    if hit.clicked() {
+                        redact_one = Some(n);
+                    }
+                    hit.on_hover_text(format!("{}: {}\nClick to redact", f.kind.label(), f.preview));
+                }
+            }
+            if let Some(n) = redact_one {
+                let f = self.findings.remove(n);
+                self.doc.checkpoint();
+                self.redact_finding(&f);
+            }
+            // One banner with the two decisions: cover them all, or leave them.
+            let count = self.findings.len();
+            if count > 0 {
+                let text = if count == 1 { "1 sensitive item found".to_string() } else { format!("{count} sensitive items found") };
+                let tg = painter.layout_no_wrap(text, theme::ui(12.5), Color32::WHITE);
+                let bw = tg.size().x + 16.0 + 92.0 + 6.0 + 70.0 + 14.0;
+                let banner = ERect::from_min_size(pos2(canvas.center().x - bw / 2.0, canvas.min.y + 12.0), vec2(bw, 38.0));
+                painter.rect_filled(banner, CornerRadius::same(9), Color32::from_rgba_unmultiplied(14, 15, 17, 242));
+                painter.rect_stroke(banner, CornerRadius::same(9), Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.6)), StrokeKind::Inside);
+                painter.galley(pos2(banner.min.x + 14.0, banner.center().y - tg.size().y / 2.0), tg, Color32::WHITE);
+                let all = ERect::from_min_size(pos2(banner.max.x - 8.0 - 70.0 - 6.0 - 92.0, banner.min.y + 5.0), vec2(92.0, 28.0));
+                let all_resp = ui.interact(all, ui.id().with("redact-all"), Sense::click());
+                painter.rect_filled(all, CornerRadius::same(theme::RADIUS), if all_resp.hovered() { theme::ACCENT.gamma_multiply(0.92) } else { theme::ACCENT });
+                painter.text(all.center(), Align2::CENTER_CENTER, "Redact all", theme::semibold(12.5), Color32::from_rgb(0x17, 0x14, 0x08));
+                let no = ERect::from_min_size(pos2(banner.max.x - 8.0 - 70.0, banner.min.y + 5.0), vec2(70.0, 28.0));
+                let no_resp = ui.interact(no, ui.id().with("redact-dismiss"), Sense::click());
+                if no_resp.hovered() {
+                    painter.rect_filled(no, CornerRadius::same(theme::RADIUS), Color32::from_white_alpha(24));
+                }
+                painter.text(no.center(), Align2::CENTER_CENTER, "Dismiss", theme::ui(12.5), Color32::from_rgb(0xC8, 0xCB, 0xD0));
+                if all_resp.clicked() {
+                    self.redact_all();
+                } else if no_resp.clicked() {
+                    self.findings.clear();
+                }
             }
         }
 
@@ -1249,6 +1395,42 @@ mod tests {
         assert_eq!(rig.editor.requests, vec![Request::Copy { close: true }]);
     }
 
+    #[test]
+    fn sensitive_text_is_suggested_and_redacted_on_click() {
+        use lx_core::ocr::{OcrLine, OcrResult, OcrWord};
+        let mut rig = rig!(white());
+        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        let r = |pressed| egui::Event::Key { key: Key::R, physical_key: None, pressed, repeat: false, modifiers: ctrl };
+        rig.frame(vec![egui::Event::ModifiersChanged(ctrl), r(true)]);
+        rig.frame(vec![r(false), egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+        assert!(rig.editor.requests.contains(&Request::Recognize), "Ctrl+R must ask for text: {:?}", rig.editor.requests);
+        rig.editor.requests.clear();
+
+        let word = |text: &str, x: i32, y: i32, w: i32| OcrWord { text: text.into(), rect: Rect::new(x, y, w, 18) };
+        let ocr = OcrResult {
+            language: "en-US".into(),
+            lines: vec![
+                OcrLine { words: vec![word("Contact", 40, 60, 60), word("jane.doe@example.com", 110, 60, 170)] },
+                OcrLine { words: vec![word("Card", 40, 120, 40), word("4111", 90, 120, 40), word("1111", 136, 120, 40), word("1111", 182, 120, 40), word("1111", 228, 120, 40)] },
+                OcrLine { words: vec![word("Meeting", 40, 180, 60), word("at", 106, 180, 16), word("noon", 128, 180, 40)] },
+            ],
+        };
+        rig.editor.set_text_result(Ok(ocr));
+        rig.frame(vec![]);
+        assert_eq!(rig.editor.findings.len(), 2, "an email and a card number, nothing else");
+        rig.screenshot("editor-findings.png");
+
+        // Clicking a suggestion redacts just that one.
+        rig.click(screen(190.0, 69.0));
+        assert_eq!(rig.editor.findings.len(), 1);
+        let redactions: Vec<_> = rig.editor.doc.items().iter().filter(|i| matches!(i.shape, Shape::Redact { .. })).collect();
+        assert_eq!(redactions.len(), 1);
+        let out = rig.export();
+        let px = out.pixel(190, 69);
+        assert!(px[0] < 30 && px[1] < 30 && px[2] < 30, "the email must be covered, got {px:?}");
+        assert_eq!(out.pixel(60, 69), [255, 255, 255, 255], "the word before it is untouched");
+        assert_eq!(out.pixel(150, 129), [255, 255, 255, 255], "the card is not covered until asked");
+    }
     #[test]
     fn blur_and_pixelate_hide_detail_in_export() {
         // Fine black/white stripes: any working blur or mosaic turns them grey.
