@@ -24,6 +24,10 @@ Updated 2026-12-03.
 - Screen recording: record an area to MP4 (hardware H.264, optional system audio) or GIF. The same
   overlay picks the area. A control bar (time, pause, stop) and a frame mark it, both invisible to
   capture. The file goes on the clipboard as a file, into history, and to the upload destination.
+- Pin to screen (overlay P, card, editor, palette, `lawyerx pin`): opens where it was taken; drag,
+  wheel zoom, Esc closes. Capture last region again.
+- First-run welcome with the shortcuts, and a check of whether Windows owns Print Screen.
+- Executable icon, version info and manifest (per-monitor DPI v2, long paths, UTF-8).
 - GDI fallback when Desktop Duplication is unavailable.
 
 ## How it has been checked
@@ -39,7 +43,7 @@ Updated 2026-12-03.
 ## Next, in order
 
 1. Head-to-head benchmark against ShareX with `bench/latency`, when every screen can be used.
-2. Pin to screen, colour picker mode, ruler, last-region capture, capture delay.
+2. Colour picker mode, ruler, capture delay.
 3. Workflows: named capture plus task lists bound to their own hotkeys.
 4. Drag the capture card into other apps.
 5. HDR capture path (FP16 duplication, tone-map with the display's SDR white level).
