@@ -38,6 +38,7 @@ pub fn title(d: Dialog) -> &'static str {
         // Set from the window's content when it opens (UploadWins::title).
         Dialog::Upload(_) => "LawyerX",
         Dialog::Tool(t) => t.title(),
+        d @ (Dialog::VideoConverter | Dialog::VideoThumbnailer | Dialog::FFmpegOptions | Dialog::GifMaker | Dialog::GifTrimmer | Dialog::VideoPlayer | Dialog::VideoTrimmer) => crate::videotools::title(d),
     }
 }
 
@@ -45,6 +46,7 @@ pub fn title(d: Dialog) -> &'static str {
 pub fn min_size(d: Dialog) -> (f32, f32) {
     match d {
         Dialog::Tool(t) => t.min_size(),
+        d if crate::videotools::min_size(d).is_some() => crate::videotools::min_size(d).unwrap_or_default(),
         Dialog::About => (650.0, 500.0),
         Dialog::DebugLog => (600.0, 420.0),
         // Not resizable in ShareX.
@@ -74,6 +76,7 @@ pub fn size(d: Dialog) -> (f32, f32) {
         Dialog::ImportShareX => (640.0, 600.0),
         Dialog::Upload(w) => crate::uploadwins::attrs(w).size,
         Dialog::Tool(t) => t.size(),
+        d @ (Dialog::VideoConverter | Dialog::VideoThumbnailer | Dialog::FFmpegOptions | Dialog::GifMaker | Dialog::GifTrimmer | Dialog::VideoPlayer | Dialog::VideoTrimmer) => crate::videotools::size(d),
     }
 }
 
@@ -123,6 +126,8 @@ pub struct Dialogs {
     pub up: crate::uploadwins::UploadWins,
     /// ShareX's image tools.
     pub tools: crate::toolwin::Tools,
+    /// ShareX's video tools.
+    pub video: crate::videotools::Tools,
 }
 
 /// Search serials for History are offset so replies can be routed.
@@ -200,6 +205,7 @@ impl Dialogs {
             auto_total: 0,
             desktop: lx_core::Rect::default(),
             tools: Default::default(),
+            video: Default::default(),
             image_history_title: String::new(),
             up: Default::default(),
         }
@@ -257,6 +263,7 @@ impl Dialogs {
                 self.notice = None;
                 self.up.custom = Default::default();
             }
+            d if crate::videotools::owns(d) => self.video.closed(d),
             Dialog::ImportShareX => {
                 self.sharex = None;
                 self.sharex_loaded = false;
@@ -298,6 +305,10 @@ impl Dialogs {
                         crate::taskwin::TaskRequest::PickScreenshotsFolder => {}
                         crate::taskwin::TaskRequest::SelectRegion => self.requests.push(Request::SelectCustomRegion(self.taskwin.row)),
                         crate::taskwin::TaskRequest::BrowseProgram => self.requests.push(Request::BrowseActionProgram),
+                        crate::taskwin::TaskRequest::ScreenRecordingOptions => {
+                            self.video.options_for(self.taskwin.row);
+                            self.requests.push(Request::Cmd(crate::commands::Cmd::Dialog(Dialog::FFmpegOptions)));
+                        }
                     }
                 }
             }
@@ -368,6 +379,7 @@ impl Dialogs {
                     });
                 }
             }
+            d @ (Dialog::VideoConverter | Dialog::VideoThumbnailer | Dialog::FFmpegOptions | Dialog::GifMaker | Dialog::GifTrimmer | Dialog::VideoPlayer | Dialog::VideoTrimmer) => self.video.ui(d, ui, s, dark, &mut self.requests),
         }
     }
 

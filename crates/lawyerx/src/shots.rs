@@ -1751,3 +1751,229 @@ fn shots_editor_cursor() {
     rig.save("editor-cursor.png");
 }
 
+
+/// ShareX's Video converter: empty, then with an input, VP9 quality and a result.
+#[test]
+#[ignore]
+fn shots_video_converter() {
+    use crate::videoconv::{Choice, Codec, OutputInfo, VideoConverterWin};
+    for dark in [true, false] {
+        let Some(mut rig) = Rig::new(850.0, 550.0, dark) else { return };
+        let mut s = Settings::default();
+        let mut w = VideoConverterWin::default();
+        w.set_for_test(Choice { input: String::new(), folder: String::new(), name: String::new(), codec: Codec::X264, use_bitrate: false, quality: 23.0, bitrate: 3000.0, auto_open: true }, "Choose a video or animation to get started.", None);
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| w.show(ui, &mut s, dark));
+        }
+        rig.save(if dark { "video-converter-empty.png" } else { "video-converter-empty-light.png" });
+    }
+    let Some(mut rig) = Rig::new(850.0, 550.0, true) else { return };
+    let mut s = Settings::default();
+    let mut w = VideoConverterWin::default();
+    let dir = r"C:\Users\me\Videos\LawyerX";
+    w.set_for_test(
+        Choice { input: format!(r"{dir}\Code_2026-12-03_10-12-44.mp4"), folder: dir.into(), name: "Code_2026-12-03_10-12-44-output".into(), codec: Codec::Vp9, use_bitrate: false, quality: 31.0, bitrate: 3000.0, auto_open: true },
+        &format!(r"Conversion complete: {dir}\Code_2026-12-03_10-12-44-output.webm"),
+        Some(OutputInfo { size: 4_820_113, bitrate: Some(1284.0), resolution: Some((1920, 1080)) }),
+    );
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.show(ui, &mut s, true));
+    }
+    rig.save("video-converter-result.png");
+}
+
+/// ShareX's Video thumbnailer with a video chosen (dark), and with its error (light).
+#[test]
+#[ignore]
+fn shots_video_thumbnailer() {
+    use crate::videothumb::VideoThumbnailerWin;
+    for dark in [true, false] {
+        let Some(mut rig) = Rig::new(900.0, 650.0, dark) else { return };
+        let mut s = Settings::default();
+        let mut w = VideoThumbnailerWin::default();
+        let error = if dark { "" } else { "No thumbnails were created. Check that the video is valid and FFmpeg can read it." };
+        w.set_for_test(&s, r"C:\Users\me\Videos\LawyerX\Code_2026-12-03_10-12-44.mp4", error);
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| w.show(ui, &mut s, dark));
+        }
+        rig.save(if dark { "video-thumbnailer.png" } else { "video-thumbnailer-light.png" });
+    }
+}
+
+/// ShareX's Screen recording options: its four tabs (a slow x264 preset shows the warning).
+#[test]
+#[ignore]
+fn shots_ffmpeg_options() {
+    use crate::ffmpegopts::FFmpegOptionsWin;
+    let mut s = Settings::default();
+    s.task_mut().set("CaptureSettings.FFmpegOptions.x264_Preset", "slow");
+    for (tab, name) in [(0, "ffmpeg-options-sources.png"), (1, "ffmpeg-options-video.png"), (2, "ffmpeg-options-audio.png"), (3, "ffmpeg-options-advanced.png")] {
+        let Some(mut rig) = Rig::new(940.0, 720.0, true) else { return };
+        let mut w = FFmpegOptionsWin::default();
+        w.set_tab(tab);
+        for _ in 0..4 {
+            rig.frame(vec![], |ui, _| w.show(ui, &mut s, true));
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        rig.save(name);
+    }
+    let Some(mut rig) = Rig::new(940.0, 720.0, false) else { return };
+    let mut w = FFmpegOptionsWin::default();
+    w.set_tab(0);
+    for _ in 0..4 {
+        rig.frame(vec![], |ui, _| w.show(ui, &mut s, false));
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    rig.save("ffmpeg-options-sources-light.png");
+}
+
+/// ShareX's Animated GIF maker: empty, then with three images, the preview and a message.
+#[test]
+#[ignore]
+fn shots_gif_maker() {
+    use crate::gifmaker::GifMakerWin;
+    let Some(mut rig) = Rig::new(1120.0, 650.0, true) else { return };
+    let mut w = GifMakerWin::default();
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.show(ui, true));
+    }
+    rig.save("gif-maker-empty.png");
+    let dir = std::env::temp_dir().join(format!("lx-shot-gifmaker-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut files = Vec::new();
+    for (i, c) in [[0xE6, 0x99, 0x08, 255], [0x5A, 0xB5, 0x79, 255], [0x44, 0x44, 0xEF, 255]].iter().enumerate() {
+        let mut b = Bitmap::filled(640, 400, *c);
+        for y in 150..250 {
+            for x in (100 + i as u32 * 150)..(200 + i as u32 * 150) {
+                b.set_pixel(x, y, [255, 255, 255, 255]);
+            }
+        }
+        let f = dir.join(format!("Frame_{:02}.png", i + 1));
+        std::fs::write(&f, lx_core::encode::png_bytes(&b, lx_core::encode::PngEffort::Fast).unwrap()).unwrap();
+        files.push(f);
+    }
+    w.add_files(files, 0.0);
+    let ctx = rig.ctx.clone();
+    w.load_preview_now(&ctx);
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.show(ui, true));
+    }
+    rig.save("gif-maker.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ShareX's Animated GIF trimmer: empty, then a GIF with a selection and a crop.
+#[test]
+#[ignore]
+fn shots_gif_trimmer() {
+    use crate::giftrim::GifTrimmerWin;
+    let Some(mut rig) = Rig::new(900.0, 720.0, true) else { return };
+    let mut w = GifTrimmerWin::default();
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.show(ui, true));
+    }
+    rig.save("gif-trimmer-empty.png");
+    let dir = std::env::temp_dir().join(format!("lx-shot-giftrim-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("Code_2026-12-03_10-12-44.gif");
+    crate::giftrim::test_gif(&f, 14);
+    let ctx = rig.ctx.clone();
+    w.load_now(&f, &ctx);
+    w.select_for_test(3, 11, Some((8, 6, 40, 28)));
+    for _ in 0..6 {
+        rig.frame(vec![], |ui, _| w.show(ui, true));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    rig.save("gif-trimmer.png");
+    let Some(mut rig) = Rig::new(900.0, 720.0, false) else { return };
+    let mut w = GifTrimmerWin::default();
+    let ctx = rig.ctx.clone();
+    w.load_now(&f, &ctx);
+    for _ in 0..6 {
+        rig.frame(vec![], |ui, _| w.show(ui, false));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    rig.save("gif-trimmer-light.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A short test clip made by the ffmpeg on this PC (headless), if there is one.
+fn test_clip(dir: &std::path::Path, seconds: u32) -> Option<std::path::PathBuf> {
+    let exe = crate::ffmpeg::locate(&crate::tasksettings::TaskDoc::default())?;
+    let clip = dir.join("Code_2026-12-03_10-12-44.mp4");
+    let (ok, _) = crate::ffmpeg::run_to_end(&exe, &format!("-hide_banner -f lavfi -i testsrc2=size=1280x720:rate=30 -t {seconds} -pix_fmt yuv420p -y \"{}\"", clip.display()), std::time::Duration::from_secs(60));
+    ok.then_some(clip)
+}
+
+/// ShareX's Video player: empty, then a clip (muted, paused) with its bar.
+#[test]
+#[ignore]
+fn shots_video_player() {
+    use crate::videoplayer::VideoPlayerWin;
+    let Some(mut rig) = Rig::new(960.0, 600.0, true) else { return };
+    let mut w = VideoPlayerWin::default();
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.show(ui, true));
+    }
+    rig.save("video-player-empty.png");
+    let dir = std::env::temp_dir().join(format!("lx-shot-player-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let Some(clip) = test_clip(&dir, 4) else { return };
+    w.test_muted = true;
+    let ctx = rig.ctx.clone();
+    w.load(clip, &ctx);
+    assert!(w.wait_loaded(&ctx), "the clip plays");
+    w.pause_for_test();
+    for _ in 0..4 {
+        rig.frame(hover(pos2(480.0, 300.0)).concat(), |ui, _| w.show(ui, true));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    rig.save("video-player.png");
+    drop(w);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ShareX's Video trimmer: empty, then a clip (muted) with a selection and its filmstrip.
+#[test]
+#[ignore]
+fn shots_video_trimmer() {
+    use crate::videotrim::VideoTrimmerWin;
+    let Some(mut rig) = Rig::new(900.0, 720.0, true) else { return };
+    let mut s = Settings::default();
+    let mut w = VideoTrimmerWin::default();
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.show(ui, &mut s, true));
+    }
+    rig.save("video-trimmer-empty.png");
+    let dir = std::env::temp_dir().join(format!("lx-shot-vtrim-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let Some(clip) = test_clip(&dir, 12) else { return };
+    w.test_muted = true;
+    let ctx = rig.ctx.clone();
+    w.load(clip, &ctx);
+    assert!(w.wait_loaded(&ctx), "the clip opens");
+    w.select_for_test(2.5, 9.0);
+    for _ in 0..6 {
+        rig.frame(vec![], |ui, _| w.show(ui, &mut s, true));
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    rig.save("video-trimmer.png");
+    drop(w);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The Video thumbnailer at ShareX's minimum size, with the custom folder row: rows are cut at
+/// the panel's edge, not drawn over the footer.
+#[test]
+#[ignore]
+fn shots_video_thumbnailer_small() {
+    use crate::videothumb::VideoThumbnailerWin;
+    let Some(mut rig) = Rig::new(760.0, 580.0, true) else { return };
+    let mut s = Settings::default();
+    let mut w = VideoThumbnailerWin::default();
+    w.set_for_test(&s, r"C:\Users\me\Videos\clip.mp4", "");
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.show(ui, &mut s, true));
+    }
+    rig.save("video-thumbnailer-small.png");
+}

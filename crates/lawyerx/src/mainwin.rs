@@ -80,6 +80,8 @@ pub enum Request {
     ToolPick { tool: crate::toolwin::Tool, slot: u8, pick: crate::toolwin::Pick },
     /// Run the after-capture tasks on an image (Image combiner's result).
     RunImageTask(std::sync::Arc<lx_core::Bitmap>),
+    /// A file or folder dialog for a video tool window.
+    Pick(crate::vtkit::Pick),
 }
 
 /// What the main window's title bar and edges ask of its window.

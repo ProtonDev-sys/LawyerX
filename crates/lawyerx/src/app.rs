@@ -2575,6 +2575,13 @@ impl App {
                         self.dialogs.history_title = title;
                     }
                 }
+                let (title, fullscreen) = self.dialogs.video.window_change(d);
+                if let Some(title) = title {
+                    win.window.set_title(&title);
+                }
+                if let Some(on) = fullscreen {
+                    win.window.set_fullscreen(on.then_some(winit::window::Fullscreen::Borderless(None)));
+                }
                 if d == Dialog::ImageHistory {
                     let title = self.dialogs.imagehistorywin.title();
                     if self.dialogs.image_history_title != title {
@@ -3755,6 +3762,11 @@ impl App {
                     self.pending_cmds.push(Cmd::EditTask(i));
                     let _ = self.proxy.send_event(UserEvent::Wake);
                 }
+                R::Pick(pick) => {
+                    let paths = crate::vtkit::run_pick(self.owner_hwnd(), &pick);
+                    self.dialogs.video.picked(pick.dialog, pick.slot, paths);
+                    self.redraw_dialogs();
+                }
                 R::CloseDialog(d) => {
                     if let Some(id) = self.dialog_window(d) {
                         self.close_window(id);
@@ -4463,6 +4475,9 @@ impl App {
                 }
                 if let Dialog::Upload(w) = d {
                     self.upload_closed(w);
+                }
+                if std::mem::take(&mut self.dialogs.video.save_pending) {
+                    self.settings_changed();
                 }
             }
             if win.kind == WinKind::Main {

@@ -74,6 +74,18 @@ mod uploadconfirm;
 mod uploadui;
 mod uploadwins;
 mod urlupload;
+mod ffmpeg;
+mod ffmpegopts;
+mod gifmaker;
+mod giftrim;
+mod trimkit;
+mod videoplayer;
+mod videotrim;
+mod gditext;
+mod videothumb;
+mod videoconv;
+mod videotools;
+mod vtkit;
 
 use std::time::Instant;
 use winit::event_loop::EventLoop;

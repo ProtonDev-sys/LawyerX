@@ -29,6 +29,8 @@ pub enum TaskRequest {
     SelectRegion,
     /// Choose the program for the action being edited.
     BrowseProgram,
+    /// Open Screen recording options (FFmpegOptionsWindow) for this task.
+    ScreenRecordingOptions,
 }
 
 pub struct TaskWin {
@@ -152,6 +154,9 @@ impl TaskWin {
         }
         if let Some(g) = goto {
             self.ui.selected = g;
+        }
+        if crate::ffmpegopts::OPEN_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.requests.push(TaskRequest::ScreenRecordingOptions);
         }
         if pick_folder {
             self.requests.push(TaskRequest::PickScreenshotsFolder);
@@ -586,7 +591,9 @@ fn recorder_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) -> bool {
     p.card_enabled(live, "Encoding and capture", |p| {
         p.enabled(!native, |p| c.check(p, "Record losslessly first, then apply encoding options", &k("ScreenRecordTwoPassEncoding")));
         c.check(p, "Ask for confirmation when aborting", &k("ScreenRecordAskConfirmationOnAbort"));
-        p.button_soon("Screen recording options...");
+        if p.button("Screen recording options...") {
+            crate::ffmpegopts::OPEN_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
     });
     highlighter
 }
