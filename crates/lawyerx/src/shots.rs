@@ -995,3 +995,30 @@ fn shots_video_thumbnailer() {
         rig.save(if dark { "video-thumbnailer.png" } else { "video-thumbnailer-light.png" });
     }
 }
+
+/// ShareX's Screen recording options: its four tabs (a slow x264 preset shows the warning).
+#[test]
+#[ignore]
+fn shots_ffmpeg_options() {
+    use crate::ffmpegopts::FFmpegOptionsWin;
+    let mut s = Settings::default();
+    s.task_mut().set("CaptureSettings.FFmpegOptions.x264_Preset", "slow");
+    for (tab, name) in [(0, "ffmpeg-options-sources.png"), (1, "ffmpeg-options-video.png"), (2, "ffmpeg-options-audio.png"), (3, "ffmpeg-options-advanced.png")] {
+        let Some(mut rig) = Rig::new(940.0, 720.0, true) else { return };
+        let mut w = FFmpegOptionsWin::default();
+        w.set_tab(tab);
+        for _ in 0..4 {
+            rig.frame(vec![], |ui, _| w.show(ui, &mut s, true));
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        rig.save(name);
+    }
+    let Some(mut rig) = Rig::new(940.0, 720.0, false) else { return };
+    let mut w = FFmpegOptionsWin::default();
+    w.set_tab(0);
+    for _ in 0..4 {
+        rig.frame(vec![], |ui, _| w.show(ui, &mut s, false));
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    rig.save("ffmpeg-options-sources-light.png");
+}

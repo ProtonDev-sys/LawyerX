@@ -42,6 +42,7 @@ pub fn size(d: Dialog) -> (f32, f32) {
 pub struct Tools {
     pub converter: crate::videoconv::VideoConverterWin,
     pub thumbnailer: crate::videothumb::VideoThumbnailerWin,
+    pub options: crate::ffmpegopts::FFmpegOptionsWin,
 }
 
 impl Tools {
@@ -54,6 +55,10 @@ impl Tools {
             Dialog::VideoThumbnailer => {
                 self.thumbnailer.show(ui, s, dark);
                 std::mem::take(&mut self.thumbnailer.requests)
+            }
+            Dialog::FFmpegOptions => {
+                self.options.show(ui, s, dark);
+                std::mem::take(&mut self.options.requests)
             }
             _ => Vec::new(),
         };
@@ -73,6 +78,7 @@ impl Tools {
         match d {
             Dialog::VideoConverter => self.converter = Default::default(),
             Dialog::VideoThumbnailer => self.thumbnailer = Default::default(),
+            Dialog::FFmpegOptions => self.options = Default::default(),
             _ => {}
         }
     }
@@ -82,7 +88,16 @@ impl Tools {
         match d {
             Dialog::VideoConverter => self.converter.picked(slot, paths),
             Dialog::VideoThumbnailer => self.thumbnailer.picked(slot, paths),
+            Dialog::FFmpegOptions => self.options.picked(slot, paths),
             _ => {}
+        }
+    }
+
+    /// Screen recording options are about to open for this task (a hotkey row, or the defaults).
+    /// An open window keeps the task it was opened for.
+    pub fn options_for(&mut self, row: Option<usize>) {
+        if !self.options.is_open() {
+            self.options.row = row;
         }
     }
 

@@ -46,6 +46,7 @@ mod theme;
 mod toast;
 mod widgets;
 mod ffmpeg;
+mod ffmpegopts;
 mod gditext;
 mod videothumb;
 mod videoconv;
