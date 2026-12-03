@@ -4,6 +4,7 @@ pub mod capture;
 pub mod clipboard;
 pub mod gfx;
 pub mod ipc;
+pub mod ocr;
 pub mod wins;
 
 pub use capture::{capture_all, compose, CaptureJob, Frame};

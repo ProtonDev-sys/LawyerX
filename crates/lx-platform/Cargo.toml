@@ -22,6 +22,7 @@ features = [
     "Graphics_DirectX_Direct3D11",
     "Graphics_Imaging",
     "Media_Ocr",
+    "Security_Cryptography",
     "Storage_Streams",
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
