@@ -9,8 +9,8 @@
 //! Windows allows per session, which could lock out OBS or another capture tool.
 //!
 //! Fallback path: GDI BitBlt, used when duplication is unavailable (remote desktop,
-//! some virtual display drivers) and for rotated monitors, where the duplicated surface
-//! is not rotated but GDI coordinates are.
+//! some virtual display drivers). Rotated monitors use duplication too: their surface
+//! arrives unrotated and is turned upright on all cores (`rotated_frame`).
 
 use super::gfx::{texture_from_bgra, Gfx, Output};
 use crate::types::MonitorInfo;
@@ -228,9 +228,6 @@ impl CaptureJob {
                 if area.map(|a| a.intersect(&out.info.rect).is_none()).unwrap_or(false) {
                     return Slot::Taken;
                 }
-                if out.rotation != DXGI_MODE_ROTATION_IDENTITY && out.rotation != DXGI_MODE_ROTATION_UNSPECIFIED {
-                    return Slot::Fallback;
-                }
                 let dev = gfx.device(out.device_index);
                 match unsafe { out.output.DuplicateOutput(&dev.device) } {
                     Ok(dup) => Slot::Waiting(dup),
@@ -311,6 +308,14 @@ fn try_take(gfx: &Gfx, out: &Output, dup: &IDXGIOutputDuplication) -> Result<Opt
         unsafe { dup.ReleaseFrame()? };
         return Err(windows::core::Error::new(windows::Win32::Foundation::E_FAIL, format!("unexpected surface format {}", desc.Format.0)));
     }
+    // A rotated monitor's surface comes unrotated (a 1080x1920 portrait desktop arrives as
+    // 1920x1080); it is turned the way the display turns it once it is ours.
+    let turns = quarter_turns(out.rotation);
+    let (w, h) = (desc.Width as i32, desc.Height as i32);
+    if turns != 0 && if turns % 2 == 1 { (h, w) } else { (w, h) } != (out.info.rect.w, out.info.rect.h) {
+        unsafe { dup.ReleaseFrame()? };
+        return Err(windows::core::Error::new(windows::Win32::Foundation::E_FAIL, format!("rotated surface {w}x{h} does not fit the monitor")));
+    }
     let own_desc = D3D11_TEXTURE2D_DESC {
         Usage: D3D11_USAGE_DEFAULT,
         BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
@@ -328,8 +333,151 @@ fn try_take(gfx: &Gfx, out: &Output, dup: &IDXGIOutputDuplication) -> Result<Opt
         // Submit the copy before the surface goes back to the compositor.
         dev.ctx.Flush();
         dup.ReleaseFrame()?;
+        let own = if turns != 0 { rotate_texture(gfx, out.device_index, &own, turns)? } else { own };
         Ok(Some(Frame::new(out.info.clone(), out.device_index, own, Source::DesktopDuplication)))
     }
+}
+
+/// How many quarter turns clockwise turn a duplicated surface into what the monitor shows
+/// (as Microsoft's desktop duplication sample and WebRTC's capturer do).
+fn quarter_turns(rotation: DXGI_MODE_ROTATION) -> u32 {
+    match rotation {
+        DXGI_MODE_ROTATION_ROTATE90 => 1,
+        DXGI_MODE_ROTATION_ROTATE180 => 2,
+        DXGI_MODE_ROTATION_ROTATE270 => 3,
+        _ => 0,
+    }
+}
+
+/// A shader-readable copy of `src` (BGRA, shader-readable) turned `turns` quarter turns
+/// clockwise, opaque. On the GPU, with shaders made once per device; if they cannot be
+/// made, on all CPU cores instead.
+fn rotate_texture(gfx: &Gfx, device_index: usize, src: &ID3D11Texture2D, turns: u32) -> Result<ID3D11Texture2D> {
+    let dev = gfx.device(device_index);
+    let rotator = dev.rotator.get_or_init(|| {
+        Rotator::new(&dev.device)
+            .map_err(|e| log::warn!("rotation shaders unavailable ({e}); rotated monitors are turned on the CPU"))
+            .ok()
+    });
+    match rotator {
+        Some(r) => r.rotate(dev, src, turns),
+        None => rotate_on_cpu(dev, src, turns),
+    }
+}
+
+const ROTATE_HLSL: &str = r#"
+Texture2D<float4> src : register(t0);
+cbuffer Params : register(b0) { uint turns; uint w; uint h; uint pad; };
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    // One triangle that covers the whole target.
+    float2 p = float2((id << 1) & 2, id & 2);
+    return float4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
+}
+float4 ps(float4 pos : SV_Position) : SV_Target {
+    uint ox = (uint)pos.x;
+    uint oy = (uint)pos.y;
+    uint2 s = uint2(ox, oy);
+    if (turns == 1) s = uint2(oy, h - 1 - ox);
+    else if (turns == 2) s = uint2(w - 1 - ox, h - 1 - oy);
+    else if (turns == 3) s = uint2(w - 1 - oy, ox);
+    return float4(src.Load(int3(s, 0)).rgb, 1.0);
+}
+"#;
+
+/// Turns textures by quarter turns on the GPU: one triangle, each output pixel loading
+/// exactly one source pixel (no filtering, so the result is bit-exact).
+pub(crate) struct Rotator {
+    vs: ID3D11VertexShader,
+    ps: ID3D11PixelShader,
+    params: ID3D11Buffer,
+}
+
+impl Rotator {
+    fn new(device: &ID3D11Device) -> Result<Self> {
+        use windows::core::s;
+        use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+        let compile = |entry, target| -> Result<windows::Win32::Graphics::Direct3D::ID3DBlob> {
+            let mut blob = None;
+            unsafe { D3DCompile(ROTATE_HLSL.as_ptr() as *const _, ROTATE_HLSL.len(), None, None, None, entry, target, 0, 0, &mut blob, None)? };
+            Ok(blob.unwrap())
+        };
+        let bytes = |b: &windows::Win32::Graphics::Direct3D::ID3DBlob| unsafe { std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize()) };
+        let (vsb, psb) = (compile(s!("vs"), s!("vs_4_0"))?, compile(s!("ps"), s!("ps_4_0"))?);
+        let (mut vs, mut ps, mut params) = (None, None, None);
+        unsafe {
+            device.CreateVertexShader(bytes(&vsb), None, Some(&mut vs))?;
+            device.CreatePixelShader(bytes(&psb), None, Some(&mut ps))?;
+            let desc = D3D11_BUFFER_DESC { ByteWidth: 16, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
+            device.CreateBuffer(&desc, None, Some(&mut params))?;
+        }
+        Ok(Self { vs: vs.unwrap(), ps: ps.unwrap(), params: params.unwrap() })
+    }
+
+    /// Sets every piece of pipeline state the pass relies on and unbinds its views after,
+    /// so the windows' painter (which also sets its state each frame) is unaffected.
+    fn rotate(&self, dev: &super::gfx::Device, src: &ID3D11Texture2D, turns: u32) -> Result<ID3D11Texture2D> {
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { src.GetDesc(&mut desc) };
+        let (ow, oh) = if turns % 2 == 1 { (desc.Height, desc.Width) } else { (desc.Width, desc.Height) };
+        let out_desc = D3D11_TEXTURE2D_DESC {
+            Width: ow,
+            Height: oh,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let (mut out, mut srv, mut rtv) = (None, None, None);
+        unsafe {
+            dev.device.CreateTexture2D(&out_desc, None, Some(&mut out))?;
+            let out = out.unwrap();
+            dev.device.CreateShaderResourceView(src, None, Some(&mut srv))?;
+            dev.device.CreateRenderTargetView(&out, None, Some(&mut rtv))?;
+            let ctx = &dev.ctx;
+            let params = [turns % 4, desc.Width, desc.Height, 0u32];
+            ctx.UpdateSubresource(&self.params, 0, None, params.as_ptr() as *const _, 0, 0);
+            ctx.OMSetRenderTargets(Some(&[rtv]), None);
+            ctx.OMSetBlendState(None, None, 0xffff_ffff);
+            ctx.RSSetState(None);
+            ctx.RSSetViewports(Some(&[D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: ow as f32, Height: oh as f32, MinDepth: 0.0, MaxDepth: 1.0 }]));
+            ctx.IASetInputLayout(None);
+            ctx.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx.VSSetShader(&self.vs, None);
+            ctx.PSSetShader(&self.ps, None);
+            ctx.PSSetConstantBuffers(0, Some(&[Some(self.params.clone())]));
+            ctx.PSSetShaderResources(0, Some(&[srv]));
+            ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&[None]));
+            ctx.OMSetRenderTargets(None, None);
+            ctx.Flush();
+            Ok(out)
+        }
+    }
+}
+
+/// The same turn on all CPU cores (about 3 ms for 2560x1440 plus the readback and upload),
+/// for devices that cannot compile the shaders.
+fn rotate_on_cpu(dev: &super::gfx::Device, src: &ID3D11Texture2D, turns: u32) -> Result<ID3D11Texture2D> {
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    unsafe { src.GetDesc(&mut desc) };
+    let (w, h) = (desc.Width as usize, desc.Height as usize);
+    let (ow, oh) = if turns % 2 == 1 { (h, w) } else { (w, h) };
+    let staging = staging_texture(&dev.device, desc.Width, desc.Height)?;
+    let mut data = vec![0u8; w * h * 4];
+    unsafe {
+        dev.ctx.CopyResource(&staging, src);
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        dev.ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+        let pitch = mapped.RowPitch as usize;
+        let bytes = std::slice::from_raw_parts(mapped.pData as *const u8, (h - 1) * pitch + w * 4);
+        lx_core::bitmap::rotate_into(bytes, pitch, w, h, turns, true, &mut data);
+        dev.ctx.Unmap(&staging, 0);
+    }
+    texture_from_bgra(&dev.device, ow as u32, oh as u32, &data)
 }
 
 /// Freezes every monitor and waits until all are captured. Frames are returned left to
@@ -372,9 +520,108 @@ pub fn compose(gfx: &Gfx, frames: &[&Frame], area: Rect) -> Result<Bitmap> {
 }
 
 #[cfg(test)]
+mod rotation_tests {
+    use super::*;
+
+    #[test]
+    fn rotated_surfaces_are_turned_upright_on_the_gpu_copy() {
+        let Ok(gfx) = Gfx::new() else { return };
+        // A 3x2 surface whose blue byte numbers its pixels: [[0,1,2],[3,4,5]], alpha 0.
+        let px: Vec<u8> = (0..6u8).flat_map(|i| [i, 0, 0, 0]).collect();
+        let dev = gfx.device(0);
+        let src = texture_from_bgra(&dev.device, 3, 2, &px).unwrap();
+        let read = |t: &ID3D11Texture2D| {
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            unsafe { t.GetDesc(&mut desc) };
+            let rect = Rect::new(0, 0, desc.Width as i32, desc.Height as i32);
+            let monitor = MonitorInfo { id: "test".into(), rect, scale: 1.0, primary: true, hdr: false, refresh_hz: 60.0 };
+            let b = Frame::new(monitor, 0, t.clone(), Source::DesktopDuplication).read(&gfx, Rect::new(0, 0, desc.Width as i32, desc.Height as i32)).unwrap();
+            assert!(b.bgra().chunks_exact(4).all(|p| p[3] == 255), "made opaque");
+            (0..b.height()).map(|y| (0..b.width()).map(|x| b.pixel(x, y)[0]).collect::<Vec<_>>()).collect::<Vec<_>>()
+        };
+        // DXGI_MODE_ROTATION_ROTATE90 (a portrait monitor turned clockwise) needs one
+        // quarter turn clockwise.
+        assert_eq!(quarter_turns(DXGI_MODE_ROTATION_ROTATE90), 1);
+        assert_eq!(quarter_turns(DXGI_MODE_ROTATION_IDENTITY), 0);
+        let dev = gfx.device(0);
+        let gpu = Rotator::new(&dev.device).expect("rotation shaders compile");
+        for (turns, want) in [(1, vec![vec![3, 0], vec![4, 1], vec![5, 2]]), (2, vec![vec![5, 4, 3], vec![2, 1, 0]]), (3, vec![vec![2, 5], vec![1, 4], vec![0, 3]])] {
+            assert_eq!(read(&gpu.rotate(dev, &src, turns).unwrap()), want, "GPU, {turns} quarter turns");
+            assert_eq!(read(&rotate_on_cpu(dev, &src, turns).unwrap()), want, "CPU, {turns} quarter turns");
+        }
+        assert!(rotate_texture(&gfx, 0, &src, 1).is_ok());
+    }
+
+    #[test]
+    fn gpu_and_cpu_rotations_agree_on_every_pixel_of_a_large_image() {
+        let Ok(gfx) = Gfx::new() else { return };
+        let dev = gfx.device(0);
+        let (w, h) = (517u32, 331u32);
+        let mut seed = 0x2545_f491u32;
+        let px: Vec<u8> = (0..w * h * 4)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed as u8
+            })
+            .collect();
+        let src = texture_from_bgra(&dev.device, w, h, &px).unwrap();
+        let gpu = Rotator::new(&dev.device).unwrap();
+        for turns in 1..4 {
+            let (ow, oh) = if turns % 2 == 1 { (h, w) } else { (w, h) };
+            let rect = Rect::new(0, 0, ow as i32, oh as i32);
+            let monitor = MonitorInfo { id: "test".into(), rect, scale: 1.0, primary: true, hdr: false, refresh_hz: 60.0 };
+            let a = Frame::new(monitor.clone(), 0, gpu.rotate(dev, &src, turns).unwrap(), Source::DesktopDuplication).read(&gfx, rect).unwrap();
+            let b = Frame::new(monitor, 0, rotate_on_cpu(dev, &src, turns).unwrap(), Source::DesktopDuplication).read(&gfx, rect).unwrap();
+            assert!(a == b, "{turns} quarter turns differ");
+        }
+    }
+}
+
+#[cfg(test)]
 mod bench {
     use super::*;
     use std::time::{Duration, Instant};
+
+    /// What a rotated monitor's capture costs now (read the surface, turn it on all cores,
+    /// upload) against the GDI capture it used before, measured on the primary monitor.
+    /// Reads the screen only. `cargo test -p lx-platform --release rotated_capture -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn rotated_capture() {
+        super::super::init_process();
+        let mut gfx = Gfx::new().expect("graphics device");
+        let frames = capture_all(&mut gfx);
+        let frame = frames.iter().find(|f| f.monitor.primary).unwrap_or(&frames[0]);
+        println!("monitor {} {}x{}", frame.monitor.id, frame.width(), frame.height());
+        let dev = gfx.device(frame.device_index);
+        let t = Instant::now();
+        let gpu = Rotator::new(&dev.device).unwrap();
+        println!("compiling the rotation shaders (once per device)  {:.2} ms", t.elapsed().as_secs_f64() * 1000.0);
+        // Until the GPU has finished: read one pixel of the result back.
+        let done = |tex: ID3D11Texture2D| {
+            let rect = Rect::new(0, 0, frame.monitor.rect.h, frame.monitor.rect.w);
+            let monitor = MonitorInfo { rect, ..frame.monitor.clone() };
+            Frame::new(monitor, frame.device_index, tex, Source::DesktopDuplication).read(&gfx, Rect::new(0, 0, 1, 1)).unwrap();
+        };
+        let (mut on_gpu, mut on_cpu, mut gdi) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..20 {
+            let t = Instant::now();
+            done(gpu.rotate(dev, &frame.texture, 1).unwrap());
+            on_gpu.push(t.elapsed().as_secs_f64() * 1000.0);
+            let t = Instant::now();
+            done(rotate_on_cpu(dev, &frame.texture, 1).unwrap());
+            on_cpu.push(t.elapsed().as_secs_f64() * 1000.0);
+            let t = Instant::now();
+            let b = gdi_capture(frame.monitor.rect).unwrap();
+            gdi.push(t.elapsed().as_secs_f64() * 1000.0);
+            drop(b);
+        }
+        stats("quarter turn on the GPU", on_gpu);
+        stats("quarter turn on the CPU (fallback)", on_cpu);
+        stats("GDI capture (the old rotated path)", gdi);
+    }
 
     fn stats(label: &str, mut v: Vec<f64>) {
         v.sort_by(|a, b| a.partial_cmp(b).unwrap());

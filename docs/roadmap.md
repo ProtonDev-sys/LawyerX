@@ -49,7 +49,8 @@ Updated 2026-12-03.
 
 - Each window has its own interface context. Measured: the three warm overlay windows cost about 4 MB
   private in all (benchmarks.md), so sharing contexts is not worth its risk for now.
-- Rotated monitors use the slower GDI path.
+- Rotated monitors are captured by duplication and turned on the GPU (2 ms instead of GDI's 31 ms),
+  checked against a reference turn in tests; not yet seen on a real rotated display (handtest.md).
 - DRM-protected video captures as black. This is Windows' doing and cannot be worked around.
 - The toast closes without ShareX's fade (window transparency does not mix with the flip-model
   swap chain).

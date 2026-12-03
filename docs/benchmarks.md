@@ -156,6 +156,22 @@ palettised and LZW-compressed in parallel batches; the change detection stays in
 with shadow. First version 108.2 ms (float buffer, full-resolution blur); now 16.1 ms (shadow blurred
 at quarter resolution and sampled back, 8-bit output, interior rows copied, rows across cores).
 
+### Rotated monitors (`rotated_capture`, headless)
+
+`cargo test -p lx-platform --release rotated_capture -- --ignored --nocapture`, on the 2560x1440
+primary as if it were turned (2026-12-03). A rotated monitor's duplicated surface arrives unrotated,
+so rotated monitors used GDI until now.
+
+| Path | Median |
+|---|---|
+| GDI capture (the old path) | 30.61 ms |
+| Duplication, turned on the CPU (tiled, all cores; fallback) | 14.32 ms |
+| Duplication, turned on the GPU (one triangle, bit-exact) | 2.08 ms |
+| Compiling the GPU shaders, once per device | 6.09 ms |
+
+The CPU turn itself (`rotation_speed` in lx-core): 18.03 ms pixel by pixel, 3.25 ms tiled across
+cores. The editor's Rotate uses the same code.
+
 ### Hotkey path, other work (`hotkey_path`, `first_frame`)
 
 | Step | Median |

@@ -21,6 +21,8 @@ pub struct Device {
     pub ctx: ID3D11DeviceContext,
     pub name: String,
     luid: LUID,
+    /// Shaders that turn a rotated monitor's frame upright, made on first use.
+    pub(crate) rotator: std::cell::OnceCell<Option<super::capture::Rotator>>,
 }
 
 /// One display output together with the device that can duplicate it.
@@ -93,6 +95,7 @@ impl Gfx {
             ctx,
             name: super::from_wide(&desc.Description),
             luid: desc.AdapterLuid,
+            rotator: Default::default(),
         });
         Ok(self.devices.len() - 1)
     }

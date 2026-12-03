@@ -38,6 +38,71 @@ pub fn copy_opaque(dst: &mut [u8], src: &[u8]) {
     }
 }
 
+/// Copies a `w`x`h` BGRA image whose rows start `pitch` bytes apart (mapped GPU memory, say)
+/// into `dst`, turned `quarter_turns` quarter turns clockwise and tightly packed; with
+/// `opaque`, alpha is set to 255 on the way.
+///
+/// Each output pixel is gathered from the source in 64-pixel-wide tiles, so a quarter turn
+/// reuses each source cache line for 16 output rows instead of fetching it once per pixel,
+/// and large images are split across cores by output rows.
+pub fn rotate_into(src: &[u8], pitch: usize, w: usize, h: usize, quarter_turns: u32, opaque: bool, dst: &mut [u8]) {
+    if w == 0 || h == 0 {
+        return;
+    }
+    assert!(pitch >= w * 4 && src.len() >= (h - 1) * pitch + w * 4, "source smaller than its size says");
+    assert_eq!(dst.len(), w * h * 4, "destination size");
+    let turns = quarter_turns % 4;
+    let (ow, oh) = if turns % 2 == 1 { (h, w) } else { (w, h) };
+    // Output pixel (ox, oy) is read from byte base + ox * dx + oy * dy of the source.
+    let (p, last_row, last_col) = (pitch as isize, (h - 1) as isize * pitch as isize, (w - 1) as isize * 4);
+    let (base, dx, dy) = match turns {
+        0 => (0, 4, p),
+        1 => (last_row, -p, 4),
+        2 => (last_row + last_col, -4, -p),
+        _ => (last_col, p, -4),
+    };
+    let alpha = if opaque { 0xff00_0000u32.to_le() } else { 0 };
+    let band = |rows: std::ops::Range<usize>, out: &mut [u8]| {
+        const TILE: usize = 64;
+        let s = src.as_ptr();
+        let o = out.as_mut_ptr() as *mut u32;
+        for tx in (0..ow).step_by(TILE) {
+            let tend = (tx + TILE).min(ow);
+            for oy in rows.clone() {
+                let from = base + oy as isize * dy;
+                let to = (oy - rows.start) * ow;
+                for ox in tx..tend {
+                    // In bounds: every (ox, oy) of the output maps to a pixel of the
+                    // source, whose size was checked above, and `out` holds these rows.
+                    unsafe {
+                        let px = (s.offset(from + ox as isize * dx) as *const u32).read_unaligned();
+                        o.add(to + ox).write_unaligned(px | alpha);
+                    }
+                }
+            }
+        }
+    };
+    let band = &band;
+    // Under ~0.5 MP one core is quicker than starting threads.
+    let cores = if w * h < 500_000 { 1 } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8) };
+    let per = oh.div_ceil(cores).max(1);
+    std::thread::scope(|scope| {
+        let mut rest = dst;
+        let mut start = 0;
+        while start < oh {
+            let end = (start + per).min(oh);
+            let (mine, tail) = rest.split_at_mut((end - start) * ow * 4);
+            rest = tail;
+            if end == oh {
+                band(start..end, mine);
+            } else {
+                scope.spawn(move || band(start..end, mine));
+            }
+            start = end;
+        }
+    });
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Bitmap {
     width: u32,
@@ -167,36 +232,26 @@ impl Bitmap {
 
     /// Rotated a quarter turn clockwise.
     pub fn rotate_cw(&self) -> Bitmap {
-        let (w, h) = (self.width as usize, self.height as usize);
-        let src = self.as_u32();
-        let mut out = vec![0u32; w * h];
-        for y in 0..h {
-            for x in 0..w {
-                // (x, y) goes to (h - 1 - y, x) in an h-wide image.
-                out[x * h + (h - 1 - y)] = src[y * w + x];
-            }
-        }
-        Self::from_u32(h as u32, w as u32, out)
+        self.rotated(1)
     }
 
     /// Rotated a quarter turn anticlockwise.
     pub fn rotate_ccw(&self) -> Bitmap {
-        let (w, h) = (self.width as usize, self.height as usize);
-        let src = self.as_u32();
-        let mut out = vec![0u32; w * h];
-        for y in 0..h {
-            for x in 0..w {
-                out[(w - 1 - x) * h + y] = src[y * w + x];
-            }
-        }
-        Self::from_u32(h as u32, w as u32, out)
+        self.rotated(3)
     }
 
     /// Rotated half a turn.
     pub fn rotate_180(&self) -> Bitmap {
-        let mut px = self.as_u32();
-        px.reverse();
-        Self::from_u32(self.width, self.height, px)
+        self.rotated(2)
+    }
+
+    /// Rotated `quarter_turns` quarter turns clockwise.
+    pub fn rotated(&self, quarter_turns: u32) -> Bitmap {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let (ow, oh) = if quarter_turns % 2 == 1 { (h, w) } else { (w, h) };
+        let mut data = vec![0u8; w * h * 4];
+        rotate_into(&self.data, w * 4, w, h, quarter_turns, false, &mut data);
+        Bitmap { width: ow as u32, height: oh as u32, data }
     }
 
     /// Mirrored left to right.
@@ -374,6 +429,78 @@ mod transform_tests {
         assert_eq!(ids(&b.flip_vertical()), vec![vec![3, 4, 5], vec![0, 1, 2]]);
         assert_eq!(b.rotate_cw().rotate_ccw(), b);
         assert_eq!(b.rotate_cw().rotate_cw(), b.rotate_180());
+    }
+
+    /// The obvious pixel-by-pixel quarter turns, to check the tiled one against.
+    fn reference(src: &[u8], pitch: usize, w: usize, h: usize, turns: u32) -> Vec<u8> {
+        let mut out = Vec::with_capacity(w * h * 4);
+        let (ow, oh) = if turns % 2 == 1 { (h, w) } else { (w, h) };
+        for oy in 0..oh {
+            for ox in 0..ow {
+                let (sx, sy) = match turns % 4 {
+                    0 => (ox, oy),
+                    1 => (oy, h - 1 - ox),
+                    2 => (w - 1 - ox, h - 1 - oy),
+                    _ => (w - 1 - oy, ox),
+                };
+                out.extend_from_slice(&src[sy * pitch + sx * 4..][..4]);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn tiled_rotation_matches_the_reference_on_a_large_padded_image() {
+        // Odd sizes cross tile edges; over 0.5 MP so the work is split across threads; rows
+        // padded like mapped GPU memory.
+        let (w, h, pitch) = (1031usize, 517usize, 1031 * 4 + 52);
+        let mut src = vec![0u8; pitch * h];
+        let mut seed = 0x9e37_79b9u32;
+        for b in src.iter_mut() {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            *b = seed as u8;
+        }
+        for turns in 0..4 {
+            let mut dst = vec![0u8; w * h * 4];
+            rotate_into(&src, pitch, w, h, turns, false, &mut dst);
+            assert!(dst == reference(&src, pitch, w, h, turns), "{turns} quarter turns");
+            rotate_into(&src, pitch, w, h, turns, true, &mut dst);
+            assert!(dst.chunks_exact(4).all(|p| p[3] == 255));
+        }
+        // Image sizes too small for threads, and a single row.
+        let b = sample();
+        assert_eq!(b.rotated(4), b);
+        assert_eq!(ids(&Bitmap::from_bgra(3, 1, vec![1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0]).unwrap().rotate_cw()), vec![vec![1], vec![2], vec![3]]);
+    }
+
+    /// `cargo test -p lx-core --release rotation_speed -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn rotation_speed() {
+        let (w, h) = (2560usize, 1440usize);
+        let src: Vec<u8> = (0..w * h * 4).map(|i| (i * 31) as u8).collect();
+        let time = |f: &dyn Fn()| {
+            let mut v: Vec<f64> = (0..15)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    f();
+                    t.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v[v.len() / 2]
+        };
+        let naive = time(&|| {
+            std::hint::black_box(reference(&src, w * 4, w, h, 1));
+        });
+        let tiled = time(&|| {
+            let mut dst = vec![0u8; w * h * 4];
+            rotate_into(&src, w * 4, w, h, 1, true, &mut dst);
+            std::hint::black_box(dst);
+        });
+        println!("quarter turn of {w}x{h}: pixel by pixel {naive:.2} ms, tiled and threaded {tiled:.2} ms");
     }
 }
 

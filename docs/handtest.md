@@ -78,6 +78,10 @@ listed under "Numbers from the log" turn this session into measurements.
     (Show more options on Windows 11): Edit with LawyerX opens it in the editor, Pin with LawyerX
     pins it. Untick the option: the entries are gone.
 
+22a. If a monitor can be turned to portrait (Settings > Display > Display orientation), turn it,
+    then capture a region on it: the overlay and the saved image are upright, text reads normally.
+    The log has no "using GDI" line for that monitor. Turn it back.
+
 ## Install
 
 22b. Run `target\release\lawyerx.exe --install`: a message says where it went; LawyerX is in the Start
