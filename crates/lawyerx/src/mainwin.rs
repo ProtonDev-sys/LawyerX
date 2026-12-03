@@ -169,6 +169,11 @@ impl MainWin {
         }
     }
 
+    #[cfg(test)]
+    pub fn show_list(&mut self) {
+        self.view = View::List;
+    }
+
     /// History changed underneath us; ask again on the next frame.
     pub fn refresh(&mut self) {
         self.sent = false;
@@ -396,14 +401,23 @@ impl MainWin {
         let _ = p;
     }
 
-    fn list(&mut self, ui: &mut egui::Ui, area: ERect, entries: &[Entry], p: &Palette) {
+    fn list(&mut self, ui: &mut egui::Ui, full: ERect, entries: &[Entry], p: &Palette) {
+        // As ShareX's list view: a preview of the selected task beside the list, when there is room.
+        let preview_w = if full.width() >= 640.0 { (full.width() * 0.32).clamp(220.0, 360.0) } else { 0.0 };
+        let area = ERect::from_min_max(full.min, pos2(full.max.x - preview_w, full.max.y));
+        if preview_w > 0.0 {
+            self.preview(ui, ERect::from_min_max(pos2(area.max.x, full.min.y), full.max), entries, p);
+        }
         let order: Vec<i64> = entries.iter().map(|e| e.id).collect();
-        let cols: [(&str, f32); 5] = [("Filename", 0.38), ("Status", 0.12), ("Dimensions", 0.14), ("Captured", 0.16), ("URL", 0.20)];
+        // Short columns get the width their contents need; file name and URL share the rest.
+        let cols: [(&str, f32); 5] = [("Filename", 0.6), ("Status", -70.0), ("Dimensions", -96.0), ("Captured", -104.0), ("URL", 0.4)];
         let header = ERect::from_min_size(area.min, vec2(area.width(), 24.0));
         ui.painter().rect_filled(header, 0.0, p.bg2);
         ui.painter().hline(header.x_range(), header.max.y, Stroke::new(1.0, p.line));
         let mut x = header.min.x;
-        let widths: Vec<f32> = cols.iter().map(|(_, f)| f * area.width()).collect();
+        let fixed: f32 = cols.iter().filter(|(_, f)| *f < 0.0).map(|(_, f)| -f).sum();
+        let flexible = (area.width() - fixed).max(120.0);
+        let widths: Vec<f32> = cols.iter().map(|(_, f)| if *f < 0.0 { -f } else { f * flexible }).collect();
         for ((name, _), w) in cols.iter().zip(&widths) {
             ui.painter().text(pos2(x + 6.0, header.center().y), Align2::LEFT_CENTER, *name, theme::ui(12.5), p.text);
             ui.painter().vline(x + w - 1.0, header.y_range(), Stroke::new(1.0, p.line));
@@ -456,6 +470,45 @@ impl MainWin {
         });
         if let Some(id) = context {
             self.open_task_menu(ui, id);
+        }
+    }
+
+    /// The selected capture (or the newest), large, with its details.
+    fn preview(&mut self, ui: &mut egui::Ui, pane: ERect, entries: &[Entry], p: &Palette) {
+        ui.painter().rect_filled(pane, 0.0, p.bg1);
+        ui.painter().vline(pane.min.x, pane.y_range(), Stroke::new(1.0, p.line));
+        let Some(e) = self.last_clicked.and_then(|id| entries.iter().find(|e| e.id == id)).or(entries.first()) else { return };
+        let state = self.thumbs.entry(e.id).or_insert(Thumb { tex: None, requested: false });
+        if !state.requested {
+            state.requested = true;
+            self.requests.push(Request::Thumbnail(e.id));
+        }
+        let pad = 12.0;
+        let img_area = ERect::from_min_size(pane.min + vec2(pad, pad), vec2(pane.width() - 2.0 * pad, (pane.width() - 2.0 * pad) * 0.75));
+        ui.painter().rect_filled(img_area, CornerRadius::same(3), Color32::from_rgb(28, 32, 38));
+        if let Some(tex) = state.tex {
+            let (w, h) = (e.width.max(1) as f32, e.height.max(1) as f32);
+            let s = (img_area.width() / w).min(img_area.height() / h);
+            ui.painter().image(tex, ERect::from_center_size(img_area.center(), vec2(w * s, h * s)), ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        let name = e.path.as_deref().map(file_name).unwrap_or_else(|| e.title.clone());
+        let mut y = img_area.max.y + 12.0;
+        let width = pane.width() - 2.0 * pad;
+        let mut line = |ui: &egui::Ui, text: &str, font: egui::FontId, color: Color32| {
+            let t = truncate(ui.painter(), text, font.clone(), width);
+            ui.painter().text(pos2(pane.min.x + pad, y), Align2::LEFT_TOP, t, font, color);
+            y += 20.0;
+        };
+        line(ui, &name, theme::semibold(13.5), p.text);
+        line(ui, &format!("{} × {}   ·   {}", e.width, e.height, relative_time(e.created_ms)), theme::ui(12.5), p.dim);
+        if !e.title.is_empty() {
+            line(ui, &e.title, theme::ui(12.5), p.dim);
+        }
+        if let Some(path) = &e.path {
+            line(ui, path, theme::ui(12.0), p.faint);
+        }
+        if let Some(url) = &e.url {
+            line(ui, url, theme::ui(12.5), p.accent_ink);
         }
     }
 

@@ -147,6 +147,21 @@ fn shots_main_window() {
         rig.frame(vec![], |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
     }
     rig.save("main-thumbnails.png");
+    main.show_list();
+    for (i, e) in entries().iter().enumerate() {
+        main.set_thumbnail(e.id, Some(fake_window(e.width / 4, e.height / 4, colours[i % 4])));
+    }
+    for events in click(pos2(300.0, 92.0)) {
+        rig.frame(events, |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
+    }
+    rig.frame(vec![], |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
+    rig.frame(vec![], |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
+    rig.save("main-list.png");
+    // Back to thumbnails for the menus below.
+    let mut main = { let mut m = MainWin::new(); rig.frame(vec![], |ui, gpu| m.ui(ui, gpu, &s, &ms, true)); m.set_results(1, entries()); for (i, e) in entries().iter().enumerate() { m.set_thumbnail(e.id, Some(fake_window(e.width / 4, e.height / 4, colours[i % 4]))); } m };
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
+    }
 
     for events in click(pos2(60.0, 20.0)).into_iter().chain(hover(pos2(250.0, 66.0))) {
         rig.frame(events, |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
