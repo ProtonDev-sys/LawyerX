@@ -847,6 +847,7 @@ impl MainWin {
             MenuEntry::sub("folder-open", "Open", open),
             MenuEntry::sub("copy", "Copy", copy),
             MenuEntry::Item { icon: Some("image-editor"), label: "Edit image...".into(), shortcut: String::new(), checked: None, enabled: is_image && has_file, action: act(TaskAction::Edit(e.id), &mut b) },
+            MenuEntry::Item { icon: Some("magic-wand"), label: "Add image effects...".into(), shortcut: String::new(), checked: None, enabled: is_image && has_file, action: act(TaskAction::Effects(path.clone()), &mut b) },
             MenuEntry::Item { icon: Some("pin"), label: "Pin to screen".into(), shortcut: String::new(), checked: None, enabled: is_image && has_file, action: act(TaskAction::Pin(e.id), &mut b) },
             MenuEntry::Item { icon: Some("text-recognition"), label: "OCR image...".into(), shortcut: String::new(), checked: None, enabled: !e.text.is_empty(), action: act(TaskAction::CopyText(e.text.clone()), &mut b) },
             MenuEntry::Sep,
@@ -857,7 +858,7 @@ impl MainWin {
             MenuEntry::plain(if self.view == View::Thumbnails { "Switch to list view" } else { "Switch to thumbnail view" }, act(TaskAction::SwitchView, &mut b)),
         ];
         if combinable {
-            entries.insert(5, MenuEntry::sub("image-comparer", "Combine images", combine));
+            entries.insert(6, MenuEntry::sub("image-comparer", "Combine images", combine));
         }
         self.menu = Some((Popup::new(Id::NULL.with("task-menu"), at, entries), MenuKind::Task(b.0)));
         self.open_item = None;
@@ -1050,6 +1051,7 @@ impl MainWin {
             TaskAction::CopyImage(id) => self.requests.push(Request::Open(id, LoadPurpose::Copy)),
             TaskAction::Edit(id) => self.requests.push(Request::Open(id, LoadPurpose::Edit)),
             TaskAction::Pin(id) => self.requests.push(Request::Open(id, LoadPurpose::Pin)),
+            TaskAction::Effects(path) => self.requests.push(Request::Cmd(crate::commands::Cmd::Effects(crate::fxwin::FxCmd::ToolFile(std::path::PathBuf::from(path))))),
             TaskAction::Hide => {
                 self.hidden.extend(selected.iter().copied());
                 self.selected.clear();
@@ -1101,6 +1103,8 @@ enum TaskAction {
     CopyImage(i64),
     Edit(i64),
     Pin(i64),
+    /// Add image effects...: the image in the Image effects window (tool mode).
+    Effects(String),
     Hide,
     Delete,
     ClearList,

@@ -471,3 +471,46 @@ fn zip_round_trip_and_safe_names() {
     assert!(package::is_image_file("A.PNG") && !package::is_image_file("a.json"));
 }
 
+
+/// Timings of heavy effects on a 4K capture: `cargo test -p lx-core --release bench_effects_4k
+/// -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn bench_effects_4k() {
+    let img = gradient_img(3840, 2160);
+    let cx = Ctx::new(&WinFonts, 1);
+    let cases: Vec<(&str, Effect)> = vec![
+        ("Gaussian blur r15", Effect::new(Kind::GaussianBlur, 0)),
+        ("Blur r15 (box, 4 passes)", Effect::new(Kind::Blur, 0)),
+        ("Glow 20", Effect::new(Kind::Glow, 0)),
+        ("Shadow 10", Effect::new(Kind::Shadow, 0)),
+        ("Outline 3", fx(Kind::Outline, &[("Size", Val::Num(3.0))])),
+        ("Pixelate 10 + border", fx(Kind::Pixelate, &[("BorderSize", Val::Num(1.0))])),
+        ("Sharpen (3x3)", Effect::new(Kind::Sharpen, 0)),
+        ("Sepia (colour matrix)", Effect::new(Kind::Sepia, 0)),
+        ("Rotate 15°", fx(Kind::Rotate, &[("Angle", Val::Num(15.0))])),
+        ("Scale 50% (Mitchell)", fx(Kind::Scale, &[("WidthPercentage", Val::Num(50.0))])),
+        ("Rounded corners 20", Effect::new(Kind::RoundedCorners, 0)),
+        ("Torn edge", Effect::new(Kind::TornEdge, 0)),
+        ("Text watermark", Effect::new(Kind::TextWatermark, 0)),
+    ];
+    let time = |name: &str, f: &dyn Fn() -> Option<Bitmap>| {
+        let _ = f();
+        let runs = 3;
+        let t = std::time::Instant::now();
+        for _ in 0..runs {
+            assert!(f().is_some());
+        }
+        eprintln!("{name:<28} {:>7.1} ms", t.elapsed().as_secs_f64() * 1000.0 / runs as f64);
+    };
+    for (name, e) in &cases {
+        time(name, &|| e.apply(img.clone(), &cx));
+    }
+    let p = Preset::sharex_default();
+    time("ShareX default preset", &|| p.apply(&img, &cx));
+    // The window's quick preview pass: downscaled to 1280 with values scaled.
+    let s = 1280.0 / 3840.0;
+    let small = img.thumbnail(1280, 1280);
+    let g = Preset { effects: vec![Effect::new(Kind::GaussianBlur, 0)], ..Default::default() }.scaled(s);
+    time("Preview pass: Gaussian r15", &|| g.apply(&small, &cx));
+}

@@ -14,10 +14,11 @@ const RIGHT: u32 = 8;
 
 fn fill(b: &Bitmap, path: Option<ts::Path>) -> Bitmap {
     let src = raster::to_pixmap(b);
-    let mut out = ts::Pixmap::new(b.width(), b.height()).unwrap();
-    if let Some(p) = path {
-        out.fill_path(&p, &texture_paint(&src), ts::FillRule::Winding, ts::Transform::identity(), None);
-    }
+    let out = raster::banded(b.width(), b.height(), |pm, band| {
+        if let Some(p) = &path {
+            pm.fill_path(p, &texture_paint(&src), ts::FillRule::Winding, band, None);
+        }
+    });
     raster::from_pixmap(&out)
 }
 

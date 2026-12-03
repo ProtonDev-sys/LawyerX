@@ -397,3 +397,10 @@ Confirmation". Margin 16, rows spacing 16: the message (16 px, normal weight, wr
   exact full-size result, which the title, the click-to-view image, Save, Upload and Continue use.
 - Clicking the preview opens the full-size result as a PNG with the system's viewer (LawyerX has no
   image viewer window yet).
+- The After capture tasks menu lists the presets in an "Image effect preset" submenu right after
+  "Add image effects" (LawyerX's menus cannot hang a submenu off a check item).
+- One Image effects window at a time: Tools > Image effects with another image reuses an open one;
+  an after-capture editor-mode request while one is open applies the preset without the window.
+- The image effects folder is `<LawyerX home>/ImageEffects`; `--image-effect <file>.sxie` imports a
+  package (ShareX's `-ImageEffect`). Registering `.sxie` with Windows is not done (no registry writes).
+- Effects that would make an image over 65535 px a side or 268 M pixels leave it unchanged.

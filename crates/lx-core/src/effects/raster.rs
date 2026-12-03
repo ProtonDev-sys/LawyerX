@@ -269,6 +269,20 @@ pub fn shader_paint(shader: ts::Shader<'_>) -> ts::Paint<'_> {
     ts::Paint { shader, anti_alias: true, ..Default::default() }
 }
 
+/// Draws into a new `w` x `h` pixmap in row bands across cores: `f` gets each band and the
+/// transform that maps the whole image onto it (tiny-skia draws on one core otherwise).
+pub fn banded(w: u32, h: u32, f: impl Fn(&mut ts::Pixmap, ts::Transform) + Sync) -> ts::Pixmap {
+    let mut out = ts::Pixmap::new(w, h).unwrap();
+    let row = w as usize * 4;
+    par_rows(out.data_mut(), row, |first, band| {
+        let rows = (band.len() / row) as u32;
+        let Some(mut pm) = ts::Pixmap::new(w, rows) else { return };
+        f(&mut pm, ts::Transform::from_translate(0.0, -(first as f32)));
+        band.copy_from_slice(pm.data());
+    });
+    out
+}
+
 /// SkiaImageHelpers.ResizeImage: exactly `w` x `h`, Mitchell cubic (`HighQualitySampling`).
 pub fn resize(b: &Bitmap, w: u32, h: u32) -> Bitmap {
     draw_scaled(b, w, h, ts::FilterQuality::Bicubic)
@@ -279,9 +293,8 @@ pub fn draw_scaled(b: &Bitmap, w: u32, h: u32, q: ts::FilterQuality) -> Bitmap {
         return Bitmap::new(w, h);
     }
     let src = to_pixmap(b);
-    let mut out = ts::Pixmap::new(w, h).unwrap();
     let t = ts::Transform::from_scale(w as f32 / b.width() as f32, h as f32 / b.height() as f32);
-    out.draw_pixmap(0, 0, src.as_ref(), &ts::PixmapPaint { quality: q, ..Default::default() }, t, None);
+    let out = banded(w, h, |pm, band| pm.draw_pixmap(0, 0, src.as_ref(), &ts::PixmapPaint { quality: q, ..Default::default() }, band.pre_concat(t), None));
     from_pixmap(&out)
 }
 

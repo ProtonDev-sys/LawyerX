@@ -242,10 +242,9 @@ pub fn rotate(b: Bitmap, angle: f32, upsize: bool, clip: bool) -> Bitmap {
         nw = ow;
         nh = oh;
     }
-    let Some(mut out) = ts::Pixmap::new(nw.max(1) as u32, nh.max(1) as u32) else { return b };
     let t = ts::Transform::from_translate(nw as f32 / 2.0, nh as f32 / 2.0).pre_scale(s, s).pre_rotate(angle).pre_translate(-(ow as f32) / 2.0, -(oh as f32) / 2.0);
     let src = raster::to_pixmap(&b);
-    out.draw_pixmap(0, 0, src.as_ref(), &ts::PixmapPaint { quality: ts::FilterQuality::Bicubic, ..Default::default() }, t, None);
+    let out = raster::banded(nw.max(1) as u32, nh.max(1) as u32, |pm, band| pm.draw_pixmap(0, 0, src.as_ref(), &ts::PixmapPaint { quality: ts::FilterQuality::Bicubic, ..Default::default() }, band.pre_concat(t), None));
     raster::from_pixmap(&out)
 }
 
@@ -284,10 +283,12 @@ pub fn texture_paint(pm: &ts::Pixmap) -> ts::Paint<'_> {
 pub fn rounded_corners(b: &Bitmap, radius: i32) -> Bitmap {
     let (w, h) = (b.width(), b.height());
     let src = raster::to_pixmap(b);
-    let mut out = ts::Pixmap::new(w, h).unwrap();
-    if let Some(path) = round_rect(0.0, 0.0, w as f32, h as f32, radius as f32) {
-        out.fill_path(&path, &texture_paint(&src), ts::FillRule::Winding, ts::Transform::identity(), None);
-    }
+    let path = round_rect(0.0, 0.0, w as f32, h as f32, radius as f32);
+    let out = raster::banded(w, h, |pm, band| {
+        if let Some(path) = &path {
+            pm.fill_path(path, &texture_paint(&src), ts::FillRule::Winding, band, None);
+        }
+    });
     raster::from_pixmap(&out)
 }
 
@@ -308,9 +309,8 @@ pub fn add_skew(b: Bitmap, x: i32, y: i32) -> Bitmap {
     let p1 = (sx + w - 1.0, ey);
     let p2 = (ex, sy + h - 1.0);
     let t = ts::Transform::from_row((p1.0 - p0.0) / w, (p1.1 - p0.1) / w, (p2.0 - p0.0) / h, (p2.1 - p0.1) / h, p0.0, p0.1);
-    let Some(mut out) = ts::Pixmap::new(b.width() + x.unsigned_abs(), b.height() + y.unsigned_abs()) else { return b };
     let src = raster::to_pixmap(&b);
-    out.draw_pixmap(0, 0, src.as_ref(), &ts::PixmapPaint::default(), t, None);
+    let out = raster::banded(b.width() + x.unsigned_abs(), b.height() + y.unsigned_abs(), |pm, band| pm.draw_pixmap(0, 0, src.as_ref(), &ts::PixmapPaint::default(), band.pre_concat(t), None));
     raster::from_pixmap(&out)
 }
 
