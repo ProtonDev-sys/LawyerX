@@ -345,3 +345,170 @@ pub fn wrapped_centred(p: &Painter, top: Pos2, max_w: f32, text: &str, color: Co
     p.galley(pos2(top.x, top.y), g, color);
     h
 }
+
+/// A Fluent Slider (ControlStyles.axaml:827-839): a 4 px track filled in `Accent.Border` up to the
+/// thumb, a 20 px thumb in `Accent.Border` ringed 4 px (3 on hover) in `Control.Background`.
+pub fn slider(ui: &mut Ui, sx: &Sx, r: Rect, id: Id, value: &mut f64, min: f64, max: f64) -> bool {
+    let resp = ui.interact(r, id, Sense::click_and_drag());
+    let before = *value;
+    let (x0, x1) = (r.min.x + 10.0, r.max.x - 10.0);
+    if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked() || resp.is_pointer_button_down_on()) {
+        let t = ((p.x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0) as f64;
+        *value = (min + t * (max - min)).round().clamp(min, max);
+    }
+    let t = if max > min { ((*value - min) / (max - min)).clamp(0.0, 1.0) as f32 } else { 0.0 };
+    let cx = x0 + (x1 - x0) * t;
+    let cy = r.center().y;
+    let p = ui.painter();
+    p.rect_filled(Rect::from_min_max(pos2(x0, cy - 2.0), pos2(x1, cy + 2.0)), CornerRadius::same(2), sx.control_hover);
+    p.rect_filled(Rect::from_min_max(pos2(x0, cy - 2.0), pos2(cx, cy + 2.0)), CornerRadius::same(2), sx.accent_border);
+    let ring = if resp.hovered() || resp.dragged() { 3.0 } else { 4.0 };
+    p.circle_filled(pos2(cx, cy), 10.0, sx.control);
+    p.circle_filled(pos2(cx, cy), 10.0 - ring, sx.accent_border);
+    (*value - before).abs() > f64::EPSILON
+}
+
+/// HSV (0..360, 0..1, 0..1) of an RGB colour.
+pub fn to_hsv(c: [u8; 3]) -> (f32, f32, f32) {
+    let (r, g, b) = (c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let h = if d == 0.0 {
+        0.0
+    } else if max == r {
+        60.0 * (((g - b) / d).rem_euclid(6.0))
+    } else if max == g {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    (h, if max == 0.0 { 0.0 } else { d / max }, max)
+}
+
+pub fn from_hsv(h: f32, s: f32, v: f32) -> [u8; 3] {
+    let c = v * s;
+    let x = c * (1.0 - ((h / 60.0).rem_euclid(2.0) - 1.0).abs());
+    let m = v - c;
+    let (r, g, b) = match (h.rem_euclid(360.0) / 60.0) as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    [((r + m) * 255.0).round() as u8, ((g + m) * 255.0).round() as u8, ((b + m) * 255.0).round() as u8]
+}
+
+/// "#RRGGBB" of a colour, or the colour of such text.
+pub fn hex(c: [u8; 3]) -> String {
+    format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
+}
+
+pub fn parse_hex(t: &str) -> Option<[u8; 3]> {
+    let t = t.trim().trim_start_matches('#');
+    if t.len() != 6 {
+        return None;
+    }
+    let v = u32::from_str_radix(t, 16).ok()?;
+    Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
+}
+
+/// A colour button (`Button.color-button`): a 24 px swatch with its hex text, 10 apart.
+pub fn color_button(ui: &mut Ui, sx: &Sx, r: Rect, id: Id, c: [u8; 3]) -> Response {
+    let resp = ui.interact(r, id, Sense::click());
+    let p = ui.painter();
+    p.rect_filled(r, CornerRadius::same(4), if resp.hovered() { sx.control_hover } else { sx.control });
+    p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+    let sw = Rect::from_min_size(pos2(r.min.x + 10.0, r.center().y - 12.0), vec2(24.0, 24.0));
+    p.rect_filled(sw, CornerRadius::same(4), Color32::from_rgb(c[0], c[1], c[2]));
+    p.rect_stroke(sw, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+    p.text(pos2(sw.max.x + 10.0, r.center().y), Align2::LEFT_CENTER, hex(c), font(), sx.text);
+    resp
+}
+
+/// The colour flyout of a colour button (Avalonia's ColorView, 320 x 320): a saturation and
+/// value square, a hue strip and the hex value. Shown below `anchor`; returns false once it is
+/// dismissed (a click outside or Escape).
+pub fn color_flyout(ctx: &egui::Context, sx: &Sx, id: Id, anchor: Rect, c: &mut [u8; 3], hex_text: &mut String) -> bool {
+    let size = vec2(320.0, 320.0) + vec2(16.0, 16.0);
+    let screen = ctx.content_rect();
+    let x = (anchor.center().x - size.x / 2.0).clamp(screen.min.x, (screen.max.x - size.x).max(screen.min.x));
+    let mut at = pos2(x, anchor.max.y + 4.0);
+    if at.y + size.y > screen.max.y {
+        at.y = (anchor.min.y - 4.0 - size.y).max(screen.min.y);
+    }
+    let mut keep = true;
+    let area = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(at).fade_in(false).constrain(false).show(ctx, |ui| {
+        let r = Rect::from_min_size(at, size);
+        ui.allocate_rect(r, Sense::click());
+        let p = ui.painter().clone();
+        p.rect_filled(r, CornerRadius::same(8), sx.bg_popup);
+        p.rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+        let inner = r.shrink(16.0);
+        let (mut h, mut s, mut v) = to_hsv(*c);
+        let sq = Rect::from_min_size(inner.min, vec2(inner.width(), 222.0));
+        // The square: white to the hue across, to black down.
+        let hue = from_hsv(h, 1.0, 1.0);
+        let hue_c = Color32::from_rgb(hue[0], hue[1], hue[2]);
+        // Two layers, each linear along one axis: white to the hue, then clear to black.
+        for corners in [[Color32::WHITE, hue_c, hue_c, Color32::WHITE], [Color32::TRANSPARENT, Color32::TRANSPARENT, Color32::BLACK, Color32::BLACK]] {
+            let mut mesh = egui::Mesh::default();
+            for (pt, col) in [sq.left_top(), sq.right_top(), sq.right_bottom(), sq.left_bottom()].into_iter().zip(corners) {
+                mesh.colored_vertex(pt, col);
+            }
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            p.add(egui::Shape::mesh(mesh));
+        }
+        let sr = ui.interact(sq, id.with("sv"), Sense::click_and_drag());
+        if let Some(pt) = sr.interact_pointer_pos().filter(|_| sr.is_pointer_button_down_on() || sr.clicked()) {
+            s = ((pt.x - sq.min.x) / sq.width()).clamp(0.0, 1.0);
+            v = 1.0 - ((pt.y - sq.min.y) / sq.height()).clamp(0.0, 1.0);
+            *c = from_hsv(h, s, v);
+            *hex_text = hex(*c);
+        }
+        let knob = pos2(sq.min.x + s * sq.width(), sq.min.y + (1.0 - v) * sq.height());
+        p.circle_stroke(knob, 6.0, Stroke::new(2.0, Color32::WHITE));
+        p.circle_stroke(knob, 7.0, Stroke::new(1.0, Color32::BLACK));
+        let strip = Rect::from_min_size(pos2(inner.min.x, sq.max.y + 12.0), vec2(inner.width(), 16.0));
+        let mut mesh = egui::Mesh::default();
+        for i in 0..=6 {
+            let t = i as f32 / 6.0;
+            let col = from_hsv(t * 360.0, 1.0, 1.0);
+            let x = strip.min.x + t * strip.width();
+            mesh.colored_vertex(pos2(x, strip.min.y), Color32::from_rgb(col[0], col[1], col[2]));
+            mesh.colored_vertex(pos2(x, strip.max.y), Color32::from_rgb(col[0], col[1], col[2]));
+            if i > 0 {
+                let b = (i as u32 - 1) * 2;
+                mesh.add_triangle(b, b + 1, b + 2);
+                mesh.add_triangle(b + 1, b + 3, b + 2);
+            }
+        }
+        p.add(egui::Shape::mesh(mesh));
+        let hr = ui.interact(strip, id.with("hue"), Sense::click_and_drag());
+        if let Some(pt) = hr.interact_pointer_pos().filter(|_| hr.is_pointer_button_down_on() || hr.clicked()) {
+            h = ((pt.x - strip.min.x) / strip.width()).clamp(0.0, 0.9999) * 360.0;
+            *c = from_hsv(h, s.max(0.0001), v);
+            *hex_text = hex(*c);
+        }
+        let hx = strip.min.x + h / 360.0 * strip.width();
+        p.rect_stroke(Rect::from_center_size(pos2(hx, strip.center().y), vec2(6.0, 20.0)), CornerRadius::same(2), Stroke::new(2.0, Color32::WHITE), StrokeKind::Middle);
+        let row = Rect::from_min_size(pos2(inner.min.x, strip.max.y + 12.0), vec2(inner.width(), CONTROL_H));
+        let sw = Rect::from_min_size(row.min, vec2(CONTROL_H, CONTROL_H));
+        p.rect_filled(sw, CornerRadius::same(4), Color32::from_rgb(c[0], c[1], c[2]));
+        p.rect_stroke(sw, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+        let tb = Rect::from_min_max(pos2(sw.max.x + 8.0, row.min.y), row.max);
+        if text_box(ui, sx, tb, id.with("hex"), hex_text, BoxOpts { mono: true, ..Default::default() }).changed() {
+            if let Some(n) = parse_hex(hex_text) {
+                *c = n;
+            }
+        }
+    });
+    let (escape, outside) = ctx.input(|i| (i.key_pressed(egui::Key::Escape), i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p) && !anchor.contains(p))));
+    if escape || outside {
+        keep = false;
+    }
+    keep
+}

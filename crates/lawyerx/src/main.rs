@@ -29,6 +29,7 @@ mod jobs;
 mod logger;
 mod logo;
 mod memprobe;
+mod monitortest;
 mod menus;
 mod mainwin;
 mod overlay;

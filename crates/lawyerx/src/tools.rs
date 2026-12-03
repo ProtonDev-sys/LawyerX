@@ -13,15 +13,22 @@ pub enum Tool {
     HashChecker,
     DirectoryIndexer,
     ClipboardViewer,
+    MonitorTest,
 }
 
 impl Tool {
+    /// A borderless, topmost window over the monitor under the pointer (MonitorTestWindow).
+    pub fn covers_monitor(self) -> bool {
+        self == Tool::MonitorTest
+    }
+
     /// The window title (ShareX's, with LawyerX's name).
     pub fn title(self) -> &'static str {
         match self {
             Tool::HashChecker => "LawyerX - Hash Checker",
             Tool::DirectoryIndexer => "LawyerX - Directory Indexer",
             Tool::ClipboardViewer => "LawyerX - Clipboard Viewer",
+            Tool::MonitorTest => "LawyerX - Monitor Test",
         }
     }
 
@@ -31,6 +38,7 @@ impl Tool {
             Tool::HashChecker => (700.0, crate::hashcheck::height(false)),
             Tool::DirectoryIndexer => (980.0, 680.0),
             Tool::ClipboardViewer => (900.0, 580.0),
+            Tool::MonitorTest => (1200.0, 760.0),
         }
     }
 
@@ -40,6 +48,7 @@ impl Tool {
             Tool::HashChecker => (700.0, crate::hashcheck::height(false)),
             Tool::DirectoryIndexer => (820.0, 580.0),
             Tool::ClipboardViewer => (720.0, 460.0),
+            Tool::MonitorTest => (100.0, 100.0),
         }
     }
 }
@@ -106,6 +115,7 @@ pub struct Tools {
     hash: crate::hashcheck::HashWin,
     dirindex: crate::dirindex::DirIndexWin,
     clipview: crate::clipview::ClipViewWin,
+    monitortest: crate::monitortest::MonitorTestWin,
 }
 
 impl Tools {
@@ -115,6 +125,7 @@ impl Tools {
             Tool::HashChecker => self.hash.show(ui, dark, &mut out),
             Tool::DirectoryIndexer => self.dirindex.show(ui, s, dark, &mut out),
             Tool::ClipboardViewer => self.clipview.show(ui, dark),
+            Tool::MonitorTest => self.monitortest.show(ui, dark, &mut out),
         }
         requests.append(&mut out.requests);
     }
@@ -125,6 +136,7 @@ impl Tools {
             Tool::HashChecker => self.hash = Default::default(),
             Tool::DirectoryIndexer => self.dirindex = Default::default(),
             Tool::ClipboardViewer => self.clipview = Default::default(),
+            Tool::MonitorTest => self.monitortest = Default::default(),
         }
     }
 

@@ -1015,3 +1015,23 @@ fn shots_clipboard_viewer() {
         rig.save(name);
     }
 }
+
+/// ShareX's Monitor test: each mode with its panel, and the colour flyout.
+#[test]
+#[ignore]
+fn shots_monitor_test() {
+    use crate::monitortest::{Mode, MonitorTestWin};
+    for (name, mode, click_at) in [("monitor-test-gray.png", Mode::Grayscale, None), ("monitor-test-rgb.png", Mode::Rgb, Some(pos2(700.0, 159.0))), ("monitor-test-gradient.png", Mode::Gradient, None), ("monitor-test-pattern.png", Mode::Pattern, None), ("monitor-test-motion.png", Mode::Motion, None)] {
+        let Some(mut rig) = Rig::new(1280.0, 720.0, true) else { return };
+        let mut w = MonitorTestWin::sample(mode);
+        let mut out = crate::tools::Out::default();
+        let mut steps = vec![vec![], vec![]];
+        if let Some(at) = click_at {
+            steps.extend(click(at));
+        }
+        for ev in steps {
+            rig.frame(ev, |ui, _| w.show(ui, true, &mut out));
+        }
+        rig.save(name);
+    }
+}

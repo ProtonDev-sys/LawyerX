@@ -231,3 +231,106 @@ and Tools > Clipboard viewer....
   these are not documented); GDI handles (metafiles, palettes, private formats) have no preview.
 - Raw formats are read up to 256 KB each, so a huge private format cannot stall the window.
 - Clicking the image does nothing: LawyerX has no Image viewer yet (Tools > Image viewer... is greyed out).
+
+## 4. Metadata
+
+Files: `Metadata/MetadataWindow.axaml` (`MW.axaml`), `.axaml.cs` (`MW.cs`), `MetadataViewModel.cs` (`MVM`),
+`MetadataService.cs`, `MetadataReader.cs` and the format readers (`ImageMetadataReader.cs`, `TiffMetadataReader.cs`,
+`IsoBaseMediaMetadataReader.cs`, `MatroskaMetadataReader.cs`, `RiffMetadataReader.cs`, `AsfMetadataReader.cs`),
+`MetadataStripper.cs`. Opened by `TaskHelpers.OpenMetadataWindow(filePath)` (`ShareX/TaskHelpers.cs:1036-1040`) for
+the `Metadata` hotkey task and Tools > Metadata....
+
+### 4.1 Window
+
+- Title "ShareX - Metadata", or "ShareX - Metadata - {file name}" once a file is open; 900 x 650, min 700 x 500,
+  centred (`MW.axaml:12-17`, `MVM` `WindowTitle`).
+- Background `Background.Main`, margin 16, rows `Auto,*` spacing 12.
+- Row 0, `tool-panel`, rows spacing 8 (`MW.axaml:37-77`): grid `Auto,*,Auto,Auto,Auto` spacing 10: icon `file-search`
+  28 (`Text.Secondary`); the file name (`section-heading`, ellipsis) over its path (`path-text`), spacing 2 ("No
+  file selected" / "Open or drop any supported file" without a file); "Open..." (`folder-open`, enabled when idle);
+  "Copy all" (`copy`, enabled when idle with tags); "Strip metadata..." (`eraser`, enabled when idle and the format
+  can be stripped). Under it, while busy, an indeterminate progress bar 5 high.
+- Row 1, `tool-panel` padding 0 (`MW.axaml:79-176`): header (margin 12) grid `*,260,Auto` spacing 10: "Metadata"
+  heading and the tag count 8 apart ("1 tag" / "{n:N0} tags", Normal, `Text.Secondary`); a 260 wide search box
+  ("Search metadata", enabled with tags) with a `search` icon drawn inside its right end (margin -38,0,12,0). Below
+  (margin 12,0,12,12) a scroll list of groups (margin right 10): each a 1 px `Border` box, radius 4, 7 apart; a header
+  on `Control.Background`, padding 10,7, with the group name (`section-heading`) and "{n} tags" at the right; then
+  rows (grid `190,*` spacing 12, min height 32, margin 10,2): the tag (Normal, `Text.Secondary`, wrapping) and the
+  value (selectable, Normal, `Text`, wrapping); a value holding a web address is `Accent.Text`, underlined, with a
+  hand cursor, and a click opens the address. With no groups: icon `tag` 48 over the message (max width 420).
+- Strip confirmation (`MW.axaml:179-208`): the modal overlay; a `tool-panel` 470 wide, padding 18, rows spacing 14: a
+  `warning` icon 24 in #EF4444 and "Strip all metadata?" (`section-heading`), 10 apart; "This permanently removes
+  all non-essential metadata from the selected file. This action cannot be undone." (Normal, wrapping); right
+  aligned "Strip metadata" (`eraser`) and "Cancel", 8 apart.
+
+### 4.2 Behaviour (`MVM`)
+
+- On open: read the file given, else show the "Open file" picker (starting in the file's folder).
+- Opening a file (picker or drop; ignored while busy or if it does not exist) clears the search and reads it on a
+  worker: messages "Reading metadata...", then "No metadata was found in this file" or (with tags but none matching)
+  "No metadata matches the current search"; an error shows "Unable to read metadata\n{error}".
+- Each value's web address is the first `https?://[^\s]+` match, ignoring case.
+- Search: the trimmed text, matched against group, tag and value ignoring case; groups are formed by name ignoring
+  case, in order of first appearance.
+- Copy all: for each group "# {group}" then "    {tag}: {value}" lines, a blank line between groups, end trimmed.
+- Strip: confirmation, then `MetadataStripper.Strip` on a worker, the action-completed sound, and a fresh read; a
+  failure shows "Unable to strip metadata\n{error}".
+
+### 4.3 LawyerX
+
+- The readers and the stripper are `lx_core::metadata` (a port of the C# readers).
+
+## 5. Monitor test
+
+Files: `MonitorTest/MonitorTestWindow.axaml` (`MTW.axaml`), `.axaml.cs` (`MTW.cs`), `MonitorTestViewModel.cs`
+(`MTVM`), `ShareX.Tools/Controls/MonitorTestPatternControl.cs` (`MTPC`). Opened by `TaskHelpers.OpenMonitorTest`
+(`ShareX/TaskHelpers.cs:1782-1785`) for the `MonitorTest` hotkey task and Tools > Monitor test....
+
+### 5.1 Window
+
+- Title "ShareX - Monitor Test"; no decorations, not in the taskbar, not resizable, topmost (`MTW.axaml:14-18`). On
+  open it covers the whole monitor under the pointer (else the primary) and takes focus (`MTW.cs:39-56`).
+- The surface is black under the pattern control (`MTW.axaml:42-56`).
+- The panel (`MTW.axaml:58-252`), shown while `ControlsVisible` (initially on): a `tool-panel` 720 wide, padding 16,
+  margin 16, centred at the top; rows spacing 12:
+  - "Monitor test" (`section-heading`) over "Choose a test pattern and adjust its properties" (Normal,
+    `Text.Secondary`), spacing 2; at the right an icon-only `close` button, tooltip "Close".
+  - Five equal mode buttons, spacing 8, icon and text 7 apart: Grayscale (`contrast`), RGB (`palette`), Gradient
+    (`blend`), Pattern (`grid`), Motion (`move-horizontal`); the current one has class `active` (accent fill,
+    `Accent.Foreground` ink).
+  - A 1 px top border in `Border`, padding top 12, then the mode's options in grids with a 96 label column, spacing 12,
+    rows 8 apart, values right aligned (min width 52, Normal):
+    - Grayscale: "Brightness" slider 0-255 and its value.
+    - RGB: "Color" colour button (swatch 24 with radius 4 and border, the `#RRGGBB` text 10 apart) opening a 320 x 320
+      ColorView flyout below it; "Red", "Green", "Blue" sliders 0-255.
+    - Gradient: "Direction" combo (Horizontal, Vertical, Forward diagonal, Backward diagonal); "Colors": two colour
+      buttons side by side, spacing 8 (start, end).
+    - Pattern: "Pattern" combo (Horizontal lines, Vertical lines, Checkerboard); "Cell size" slider 1-100.
+    - Motion: "Direction" combo (Vertical bars, Horizontal bars); "Speed" slider 100-2000 with "{n} px/s" (value
+      column 76).
+- Defaults (`MTVM`): Grayscale, brightness 255, RGB 255,0,0, gradient white to black Vertical, Horizontal lines size 5,
+  Vertical bars at 500 px/s.
+
+### 5.2 Patterns (`MTPC`)
+
+- Grayscale and RGB fill the screen with the colour (values rounded and clamped to 0-255).
+- Gradient: a linear gradient from the start to the end colour; Horizontal from left middle to right middle,
+  Vertical top middle to bottom middle, Forward diagonal top left to bottom right, Backward diagonal top right to
+  bottom left.
+- Pattern: white, tiled every `2 x size` (size rounded, at least 1) with black cells: a `2s x s` bar (horizontal
+  lines), an `s x 2s` bar (vertical lines), or two `s x s` squares on the diagonal (checkerboard).
+- Motion: white with black bars 50 wide, 100 apart, starting at `offset % 100 - 50` and moving at the speed
+  (clamped 100-2000) every 16 ms; the offset restarts when Motion is chosen.
+
+### 5.3 Input (`MTW.cs`)
+
+- On the surface: left click shows or hides the panel, right click closes; the wheel in Motion mode changes the speed
+  by 50 per step (100-2000). Clicks and the wheel on the panel stay on the panel.
+- Keys: Escape closes, Space shows or hides the panel, Left and Right step through the modes (wrapping).
+
+### 5.4 LawyerX
+
+- The window is a tool dialog made borderless, topmost and out of the taskbar over the monitor under the pointer.
+- The colour flyout is LawyerX's own compact colour view (a saturation and value square, a hue strip, the hex value);
+  Avalonia's ColorView also has palette and component tabs that are not reproduced.
+- The pattern is drawn as a texture at the screen's own pixels, so one-pixel cells stay sharp at any scale.

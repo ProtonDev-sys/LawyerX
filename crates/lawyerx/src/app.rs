@@ -3184,8 +3184,23 @@ impl App {
         self.dialogs.hotkey_errors = self.hotkey_errors.clone();
         let (w, h) = dialogs::size(d);
         if let Some(id) = self.open_app_window(el, WinKind::Dialog(d), dialogs::title(d), (w, h), dialogs::min_size(d)) {
+            if matches!(d, Dialog::Tool(t) if t.covers_monitor()) {
+                self.cover_monitor(id);
+            }
             self.show_new(id);
         }
+    }
+
+    /// Makes a window borderless, topmost and out of the taskbar over its whole monitor.
+    fn cover_monitor(&self, id: WindowId) {
+        let Some(w) = self.wins.get(&id) else { return };
+        let Some(m) = w.monitor.clone() else { return };
+        use winit::platform::windows::WindowExtWindows;
+        w.window.set_decorations(false);
+        w.window.set_skip_taskbar(true);
+        w.window.set_window_level(WindowLevel::AlwaysOnTop);
+        w.window.set_outer_position(PhysicalPosition::new(m.rect.x, m.rect.y));
+        let _ = w.window.request_inner_size(PhysicalSize::new(m.rect.w as u32, m.rect.h as u32));
     }
 
     fn handle_requests(&mut self, requests: Vec<mainwin::Request>, from_main: bool) {

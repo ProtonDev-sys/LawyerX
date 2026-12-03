@@ -269,7 +269,7 @@ impl Builder {
                 Self::soon("borderless-window", "Borderless window..."),
                 self.item("clipboard-viewer", "Clipboard viewer...", Cmd::Dialog(Dialog::Tool(Tool::ClipboardViewer))),
                 Self::soon("inspect-window", "Inspect window..."),
-                Self::soon("monitor-test", "Monitor test..."),
+                self.item("monitor-test", "Monitor test...", Cmd::Dialog(Dialog::Tool(Tool::MonitorTest))),
                 Self::soon("activity", "Network monitor..."),
             ]),
         ]
