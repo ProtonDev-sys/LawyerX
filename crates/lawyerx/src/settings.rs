@@ -68,6 +68,30 @@ pub struct Settings {
     pub welcomed: bool,
     /// Named captures with their own shortcut and after-capture steps.
     pub workflows: Vec<Workflow>,
+    /// Seconds to wait before a capture starts (ShareX's "Screenshot delay").
+    pub capture_delay_s: u32,
+    /// After capture tasks beyond copy and save.
+    pub after_open_editor: bool,
+    pub after_pin: bool,
+    pub after_copy_file: bool,
+    pub after_copy_path: bool,
+    pub after_show_in_folder: bool,
+    pub after_ocr: bool,
+    /// After upload: open the link in the browser.
+    pub open_link: bool,
+    /// Global hotkeys are switched on (`Disable hotkeys` in the tray turns them off).
+    pub hotkeys_enabled: bool,
+    /// What a left click on the tray icon does (ShareX: capture region).
+    pub tray_left_click: TrayClick,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TrayClick {
+    #[default]
+    Region,
+    MainWindow,
+    Palette,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -93,11 +117,17 @@ pub struct Tasks {
     /// Read the text in the capture and put it on the clipboard.
     pub copy_text: bool,
     pub show_card: bool,
+    /// Put the saved file itself on the clipboard.
+    pub copy_file: bool,
+    /// Put the saved file's path on the clipboard.
+    pub copy_path: bool,
+    /// Open the folder with the saved file selected.
+    pub show_in_folder: bool,
 }
 
 impl Default for Tasks {
     fn default() -> Self {
-        Self { copy_image: true, save: true, upload: None, open_editor: false, pin: false, copy_text: false, show_card: true }
+        Self { copy_image: true, save: true, upload: None, open_editor: false, pin: false, copy_text: false, show_card: true, copy_file: false, copy_path: false, show_in_folder: false }
     }
 }
 
@@ -119,7 +149,8 @@ impl Default for Workflow {
 }
 
 impl Workflow {
-    /// Ready-made starting points offered when adding a workflow.
+    /// Sample workflows for tests.
+    #[cfg(test)]
     pub fn templates() -> Vec<Workflow> {
         vec![
             Workflow { name: "Annotate".into(), tasks: Tasks { copy_image: false, open_editor: true, show_card: false, ..Tasks::default() }, ..Default::default() },
@@ -151,7 +182,7 @@ impl Default for RecordingSettings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { hotkeys: Hotkeys::default(), theme: ThemePref::System, save_dir: None, copy_to_clipboard: true, save_to_disk: true, show_card: true, card_seconds: 5.0, history: true, index_text: true, destinations: Vec::new(), upload_to: None, copy_link: true, recording: RecordingSettings::default(), welcomed: false, workflows: Vec::new() }
+        Self { hotkeys: Hotkeys::default(), theme: ThemePref::System, save_dir: None, copy_to_clipboard: true, save_to_disk: true, show_card: true, card_seconds: 5.0, history: true, index_text: true, destinations: Vec::new(), upload_to: None, copy_link: true, recording: RecordingSettings::default(), welcomed: false, workflows: Vec::new(), capture_delay_s: 0, after_open_editor: false, after_pin: false, after_copy_file: false, after_copy_path: false, after_show_in_folder: false, after_ocr: false, open_link: false, hotkeys_enabled: true, tray_left_click: TrayClick::Region }
     }
 }
 
@@ -207,7 +238,18 @@ impl Settings {
     pub fn tasks_for(&self, workflow: Option<&Workflow>) -> Tasks {
         match workflow {
             Some(w) => w.tasks.clone(),
-            None => Tasks { copy_image: self.copy_to_clipboard, save: self.save_to_disk, upload: self.upload_to.clone(), open_editor: false, pin: false, copy_text: false, show_card: self.show_card },
+            None => Tasks {
+                copy_image: self.copy_to_clipboard,
+                save: self.save_to_disk,
+                upload: self.upload_to.clone(),
+                open_editor: self.after_open_editor,
+                pin: self.after_pin,
+                copy_text: self.after_ocr,
+                show_card: self.show_card,
+                copy_file: self.after_copy_file,
+                copy_path: self.after_copy_path,
+                show_in_folder: self.after_show_in_folder,
+            },
         }
     }
 

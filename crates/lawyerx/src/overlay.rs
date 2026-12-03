@@ -5,8 +5,8 @@
 //! start on one monitor and end on another, and so the result is pixel-exact whatever
 //! each monitor's scale factor is.
 
-use crate::theme::{self, Palette, ACCENT};
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, Pos2, Rect as ERect, Stroke, StrokeKind, TextureId};
+use crate::theme;
+use egui::{pos2, vec2, Color32, Pos2, Rect as ERect, Stroke, StrokeKind, TextureId};
 use lx_core::{Point, Rect};
 use lx_platform::{MonitorInfo, WindowInfo};
 
@@ -28,6 +28,12 @@ pub enum Purpose {
     Screenshot,
     Record,
     RecordGif,
+    /// The area is pinned to the screen.
+    Pin,
+    /// The text in the area is read and copied.
+    Ocr,
+    /// A click copies the colour under the pointer; there is no selection.
+    ColorPicker,
 }
 
 pub struct Session {
@@ -46,9 +52,12 @@ pub struct Session {
     pub zoom: f32,
     /// Bumped whenever something changed that every overlay window must redraw.
     pub revision: u64,
+    /// The hotkey list is shown (F1).
+    pub tips: bool,
 }
 
 const DRAG_THRESHOLD: i32 = 3;
+/// ShareX's magnifier: 15 pixels across, each drawn 10 px wide.
 const LOUPE_CELLS: i32 = 15;
 
 impl Session {
@@ -62,9 +71,10 @@ impl Session {
             dragged: false,
             selection: None,
             outcome: None,
-            zoom: 8.0,
+            zoom: 10.0,
             revision: 0,
             purpose: Purpose::Screenshot,
+            tips: false,
         }
     }
 
@@ -88,7 +98,9 @@ impl Session {
 
     /// The rectangle currently highlighted: the drag selection, or the snap target.
     pub fn active(&self) -> Option<Rect> {
-        if self.dragged {
+        if self.purpose == Purpose::ColorPicker {
+            None
+        } else if self.dragged {
             self.selection
         } else if self.anchor.is_none() {
             self.snap_target()
@@ -127,7 +139,11 @@ impl Session {
 
     fn release(&mut self) {
         let Some(_) = self.anchor.take() else { return };
-        if self.dragged {
+        if self.purpose == Purpose::ColorPicker {
+            if let Some(c) = self.pixel_at(self.cursor) {
+                self.outcome = Some(Outcome::Color(hex(c)));
+            }
+        } else if self.dragged {
             if let Some(sel) = self.selection {
                 self.outcome = Some(Outcome::Region(sel));
             }
@@ -177,6 +193,10 @@ pub struct Effects {
 }
 
 /// Draws one monitor's overlay window and feeds its input into the session.
+///
+/// The look follows ShareX's region capture: a light dim, the selection with a black line
+/// under marching white dashes, blue information labels in Verdana, and a round magnifier
+/// beside the pointer.
 pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Option<FrameTex>, fx: &mut Effects) {
     let ppp = ui.ctx().pixels_per_point();
     let origin = monitor.rect;
@@ -185,7 +205,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
     let rect_local = |r: Rect| -> ERect { ERect::from_min_max(to_local(Point::new(r.x, r.y)), to_local(Point::new(r.right(), r.bottom()))) };
 
     // ---- input ----
-    let (pos, pressed, released, secondary, scroll, space, keys) = ui.input(|i| {
+    let (pos, pressed, released, secondary, scroll, space, keys, time) = ui.input(|i| {
         let mut nudge = (0, 0);
         let step = if i.modifiers.shift { 10 } else { 1 };
         for (key, dx, dy) in [
@@ -205,10 +225,11 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
             i.pointer.secondary_pressed(),
             i.smooth_scroll_delta.y,
             i.key_down(egui::Key::Space),
-            (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::C), nudge, i.key_pressed(egui::Key::P)),
+            (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::C), nudge, i.key_pressed(egui::Key::P), i.key_pressed(egui::Key::F1)),
+            i.time,
         )
     });
-    let (escape, enter, copy_colour, nudge, pin) = keys;
+    let (escape, enter, copy_colour, nudge, pin, f1) = keys;
 
     if let Some(pos) = pos {
         let p = Point::new(origin.x + (pos.x * ppp).round() as i32, origin.y + (pos.y * ppp).round() as i32);
@@ -229,6 +250,10 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
     if enter {
         if let Some(r) = s.active() {
             s.outcome = Some(Outcome::Region(r));
+        } else if s.purpose == Purpose::ColorPicker {
+            if let Some(c) = s.pixel_at(s.cursor) {
+                s.outcome = Some(Outcome::Color(hex(c)));
+            }
         }
     }
     if pin && s.purpose == Purpose::Screenshot {
@@ -241,8 +266,12 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
             s.outcome = Some(Outcome::Color(hex(c)));
         }
     }
+    if f1 {
+        s.tips = !s.tips;
+        s.revision += 1;
+    }
     if scroll != 0.0 {
-        s.zoom = (s.zoom * if scroll > 0.0 { 1.25 } else { 0.8 }).clamp(3.0, 24.0);
+        s.zoom = (s.zoom * if scroll > 0.0 { 1.25 } else { 0.8 }).clamp(4.0, 24.0);
         s.revision += 1;
     }
     if nudge != (0, 0) {
@@ -256,7 +285,8 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
         painter.image(t.linear, full, ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     }
 
-    let dim = Color32::from_black_alpha(112);
+    // ShareX dims the screen by 20 % and leaves the active area clear.
+    let dim = Color32::from_black_alpha(51);
     let active = s.active();
     let hole = active.and_then(|a| a.intersect(&origin)).map(rect_local);
     match hole {
@@ -272,155 +302,161 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
         }
     }
 
+    let desktop = s.desktop();
     let cursor_here = origin.contains(s.cursor);
     let c = to_local(s.cursor);
 
-    // Guides through the cursor, drawn on every monitor so they read as one line.
-    let guide = Stroke::new(1.0, Color32::from_white_alpha(46));
-    if s.cursor.y >= origin.y && s.cursor.y < origin.bottom() {
-        painter.hline(full.x_range(), c.y + 0.5 / ppp, guide);
-    }
-    if s.cursor.x >= origin.x && s.cursor.x < origin.right() {
-        painter.vline(c.x + 0.5 / ppp, full.y_range(), guide);
-    }
-
     if let Some(a) = active {
-        let r = rect_local(a);
-        let dragging = s.dragged;
-        let stroke = Stroke::new(if dragging { 1.5 } else { 1.0 }, if dragging { ACCENT } else { ACCENT.gamma_multiply(0.85) });
-        painter.rect_stroke(r, 0.0, stroke, StrokeKind::Outside);
+        let r = rect_local(a).expand(0.5 / ppp);
+        let path = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+        let px = 1.0 / ppp;
+        painter.add(egui::Shape::line(path.to_vec(), Stroke::new(px, Color32::BLACK)));
+        // The dashes march while a selection is being drawn, at ShareX's 15 px a second.
+        let offset = if s.dragged { (time as f32 * 15.0) % 10.0 } else { 0.0 };
+        painter.extend(egui::Shape::dashed_line_with_offset(&path, Stroke::new(px, Color32::WHITE), &[5.0], &[5.0], offset));
+        if s.dragged {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+        }
 
-        // Size badge, anchored to the selection's top-left on the monitor that holds it.
+        // "X: Y: W: H:" above the area's top-left, on the monitor that holds that corner.
         let anchor_px = Point::new(a.x, a.y);
         if origin.contains(anchor_px) || (a.intersect(&origin).is_some() && !s.monitors.iter().any(|m| m.rect.contains(anchor_px))) {
-            let text = format!("{} × {}", a.w, a.h);
-            let galley = painter.layout_no_wrap(text, theme::mono(12.0), Color32::WHITE);
-            let pad = vec2(7.0, 3.0);
-            let size = galley.size() + pad * 2.0;
-            let mut at = pos2(r.min.x.max(full.min.x), r.min.y - size.y - 6.0);
-            if at.y < full.min.y + 4.0 {
-                at.y = r.min.y.max(full.min.y) + 6.0;
-                at.x += 6.0;
+            let text = format!("X: {} Y: {} W: {} H: {}", a.x - desktop.x, a.y - desktop.y, a.w, a.h);
+            let size = info_size(&painter, &text);
+            let mut at = pos2(r.min.x.max(full.min.x), r.min.y - size.y - 3.0);
+            if at.y < full.min.y + 2.0 {
+                at = pos2(r.min.x.max(full.min.x) + 3.0, r.min.y.max(full.min.y) + 3.0);
             }
-            at.x = at.x.min(full.max.x - size.x - 4.0);
-            let badge = ERect::from_min_size(at, size);
-            painter.rect_filled(badge, CornerRadius::same(4), Color32::from_rgba_unmultiplied(14, 15, 17, 235));
-            painter.galley(badge.min + pad, galley, Color32::WHITE);
+            info_box(&painter, &text, at, full);
         }
     }
 
     if cursor_here {
-        if let Some(t) = tex {
-            draw_loupe(&painter, s, monitor, t, c, full, ppp);
+        let mut lines = format!("X: {} Y: {}", s.cursor.x - desktop.x, s.cursor.y - desktop.y);
+        if s.purpose == Purpose::ColorPicker {
+            if let Some(col) = s.pixel_at(s.cursor) {
+                lines.push_str(&format!("\nR: {} G: {} B: {}\nHex: {}", col[2], col[1], col[0], hex(col)));
+            }
         }
-        draw_hint(&painter, s, full);
+        let text = if s.dragged { None } else { Some(lines) };
+        if let Some(t) = tex {
+            draw_magnifier(&painter, s, monitor, t, c, full, ppp, text.as_deref());
+        } else if let Some(text) = &text {
+            info_box(&painter, text, c + vec2(10.0, 10.0), full);
+        }
+        draw_tips(&painter, s, full);
     }
 }
 
-fn draw_loupe(painter: &egui::Painter, s: &Session, monitor: &MonitorInfo, tex: FrameTex, c: Pos2, full: ERect, ppp: f32) {
-    let p = Palette::dark();
+const INFO_PAD: egui::Vec2 = vec2(5.0, 3.0);
+
+fn info_size(painter: &egui::Painter, text: &str) -> egui::Vec2 {
+    painter.layout(text.to_string(), theme::info(12.0), Color32::WHITE, f32::INFINITY).size() + INFO_PAD * 2.0
+}
+
+/// ShareX's information label: white text on translucent blue, with a light outer and a
+/// dark inner border. Kept inside `bounds`.
+fn info_box(painter: &egui::Painter, text: &str, at: Pos2, bounds: ERect) -> ERect {
+    let galley = painter.layout(text.to_string(), theme::info(12.0), Color32::WHITE, f32::INFINITY);
+    let size = galley.size() + INFO_PAD * 2.0;
+    let x = at.x.clamp(bounds.min.x + 2.0, (bounds.max.x - size.x - 2.0).max(bounds.min.x + 2.0));
+    let y = at.y.clamp(bounds.min.y + 2.0, (bounds.max.y - size.y - 2.0).max(bounds.min.y + 2.0));
+    let rect = ERect::from_min_size(pos2(x.round(), y.round()), size);
+    painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(42, 131, 199, 200));
+    painter.rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 150)), StrokeKind::Outside);
+    painter.rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 81, 145, 150)), StrokeKind::Inside);
+    painter.galley(rect.min + INFO_PAD, galley, Color32::WHITE);
+    rect
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_magnifier(painter: &egui::Painter, s: &Session, monitor: &MonitorInfo, tex: FrameTex, c: Pos2, full: ERect, ppp: f32, text: Option<&str>) {
     // Snap the cell size to whole physical pixels so the magnified grid is exact.
     let cell = (s.zoom * ppp).round().max(2.0) / ppp;
     let side = cell * LOUPE_CELLS as f32;
-    let info_h = 40.0;
-    let size = vec2(side, side + info_h);
-    let gap = 20.0;
+    let text_size = text.map(|t| info_size(painter, t)).unwrap_or(egui::Vec2::ZERO);
+    let gap = 10.0;
+    let block = vec2(side.max(text_size.x), side + if text.is_some() { text_size.y + 4.0 } else { 0.0 });
     let mut at = pos2(c.x + gap, c.y + gap);
-    if at.x + size.x > full.max.x - 8.0 {
-        at.x = c.x - gap - size.x;
+    if at.x + block.x > full.max.x - 2.0 {
+        at.x = c.x - gap - block.x;
     }
-    if at.y + size.y > full.max.y - 8.0 {
-        at.y = c.y - gap - size.y;
+    if at.y + block.y > full.max.y - 2.0 {
+        at.y = c.y - gap - block.y;
     }
-    // Align to the pixel grid for crisp edges.
     at = pos2((at.x * ppp).round() / ppp, (at.y * ppp).round() / ppp);
-    let outer = ERect::from_min_size(at, size);
     let view = ERect::from_min_size(at, vec2(side, side));
+    let centre = view.center();
+    let radius = side / 2.0;
 
-    painter.rect_filled(outer.expand(1.0), CornerRadius::same(7), Color32::from_black_alpha(160));
-    painter.rect_filled(outer, CornerRadius::same(6), p.bg1);
-
+    // The magnified pixels, as a textured disc.
     let half = LOUPE_CELLS / 2;
     let (mw, mh) = (monitor.rect.w as f32, monitor.rect.h as f32);
     let lx = (s.cursor.x - monitor.rect.x - half) as f32;
     let ly = (s.cursor.y - monitor.rect.y - half) as f32;
     let uv = ERect::from_min_max(pos2(lx / mw, ly / mh), pos2((lx + LOUPE_CELLS as f32) / mw, (ly + LOUPE_CELLS as f32) / mh));
-    painter.with_clip_rect(view).image(tex.nearest, view, uv, Color32::WHITE);
-
-    if cell >= 6.0 {
-        let grid = Stroke::new(1.0 / ppp, Color32::from_black_alpha(40));
-        for i in 1..LOUPE_CELLS {
-            let o = i as f32 * cell;
-            painter.vline(view.min.x + o, view.y_range(), grid);
-            painter.hline(view.x_range(), view.min.y + o, grid);
+    let uv_at = |p: Pos2| pos2(uv.min.x + (p.x - view.min.x) / side * uv.width(), uv.min.y + (p.y - view.min.y) / side * uv.height());
+    let mut mesh = egui::Mesh::with_texture(tex.nearest);
+    let segments = 72u32;
+    mesh.vertices.push(egui::epaint::Vertex { pos: centre, uv: uv_at(centre), color: Color32::WHITE });
+    for k in 0..=segments {
+        let a = k as f32 / segments as f32 * std::f32::consts::TAU;
+        let p = centre + vec2(a.cos(), a.sin()) * radius;
+        mesh.vertices.push(egui::epaint::Vertex { pos: p, uv: uv_at(p), color: Color32::WHITE });
+        if k > 0 {
+            mesh.indices.extend_from_slice(&[0, k, k + 1]);
         }
     }
-    let centre = ERect::from_min_size(view.min + vec2(half as f32 * cell, half as f32 * cell), vec2(cell, cell));
-    painter.rect_stroke(centre, 0.0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Outside);
-    painter.rect_stroke(centre.expand(1.0), 0.0, Stroke::new(1.0, ACCENT), StrokeKind::Outside);
+    painter.add(egui::Shape::mesh(mesh));
 
-    let info = ERect::from_min_max(pos2(outer.min.x, view.max.y), outer.max);
-    painter.hline(info.x_range(), info.min.y, Stroke::new(1.0, p.line));
-    let colour = s.pixel_at(s.cursor);
-    let swatch = ERect::from_min_size(info.min + vec2(8.0, 9.0), vec2(22.0, 22.0));
-    if let Some(col) = colour {
-        painter.rect_filled(swatch, CornerRadius::same(4), Color32::from_rgb(col[2], col[1], col[0]));
+    // Pixel grid, clipped to the disc.
+    let chord = |d: f32| (radius * radius - d * d).max(0.0).sqrt();
+    if cell >= 5.0 {
+        let grid = Stroke::new(1.0 / ppp, Color32::from_black_alpha(75));
+        for i in 1..LOUPE_CELLS {
+            let o = i as f32 * cell - radius;
+            let h = chord(o);
+            painter.line_segment([pos2(centre.x + o, centre.y - h), pos2(centre.x + o, centre.y + h)], grid);
+            painter.line_segment([pos2(centre.x - h, centre.y + o), pos2(centre.x + h, centre.y + o)], grid);
+        }
     }
-    painter.rect_stroke(swatch, CornerRadius::same(4), Stroke::new(1.0, p.line_strong), StrokeKind::Inside);
-    let tx = swatch.max.x + 8.0;
-    painter.text(
-        pos2(tx, info.min.y + 6.0),
-        Align2::LEFT_TOP,
-        colour.map(hex).unwrap_or_else(|| "·······".into()),
-        theme::mono(12.0),
-        p.text,
-    );
-    painter.text(
-        pos2(tx, info.min.y + 21.0),
-        Align2::LEFT_TOP,
-        format!("{}, {}", s.cursor.x, s.cursor.y),
-        theme::mono(11.0),
-        p.dim,
-    );
+    // The centre row and column in light blue, leaving the centre pixel itself clear.
+    let band = Color32::from_rgba_unmultiplied(173, 216, 230, 125);
+    let reach = chord(cell / 2.0);
+    let inner = cell / 2.0;
+    for (a, b) in [(-reach, -inner), (inner, reach)] {
+        painter.line_segment([pos2(centre.x, centre.y + a), pos2(centre.x, centre.y + b)], Stroke::new(cell, band));
+        painter.line_segment([pos2(centre.x + a, centre.y), pos2(centre.x + b, centre.y)], Stroke::new(cell, band));
+    }
+    let pixel = ERect::from_center_size(centre, vec2(cell, cell));
+    painter.rect_stroke(pixel, 0.0, Stroke::new(1.0 / ppp, Color32::BLACK), StrokeKind::Inside);
+    painter.rect_stroke(pixel.shrink(1.0 / ppp), 0.0, Stroke::new(1.0 / ppp, Color32::WHITE), StrokeKind::Inside);
+    // White ring with a thin black edge, as ShareX.
+    painter.circle_stroke(centre, radius + 1.0, Stroke::new(2.0, Color32::WHITE));
+    painter.circle_stroke(centre, radius + 2.5, Stroke::new(1.0, Color32::BLACK));
+
+    if let Some(t) = text {
+        let at = pos2(view.center().x - text_size.x / 2.0, view.max.y + 6.0);
+        info_box(painter, t, at, full);
+    }
 }
 
-fn draw_hint(painter: &egui::Painter, s: &Session, full: ERect) {
-    let p = Palette::dark();
-    let parts: &[(&str, &str)] = if s.anchor.is_some() {
-        &[("Release", "capture"), ("Space", "move"), ("Esc", "back")]
-    } else {
-        match s.purpose {
-            Purpose::Screenshot => &[("Drag", "region"), ("Click", "window"), ("P", "pin"), ("C", "copy colour"), ("Esc", "cancel")],
-            Purpose::Record => &[("Drag", "area to record"), ("Click", "window or screen"), ("Esc", "cancel")],
-            Purpose::RecordGif => &[("Drag", "area for a GIF"), ("Click", "window or screen"), ("Esc", "cancel")],
-        }
+fn draw_tips(painter: &egui::Painter, s: &Session, full: ERect) {
+    let at = full.min + vec2(12.0, 12.0);
+    if !s.tips {
+        info_box(painter, "Press F1 to show hotkeys", at, full);
+        return;
+    }
+    let mut lines: Vec<&str> = match s.purpose {
+        Purpose::ColorPicker => vec!["[Click] Copy colour", "[Enter] Copy colour"],
+        Purpose::Record | Purpose::RecordGif => vec!["[Drag] Area to record", "[Click] Window or screen"],
+        _ => vec!["[Drag] Capture region", "[Click] Capture window or screen", "[Enter] Capture hovered window"],
     };
-    let key_font = theme::mono(11.0);
-    let label_font = theme::ui(12.0);
-    let mut widths = Vec::new();
-    let mut total = 0.0;
-    for (k, l) in parts {
-        let kg = painter.layout_no_wrap((*k).to_string(), key_font.clone(), p.text);
-        let lg = painter.layout_no_wrap((*l).to_string(), label_font.clone(), p.dim);
-        total += kg.size().x + 10.0 + 6.0 + lg.size().x + 16.0;
-        widths.push((kg, lg));
+    if s.purpose == Purpose::Screenshot {
+        lines.extend(["[P] Pin to screen", "[C] Copy colour"]);
     }
-    total -= 16.0;
-    let h = 30.0;
-    let bar = ERect::from_center_size(pos2(full.center().x, full.max.y - 56.0), vec2(total + 24.0, h));
-    painter.rect_filled(bar, CornerRadius::same(8), Color32::from_rgba_unmultiplied(14, 15, 17, 232));
-    painter.rect_stroke(bar, CornerRadius::same(8), Stroke::new(1.0, Color32::from_white_alpha(18)), StrokeKind::Inside);
-    let mut x = bar.min.x + 12.0;
-    for (kg, lg) in widths {
-        let kw = kg.size().x + 10.0;
-        let key = ERect::from_min_size(pos2(x, bar.center().y - 9.0), vec2(kw, 18.0));
-        painter.rect_filled(key, CornerRadius::same(4), p.bg3);
-        painter.galley(pos2(key.min.x + 5.0, key.center().y - kg.size().y / 2.0), kg, p.text);
-        x += kw + 6.0;
-        let lw = lg.size().x;
-        painter.galley(pos2(x, bar.center().y - lg.size().y / 2.0), lg, p.dim);
-        x += lw + 16.0;
-    }
+    lines.extend(["[Space] Move selection", "[Arrow keys] Move cursor (Shift: 10 px)", "[Mouse wheel] Magnifier zoom", "[Right click / Esc] Cancel", "[F1] Hide hotkeys"]);
+    info_box(painter, &lines.join("\n"), at, full);
 }
 
 #[cfg(test)]

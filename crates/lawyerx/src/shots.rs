@@ -1,0 +1,276 @@
+//! Renders every window offscreen, the way they look in use, for checking by eye.
+//!
+//! `LAWYERX_TEST_OUT=dir cargo test -p lawyerx shots -- --ignored --test-threads 1`
+//! writes one PNG per window. Nothing is shown on screen and no input is sent to Windows.
+
+use crate::commands::Dialog;
+use crate::dialogs::{self, Dialogs};
+use crate::editor::Gpu;
+use crate::gfx::{Painter, Surface};
+use crate::mainwin::MainWin;
+use crate::overlay::{self, FrameTex, Purpose, Session};
+use crate::settings::{CaptureKind, Settings, Tasks, Workflow};
+use crate::theme;
+use egui::{pos2, vec2, Rect as ERect};
+use lx_core::history::{Entry, MediaKind};
+use lx_core::{Bitmap, Point, Rect};
+use lx_platform::os::Gfx;
+use lx_platform::MonitorInfo;
+
+struct Rig {
+    painter: Painter,
+    surface: Surface,
+    ctx: egui::Context,
+    size: (f32, f32),
+    time: f64,
+}
+
+impl Rig {
+    fn new(w: f32, h: f32, dark: bool) -> Option<Self> {
+        let gfx = Gfx::new().ok()?;
+        let d = gfx.device(0);
+        let painter = Painter::new(&d.device, &d.ctx).ok()?;
+        let surface = painter.create_offscreen(w as u32, h as u32).ok()?;
+        let ctx = egui::Context::default();
+        theme::install(&ctx, &theme::Fonts::load(), dark);
+        Some(Self { painter, surface, ctx, size: (w, h), time: 0.0 })
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>, mut f: impl FnMut(&mut egui::Ui, &mut Gpu)) {
+        self.time += 1.0 / 60.0;
+        let input = egui::RawInput { screen_rect: Some(ERect::from_min_size(pos2(0.0, 0.0), vec2(self.size.0, self.size.1))), time: Some(self.time), events, focused: true, ..Default::default() };
+        let (painter, surface) = (&self.painter, &mut self.surface);
+        let mut out = self.ctx.run_ui(input, |ui| {
+            let mut gpu = Gpu { painter, surface: &mut *surface };
+            f(ui, &mut gpu);
+        });
+        let prims = self.ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
+        self.painter.paint(&mut self.surface, [0.0, 0.0, 0.0, 1.0], out.pixels_per_point, &prims, &mut out.textures_delta).unwrap();
+    }
+
+    fn save(&mut self, name: &str) {
+        if let Some(dir) = std::env::var_os("LAWYERX_TEST_OUT") {
+            let bmp = self.painter.read_offscreen(&self.surface).unwrap();
+            std::fs::write(std::path::Path::new(&dir).join(name), lx_core::encode::png_bytes(&bmp, lx_core::encode::PngEffort::Fast).unwrap()).unwrap();
+        }
+    }
+}
+
+fn click(at: egui::Pos2) -> Vec<Vec<egui::Event>> {
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    vec![vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]]
+}
+
+fn hover(at: egui::Pos2) -> Vec<Vec<egui::Event>> {
+    vec![vec![egui::Event::PointerMoved(at)], vec![], vec![]]
+}
+
+fn entries() -> Vec<Entry> {
+    let titles = [
+        ("Build failed - Visual Studio Code", "Code.exe"),
+        ("Invoice March.pdf - Edge", "msedge.exe"),
+        ("general - Discord", "Discord.exe"),
+        ("Untitled - Paint", "mspaint.exe"),
+        ("Downloads - File Explorer", "explorer.exe"),
+        ("Pull request #42 - GitHub", "chrome.exe"),
+        ("Spreadsheet Q3 - Excel", "EXCEL.EXE"),
+    ];
+    titles
+        .iter()
+        .enumerate()
+        .map(|(i, (t, a))| {
+            let id = i as i64 + 1;
+            Entry { id, created_ms: chrono::Local::now().timestamp_millis() - id * 900_000, kind: MediaKind::Image, path: Some(format!("C:\\Users\\me\\Pictures\\LawyerX\\2026-12\\LawyerX_{id:03}.png")), width: 1280 + id as u32 * 20, height: 720, bytes: 100_000, app: (*a).into(), title: (*t).into(), text: String::new(), url: None, tags: vec![], pinned: false }
+        })
+        .collect()
+}
+
+/// A stand-in for a capture: a window with a title bar, text lines and a coloured block.
+fn fake_window(w: u32, h: u32, accent: [u8; 4]) -> Bitmap {
+    let mut b = Bitmap::filled(w, h, [0xF4, 0xF4, 0xF4, 255]);
+    for y in 0..(h / 9).max(8) {
+        for x in 0..w {
+            b.set_pixel(x, y, [0x30, 0x2B, 0x28, 255]);
+        }
+    }
+    for line in 0..8 {
+        let y0 = h / 5 + line * (h / 14);
+        let len = w * (5 + (line * 3) % 4) / 10;
+        for y in y0..(y0 + h / 40).min(h) {
+            for x in w / 12..(w / 12 + len).min(w) {
+                b.set_pixel(x, y, [0xA0, 0xA0, 0xA0, 255]);
+            }
+        }
+    }
+    for y in h * 6 / 10..h * 9 / 10 {
+        for x in w * 6 / 10..w * 9 / 10 {
+            b.set_pixel(x, y, accent);
+        }
+    }
+    b
+}
+
+fn settings() -> Settings {
+    Settings {
+        workflows: vec![
+        Workflow { name: "Grab text".into(), hotkey: "ctrl+shift+KeyT".into(), capture: CaptureKind::Region, delay_s: 0, tasks: Tasks { copy_image: false, save: false, copy_text: true, ..Default::default() } },
+        Workflow { name: "Pin region".into(), hotkey: String::new(), capture: CaptureKind::Region, delay_s: 0, tasks: Tasks { pin: true, ..Default::default() } },
+        ],
+        ..Default::default()
+    }
+}
+
+fn monitors() -> Vec<MonitorInfo> {
+    vec![MonitorInfo { id: "M".into(), rect: Rect::new(0, 0, 1280, 800), scale: 1.0, primary: true, hdr: false, refresh_hz: 60.0 }]
+}
+
+#[test]
+#[ignore]
+fn shots_main_window() {
+    let Some(mut rig) = Rig::new(900.0, 580.0, true) else { return };
+    let s = settings();
+    let ms = monitors();
+    let mut main = MainWin::new();
+    rig.frame(vec![], |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
+    main.requests.clear();
+    main.set_results(1, vec![]);
+    rig.frame(vec![], |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
+    rig.frame(vec![], |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
+    rig.save("main-empty.png");
+
+    main.set_results(1, entries());
+    let colours = [[0xF2, 0x8C, 0x30, 255], [0x50, 0xB0, 0x40, 255], [0x40, 0x40, 0xE0, 255], [0xC0, 0x60, 0xC0, 255]];
+    for (i, e) in entries().iter().enumerate() {
+        main.set_thumbnail(e.id, Some(fake_window(e.width / 4, e.height / 4, colours[i % 4])));
+    }
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
+    }
+    rig.save("main-thumbnails.png");
+
+    for events in click(pos2(60.0, 20.0)).into_iter().chain(hover(pos2(250.0, 66.0))) {
+        rig.frame(events, |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
+    }
+    rig.save("main-capture-menu.png");
+    for events in click(pos2(800.0, 500.0)).into_iter().chain(click(pos2(60.0, 140.0))).chain(hover(pos2(250.0, 160.0))) {
+        rig.frame(events, |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
+    }
+    rig.save("main-after-capture-menu.png");
+    // Right-click on the first thumbnail: ShareX's task menu.
+    let at = pos2(300.0, 100.0);
+    let right = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
+    for events in click(pos2(800.0, 560.0)).into_iter().chain([vec![egui::Event::PointerMoved(at)], vec![right(true)], vec![right(false)], vec![]]).chain(hover(pos2(330.0, 150.0))) {
+        rig.frame(events, |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
+    }
+    rig.save("main-task-menu.png");
+}
+
+#[test]
+#[ignore]
+fn shots_dialogs() {
+    for d in [Dialog::HotkeySettings, Dialog::ApplicationSettings, Dialog::TaskSettings, Dialog::CustomUploaders, Dialog::History, Dialog::ImageHistory, Dialog::About] {
+        let (w, h) = dialogs::size(d);
+        let Some(mut rig) = Rig::new(w, h, true) else { return };
+        let mut s = settings();
+        let mut dl = Dialogs::new();
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+        dl.requests.clear();
+        dl.set_results(dialogs::HISTORY_SERIAL + 1, entries(), 7);
+        dl.set_results(dialogs::IMAGE_HISTORY_SERIAL + 1, entries(), 7);
+        for e in entries() {
+            dl.set_thumbnail(e.id, Some(fake_window(e.width / 4, e.height / 4, [0xF2, 0x8C, 0x30, 255])));
+        }
+        if d == Dialog::TaskSettings {
+            // The After capture page.
+            for events in click(pos2(60.0, 47.0)) {
+                rig.frame(events, |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+            }
+        }
+        if d == Dialog::HotkeySettings {
+            // Expand the first workflow's steps.
+            for events in click(pos2(100.0, 330.0)) {
+                rig.frame(events, |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+            }
+        }
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+        }
+        rig.save(&format!("dialog-{d:?}.png").to_lowercase());
+    }
+}
+
+#[test]
+#[ignore]
+fn shots_toast() {
+    use crate::pipeline::Capture;
+    use crate::toast::{self, Toast};
+    let capture = Capture { bitmap: std::sync::Arc::new(fake_window(1280, 720, [0x30, 0x8C, 0xF2, 255])), rect: Rect::new(0, 0, 1280, 720), app: String::new(), title: String::new() };
+    let (w, h) = toast::size(&capture);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut t = Toast { capture, tex: None, copied: true, saved: Some("C:\\Users\\me\\Pictures\\LawyerX\\2026-12\\LawyerX_2026-12-03_14-02-11.png".into()), error: None, deadline: std::time::Instant::now(), hovered: false, uploading: false, link: None, link_copied: false, seq: 1, video: None };
+    rig.frame(vec![], |ui, gpu| {
+        toast::ui(ui, &mut t, gpu, true);
+    });
+    rig.save("toast.png");
+    for events in hover(pos2(200.0, 120.0)) {
+        rig.frame(events, |ui, gpu| {
+            toast::ui(ui, &mut t, gpu, true);
+        });
+    }
+    rig.save("toast-hover.png");
+}
+
+#[test]
+#[ignore]
+fn shots_editor() {
+    use crate::editor::Editor;
+    let Some(mut rig) = Rig::new(1000.0, 640.0, true) else { return };
+    let mut ed = Editor::new(std::sync::Arc::new(fake_window(800, 480, [0x30, 0x8C, 0xF2, 255])), "test".into(), true);
+    rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    rig.save("editor.png");
+    // The colour and thickness dropdown.
+    let style_x = (1000.0 - 724.0) / 2.0 + 4.0 + 4.0 * 27.0 + 9.0 + 13.0 * 27.0 + 9.0 + 20.0;
+    for events in click(pos2(style_x, 25.0)) {
+        rig.frame(events, |ui, gpu| ed.ui(ui, gpu));
+    }
+    rig.save("editor-style.png");
+}
+
+#[test]
+#[ignore]
+fn shots_overlay() {
+    let (w, h) = (1280.0, 800.0);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut desktop = Bitmap::filled(1280, 800, [0x8A, 0x5A, 0x2E, 255]);
+    desktop.blit(&fake_window(700, 460, [0x30, 0x8C, 0xF2, 255]), 160, 120);
+    desktop.blit(&fake_window(420, 300, [0x40, 0xB0, 0x50, 255]), 760, 360);
+    let ms = monitors();
+    let mut tex = None;
+    for (name, purpose, drag) in [("overlay-hover.png", Purpose::Screenshot, false), ("overlay-drag.png", Purpose::Screenshot, true), ("overlay-colour.png", Purpose::ColorPicker, false)] {
+        let mut s = Session::new(ms.clone(), Point::new(420, 300));
+        s.purpose = purpose;
+        s.windows = vec![lx_platform::WindowInfo { id: 1, rect: Rect::new(160, 120, 700, 460), title: "Window".into(), app: String::new(), pid: 0 }];
+        s.pixel = Some((Point::new(420, 300), desktop.pixel(420, 300)));
+        let m = ms[0].clone();
+        let mut fx = overlay::Effects::default();
+        let mut frame = |rig: &mut Rig, s: &mut Session, events: Vec<egui::Event>| {
+            rig.frame(events, |ui, gpu| {
+                if tex.is_none() {
+                    tex = gpu.upload_pair(&desktop).map(|[linear, nearest]| FrameTex { linear, nearest });
+                }
+                overlay::draw(ui, s, &m, tex, &mut fx);
+            });
+        };
+        frame(&mut rig, &mut s, vec![egui::Event::PointerMoved(pos2(420.0, 300.0))]);
+        if drag {
+            let press = egui::Event::PointerButton { pos: pos2(300.0, 200.0), button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
+            frame(&mut rig, &mut s, vec![egui::Event::PointerMoved(pos2(300.0, 200.0))]);
+            frame(&mut rig, &mut s, vec![press]);
+            frame(&mut rig, &mut s, vec![egui::Event::PointerMoved(pos2(620.0, 430.0))]);
+            s.pixel = Some((Point::new(620, 430), desktop.pixel(620, 430)));
+        }
+        frame(&mut rig, &mut s, vec![]);
+        rig.save(name);
+    }
+}

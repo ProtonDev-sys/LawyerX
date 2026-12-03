@@ -11,7 +11,6 @@
 use crate::gfx::{Painter, Surface};
 use crate::theme::{self, Palette};
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, Key, Pos2, Rect as ERect, Sense, Shape as EShape, Stroke, StrokeKind, TextureId, Vec2};
-use lucide_icons::Icon;
 use lx_core::annotate::{self, Document, Item, Pt, Shape, Style};
 use lx_core::ocr::OcrResult;
 use lx_core::redact;
@@ -65,27 +64,51 @@ pub enum Tool {
 
 struct ToolInfo {
     tool: Tool,
-    icon: Icon,
+    /// A ShareX icon (the white variants are drawn for the dark toolbar).
+    icon: &'static str,
     name: &'static str,
     key: Key,
     letter: &'static str,
 }
 
+/// In ShareX's order, with Redact (an addition) after the other two hiding tools.
 const TOOLS: &[ToolInfo] = &[
-    ToolInfo { tool: Tool::Select, icon: Icon::MousePointer2, name: "Select and move", key: Key::V, letter: "V" },
-    ToolInfo { tool: Tool::Arrow, icon: Icon::MoveUpRight, name: "Arrow", key: Key::A, letter: "A" },
-    ToolInfo { tool: Tool::Line, icon: Icon::Minus, name: "Line", key: Key::L, letter: "L" },
-    ToolInfo { tool: Tool::Rect, icon: Icon::Square, name: "Rectangle", key: Key::R, letter: "R" },
-    ToolInfo { tool: Tool::Ellipse, icon: Icon::Circle, name: "Ellipse", key: Key::E, letter: "E" },
-    ToolInfo { tool: Tool::Pen, icon: Icon::Pencil, name: "Pen", key: Key::P, letter: "P" },
-    ToolInfo { tool: Tool::Highlight, icon: Icon::Highlighter, name: "Highlighter", key: Key::H, letter: "H" },
-    ToolInfo { tool: Tool::Text, icon: Icon::Type, name: "Text", key: Key::T, letter: "T" },
-    ToolInfo { tool: Tool::Step, icon: Icon::ListOrdered, name: "Step number", key: Key::N, letter: "N" },
-    ToolInfo { tool: Tool::Blur, icon: Icon::Droplet, name: "Blur", key: Key::B, letter: "B" },
-    ToolInfo { tool: Tool::Pixelate, icon: Icon::Grid3x3, name: "Pixelate", key: Key::X, letter: "X" },
-    ToolInfo { tool: Tool::Redact, icon: Icon::EyeOff, name: "Redact (solid, cannot be undone by a viewer)", key: Key::D, letter: "D" },
-    ToolInfo { tool: Tool::Crop, icon: Icon::Crop, name: "Crop", key: Key::C, letter: "C" },
+    ToolInfo { tool: Tool::Select, icon: "select", name: "Select and move", key: Key::V, letter: "V" },
+    ToolInfo { tool: Tool::Rect, icon: "rectangle", name: "Rectangle", key: Key::R, letter: "R" },
+    ToolInfo { tool: Tool::Ellipse, icon: "ellipse", name: "Ellipse", key: Key::E, letter: "E" },
+    ToolInfo { tool: Tool::Pen, icon: "freehand", name: "Freehand", key: Key::P, letter: "P" },
+    ToolInfo { tool: Tool::Line, icon: "line-white", name: "Line", key: Key::L, letter: "L" },
+    ToolInfo { tool: Tool::Arrow, icon: "arrow-white", name: "Arrow", key: Key::A, letter: "A" },
+    ToolInfo { tool: Tool::Text, icon: "text-white", name: "Text", key: Key::T, letter: "T" },
+    ToolInfo { tool: Tool::Step, icon: "step", name: "Step", key: Key::N, letter: "N" },
+    ToolInfo { tool: Tool::Blur, icon: "blur-white", name: "Blur", key: Key::B, letter: "B" },
+    ToolInfo { tool: Tool::Pixelate, icon: "pixelate", name: "Pixelate", key: Key::X, letter: "X" },
+    ToolInfo { tool: Tool::Redact, icon: "smart-eraser", name: "Redact (solid, cannot be undone by a viewer)", key: Key::D, letter: "D" },
+    ToolInfo { tool: Tool::Highlight, icon: "highlight", name: "Highlight", key: Key::H, letter: "H" },
+    ToolInfo { tool: Tool::Crop, icon: "crop", name: "Crop", key: Key::C, letter: "C" },
 ];
+
+/// Height kept free at the top for the floating toolbar.
+const TOOLBAR_ZONE: f32 = 52.0;
+
+/// ShareX's transparent-canvas checkerboard: 15 px squares in two greys.
+fn checkerboard(painter: &egui::Painter, rect: ERect, dark: bool) {
+    let (a, b) = if dark { (Color32::from_gray(46), Color32::from_gray(39)) } else { (Color32::from_gray(255), Color32::from_gray(230)) };
+    painter.rect_filled(rect, 0.0, a);
+    let cell = 15.0;
+    let mut mesh = egui::Mesh::default();
+    let cols = (rect.width() / cell).ceil() as i32;
+    let rows = (rect.height() / cell).ceil() as i32;
+    for y in 0..rows {
+        for x in 0..cols {
+            if (x + y) % 2 == 1 {
+                let r = ERect::from_min_size(pos2(rect.min.x + x as f32 * cell, rect.min.y + y as f32 * cell), vec2(cell, cell)).intersect(rect);
+                mesh.add_colored_rect(r, b);
+            }
+        }
+    }
+    painter.add(EShape::mesh(mesh));
+}
 
 /// Annotation colours. Chosen to stay distinct from each other and readable on both
 /// light and dark screenshots.
@@ -113,6 +136,8 @@ pub enum Request {
     /// Pin the result to the screen.
     Pin,
     Save,
+    /// Upload the result to the chosen destination.
+    Upload,
     Close,
 }
 
@@ -168,6 +193,8 @@ pub struct Editor {
     /// Text ready for the host to copy.
     pub text_to_copy: Option<String>,
     notice: Option<String>,
+    /// The colour and thickness dropdown is open.
+    style_open: bool,
 }
 
 /// Maps image pixels to interface points.
@@ -325,6 +352,7 @@ impl Editor {
             findings: Vec::new(),
             text_to_copy: None,
             notice: None,
+            style_open: false,
         }
     }
 
@@ -332,7 +360,7 @@ impl Editor {
     /// the given size and scale: the image at 100% if it fits, never tiny.
     pub fn preferred_window(&self, monitor_w: u32, monitor_h: u32, scale: f32) -> (u32, u32) {
         let chrome_w = (48.0 * scale) as u32;
-        let chrome_h = ((46.0 + 32.0 + 48.0) * scale) as u32;
+        let chrome_h = ((TOOLBAR_ZONE + 48.0) * scale) as u32;
         let w = (self.base.width() + chrome_w).clamp((780.0 * scale) as u32, (monitor_w as f32 * 0.86) as u32);
         let h = (self.base.height() + chrome_h).clamp((480.0 * scale) as u32, (monitor_h as f32 * 0.84) as u32);
         (w, h)
@@ -465,22 +493,14 @@ impl Editor {
         let p = Palette::of(self.dark);
         self.sync_textures(gpu);
         let full = ui.max_rect();
-        let bar_h = 46.0;
-        let status_h = 32.0;
-        let bar = ERect::from_min_max(full.min, pos2(full.max.x, full.min.y + bar_h));
-        let status = ERect::from_min_max(pos2(full.min.x, full.max.y - status_h), full.max);
-        let canvas = ERect::from_min_max(pos2(full.min.x, bar.max.y), pos2(full.max.x, status.min.y));
-
-        ui.painter().rect_filled(full, 0.0, p.bg0);
+        checkerboard(ui.painter(), full, self.dark);
         self.keys(ui);
+        // The image sits below the floating toolbar, as in ShareX.
+        let canvas = ERect::from_min_max(pos2(full.min.x, full.min.y + TOOLBAR_ZONE), full.max);
         self.canvas(ui, canvas, &p);
-        // Bars are drawn after the canvas so zoomed content never covers them.
-        ui.painter().rect_filled(bar, 0.0, p.bg1);
-        ui.painter().hline(bar.x_range(), bar.max.y, Stroke::new(1.0, p.line));
-        self.toolbar(ui, bar, &p);
-        ui.painter().rect_filled(status, 0.0, p.bg1);
-        ui.painter().hline(status.x_range(), status.min.y, Stroke::new(1.0, p.line));
-        self.status(ui, status, &p);
+        let bar = self.toolbar(ui, full, &p);
+        self.style_popup(ui, bar, &p);
+        self.info(ui, full, &p);
         // Effect textures may have changed during this frame's input handling.
         self.sync_textures(gpu);
     }
@@ -508,6 +528,9 @@ impl Editor {
             }
             if cmd && i.key_pressed(Key::C) {
                 requests.push(Request::Copy { close: false });
+            }
+            if cmd && i.key_pressed(Key::U) {
+                requests.push(Request::Upload);
             }
             if cmd && i.key_pressed(Key::S) {
                 requests.push(Request::Save);
@@ -588,186 +611,247 @@ impl Editor {
         }
     }
 
-    fn icon_button(&self, ui: &mut egui::Ui, rect: ERect, icon: Icon, tip: &str, active: bool, enabled: bool, p: &Palette) -> bool {
+    /// One 26 px toolbar button with a ShareX icon; the current tool gets a lit frame.
+    fn icon_button(&self, ui: &mut egui::Ui, rect: ERect, icon: &'static str, tip: &str, active: bool, enabled: bool, p: &Palette) -> bool {
         let resp = ui.interact(rect, ui.scope_id().with(("ib", rect.min.x as i32, rect.min.y as i32)), if enabled { Sense::click() } else { Sense::hover() });
-        let bg = if active {
-            Some(p.bg3)
-        } else if resp.hovered() && enabled {
-            Some(p.bg2)
-        } else {
-            None
-        };
-        if let Some(bg) = bg {
-            ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), bg);
-        }
         if active {
-            // A short accent underline marks the current tool.
-            let y = rect.max.y - 2.0;
-            ui.painter().line_segment([pos2(rect.center().x - 6.0, y), pos2(rect.center().x + 6.0, y)], Stroke::new(2.0, p.accent_ink));
+            ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::ACCENT.gamma_multiply(0.30));
+            ui.painter().rect_stroke(rect, CornerRadius::same(theme::RADIUS), Stroke::new(1.0, theme::ACCENT), StrokeKind::Inside);
+        } else if resp.hovered() && enabled {
+            ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), p.bg3);
+            ui.painter().rect_stroke(rect, CornerRadius::same(theme::RADIUS), Stroke::new(1.0, p.line_strong), StrokeKind::Inside);
         }
-        let ink = if !enabled { p.faint } else if active { p.text } else { p.dim };
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, theme::icon(icon), theme::ui(16.0), ink);
+        crate::icons::paint(ui.painter(), icon, rect, 16.0, !enabled);
         let clicked = resp.clicked();
         resp.on_hover_text(tip);
         clicked
     }
 
-    fn divider(ui: &egui::Ui, x: f32, bar: ERect, p: &Palette) {
-        ui.painter().vline(x, (bar.min.y + 11.0)..=(bar.max.y - 11.0), Stroke::new(1.0, p.line));
-    }
+    /// ShareX's image editor toolbar: one rounded strip centred at the top of the window
+    /// with the tasks, the tools, the colour and size of the current tool, and the edits.
+    fn toolbar(&mut self, ui: &mut egui::Ui, full: ERect, p: &Palette) -> ERect {
+        enum B {
+            Act(&'static str, &'static str, Act),
+            Tool(usize),
+            Style,
+            Sep,
+        }
+        #[derive(Clone, Copy)]
+        enum Act {
+            Save,
+            Copy,
+            Upload,
+            Pin,
+            Undo,
+            Redo,
+            Delete,
+            Ocr,
+            Sensitive,
+            Done,
+        }
+        let mut items = vec![
+            B::Act("save", "Save image   Ctrl+S", Act::Save),
+            B::Act("clipboard-copy", "Copy image to clipboard   Ctrl+C", Act::Copy),
+            B::Act("upload", "Upload image   Ctrl+U", Act::Upload),
+            B::Act("pin", "Pin to screen", Act::Pin),
+            B::Sep,
+        ];
+        items.extend((0..TOOLS.len()).map(B::Tool));
+        items.extend([
+            B::Sep,
+            B::Style,
+            B::Sep,
+            B::Act("undo", "Undo   Ctrl+Z", Act::Undo),
+            B::Act("redo", "Redo   Ctrl+Y", Act::Redo),
+            B::Act("trash", "Delete   Delete", Act::Delete),
+            B::Sep,
+            B::Act("text-recognition-white", "Copy the text in this image (OCR)   Ctrl+T", Act::Ocr),
+            B::Act("shield", "Find sensitive information   Ctrl+R", Act::Sensitive),
+            B::Sep,
+            B::Act("circle-check", "Copy and close   Enter", Act::Done),
+        ]);
+        let btn = 26.0;
+        let style_w = 50.0;
+        let width_of = |b: &B| match b {
+            B::Sep => 9.0,
+            B::Style => style_w + 1.0,
+            _ => btn + 1.0,
+        };
+        let total: f32 = items.iter().map(width_of).sum::<f32>() + 8.0;
+        // Narrow windows: keep it on screen; it starts at the left edge instead of centred.
+        let x0 = (full.center().x - total / 2.0).max(full.min.x + 4.0);
+        let bar = ERect::from_min_size(pos2(x0, full.min.y + 8.0), vec2(total, btn + 8.0));
+        ui.painter().rect_filled(bar.translate(vec2(0.0, 2.0)).expand(1.0), CornerRadius::same(theme::RADIUS_LG + 1), Color32::from_black_alpha(70));
+        ui.painter().rect_filled(bar, CornerRadius::same(theme::RADIUS_LG), p.bg1);
+        ui.painter().rect_stroke(bar, CornerRadius::same(theme::RADIUS_LG), Stroke::new(1.0, p.line_strong), StrokeKind::Inside);
+        // The bar swallows clicks so they never reach the canvas underneath.
+        let _ = ui.interact(bar, ui.scope_id().with("toolbar-bg"), Sense::click());
 
-    /// Top bar: tools on the left, history and the two ways out on the right.
-    fn toolbar(&mut self, ui: &mut egui::Ui, bar: ERect, p: &Palette) {
-        let size = 32.0;
-        let y = bar.center().y - size / 2.0;
-        let mut x = bar.min.x + 8.0;
+        let mut x = bar.min.x + 4.0;
+        let y = bar.min.y + 4.0;
         let mut pick = None;
-        for t in TOOLS {
-            let r = ERect::from_min_size(pos2(x, y), vec2(size, size));
-            if self.icon_button(ui, r, t.icon, &format!("{}   {}", t.name, t.letter), self.tool == t.tool, true, p) {
-                pick = Some(t.tool);
+        let mut act = None;
+        for b in &items {
+            match b {
+                B::Sep => {
+                    ui.painter().vline(x + 4.0, (bar.min.y + 8.0)..=(bar.max.y - 8.0), Stroke::new(1.0, p.line_strong));
+                }
+                B::Tool(i) => {
+                    let t = &TOOLS[*i];
+                    let r = ERect::from_min_size(pos2(x + 1.0, y), vec2(btn, btn));
+                    if self.icon_button(ui, r, t.icon, &format!("{}   {}", t.name, t.letter), self.tool == t.tool, true, p) {
+                        pick = Some(t.tool);
+                    }
+                }
+                B::Act(icon, tip, a) => {
+                    let enabled = match a {
+                        Act::Undo => self.doc.can_undo(),
+                        Act::Redo => self.doc.can_redo(),
+                        Act::Delete => self.selected.is_some(),
+                        _ => true,
+                    };
+                    let r = ERect::from_min_size(pos2(x + 1.0, y), vec2(btn, btn));
+                    if self.icon_button(ui, r, icon, tip, matches!(a, Act::Sensitive) && !self.findings.is_empty(), enabled, p) {
+                        act = Some(*a);
+                    }
+                }
+                B::Style => {
+                    // Colour swatch and thickness of the current tool, as ShareX's border colour and size.
+                    let r = ERect::from_min_size(pos2(x + 1.0, y), vec2(style_w, btn));
+                    let resp = ui.interact(r, ui.scope_id().with("style"), Sense::click());
+                    if resp.hovered() || self.style_open {
+                        ui.painter().rect_filled(r, CornerRadius::same(theme::RADIUS), p.bg3);
+                        ui.painter().rect_stroke(r, CornerRadius::same(theme::RADIUS), Stroke::new(1.0, p.line_strong), StrokeKind::Inside);
+                    }
+                    let sw = ERect::from_center_size(pos2(r.min.x + 13.0, r.center().y), vec2(16.0, 16.0));
+                    ui.painter().rect_filled(sw, 0.0, rgb(self.style.rgb));
+                    ui.painter().rect_stroke(sw, 0.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Outside);
+                    ui.painter().rect_stroke(sw.expand(1.0), 0.0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Outside);
+                    ui.painter().text(pos2(r.min.x + 26.0, r.center().y), Align2::LEFT_CENTER, format!("{:.0}", self.style.width), theme::ui(12.0), p.text);
+                    let c = pos2(r.max.x - 7.0, r.center().y + 1.0);
+                    ui.painter().add(EShape::convex_polygon(vec![c + vec2(-3.0, -2.0), c + vec2(3.0, -2.0), c + vec2(0.0, 2.0)], p.text, Stroke::NONE));
+                    if resp.clicked() {
+                        self.style_open = !self.style_open;
+                    }
+                    resp.on_hover_text("Colour (1-8) and thickness ([ and ])");
+                }
             }
-            x += size + 2.0;
-            if matches!(t.tool, Tool::Select | Tool::Step | Tool::Redact) {
-                x += 4.0;
-                Self::divider(ui, x, bar, p);
-                x += 6.0;
-            }
+            x += width_of(b);
         }
         if let Some(t) = pick {
             self.set_tool(t);
         }
-
-        let mut rx = bar.max.x - 8.0;
-        let copy_w = 86.0;
-        let copy = ERect::from_min_size(pos2(rx - copy_w, y), vec2(copy_w, size));
-        let resp = ui.interact(copy, ui.scope_id().with("copy"), Sense::click());
-        ui.painter().rect_filled(copy, CornerRadius::same(theme::RADIUS), if resp.hovered() { p.accent.gamma_multiply(0.92) } else { p.accent });
-        ui.painter().text(pos2(copy.min.x + 12.0, copy.center().y), Align2::LEFT_CENTER, theme::icon(Icon::Copy), theme::ui(15.0), p.on_accent);
-        ui.painter().text(pos2(copy.min.x + 34.0, copy.center().y), Align2::LEFT_CENTER, "Copy", theme::semibold(13.0), p.on_accent);
-        if resp.clicked() {
-            self.requests.push(Request::Copy { close: true });
+        match act {
+            Some(Act::Save) => self.requests.push(Request::Save),
+            Some(Act::Copy) => self.requests.push(Request::Copy { close: false }),
+            Some(Act::Upload) => self.requests.push(Request::Upload),
+            Some(Act::Pin) => self.requests.push(Request::Pin),
+            Some(Act::Undo) => {
+                self.doc.undo();
+                self.selected = None;
+            }
+            Some(Act::Redo) => {
+                self.doc.redo();
+                self.selected = None;
+            }
+            Some(Act::Delete) => {
+                if let Some(id) = self.selected.take() {
+                    self.doc.checkpoint();
+                    self.doc.remove(id);
+                }
+            }
+            Some(Act::Ocr) => self.ask_text(TextPurpose::Copy),
+            Some(Act::Sensitive) => self.ask_text(TextPurpose::FindSensitive),
+            Some(Act::Done) => self.requests.push(Request::Copy { close: true }),
+            None => {}
         }
-        resp.on_hover_text("Copy and close   Enter\nCopy and keep editing   Ctrl+C");
-        rx -= copy_w + 6.0;
-        let save = ERect::from_min_size(pos2(rx - size, y), vec2(size, size));
-        if self.icon_button(ui, save, Icon::Save, "Save   Ctrl+S", false, true, p) {
-            self.requests.push(Request::Save);
-        }
-        rx -= size + 7.0;
-        Self::divider(ui, rx, bar, p);
-        rx -= 7.0;
-        let pin = ERect::from_min_size(pos2(rx - size, y), vec2(size, size));
-        if self.icon_button(ui, pin, Icon::Pin, "Pin to screen", false, true, p) {
-            self.requests.push(Request::Pin);
-        }
-        rx -= size + 2.0;
-        let shield = ERect::from_min_size(pos2(rx - size, y), vec2(size, size));
-        if self.icon_button(ui, shield, Icon::ShieldCheck, "Find sensitive information   Ctrl+R", !self.findings.is_empty(), true, p) {
-            self.ask_text(TextPurpose::FindSensitive);
-        }
-        rx -= size + 2.0;
-        let scan = ERect::from_min_size(pos2(rx - size, y), vec2(size, size));
-        if self.icon_button(ui, scan, Icon::ScanText, "Copy the text in this image   Ctrl+T", false, true, p) {
-            self.ask_text(TextPurpose::Copy);
-        }
-        rx -= size + 7.0;
-        Self::divider(ui, rx, bar, p);
-        rx -= 7.0;
-        let redo = ERect::from_min_size(pos2(rx - size, y), vec2(size, size));
-        if self.icon_button(ui, redo, Icon::Redo2, "Redo   Ctrl+Y", false, self.doc.can_redo(), p) {
-            self.doc.redo();
-            self.selected = None;
-        }
-        rx -= size + 2.0;
-        let undo = ERect::from_min_size(pos2(rx - size, y), vec2(size, size));
-        if self.icon_button(ui, undo, Icon::Undo2, "Undo   Ctrl+Z", false, self.doc.can_undo(), p) {
-            self.doc.undo();
-            self.selected = None;
-        }
+        bar
     }
 
-    /// Bottom bar: colour and thickness for the current tool or selection, a hint for
-    /// the current tool, then image size and zoom.
-    fn status(&mut self, ui: &mut egui::Ui, bar: ERect, p: &Palette) {
-        let y = bar.center().y;
-        let mut x = bar.min.x + 12.0;
-
-        let mut color = None;
-        for (n, c) in COLORS.iter().enumerate() {
-            let centre = pos2(x + 7.0, y);
-            let r = ERect::from_center_size(centre, vec2(20.0, bar.height() - 6.0));
-            let resp = ui.interact(r, ui.scope_id().with(("col", n)), Sense::click());
-            if self.style.rgb == *c {
-                ui.painter().circle_stroke(centre, 9.0, Stroke::new(1.5, p.text));
-            }
-            ui.painter().circle_filled(centre, 6.0, rgb(*c));
-            if luminance(*c) < 0.12 || luminance(*c) > 0.9 {
-                // Near-black and white need an outline to be visible on the bar.
-                ui.painter().circle_stroke(centre, 6.0, Stroke::new(1.0, p.line_strong));
-            }
-            if resp.clicked() {
-                color = Some(*c);
-            }
-            resp.on_hover_text(format!("Colour   {}", n + 1));
-            x += 21.0;
+    /// The colour and thickness dropdown under the toolbar.
+    fn style_popup(&mut self, ui: &mut egui::Ui, bar: ERect, p: &Palette) {
+        if !self.style_open {
+            return;
         }
+        let cell = 22.0;
+        let w = COLORS.len() as f32 * (cell + 4.0) + 12.0;
+        let h = cell + 8.0 + 30.0 + 14.0;
+        // Under the style button, which is the 4 actions + separator + tools + separator in.
+        let at_x = bar.min.x + 4.0 + 4.0 * 27.0 + 9.0 + TOOLS.len() as f32 * 27.0 + 9.0;
+        let panel = ERect::from_min_size(pos2(at_x, bar.max.y + 4.0), vec2(w, h));
+        let mut close = false;
+        let mut color = None;
+        let mut width = None;
+        egui::Area::new(ui.scope_id().with("style-popup")).order(egui::Order::Foreground).fixed_pos(panel.min).fade_in(false).show(ui.ctx(), |ui| {
+            let painter = ui.painter().clone();
+            painter.rect_filled(panel, 0.0, p.bg0);
+            painter.rect_stroke(panel, 0.0, Stroke::new(1.0, p.line_strong), StrokeKind::Inside);
+            let bg = ui.allocate_rect(panel, Sense::click());
+            let _ = bg;
+            for (n, c) in COLORS.iter().enumerate() {
+                let r = ERect::from_min_size(pos2(panel.min.x + 8.0 + n as f32 * (cell + 4.0), panel.min.y + 8.0), vec2(cell, cell));
+                let resp = ui.interact(r, ui.scope_id().with(("col", n)), Sense::click());
+                painter.rect_filled(r, 0.0, rgb(*c));
+                let on = self.style.rgb == *c;
+                painter.rect_stroke(r, 0.0, Stroke::new(if on { 2.0 } else { 1.0 }, if on { theme::ACCENT } else { p.line_strong }), StrokeKind::Outside);
+                if resp.clicked() {
+                    color = Some(*c);
+                }
+                resp.on_hover_text(format!("Colour   {}", n + 1));
+            }
+            for (n, wd) in WIDTHS.iter().enumerate() {
+                let r = ERect::from_min_size(pos2(panel.min.x + 8.0 + n as f32 * 60.0, panel.min.y + cell + 16.0), vec2(56.0, 26.0));
+                let resp = ui.interact(r, ui.scope_id().with(("wd", n)), Sense::click());
+                let on = (self.style.width - wd).abs() < 0.5;
+                if on || resp.hovered() {
+                    painter.rect_filled(r, 0.0, p.bg2);
+                    painter.rect_stroke(r, 0.0, Stroke::new(1.0, if on { theme::ACCENT } else { p.line_strong }), StrokeKind::Inside);
+                }
+                painter.line_segment([pos2(r.min.x + 8.0, r.center().y), pos2(r.min.x + 30.0, r.center().y)], Stroke::new(*wd, p.text));
+                painter.text(pos2(r.max.x - 6.0, r.center().y), Align2::RIGHT_CENTER, format!("{wd:.0}"), theme::ui(12.0), p.text);
+                if resp.clicked() {
+                    width = Some(*wd);
+                }
+            }
+        });
         if let Some(c) = color {
             self.apply_style(|s| s.rgb = c);
-        }
-        x += 5.0;
-        Self::divider(ui, x, bar.expand2(vec2(0.0, 3.0)), p);
-        x += 7.0;
-
-        let mut width = None;
-        for (n, w) in WIDTHS.iter().enumerate() {
-            let r = ERect::from_min_size(pos2(x, bar.min.y + 4.0), vec2(24.0, bar.height() - 8.0));
-            let resp = ui.interact(r, ui.scope_id().with(("wd", n)), Sense::click());
-            let on = (self.style.width - w).abs() < 0.5;
-            if on {
-                ui.painter().rect_filled(r, CornerRadius::same(5), p.bg3);
-            } else if resp.hovered() {
-                ui.painter().rect_filled(r, CornerRadius::same(5), p.bg2);
-            }
-            ui.painter().circle_filled(r.center(), 1.5 + *w * 0.6, if on { p.text } else { p.dim });
-            if resp.clicked() {
-                width = Some(*w);
-            }
-            resp.on_hover_text("Thickness   [  ]");
-            x += 26.0;
+            close = true;
         }
         if let Some(w) = width {
             self.apply_style(|s| {
                 s.width = w;
                 s.size = 14.0 + w * 2.0;
             });
+            close = true;
         }
-        let left_end = x + 10.0;
-
-        let out = self.doc.output_rect();
-        let right = format!("{} × {}    {:.0}%", out.w, out.h, self.zoom * 100.0);
-        let rg = ui.painter().layout_no_wrap(right, theme::mono(11.5), p.dim);
-        let right_start = bar.max.x - 12.0 - rg.size().x;
-        ui.painter().galley(pos2(right_start, y - rg.size().y / 2.0), rg, p.dim);
-
-        let notice = self.notice.clone();
-        let hint = match self.tool {
-            _ if notice.is_some() => notice.as_deref().unwrap_or_default(),
-            _ if self.text.is_some() => "Type, then click away or press Esc",
-            Tool::Select => "Click to select · drag to move · Delete removes",
-            Tool::Text => "Click where the text should start",
-            Tool::Step => "Click to place the next number",
-            Tool::Crop => "Drag the area to keep",
-            Tool::Redact => "Drag over what must not be readable",
-            _ => "Drag to draw · Enter copies and closes",
-        };
-        // The hint is the first thing to go when the window is narrow.
-        let hg = ui.painter().layout_no_wrap(hint.to_string(), theme::ui(11.5), p.faint);
-        if hg.size().x + 24.0 <= right_start - left_end {
-            let hx = (bar.center().x - hg.size().x / 2.0).clamp(left_end + 12.0, right_start - 12.0 - hg.size().x);
-            ui.painter().galley(pos2(hx, y - hg.size().y / 2.0), hg, p.faint);
+        let (escape, pressed_outside) = ui.input(|i| (i.key_pressed(Key::Escape), i.pointer.any_pressed() && i.pointer.interact_pos().map(|p| !panel.contains(p) && !bar.contains(p)).unwrap_or(false)));
+        if close || escape || pressed_outside {
+            self.style_open = false;
         }
     }
+
+    /// Image size and zoom in the corner, and any notice in the middle, as small labels.
+    fn info(&mut self, ui: &mut egui::Ui, full: ERect, p: &Palette) {
+        let out = self.doc.output_rect();
+        let text = format!("{} x {}   {:.0}%", out.w, out.h, self.zoom * 100.0);
+        let g = ui.painter().layout_no_wrap(text, theme::ui(12.0), p.dim);
+        let r = ERect::from_min_size(pos2(full.max.x - g.size().x - 20.0, full.max.y - g.size().y - 14.0), g.size() + vec2(12.0, 6.0));
+        ui.painter().rect_filled(r, CornerRadius::same(theme::RADIUS), Color32::from_black_alpha(150));
+        ui.painter().galley(r.min + vec2(6.0, 3.0), g, p.dim);
+        let notice = match &self.notice {
+            Some(n) => Some(n.clone()),
+            None if self.text.is_some() => Some("Type, then click away or press Esc".to_string()),
+            None => None,
+        };
+        if let Some(n) = notice {
+            let g = ui.painter().layout_no_wrap(n, theme::ui(12.5), Color32::WHITE);
+            let r = ERect::from_center_size(pos2(full.center().x, full.max.y - 26.0), g.size() + vec2(20.0, 10.0));
+            ui.painter().rect_filled(r, CornerRadius::same(theme::RADIUS_LG), Color32::from_black_alpha(190));
+            ui.painter().galley(r.min + vec2(10.0, 5.0), g, Color32::WHITE);
+        }
+    }
+
     fn canvas(&mut self, ui: &mut egui::Ui, canvas: ERect, p: &Palette) {
         let ppp = ui.ctx().pixels_per_point();
         let (iw, ih) = (self.base.width() as f32, self.base.height() as f32);
@@ -1210,9 +1294,9 @@ mod tests {
     }
 
     /// Image point to screen point for a 400x300 image in an 800x600 window at scale 1:
-    /// the canvas is the area between the 46-point toolbar and the 32-point status bar.
+    /// the canvas is everything below the toolbar's zone.
     fn screen(x: f32, y: f32) -> Pos2 {
-        pos2(200.0 + x, 46.0 + (522.0 - 300.0) / 2.0 + y)
+        pos2(200.0 + x, TOOLBAR_ZONE + (600.0 - TOOLBAR_ZONE - 300.0) / 2.0 + y)
     }
 
     impl Rig {
@@ -1300,6 +1384,17 @@ mod tests {
                 }
             }
         };
+    }
+
+    #[test]
+    fn every_tool_icon_exists_and_keys_are_unique() {
+        for t in TOOLS {
+            assert!(crate::icons::exists(t.icon), "missing icon {}", t.icon);
+        }
+        let mut keys: Vec<_> = TOOLS.iter().map(|t| t.letter).collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), TOOLS.len());
     }
 
     #[test]

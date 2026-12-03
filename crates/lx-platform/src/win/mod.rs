@@ -4,6 +4,7 @@ pub mod capture;
 pub mod clipboard;
 pub mod dragdrop;
 pub mod gfx;
+pub mod image;
 pub mod ipc;
 pub mod ocr;
 #[cfg(feature = "record")]

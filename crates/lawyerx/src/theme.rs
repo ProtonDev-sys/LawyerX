@@ -34,49 +34,53 @@ pub struct Palette {
     /// so it keeps contrast).
     pub accent_ink: Color32,
     pub danger: Color32,
-    pub ok: Color32,
 }
 
-pub const ACCENT: Color32 = Color32::from_rgb(0xF2, 0xC2, 0x30);
+/// Accent for the few things that must stand out (a selected tile, keyboard focus, a
+/// primary button). ShareX's own link blue.
+pub const ACCENT: Color32 = Color32::from_rgb(0x09, 0xAA, 0xFF);
 
 impl Palette {
+    /// ShareX "Dark" theme (its default), colour for colour.
     pub const fn dark() -> Self {
         Self {
             dark: true,
-            bg0: Color32::from_rgb(0x0E, 0x0F, 0x11),
-            bg1: Color32::from_rgb(0x16, 0x18, 0x1B),
-            bg2: Color32::from_rgb(0x1F, 0x22, 0x26),
-            bg3: Color32::from_rgb(0x2A, 0x2E, 0x33),
-            line: Color32::from_rgb(0x26, 0x2A, 0x2F),
-            line_strong: Color32::from_rgb(0x3A, 0x3F, 0x46),
-            text: Color32::from_rgb(0xEC, 0xED, 0xEE),
-            dim: Color32::from_rgb(0x9B, 0xA1, 0xA9),
-            faint: Color32::from_rgb(0x6B, 0x72, 0x7B),
+            // Background, DarkBackground, LightBackground and MenuCheckBackground.
+            bg0: Color32::from_rgb(39, 39, 39),
+            bg1: Color32::from_rgb(34, 34, 34),
+            bg2: Color32::from_rgb(46, 46, 46),
+            bg3: Color32::from_rgb(56, 56, 56),
+            // SeparatorDark and MenuBorder.
+            line: Color32::from_rgb(31, 31, 31),
+            line_strong: Color32::from_rgb(63, 63, 63),
+            text: Color32::from_rgb(231, 233, 234),
+            dim: Color32::from_rgb(170, 172, 174),
+            faint: Color32::from_rgb(120, 122, 124),
             accent: ACCENT,
-            on_accent: Color32::from_rgb(0x17, 0x14, 0x08),
-            accent_ink: ACCENT,
-            danger: Color32::from_rgb(0xE5, 0x53, 0x4B),
-            ok: Color32::from_rgb(0x3F, 0xB9, 0x7F),
+            on_accent: Color32::from_rgb(255, 255, 255),
+            // ShareX's link colour.
+            accent_ink: Color32::from_rgb(166, 212, 255),
+            danger: Color32::from_rgb(232, 72, 72),
         }
     }
 
+    /// ShareX "Light" theme.
     pub const fn light() -> Self {
         Self {
             dark: false,
-            bg0: Color32::from_rgb(0xFB, 0xFB, 0xFA),
-            bg1: Color32::from_rgb(0xF3, 0xF3, 0xF1),
-            bg2: Color32::from_rgb(0xEA, 0xEA, 0xE7),
-            bg3: Color32::from_rgb(0xDF, 0xDF, 0xDB),
-            line: Color32::from_rgb(0xE2, 0xE2, 0xDE),
-            line_strong: Color32::from_rgb(0xC9, 0xC9, 0xC4),
-            text: Color32::from_rgb(0x17, 0x18, 0x1A),
-            dim: Color32::from_rgb(0x5D, 0x63, 0x6B),
-            faint: Color32::from_rgb(0x8B, 0x91, 0x99),
-            accent: ACCENT,
-            on_accent: Color32::from_rgb(0x17, 0x14, 0x08),
-            accent_ink: Color32::from_rgb(0x8F, 0x6B, 0x00),
-            danger: Color32::from_rgb(0xC9, 0x3A, 0x33),
-            ok: Color32::from_rgb(0x1E, 0x8E, 0x5A),
+            bg0: Color32::from_rgb(242, 242, 242),
+            bg1: Color32::from_rgb(235, 235, 235),
+            bg2: Color32::from_rgb(247, 247, 247),
+            bg3: Color32::from_rgb(225, 233, 244),
+            line: Color32::from_rgb(201, 201, 201),
+            line_strong: Color32::from_rgb(96, 143, 226),
+            text: Color32::from_rgb(69, 69, 69),
+            dim: Color32::from_rgb(105, 105, 105),
+            faint: Color32::from_rgb(150, 150, 150),
+            accent: Color32::from_rgb(0x2E, 0x7D, 0xD6),
+            on_accent: Color32::from_rgb(255, 255, 255),
+            accent_ink: Color32::from_rgb(0x1F, 0x5F, 0xB0),
+            danger: Color32::from_rgb(200, 40, 40),
         }
     }
 
@@ -88,13 +92,18 @@ impl Palette {
         }
     }
 }
-
 /// Spacing follows a 4-point grid.
 pub const S2: f32 = 8.0;
-pub const RADIUS: u8 = 6;
-pub const RADIUS_LG: u8 = 10;
+pub const RADIUS: u8 = 3;
+pub const RADIUS_LG: u8 = 5;
 
 pub const FAMILY_SEMIBOLD: &str = "lx-semibold";
+pub const FAMILY_INFO: &str = "lx-info";
+
+/// Verdana, for region-capture measurements (as ShareX).
+pub fn info(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(FAMILY_INFO.into()))
+}
 
 pub fn ui(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
@@ -127,6 +136,8 @@ pub struct Fonts {
     /// Fonts consulted, in order, for characters the interface font lacks. Window
     /// titles and recognised text can contain any script.
     fallbacks: Vec<Blob>,
+    /// ShareX draws region-capture measurements in Verdana.
+    verdana: Option<Blob>,
 }
 
 fn map(path: &str) -> Option<Blob> {
@@ -149,13 +160,14 @@ impl Fonts {
         {
             let root = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
             let f = |n: &str| format!("{root}\\Fonts\\{n}");
-            // Segoe UI Variable is one file with a weight axis; older systems have static files.
-            let ui = first(&[&f("SegUIVar.ttf"), &f("segoeui.ttf")]);
-            let variable = matches!(ui, Some((_, 0)));
+            // Classic Segoe UI, as ShareX uses; Segoe UI Variable only if it is missing.
+            let ui = first(&[&f("segoeui.ttf"), &f("SegUIVar.ttf")]);
+            let variable = matches!(ui, Some((_, 1)));
             let semibold = if variable { None } else { map(&f("seguisb.ttf")) };
+            let verdana = map(&f("verdana.ttf"));
             let mono = first(&[&f("CascadiaMono.ttf"), &f("consola.ttf")]).map(|x| x.0);
             let fallbacks = ["seguisym.ttf", "seguiemj.ttf", "msyh.ttc", "YuGothM.ttc", "malgun.ttf", "Nirmala.ttc"].iter().filter_map(|n| map(&f(n))).collect();
-            Self { ui: ui.map(|(b, _)| (b, variable)), semibold, mono, fallbacks }
+            Self { ui: ui.map(|(b, _)| (b, variable)), semibold, mono, fallbacks, verdana }
         }
         #[cfg(target_os = "macos")]
         {
@@ -163,7 +175,7 @@ impl Fonts {
             let variable = matches!(ui, Some((_, 0)));
             let mono = first(&["/System/Library/Fonts/SFNSMono.ttf", "/System/Library/Fonts/Menlo.ttc"]).map(|x| x.0);
             let fallbacks = ["/System/Library/Fonts/Apple Symbols.ttf", "/System/Library/Fonts/PingFang.ttc"].iter().filter_map(|n| map(n)).collect();
-            Self { ui: ui.map(|(b, _)| (b, variable)), semibold: None, mono, fallbacks }
+            Self { ui: ui.map(|(b, _)| (b, variable)), semibold: None, mono, fallbacks, verdana: None }
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
@@ -175,7 +187,7 @@ impl Fonts {
             ]);
             let mono = first(&["/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", "/usr/share/fonts/TTF/DejaVuSansMono.ttf"]).map(|x| x.0);
             let fallbacks = ["/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf"].iter().filter_map(|n| map(n)).collect();
-            Self { ui: ui.map(|(b, _)| (b, false)), semibold: None, mono, fallbacks }
+            Self { ui: ui.map(|(b, _)| (b, false)), semibold: None, mono, fallbacks, verdana: None }
         }
     }
 
@@ -236,6 +248,14 @@ impl Fonts {
         defs.families.insert(FontFamily::Proportional, chain(prop, &prop_builtin));
         defs.families.insert(FontFamily::Name(FAMILY_SEMIBOLD.into()), chain(semi, &prop_builtin));
         defs.families.insert(FontFamily::Monospace, chain(monos, &mono_builtin));
+        let mut info = Vec::new();
+        if let Some(blob) = &self.verdana {
+            defs.font_data.insert("lx-verdana".into(), Arc::new(FontData::from_blob(blob.clone(), 0)));
+            info.push("lx-verdana".to_string());
+        }
+        let fallback_ui = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+        info.extend(fallback_ui);
+        defs.families.insert(FontFamily::Name(FAMILY_INFO.into()), info);
         defs
     }
 }
@@ -296,14 +316,15 @@ pub fn apply_style(ctx: &egui::Context, dark: bool) {
 
         w.inactive.bg_fill = p.bg2;
         w.inactive.weak_bg_fill = p.bg2;
-        w.inactive.bg_stroke = Stroke::NONE;
+        // ShareX's controls have a visible 1 px border.
+        w.inactive.bg_stroke = Stroke::new(1.0, p.line_strong);
         w.inactive.fg_stroke = Stroke::new(1.0, p.text);
         w.inactive.corner_radius = r;
         w.inactive.expansion = 0.0;
 
         w.hovered.bg_fill = p.bg3;
         w.hovered.weak_bg_fill = p.bg3;
-        w.hovered.bg_stroke = Stroke::NONE;
+        w.hovered.bg_stroke = Stroke::new(1.0, if p.dark { Color32::from_rgb(96, 98, 100) } else { p.line_strong });
         w.hovered.fg_stroke = Stroke::new(1.0, p.text);
         w.hovered.corner_radius = r;
         w.hovered.expansion = 0.0;
@@ -317,7 +338,7 @@ pub fn apply_style(ctx: &egui::Context, dark: bool) {
 
         w.open.bg_fill = p.bg3;
         w.open.weak_bg_fill = p.bg3;
-        w.open.bg_stroke = Stroke::NONE;
+        w.open.bg_stroke = Stroke::new(1.0, p.line_strong);
         w.open.fg_stroke = Stroke::new(1.0, p.text);
         w.open.corner_radius = r;
     });

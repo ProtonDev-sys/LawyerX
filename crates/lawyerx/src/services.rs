@@ -53,7 +53,7 @@ pub enum LoadPurpose {
 #[derive(Debug)]
 pub enum Reply {
     Added { seq: u64, id: Option<i64>, path: Option<PathBuf>, error: Option<String>, ms: f64 },
-    Results { serial: u64, entries: Vec<Entry>, total: u64, apps: Vec<(String, u64)> },
+    Results { serial: u64, entries: Vec<Entry>, total: u64 },
     Thumbnail { id: i64, bitmap: Option<Bitmap> },
     Loaded { purpose: LoadPurpose, capture: Option<Capture>, error: Option<String> },
     /// The index changed (text recognised, entry deleted); open views should refresh.
@@ -221,11 +221,11 @@ impl Services {
                             }
                         }
                         Job::Search { query, serial } => {
-                            let (entries, total, apps) = match history.as_ref() {
-                                Some(h) => (h.search(&query).unwrap_or_default(), h.count(&query).unwrap_or(0), h.apps().unwrap_or_default()),
-                                None => (Vec::new(), 0, Vec::new()),
+                            let (entries, total) = match history.as_ref() {
+                                Some(h) => (h.search(&query).unwrap_or_default(), h.count(&query).unwrap_or(0)),
+                                None => (Vec::new(), 0),
                             };
-                            reply(Reply::Results { serial, entries, total, apps });
+                            reply(Reply::Results { serial, entries, total });
                         }
                         Job::Thumbnail { id } => {
                             let bitmap = history.as_ref().and_then(|h| h.thumbnail(id).ok().flatten()).and_then(|png| encode::decode_png(&png).ok());

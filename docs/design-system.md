@@ -1,119 +1,96 @@
 # Design system
 
-Source of truth in code: `crates/lawyerx/src/theme.rs`.
+Source of truth in code: `crates/lawyerx/src/theme.rs` (colours, fonts), `icons.rs` (icons),
+`menus.rs` (menus).
 
 ## Direction
 
-Two references, set by the project owner:
+**The interface is ShareX's.** The project owner asked for ShareX's whole interface, the same
+layout, menus, icons and dialogs, changed only where a change is a real improvement. Someone who
+knows ShareX should find every item where they expect it, with the same name.
 
-- **ShareX for structure.** The things ShareX users know are where they expect them: a left menu
-  grouped as Capture, History, After capture, Shortcuts and Settings; history as thumbnails with
-  actions on each item; after-capture behaviour as a plain checklist of steps; one row per hotkey.
-- **Raycast for feel.** Search comes first and the keyboard reaches everything. Rows are compact,
-  with an icon tile on the left and key caps on the right. The highlighted row's primary action is
-  named in a footer next to its key, and Ctrl+K opens the list of its other actions. The command
-  palette (`lawyerx palette`, default Alt+Shift+Space) is the purest form of this: commands and
-  past captures in one list, with a preview and facts for the highlighted capture.
+- Main window: ShareX's left menu (Capture, Upload, Workflows, Tools, After capture tasks, After
+  upload tasks, Destinations, the settings windows, Screenshots folder, History, Image history,
+  Debug, About), each dropdown opening ShareX's submenu to the right. Captures fill the rest as
+  thumbnails (or a list), with ShareX's task menu on right-click. With no captures, the window shows
+  ShareX's hint line and the hotkey table.
+- Tray: ShareX's tray menu in ShareX's order, with icons. Left click captures a region; double
+  click opens the main window.
+- Settings: separate windows, as in ShareX. Hotkey settings has ShareX's button row and one row per
+  hotkey (task, task settings, hotkey). Application and Task settings have a tab list on the left.
+- Region capture, image editor and the after-capture toast follow ShareX's look (see below).
 
-ShareX is GPL. Its layout and behaviour are the reference; none of its code is used.
+ShareX's code is GPL and none of it is used. The icons are ShareX's icon set (CC BY 3.0, see
+`crates/lawyerx/res/icons/NOTICE.md`); the ShareX name and logo are not used.
 
-## Identity
+### Where LawyerX differs, and why
 
-**Graphite and one yellow.** Surfaces are neutral graphite (dark) or warm paper (light). The only
-colour is legal-pad yellow, `#F2C230`. It marks exactly one thing at a time: what you are acting
-on (the selection, the primary action, keyboard focus). The screenshot is always the loudest thing
-on screen; the interface never competes with it.
-
-**The mark** is a capture frame reduced to two corners: a heavy yellow L at bottom-left and a light
-corner at top-right, on a graphite tile. It is drawn in code (`logo.rs`) and is exact from 16 px up.
-
-**Voice.** Labels are short verbs and nouns: "Capture region", "Copy", "Save". Sentence case. No
-exclamation marks, no "successfully". Numbers and keys are set in the monospace face.
+- History and Image history search the text inside captures (read locally by Windows OCR).
+- A workflow's steps are edited inline under its row in Hotkey settings instead of in a further
+  window.
+- The command palette (Alt+Shift+Space) finds commands and past captures by typing. ShareX has no
+  equivalent.
+- Toast clicks: left click opens the editor (ShareX opens the URL or file), right click closes,
+  middle click shows the file in its folder. Editing is the common next step after a capture.
+- The editor adds Redact (opaque boxes, not blur), Find sensitive information and Copy text (OCR).
 
 ## Colour
 
+ShareX's dark theme, measured from ShareX 22.5. One accent, ShareX's blue `#09AAFF`.
+
 | Token | Dark | Light | Use |
 |---|---|---|---|
-| `bg0` | `#0E0F11` | `#FBFBFA` | Window background |
-| `bg1` | `#16181B` | `#F3F3F1` | Panels, cards, floating surfaces |
-| `bg2` | `#1F2226` | `#EAEAE7` | Resting controls, hover on rows |
-| `bg3` | `#2A2E33` | `#DFDFDB` | Hovered and pressed controls, key caps |
-| `line` | `#262A2F` | `#E2E2DE` | Dividers |
-| `line_strong` | `#3A3F46` | `#C9C9C4` | Control outlines |
-| `text` | `#ECEDEE` | `#17181A` | Primary text |
-| `dim` | `#9BA1A9` | `#5D636B` | Secondary text |
-| `faint` | `#6B727B` | `#8B9199` | Placeholders, disabled |
-| `accent` | `#F2C230` | `#F2C230` | Accent fills |
-| `on_accent` | `#171408` | `#171408` | Text on an accent fill |
-| `accent_ink` | `#F2C230` | `#8F6B00` | Accent as text or thin line on the background |
-| `danger` | `#E5534B` | `#C93A33` | Destructive actions, errors |
-| `ok` | `#3FB97F` | `#1E8E5A` | Confirmation |
-
-Rules: no gradients, no glow, no translucent "glass". Shadows only under floating surfaces.
+| `bg0` | `#272727` | `#F2F2F2` | Window background |
+| `bg1` | `#222222` | `#EBEBEB` | Side panels, toolbars |
+| `bg2` | `#2E2E2E` | `#F7F7F7` | Resting controls, hover rows |
+| `bg3` | `#383838` | `#E1E9F4` | Hovered and pressed controls |
+| `line` | `#1F1F1F` | `#C9C9C9` | Dividers |
+| `line_strong` | `#3F3F3F` | `#608FE2` | Control and menu borders |
+| `text` | `#E7E9EA` | `#454545` | Text |
+| `accent` | `#09AAFF` | `#2E7DD6` | Selection, current tool |
 
 ## Type
 
-The operating system's interface font (Segoe UI Variable on Windows) and monospace font
-(Cascadia Mono). Two weights only: regular 400 and semibold 600.
-
-| Role | Size | Weight |
-|---|---|---|
-| Heading | 18 | semibold |
-| Body, buttons | 13 | regular |
-| Small, captions | 11.5 | regular |
-| Monospace (sizes, colours, keys, paths) | 12 | regular |
-
-## Space and shape
-
-4-point grid: 4, 8, 12, 16, 24. Controls are 28 high. Corner radius 6 for controls, 10 for floating
-surfaces, 4 for key caps and badges. Lines are 1 px.
+Segoe UI 13 px for the interface, as ShareX. Verdana for region-capture information labels, as
+ShareX. Monospace (Cascadia Mono) only for values that line up.
 
 ## Icons
 
-Lucide, as a font. 16 px beside 13 px text. One icon per action, always the same one.
+ShareX's 16 px icon set, embedded as SVG and rasterised at the exact pixel size (resvg), so they
+stay sharp at every display scale. The white variants (`arrow-white`, `text-white`, ...) are used
+on the dark editor toolbar, as ShareX does.
 
-## Motion
+## Menus
 
-80 ms, ease-out, opacity and position only. Nothing animates on the capture path: the overlay
-appears and disappears in a single frame. Motion never delays input.
+Flat panel in the window background with a 1 px border; 24 px rows; icons in a 28 px left column;
+hover rows lighter with a border; check marks on a tinted square; solid triangle submenu arrows;
+two-tone separators. No fade.
 
-## Interaction rules
+## Region capture
 
-1. The common action needs no decision. One key, one drag, done.
-2. Controls appear where the attention already is: beside the selection, beside the pointer.
-3. Every action has a key, and the key is shown next to the action.
-4. Escape always goes back one step; a second Escape leaves.
-5. Advanced options live one level down, never on the default surface.
-6. State is visible without text where possible: the yellow outline is the selection.
+- The frozen screen dimmed by 20 % black; the active area is left clear.
+- Selection and hovered window: 1 px black line under a 1 px white dashed line (5 on, 5 off). The
+  dashes march at 15 px a second while dragging.
+- Blue information labels (`#2A83C7` at 78 %, white outer and dark-blue inner border, Verdana):
+  `X: Y: W: H:` above the area, `X: Y:` under the magnifier, and RGB and hex in colour picker mode.
+- Round magnifier beside the pointer: 15 x 15 pixels at 10 px each, black grid at 30 %, the centre
+  row and column in light blue, the centre pixel outlined, white ring with a black edge. Mouse wheel
+  zooms it.
+- F1 shows the hotkey list in the top-left corner.
 
-## Capture overlay
+## Image editor
 
-- Frozen frame at full brightness inside the active rectangle, 44% black elsewhere.
-- Active rectangle outlined in accent: 1 px while hovering a snap target, 1.5 px while dragging.
-- Size badge: monospace `W × H` on near-black, radius 4, above the top-left corner (inside when
-  there is no room above).
-- Magnifier: 15 x 15 source pixels, centre pixel ringed in accent, with a colour swatch, hex value
-  and pointer coordinates below. Flips sides near screen edges. Cell size snaps to whole physical
-  pixels so the grid is exact.
-- Guides: 1 px white at 18% through the pointer, across every monitor.
-- Hint bar: key caps and labels, bottom centre of the monitor that has the pointer.
+- Checkerboard canvas, 15 px squares in two greys.
+- One rounded toolbar centred at the top: Save, Copy, Upload, Pin | the tools in ShareX's order
+  (Select, Rectangle, Ellipse, Freehand, Line, Arrow, Text, Step, Blur, Pixelate, Redact,
+  Highlight, Crop) | colour and thickness dropdown | Undo, Redo, Delete | OCR, Find sensitive
+  information | Copy and close.
+- Each tool has one letter key; Enter copies and closes; Escape closes.
+- Image size and zoom in a small label at the bottom right; notices at the bottom centre.
 
-## Command palette
+## After-capture toast
 
-- 780 x 500 points, borderless, rounded, a little above the centre of the screen with the pointer.
-- Search field 56 high with 17-point text; the field always has the keyboard.
-- Rows 40 high: 24-point icon tile (accent when highlighted), title, then key caps or a dim type
-  label on the right. Section labels are 11.5 semibold, dim.
-- A highlighted capture opens a detail pane on the right: preview on top, then facts
-  (application, size, when, file, recognised text) as label and value rows.
-- Footer 40 high: product name left; primary action with its key, then Actions with Ctrl+K.
-- Escape clears the query first, closes second. Clicking elsewhere closes.
-
-## Editor
-
-- Top bar: tools left (one letter each), then text tools (copy text, find sensitive information),
-  history, save, and Copy as the single accent button.
-- Bottom bar: colour swatches and thickness left, a hint for the current tool in the middle,
-  image size and zoom right. The hint is the first thing dropped in a narrow window.
-- Suggestions (sensitive information) are outlined in accent with a 22% accent wash; one banner
-  offers Redact all or Dismiss; clicking a single suggestion redacts just that one.
+- The image itself, fitted inside 400 x 300, with a 1 px border; bottom right of the monitor the
+  capture came from. It never takes the keyboard and is hidden from screen capture.
+- Hovering shows a 40 px black bar (40 %) along the top with the link, else the file path.
+- Stays while hovered or uploading; otherwise leaves after the set number of seconds.

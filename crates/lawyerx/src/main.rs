@@ -8,12 +8,15 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+mod commands;
+mod dialogs;
 mod editor;
 mod gfx;
 mod icons;
 mod logger;
 mod logo;
 mod memprobe;
+mod menus;
 mod mainwin;
 mod overlay;
 mod palette;
@@ -22,6 +25,8 @@ mod pipeline;
 mod recbar;
 mod services;
 mod settings;
+#[cfg(test)]
+mod shots;
 mod theme;
 mod toast;
 mod widgets;

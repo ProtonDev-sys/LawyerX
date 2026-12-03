@@ -14,19 +14,20 @@ Note anything that is not as described, with the line number.
    Paint: the image spans both monitors with no gap or shift at the seam.
 3. Press `PrtSc` and click a window without dragging. Exactly that window is copied, without its
    shadow.
-4. Press `PrtSc`, hover a word, and nudge with the arrow keys. The magnifier moves one pixel per
-   press. Press `C`, then paste into a text field: a hex colour.
+4. Press `PrtSc`, hover a word, and nudge with the arrow keys. The round magnifier moves one pixel
+   per press. Press `C`, then paste into a text field: a hex colour. Press `F1`: the hotkey list
+   appears top-left.
 5. Press `PrtSc`, start a drag, and press `Esc` once (the selection drops), then again (the
    overlay closes).
 6. Press `Alt+PrtSc` and `Ctrl+PrtSc`. Paste each: the active window, then all screens.
 
-## Card, editor, pins
+## Toast, editor, pins
 
-7. After a capture, the card appears bottom-right and has not taken the keyboard: keep typing in
-   your app. It goes away on its own after about 5 s, but stays while the pointer is over it.
-8. Drag the card's thumbnail into a Discord message box, or into a folder. The image arrives as a
-   file.
-9. Click the card: the editor opens. Draw an arrow (`A`), a box (`R`) and text (`T`), blur
+7. After a capture, the toast (the image itself) appears bottom-right and has not taken the
+   keyboard: keep typing in your app. Hovering shows the file path along its top. It goes away on
+   its own after about 5 s, but stays while the pointer is over it. Right click closes it.
+8. Drag the toast into a Discord message box, or into a folder. The image arrives as a file.
+9. Click the toast: the editor opens. Draw an arrow (`A`), a box (`R`) and text (`T`), blur
    something (`B`), then press `Enter`. Paste into Paint: what you drew is there, sharp.
 10. In the editor, press `Ctrl+R` on a capture that shows an email address. It is outlined;
     click it, and it is covered.
@@ -45,10 +46,13 @@ Note anything that is not as described, with the line number.
 
 14. Press `Alt+Shift+Space`. Type part of a word that was visible in an earlier capture. That
     capture is listed; `Enter` copies it, and `Ctrl+E` opens it in the editor.
-15. Open LawyerX from the tray. Under Workflows, add "Grab text" and give it a shortcut. Press
-    the shortcut and select some text on screen; the text, not the image, is on the clipboard.
+15. Double-click the tray icon: the main window opens. Open Hotkey settings, click Add, name it
+    "Grab text", tick only Recognize text (OCR), and click its hotkey button to give it a shortcut.
+    Press the shortcut and select some text on screen; the text, not the image, is on the clipboard.
+16. Right-click the tray icon: ShareX's menu, with icons. Capture > Monitor > 1 captures that monitor.
+    Tools > Screen color picker: click a pixel, then paste: a hex colour.
 
 ## Benchmark
 
-16. With LawyerX and ShareX both quit, run `.\bench\compare.ps1 -Run` and leave the machine alone
+17. With LawyerX and ShareX both quit, run `.\bench\compare.ps1 -Run` and leave the machine alone
     for about four minutes. The report lands in `bench\results\`.

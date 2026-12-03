@@ -29,7 +29,7 @@ pub fn rasterize(name: &str, px: u32) -> Option<ColorImage> {
 /// The texture for `name` at `size_pt` points in this context, or None if there is no such icon.
 pub fn texture(ctx: &Context, name: &'static str, size_pt: f32) -> Option<TextureHandle> {
     let px = (size_pt * ctx.pixels_per_point()).round().max(1.0) as u32;
-    let id = egui::Id::new("lx-icon-cache");
+    let id = egui::Id::NULL.with("lx-icon-cache");
     if let Some(hit) = ctx.data(|d| d.get_temp::<Cache>(id).and_then(|c| c.0.get(&(name, px)).cloned())) {
         return hit;
     }
@@ -52,6 +52,7 @@ pub fn paint(painter: &egui::Painter, name: &'static str, rect: Rect, size_pt: f
     }
 }
 
+#[cfg(test)]
 pub fn exists(name: &str) -> bool {
     source(name).is_some()
 }
@@ -66,7 +67,7 @@ mod tests {
         assert!(ICONS.windows(2).all(|w| w[0].0 < w[1].0), "binary search needs sorted names");
         for name in ["camera", "capture-region", "after-capture-tasks", "workflows", "settings", "history"] {
             let img = rasterize(name, 20).unwrap_or_else(|| panic!("{name} should render"));
-            assert_eq!(img.size(), [20, 20]);
+            assert_eq!([img.width(), img.height()], [20, 20]);
             assert!(img.pixels().iter().any(|p| p.a() > 200), "{name} has visible pixels");
         }
         assert!(rasterize("no-such-icon", 16).is_none());
@@ -80,7 +81,7 @@ mod sheet {
     #[test]
     #[ignore = "writes an image for review"]
     fn icon_sheet() {
-        let names = ["capture-screen", "capture-region", "window", "monitor", "region", "last-region", "screen-recording", "animated-gif-maker", "scrolling-capture", "text-recognition", "auto-capture", "upload", "file-upload", "upload-clipboard", "workflows", "wrench", "after-capture-tasks", "after-upload-tasks", "destinations", "settings", "keyboard", "screenshots-folder", "history", "image-history", "bug", "heart", "info", "image-editor", "pin", "screen-color-picker", "ruler", "qr-code", "clipboard-copy", "save", "folder-open", "trash", "camera", "exit"];
+        let names: Vec<&str> = std::env::var("LAWYERX_ICON_NAMES").ok().map(|v| v.split(',').map(|s| -> &'static str { Box::leak(s.trim().to_string().into_boxed_str()) }).collect()).unwrap_or_else(|| vec!["capture-screen", "capture-region", "window", "monitor", "region", "last-region", "screen-recording", "animated-gif-maker", "scrolling-capture", "text-recognition", "auto-capture", "upload", "file-upload", "upload-clipboard", "workflows", "wrench", "after-capture-tasks", "after-upload-tasks", "destinations", "settings", "keyboard", "screenshots-folder", "history", "image-history", "bug", "heart", "info", "image-editor", "pin", "screen-color-picker", "ruler", "qr-code", "clipboard-copy", "save", "folder-open", "trash", "camera", "exit"]);
         let px = 32u32;
         let cols = 8;
         let rows = names.len().div_ceil(cols);
