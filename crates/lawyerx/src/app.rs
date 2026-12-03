@@ -284,6 +284,9 @@ pub struct App {
 #[path = "recording.rs"]
 mod recording;
 
+/// The tallest scrolling capture: the largest texture side Direct3D 11 guarantees.
+const MAX_STITCHED: u32 = 16_384;
+
 /// A scrolling capture in progress.
 struct Scrolling {
     area: Rect,
@@ -295,6 +298,10 @@ struct Scrolling {
     per_notch: Option<f32>,
     /// Consecutive steps in which nothing moved.
     still: u32,
+    /// A grab waiting to be confirmed by an identical one (smooth scrolling has settled).
+    candidate: Option<lx_core::Bitmap>,
+    /// Grabs taken since the last scroll.
+    tries: u32,
     started: Instant,
     next_at: Instant,
     foreground: Option<lx_platform::WindowInfo>,
@@ -928,7 +935,7 @@ impl App {
     fn start_scrolling(&mut self, area: Rect) {
         let centre = area.center();
         wins::set_cursor_pos(centre);
-        self.scrolling = Some(Scrolling { area, centre, stitcher: None, notches: 3, per_notch: None, still: 0, started: Instant::now(), next_at: Instant::now() + Duration::from_millis(150), foreground: wins::foreground_window() });
+        self.scrolling = Some(Scrolling { area, centre, stitcher: None, notches: 1, per_notch: None, still: 0, candidate: None, tries: 0, started: Instant::now(), next_at: Instant::now() + Duration::from_millis(150), foreground: wins::foreground_window() });
         log::info!("scrolling capture of {area:?} started");
     }
 
@@ -944,6 +951,18 @@ impl App {
             log::warn!("scrolling capture: the area could not be read");
             return self.finish_scrolling(job);
         };
+        // Smooth scrolling keeps moving after the wheel; a frame counts once two grabs in a
+        // row agree (or after a second of trying), so the step is measured at rest.
+        job.tries += 1;
+        let settled = job.candidate.as_ref() == Some(&frame) || job.tries >= 8 || job.stitcher.is_none();
+        if !settled {
+            job.candidate = Some(frame);
+            job.next_at = Instant::now() + Duration::from_millis(120);
+            self.scrolling = Some(job);
+            return;
+        }
+        job.candidate = None;
+        job.tries = 0;
         let done = match job.stitcher.as_mut() {
             None => {
                 job.stitcher = Some(lx_core::stitch::Stitcher::new(frame));
@@ -969,19 +988,23 @@ impl App {
                 }
             },
         };
-        let tall = job.stitcher.as_ref().map(|s| s.frames >= 120).unwrap_or(false);
+        // Textures stop at 16,384 px a side; a taller image could not be edited or pinned.
+        let tall = job.stitcher.as_ref().map(|s| s.frames >= 120 || s.height() >= MAX_STITCHED).unwrap_or(false);
         if done || tall || job.started.elapsed() > Duration::from_secs(120) {
             return self.finish_scrolling(job);
         }
         wins::scroll_wheel(job.notches);
-        job.next_at = Instant::now() + Duration::from_millis(if job.still > 0 { 450 } else { 300 });
+        job.next_at = Instant::now() + Duration::from_millis(if job.still > 0 { 400 } else { 220 });
         self.scrolling = Some(job);
     }
 
     fn finish_scrolling(&mut self, job: Scrolling) {
         let Some(s) = job.stitcher else { return };
         let frames = s.frames;
-        let bitmap = s.finish();
+        let mut bitmap = s.finish();
+        if bitmap.height() > MAX_STITCHED {
+            bitmap = bitmap.crop(Rect::new(0, 0, bitmap.width() as i32, MAX_STITCHED as i32));
+        }
         log::info!("scrolling capture: {frames} frames stitched into {}x{} in {:.1} s", bitmap.width(), bitmap.height(), job.started.elapsed().as_secs_f32());
         let rect = Rect::new(job.area.x, job.area.y, bitmap.width() as i32, bitmap.height() as i32);
         let capture = Capture {
@@ -1119,7 +1142,9 @@ impl App {
             Outcome::Region(rect) | Outcome::Pin(rect) => {
                 if let Some(gfx) = self.gfx.as_ref() {
                     let frames: Vec<&Frame> = ov.frames.iter().map(|(_, f)| f).collect();
-                    match os::compose(gfx, &frames, *rect) {
+                    let composed = os::compose(gfx, &frames, *rect);
+                    log::info!("selection {}x{} read back in {:.2} ms", rect.w, rect.h, ms(t.elapsed()));
+                    match composed {
                         Ok(bitmap) => {
                             // Label the capture with the window it was snapped to, else the one in front.
                             let source = ov.session.windows.iter().find(|w| w.rect.intersect(rect).map(|i| i == *rect).unwrap_or(false) && w.rect.area() <= rect.area() * 4).or(ov.foreground.as_ref());
@@ -1216,7 +1241,9 @@ impl App {
         let tasks = self.settings.tasks_for(workflow.as_ref());
         let mut generation = None;
         if tasks.copy_image {
+            let t_clip = Instant::now();
             generation = os::clipboard::set_image(capture.bitmap.clone());
+            log::info!("clipboard: image promised in {:.2} ms", ms(t_clip.elapsed()));
             // Make the clipboard image real on the next turn, off the release path.
             let _ = self.proxy.send_event(UserEvent::Wake);
             if generation.is_none() {
@@ -2555,6 +2582,8 @@ impl App {
             Reply::Loaded { purpose, capture, error, .. } => {
                 if let Some(e) = error {
                     log::warn!("could not load the capture: {e}");
+                    let blank = Capture { bitmap: Arc::new(lx_core::Bitmap::filled(180, 100, [32, 32, 32, 255])), rect: Rect::new(0, 0, 180, 100), app: String::new(), title: String::new() };
+                    self.show_text_toast(el, blank, Err(e));
                 }
                 if let Some(capture) = capture {
                     match purpose {
@@ -2995,6 +3024,9 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        // Any image promised to the clipboard (captures, the editor, history) becomes real
+        // data once the event that copied it has been handled.
+        os::clipboard::settle();
         let now = Instant::now();
         let mut next: Option<Instant> = None;
         // An unsaved last capture is kept for "edit last" and "pin last", but not forever:

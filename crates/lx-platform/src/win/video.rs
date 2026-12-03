@@ -120,6 +120,7 @@ pub fn decode(path: &Path, fps: u32, width: u32, height: u32, mut frame: impl Fn
             }
         };
 
+        log::info!("decoding {}: {}, BT.{} {} range", path.display(), if nv12 { "NV12, converted here" } else { "RGB32 from Media Foundation" }, if matrix.bt709 { 709 } else { 601 }, if matrix.limited { "limited" } else { "full" });
         let (mut coded_w, mut coded_h, mut stride) = layout(&reader, nv12)?;
 
         let step = 10_000_000i64 / fps as i64; // 100 ns units

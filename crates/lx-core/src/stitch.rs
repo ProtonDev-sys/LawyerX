@@ -148,6 +148,11 @@ impl Stitcher {
         Some(m)
     }
 
+    /// Height of the image so far, fixed bottom part included.
+    pub fn height(&self) -> u32 {
+        (self.rows.len() / (self.width as usize * 4)) as u32 + self.footer
+    }
+
     /// The finished image: everything stitched, with the fixed bottom part once at the end.
     pub fn finish(mut self) -> Bitmap {
         for y in self.height - self.footer..self.height {

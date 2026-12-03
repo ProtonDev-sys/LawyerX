@@ -1528,6 +1528,13 @@ mod tests {
     }
 
     #[test]
+    fn the_tallest_scrolling_capture_still_opens() {
+        let mut rig = rig!(Bitmap::filled(1000, 16_384, [255, 255, 255, 255]));
+        rig.frame(vec![]);
+        assert!(rig.editor.base_tex.is_some(), "a 16,384 px tall image must fit in one texture");
+    }
+
+    #[test]
     fn every_tool_icon_exists_and_keys_are_unique() {
         for t in TOOLS {
             assert!(crate::icons::exists(t.icon), "missing icon {}", t.icon);

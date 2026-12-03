@@ -269,9 +269,7 @@ impl Services {
                                 None => Err("That capture is no longer in history".to_string()),
                                 Some(e) => match &e.path {
                                     None => Err("This capture was not saved to a file".to_string()),
-                                    Some(p) => std::fs::read(p)
-                                        .map_err(|_| "The file has been moved or deleted".to_string())
-                                        .and_then(|bytes| encode::decode_png(&bytes))
+                                    Some(p) => load_file(Path::new(p))
                                         .map(|bitmap| Capture { rect: lx_core::Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32), bitmap: Arc::new(bitmap), app: e.app.clone(), title: e.title.clone() }),
                                 },
                             };
@@ -320,6 +318,17 @@ fn save(png: &Arc<Vec<u8>>, dir: &Path, clipboard_generation: Option<u64>, now: 
     Ok((path, png.len() as u64))
 }
 
+/// Reads a saved capture: PNG through the PNG decoder, anything else (JPEG saves, files
+/// added with Upload file) through Windows Imaging.
+pub fn load_file(path: &Path) -> Result<Bitmap, String> {
+    let bytes = std::fs::read(path).map_err(|_| "The file has been moved or deleted".to_string())?;
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        encode::decode_png(&bytes)
+    } else {
+        lx_platform::os::image::load(path).map_err(|e| format!("The file could not be read: {e}"))
+    }
+}
+
 /// The MIME type to upload a file as, from its extension.
 pub fn mime_for(path: &std::path::Path) -> &'static str {
     match path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref() {
@@ -361,6 +370,23 @@ fn spawn_upload(seq: u64, dest: Destination, name: String, png: Arc<Vec<u8>>, mi
 mod format_tests {
     use super::*;
     use crate::settings::ImageFormat;
+
+    #[test]
+    fn jpeg_and_png_saves_load_back() {
+        let dir = std::env::temp_dir().join(format!("lx-load-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let b = Bitmap::filled(64, 40, [30, 60, 90, 255]);
+        let jpg = dir.join("a.jpg");
+        std::fs::write(&jpg, encode::jpeg_bytes(&b, 90).unwrap()).unwrap();
+        let png = dir.join("a.png");
+        std::fs::write(&png, encode::png_bytes(&b, encode::PngEffort::Fast).unwrap()).unwrap();
+        let j = load_file(&jpg).unwrap();
+        assert_eq!((j.width(), j.height()), (64, 40));
+        assert!(j.pixel(10, 10).iter().zip([30u8, 60, 90]).all(|(a, b)| (*a as i32 - b as i32).abs() <= 3));
+        assert_eq!(load_file(&png).unwrap(), b);
+        assert!(load_file(&dir.join("missing.png")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn auto_keeps_png_for_screens_and_switches_for_photos() {
