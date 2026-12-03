@@ -988,3 +988,30 @@ fn shots_directory_indexer() {
         rig.save(name);
     }
 }
+
+/// ShareX's Clipboard viewer with made-up formats: text, an image, raw bytes, an empty one.
+#[test]
+#[ignore]
+fn shots_clipboard_viewer() {
+    use lx_platform::os::tools::ClipValue;
+    let formats = || {
+        vec![
+            ("UnicodeText".to_string(), ClipValue::Text("fn main() {\r\n    println!(\"Hello from the clipboard\");\r\n}\r\n".into())),
+            ("PNG".to_string(), ClipValue::Image(fake_window(640, 400, [0x09, 0xAA, 0xFF, 255]))),
+            ("HTML Format".to_string(), ClipValue::Bytes(b"Version:0.9\r\nStartHTML:00000097".to_vec())),
+            ("CF_LOCALE".to_string(), ClipValue::Empty),
+            ("Format17".to_string(), ClipValue::Image(fake_window(320, 200, [0xF2, 0x3C, 0x3C, 255]))),
+        ]
+    };
+    for (name, pick, dark) in [("clipboard-viewer-text.png", 0usize, true), ("clipboard-viewer-image.png", 1, true), ("clipboard-viewer-bytes.png", 2, false), ("clipboard-viewer-none.png", 3, true)] {
+        let Some(mut rig) = Rig::new(900.0, 580.0, dark) else { return };
+        let mut w = crate::clipview::ClipViewWin::with(formats());
+        let item = pos2(16.0 + 13.0 + 20.0, 16.0 + 13.0 + 20.0 + 10.0 + 34.0 * pick as f32 + 17.0);
+        let mut steps = click(item);
+        steps.push(vec![]);
+        for ev in steps {
+            rig.frame(ev, |ui, _| w.show(ui, dark));
+        }
+        rig.save(name);
+    }
+}

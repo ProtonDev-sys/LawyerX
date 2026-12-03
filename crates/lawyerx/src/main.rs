@@ -14,6 +14,7 @@ mod appsettings;
 mod appwin;
 mod bind;
 mod colors;
+mod clipview;
 mod commands;
 mod debuglog;
 mod dirindex;

@@ -12,6 +12,7 @@ use std::path::PathBuf;
 pub enum Tool {
     HashChecker,
     DirectoryIndexer,
+    ClipboardViewer,
 }
 
 impl Tool {
@@ -20,6 +21,7 @@ impl Tool {
         match self {
             Tool::HashChecker => "LawyerX - Hash Checker",
             Tool::DirectoryIndexer => "LawyerX - Directory Indexer",
+            Tool::ClipboardViewer => "LawyerX - Clipboard Viewer",
         }
     }
 
@@ -28,6 +30,7 @@ impl Tool {
         match self {
             Tool::HashChecker => (700.0, crate::hashcheck::height(false)),
             Tool::DirectoryIndexer => (980.0, 680.0),
+            Tool::ClipboardViewer => (900.0, 580.0),
         }
     }
 
@@ -36,6 +39,7 @@ impl Tool {
         match self {
             Tool::HashChecker => (700.0, crate::hashcheck::height(false)),
             Tool::DirectoryIndexer => (820.0, 580.0),
+            Tool::ClipboardViewer => (720.0, 460.0),
         }
     }
 }
@@ -101,6 +105,7 @@ impl Out {
 pub struct Tools {
     hash: crate::hashcheck::HashWin,
     dirindex: crate::dirindex::DirIndexWin,
+    clipview: crate::clipview::ClipViewWin,
 }
 
 impl Tools {
@@ -109,6 +114,7 @@ impl Tools {
         match tool {
             Tool::HashChecker => self.hash.show(ui, dark, &mut out),
             Tool::DirectoryIndexer => self.dirindex.show(ui, s, dark, &mut out),
+            Tool::ClipboardViewer => self.clipview.show(ui, dark),
         }
         requests.append(&mut out.requests);
     }
@@ -118,6 +124,7 @@ impl Tools {
         match tool {
             Tool::HashChecker => self.hash = Default::default(),
             Tool::DirectoryIndexer => self.dirindex = Default::default(),
+            Tool::ClipboardViewer => self.clipview = Default::default(),
         }
     }
 
@@ -126,6 +133,7 @@ impl Tools {
         match tool {
             Tool::HashChecker => self.hash.picked(slot, path),
             Tool::DirectoryIndexer => self.dirindex.picked(slot, path),
+            _ => {}
         }
     }
 }

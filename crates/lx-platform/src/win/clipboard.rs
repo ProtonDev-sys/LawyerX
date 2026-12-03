@@ -146,11 +146,11 @@ pub fn init() {
     });
 }
 
-fn owner() -> Option<HWND> {
+pub(crate) fn owner() -> Option<HWND> {
     OWNER.get().filter(|h| **h != 0).map(|h| HWND(*h as *mut _))
 }
 
-fn open(owner: HWND) -> bool {
+pub(crate) fn open(owner: HWND) -> bool {
     open_within(owner, std::time::Duration::from_millis(250))
 }
 

@@ -107,6 +107,147 @@ pub fn cursor_in_window_under() -> Option<(i32, i32)> {
     }
 }
 
+/// One format on the clipboard, read for the Clipboard viewer.
+#[derive(Clone, Debug)]
+pub enum ClipValue {
+    Text(String),
+    Files(Vec<String>),
+    Image(lx_core::Bitmap),
+    /// Raw bytes (cut to `CLIP_BYTES`), shown as hex.
+    Bytes(Vec<u8>),
+    /// A handle that is not memory (a GDI bitmap, a metafile, a palette).
+    Empty,
+}
+
+/// The most bytes of one format the Clipboard viewer reads.
+pub const CLIP_BYTES: usize = 256 * 1024;
+
+/// The name ShareX's viewer gives a standard clipboard format (Avalonia's names for the ones it
+/// knows, ClipboardDataFormats for the rest).
+pub fn clip_format_name(id: u32) -> String {
+    match id {
+        1 => "CF_TEXT".into(),
+        2 => "Bitmap".into(),
+        3 => "CF_METAFILEPICT".into(),
+        4 => "CF_SYLK".into(),
+        5 => "CF_DIF".into(),
+        6 => "CF_TIFF".into(),
+        7 => "CF_OEMTEXT".into(),
+        8 => "DeviceIndependentBitmap".into(),
+        9 => "CF_PALETTE".into(),
+        10 => "CF_PENDATA".into(),
+        11 => "CF_RIFF".into(),
+        12 => "CF_WAVE".into(),
+        13 => "UnicodeText".into(),
+        14 => "CF_ENHMETAFILE".into(),
+        15 => "FileDrop".into(),
+        16 => "CF_LOCALE".into(),
+        17 => "Format17".into(),
+        n => format!("Format{n}"),
+    }
+}
+
+/// Everything on the clipboard, format by format, in the order the clipboard lists them. Only
+/// reads: nothing on the clipboard changes.
+pub fn clipboard_snapshot() -> Result<Vec<(String, ClipValue)>, String> {
+    use windows::Win32::Foundation::HGLOBAL;
+    use windows::Win32::System::DataExchange::{CloseClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardFormatNameW};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    let owner = super::clipboard::owner().ok_or("the clipboard is not ready")?;
+    if !super::clipboard::open(owner) {
+        return Err("another program is using the clipboard".into());
+    }
+    let mut ids = Vec::new();
+    let mut id = 0;
+    loop {
+        id = unsafe { EnumClipboardFormats(id) };
+        if id == 0 {
+            break;
+        }
+        ids.push(id);
+    }
+    let bytes_of = |id: u32, limit: usize| -> Option<Vec<u8>> {
+        unsafe {
+            let h = GetClipboardData(id).ok()?;
+            let h = HGLOBAL(h.0);
+            let p = GlobalLock(h) as *const u8;
+            if p.is_null() {
+                return None;
+            }
+            let size = GlobalSize(h).min(limit);
+            let v = std::slice::from_raw_parts(p, size).to_vec();
+            let _ = GlobalUnlock(h);
+            Some(v)
+        }
+    };
+    let mut out = Vec::new();
+    for id in ids {
+        let name = if id >= 0xC000 {
+            let mut buf = [0u16; 256];
+            let n = unsafe { GetClipboardFormatNameW(id, &mut buf) } as usize;
+            if n == 0 { clip_format_name(id) } else { String::from_utf16_lossy(&buf[..n]) }
+        } else {
+            clip_format_name(id)
+        };
+        let value = match id {
+            13 => bytes_of(id, usize::MAX).map(|b| {
+                let units: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                let end = units.iter().position(|&u| u == 0).unwrap_or(units.len());
+                ClipValue::Text(String::from_utf16_lossy(&units[..end]))
+            }),
+            15 => Some(ClipValue::Files(drop_files())),
+            8 | 17 => bytes_of(id, usize::MAX).map(|b| match super::clipboard::parse_dib(&b) {
+                Some(img) => ClipValue::Image(img),
+                None => ClipValue::Bytes(b.into_iter().take(CLIP_BYTES).collect()),
+            }),
+            // A GDI bitmap: the same picture Windows also offers as a DIB.
+            2 => bytes_of(8, usize::MAX).and_then(|b| super::clipboard::parse_dib(&b)).map(ClipValue::Image).or(Some(ClipValue::Empty)),
+            3 | 9 | 14 | 0x80..=0x8F | 0x200..=0x2FF => Some(ClipValue::Empty),
+            _ if name.eq_ignore_ascii_case("PNG") || name.eq_ignore_ascii_case("image/png") => bytes_of(id, usize::MAX).map(|b| match lx_core::encode::decode_png(&b) {
+                Ok(img) => ClipValue::Image(img),
+                Err(_) => ClipValue::Bytes(b.into_iter().take(CLIP_BYTES).collect()),
+            }),
+            _ => bytes_of(id, CLIP_BYTES).map(ClipValue::Bytes),
+        };
+        out.push((name, value.unwrap_or(ClipValue::Empty)));
+    }
+    unsafe {
+        let _ = CloseClipboard();
+    }
+    Ok(out)
+}
+
+/// The files of the open clipboard's CF_HDROP.
+fn drop_files() -> Vec<String> {
+    use windows::Win32::System::DataExchange::GetClipboardData;
+    use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+    let mut files = Vec::new();
+    unsafe {
+        if let Ok(h) = GetClipboardData(15) {
+            let drop = HDROP(h.0);
+            for i in 0..DragQueryFileW(drop, u32::MAX, None) {
+                let len = DragQueryFileW(drop, i, None) as usize;
+                let mut buf = vec![0u16; len + 1];
+                DragQueryFileW(drop, i, Some(&mut buf));
+                files.push(String::from_utf16_lossy(&buf[..len]));
+            }
+        }
+    }
+    files
+}
+
+/// Empties the clipboard (the Clipboard viewer's Clear).
+pub fn clear_clipboard() {
+    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard};
+    let Some(owner) = super::clipboard::owner() else { return };
+    if super::clipboard::open(owner) {
+        unsafe {
+            let _ = EmptyClipboard();
+            let _ = CloseClipboard();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,6 +267,14 @@ mod tests {
         assert_eq!(of(HashKind::Sha256, b"abc"), "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD");
         assert_eq!(of(HashKind::Sha384, b""), "38B060A751AC96384CD9327EB1B1E36A21FDB71114BE07434C0CC7BF63F6E1DA274EDEBFE76F65FBD51AD2F14898B95B");
         assert_eq!(&of(HashKind::Sha512, b"abc")[..32], "DDAF35A193617ABACC417349AE204131");
+    }
+
+    #[test]
+    fn clipboard_format_names() {
+        assert_eq!(clip_format_name(13), "UnicodeText");
+        assert_eq!(clip_format_name(8), "DeviceIndependentBitmap");
+        assert_eq!(clip_format_name(17), "Format17");
+        assert_eq!(clip_format_name(15), "FileDrop");
     }
 
     #[test]

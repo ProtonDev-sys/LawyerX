@@ -178,6 +178,7 @@ impl Job {
             Job::OpenImageHistory => Cmd::Dialog(Dialog::ImageHistory),
             Job::HashCheck => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::HashChecker)),
             Job::IndexFolder => Cmd::IndexFolder,
+            Job::ClipboardViewer => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::ClipboardViewer)),
             Job::ExitShareX => Cmd::Exit,
             _ => return None,
         })

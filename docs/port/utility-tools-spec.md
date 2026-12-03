@@ -184,3 +184,50 @@ Two ways in:
   menu does in ShareX; a hotkey row's own Tools settings are not used for this window.
 - The `IndexFolder` hotkey indexes on the UI thread after the folder is picked (ShareX uses a worker); LawyerX's
   scan is fast enough that this is not noticed on normal folders.
+
+## 3. Clipboard viewer
+
+Files: `ClipboardViewer/ClipboardViewerWindow.axaml` (`CVW.axaml`), `.axaml.cs`, `ClipboardViewerViewModel.cs`
+(`CVVM`), `ClipboardViewerData.cs` (`CVD`); the snapshot is `ShareX.HelpersLib/Helpers/AvaloniaClipboard.cs:128-169`
+and `ShareX.HelpersLib/ClipboardData.cs`; the image area is `ShareX.Tools/Controls/ImageComparisonSlider.cs` (`ICS`).
+Opened by `TaskHelpers.OpenClipboardViewer` (`ShareX/TaskHelpers.cs:1416-1419`) for the `ClipboardViewer` hotkey task
+and Tools > Clipboard viewer....
+
+### 3.1 Window
+
+- Title "ShareX - Clipboard Viewer"; 900 x 580, min 720 x 460, centred (`CVW.axaml:13-18`). Background
+  `Background.Main`, margin 16, columns `250,*` spacing 12.
+- Left `tool-panel`, rows spacing 10 (`CVW.axaml:35-82`): "Formats" heading with the count at the right ("1
+  format" / "{n} formats", Normal, `Text.Secondary`); a ListBox of format names, items padded 10,8, each a
+  `file-text` icon (`Text.Secondary`) and the name (Normal, ellipsis) 10 apart. With no formats: icon
+  `clipboard-clear` 40 over "No formats", centred, spacing 8.
+- Right `tool-panel` with padding 0 (`CVW.axaml:84-148`): header (margin 12), grid `*,Auto,Auto` spacing 8: the
+  format name (`section-heading`, ellipsis) over its details (Normal, `Text.Secondary`, spacing 2); "Refresh"
+  (icon `refresh`); "Clear" (icon `trash`, enabled with formats). Below (margin 12,0,12,12) a 1 px `Border` box,
+  radius 4, holding: a read-only Consolas text box (padding 12, no wrap) for text; the image control for images;
+  else icon `clipboard-list` 48 over the empty message (max width 360, centred, spacing 10).
+- Details: "Image  |  {w} × {h} px" or "Text  |  {n:N0} characters"; before a format is chosen "Select a format to
+  inspect its contents" and the title "Clipboard content".
+- Empty message: "The clipboard is empty"; with a format chosen "This format contains no previewable content"; if
+  the clipboard cannot be read "Unable to read the clipboard\n{error}".
+
+### 3.2 Behaviour
+
+- Refresh on open and on Refresh: snapshot every format; keep the chosen format when it is still there, else the
+  first (`CVVM:76-108`). Clear empties the clipboard and refreshes (`CVVM:110-115`).
+- Preview (`CVD:76-114`): PNG, `image/png` and `Bitmap` bytes decode as images; `DeviceIndependentBitmap` (CF_DIB)
+  and `Format17` (CF_DIBV5) are converted to images; file lists are the paths, one per line; other raw bytes are
+  `Convert.ToHexString` (upper case, no spaces); strings as they are.
+- Format names (`AvaloniaClipboard.cs:133-142`): text is `UnicodeText`, files `FileDrop`, the bitmap `Bitmap`, CF_DIB
+  `DeviceIndependentBitmap`, CF_DIBV5 `Format17`, registered formats by their names (`PNG`, `HTML Format`, ...).
+- The image (`ICS:245-270`, `ICS:210-240`): scaled to fit the box both up and down, centred, edges rounded to whole
+  pixels, over a checkerboard of 12 px cells #EBEBEB / #CDCDCD. A left click opens the image in ShareX's Image viewer
+  (`CVW.cs:42-49`).
+
+### 3.3 LawyerX
+
+- The snapshot is read with Win32 (`lx_platform::os::tools::clipboard_snapshot`), listing formats in the clipboard's
+  own order. Standard formats Avalonia has no name for show as `CF_TEXT`, `CF_LOCALE`, ... (Avalonia's own names for
+  these are not documented); GDI handles (metafiles, palettes, private formats) have no preview.
+- Raw formats are read up to 256 KB each, so a huge private format cannot stall the window.
+- Clicking the image does nothing: LawyerX has no Image viewer yet (Tools > Image viewer... is greyed out).
