@@ -299,6 +299,30 @@ impl Bitmap {
         out
     }
 
+    /// Straight alpha to premultiplied (colour times alpha), as textures are drawn.
+    pub fn premultiply(&mut self) {
+        for px in self.data.chunks_exact_mut(4) {
+            let a = px[3] as u32;
+            if a < 255 {
+                for c in &mut px[..3] {
+                    *c = ((*c as u32 * a + 127) / 255) as u8;
+                }
+            }
+        }
+    }
+
+    /// Premultiplied alpha back to straight (what files and the clipboard hold).
+    pub fn unpremultiply(&mut self) {
+        for px in self.data.chunks_exact_mut(4) {
+            let a = px[3] as u32;
+            if a > 0 && a < 255 {
+                for c in &mut px[..3] {
+                    *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+                }
+            }
+        }
+    }
+
     pub fn is_opaque(&self) -> bool {
         self.data.chunks_exact(4).all(|px| px[3] == 255)
     }

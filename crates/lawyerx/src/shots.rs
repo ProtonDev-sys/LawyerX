@@ -1146,6 +1146,21 @@ fn shots_editor_clone() {
 
 #[test]
 #[ignore]
+fn shots_editor_insert_image() {
+    use crate::editor::Editor;
+    let Some(mut rig) = Rig::new(1280.0, 720.0, true) else { return };
+    let mut ed = Editor::new(std::sync::Arc::new(fake_window(1000, 560, [0x30, 0x8C, 0xF2, 255])), "test".into(), true);
+    rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    ed.insert_image(fake_window(300, 200, [0xF2, 0x3C, 0x3C, 255]), None);
+    for ev in hover(egui::pos2(640.0, 330.0)) {
+        rig.frame(ev, |ui, gpu| ed.ui(ui, gpu));
+    }
+    rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    rig.save("editor-insert-image.png");
+}
+
+#[test]
+#[ignore]
 fn shots_editor_cursor() {
     use crate::editor::{cursor_picture, Editor};
     use lx_core::annotate::{PictureKind, Pt, Shape, Style};

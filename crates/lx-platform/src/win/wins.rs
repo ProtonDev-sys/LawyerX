@@ -616,6 +616,20 @@ pub fn show_no_activate(hwnd: isize) {
     }
 }
 
+/// The whole monitor (taskbar included) containing `p`, or nearest to it.
+pub fn monitor_rect_at(p: lx_core::Point) -> Option<Rect> {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    unsafe {
+        let mon = MonitorFromPoint(windows::Win32::Foundation::POINT { x: p.x, y: p.y }, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(mon, &mut info).as_bool() {
+            return None;
+        }
+        let r = info.rcMonitor;
+        Some(Rect::from_ltrb(r.left, r.top, r.right, r.bottom))
+    }
+}
+
 /// The usable area (monitor minus taskbar) of the monitor containing `p`.
 pub fn work_area_at(p: lx_core::Point) -> Option<Rect> {
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};

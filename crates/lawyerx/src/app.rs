@@ -4332,6 +4332,29 @@ impl App {
                         return;
                     }
                 }
+                Request::PickImage => {
+                    let Some(w) = self.wins.get(&id) else { continue };
+                    let hwnd = hwnd_of(&w.window).0 as isize;
+                    // The centre of the monitor the pointer is on, in the window's points.
+                    let scale = w.window.scale_factor() as f32;
+                    let origin = w.window.inner_position().map(|p| (p.x, p.y)).unwrap_or((0, 0));
+                    let path = wins::pick_file(hwnd, "Select image", "Image files", "*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.ico;*.tif;*.tiff");
+                    let centre = wins::monitor_rect_at(wins::cursor_pos()).map(|m| {
+                        let c = m.center();
+                        egui::pos2((c.x - origin.0) as f32 / scale, (c.y - origin.1) as f32 / scale)
+                    });
+                    let Some(path) = path else { continue };
+                    let loaded = os::image::load(&path);
+                    if let Some(ed) = self.editors.get_mut(&eid) {
+                        match loaded {
+                            Ok(bmp) => ed.insert_image(bmp, centre),
+                            Err(e) => ed.image_load_failed(&e),
+                        }
+                    }
+                    if let Some(w) = self.wins.get(&id) {
+                        w.window.request_redraw();
+                    }
+                }
                 Request::Transform(t) => {
                     // Annotations go into the image first, so they turn with it.
                     if let Some(flat) = self.export_editor(eid, device) {

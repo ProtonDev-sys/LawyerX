@@ -104,6 +104,17 @@ pub(crate) fn cursor_picture(kind: u8) -> Option<Arc<Bitmap>> {
         .clone()
 }
 
+/// The image as textures draw it: premultiplied alpha (captures are opaque and stay as they
+/// are; a transparent PNG is converted once).
+fn premultiplied(base: Arc<Bitmap>) -> Arc<Bitmap> {
+    if base.is_opaque() {
+        return base;
+    }
+    let mut b = (*base).clone();
+    b.premultiply();
+    Arc::new(b)
+}
+
 /// A picture drawn at exactly its own pixel size.
 fn at_own_size(p: &Bitmap, a: Pt, b: Pt) -> bool {
     ((a.x - b.x).abs() - p.width() as f32).abs() < 0.01 && ((a.y - b.y).abs() - p.height() as f32).abs() < 0.01
@@ -214,7 +225,21 @@ pub enum Request {
     /// Flatten the annotations into the image and rotate or flip it; the host answers with
     /// `replace_base`.
     Transform(Transform),
+    /// The Image tool: pick an image file ("Select image"); the host answers with
+    /// `insert_image`.
+    PickImage,
     Close,
+}
+
+/// Where Insert image puts the incoming image (InsertImageDialogView).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InsertAt {
+    /// Keeps the canvas size.
+    Centre,
+    /// Grows the canvas downward.
+    Below,
+    /// Grows the canvas to the right.
+    Right,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -271,6 +296,11 @@ pub struct Editor {
     spot_blur: Option<(u32, TextureId)>,
     /// Picture annotations' textures, by picture key: [smooth, nearest].
     pictures: HashMap<u64, [TextureId; 2]>,
+    /// An image waiting for the Insert image dialog, and the point (window points) it is
+    /// centred on if put in the centre.
+    pub(crate) insert_pending: Option<(Bitmap, Option<Pos2>)>,
+    /// The canvas as last drawn: where the image is, and the visible area.
+    view: Option<(Xf, ERect)>,
     /// The cursor type picker's previews, by cursor type.
     cursor_previews: HashMap<u8, (TextureId, Vec2)>,
     text: Option<TextEditing>,
@@ -783,6 +813,7 @@ fn text_font_of(st: &Style, scale: f32) -> egui::FontId {
 
 impl Editor {
     pub fn new(base: Arc<Bitmap>, source: String, dark: bool) -> Self {
+        let base = premultiplied(base);
         let doc = Document::new(base.width(), base.height());
         Self {
             base,
@@ -800,6 +831,8 @@ impl Editor {
             spot_blur: None,
             pictures: HashMap::new(),
             cursor_previews: HashMap::new(),
+            insert_pending: None,
+            view: None,
             text: None,
             requests: Vec::new(),
             dark,
@@ -829,9 +862,84 @@ impl Editor {
 
     /// Replaces the image after a rotate or flip (the annotations are already in it). The
     /// previous image and annotations are kept for undo.
-    pub fn replace_base(&mut self, bitmap: Bitmap) {
+    pub fn replace_base(&mut self, mut bitmap: Bitmap) {
+        bitmap.premultiply();
         let fresh = Document::new(bitmap.width(), bitmap.height());
         let old_doc = std::mem::replace(&mut self.doc, fresh);
+        let old_base = std::mem::replace(&mut self.base, Arc::new(bitmap));
+        self.before_transform.push((old_base, old_doc));
+        self.after_transform.clear();
+        self.reset_view();
+    }
+
+    /// An image from the Image tool (EV.II:45-269): through the Insert image dialog when
+    /// ShowInsertImageDialog is on, else in the centre. `centre` is the centre of the monitor
+    /// the pointer is on, in window points.
+    pub fn insert_image(&mut self, mut img: Bitmap, centre: Option<Pos2>) {
+        if img.width() == 0 || img.height() == 0 {
+            return;
+        }
+        img.premultiply();
+        if self.styles.show_insert_dialog {
+            self.insert_pending = Some((img, centre));
+        } else {
+            self.place_image(img, InsertAt::Centre, centre);
+        }
+    }
+
+    /// The picked image could not be read.
+    pub fn image_load_failed(&mut self, error: &str) {
+        self.notify(format!("Failed to load image file.\n{error}"), "image-editor.image");
+    }
+
+    /// Adds the image as a picture at its natural size, selected, with the tool back on Select.
+    pub(crate) fn place_image(&mut self, img: Bitmap, how: InsertAt, centre: Option<Pos2>) {
+        let (w, h) = (img.width() as f32, img.height() as f32);
+        let (ow, oh) = (self.base.width() as f32, self.base.height() as f32);
+        let at = match how {
+            InsertAt::Centre => {
+                // The monitor's centre on the canvas, else the visible canvas's centre;
+                // clamped into the image.
+                let c = self.view.map(|(xf, area)| xf.inv(centre.unwrap_or(area.center()))).unwrap_or(Pt::new(ow / 2.0, oh / 2.0));
+                let c = Pt::new(c.x.clamp(0.0, ow), c.y.clamp(0.0, oh));
+                Pt::new((c.x - w / 2.0).round(), (c.y - h / 2.0).round())
+            }
+            InsertAt::Below => {
+                self.grow_canvas((w - ow).max(0.0) as u32, h as u32);
+                Pt::new(0.0, oh)
+            }
+            InsertAt::Right => {
+                self.grow_canvas(w as u32, (h - oh).max(0.0) as u32);
+                Pt::new(ow, 0.0)
+            }
+        };
+        self.set_tool(Tool::Select);
+        self.doc.checkpoint();
+        let key = self.doc.add_picture(img);
+        let id = self.doc.add(Shape::Picture { a: at, b: Pt::new(at.x + w, at.y + h), key, kind: annotate::PictureKind::Image }, self.style);
+        self.selected = Some(id);
+        self.notify("Image inserted.", "image-editor.image");
+    }
+
+    /// Grows the canvas right and down with transparent pixels; annotations stay where they
+    /// are. Undo goes back to the smaller canvas.
+    fn grow_canvas(&mut self, right: u32, down: u32) {
+        if right == 0 && down == 0 {
+            return;
+        }
+        let (w, h) = (self.base.width() + right, self.base.height() + down);
+        let mut bitmap = Bitmap::new(w, h);
+        for y in 0..self.base.height() {
+            let src = &self.base.bgra()[(y * self.base.width() * 4) as usize..((y + 1) * self.base.width() * 4) as usize];
+            bitmap.bgra_mut()[(y * w * 4) as usize..(y * w * 4) as usize + src.len()].copy_from_slice(src);
+        }
+        let mut doc = Document::new(w, h);
+        doc.copy_pictures_from(&self.doc);
+        for item in self.doc.items() {
+            doc.add(item.shape.clone(), item.style);
+        }
+        doc.set_crop(self.doc.crop());
+        let old_doc = std::mem::replace(&mut self.doc, doc);
         let old_base = std::mem::replace(&mut self.base, Arc::new(bitmap));
         self.before_transform.push((old_base, old_doc));
         self.after_transform.clear();
@@ -1072,6 +1180,16 @@ Size: {w}x{h}"), "image-editor.cut-out");
         }
     }
 
+    /// A moved picture lands on whole pixels, so it stays sharp.
+    fn snap_picture(&mut self, id: u64) {
+        if let Some(Shape::Picture { a, .. }) = self.doc.get(id).map(|i| &i.shape) {
+            let (dx, dy) = (a.x.round() - a.x, a.y.round() - a.y);
+            if dx != 0.0 || dy != 0.0 {
+                self.doc.edit(id, |i| i.shape.translate(dx, dy));
+            }
+        }
+    }
+
     /// The cursor type picker: remembered for the Cursor tool, and a selected cursor takes it.
     fn set_cursor_type(&mut self, kind: u8) {
         self.styles.set_cursor(kind);
@@ -1174,12 +1292,16 @@ Size: {w}x{h}"), "image-editor.cut-out");
         // Before anything reacts to this frame's presses: whether a press or Escape was
         // meant for an open menu, popup, text box or toolbar.
         self.chrome.before_input(ui, self.text.is_some());
-        self.keys(ui);
+        // A modal dialog takes the keys and the pointer.
+        if self.insert_pending.is_none() {
+            self.keys(ui);
+        }
         // The canvas fills the window less an 8 px margin; the toolbars float over it, and the
         // image fits between them.
         let canvas = full.shrink(8.0);
         self.canvas(ui, canvas, &p);
         self.chrome_ui(ui, full);
+        self.insert_dialog(ui, full);
         // Effect textures may have changed during this frame's input handling.
         self.sync_textures(gpu);
     }
@@ -1201,9 +1323,13 @@ Size: {w}x{h}"), "image-editor.cut-out");
             if let Some(at) = resp.interact_pointer_pos() {
                 if let Some(drag) = self.drag.take() {
                     // A right press while drawing cancels the shape (and its undo step).
-                    if let Drag::Create { id, .. } = drag {
-                        self.doc.remove(id);
-                        self.doc.undo();
+                    match drag {
+                        Drag::Create { id, .. } => {
+                            self.doc.remove(id);
+                            self.doc.undo();
+                        }
+                        Drag::Move { id, .. } => self.snap_picture(id),
+                        _ => {}
                     }
                 } else if !self.chrome.press_blocked {
                     self.open_canvas_menu(ui, at);
@@ -1253,6 +1379,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
         let raw = canvas.center() - size / 2.0 + self.pan;
         let origin = pos2((raw.x * ppp).round() / ppp, (raw.y * ppp).round() / ppp);
         let xf = Xf { origin, scale };
+        self.view = Some((xf, canvas));
         let painter = ui.painter().with_clip_rect(canvas);
         let image_rect = ERect::from_min_size(origin, size);
 
@@ -1440,7 +1567,10 @@ Size: {w}x{h}"), "image-editor.cut-out");
             if let Some(start) = origin {
                 let at = xf.inv(start);
                 if panning {
-                    self.drag = Some(Drag::Pan { last: start });
+                    // Only a real drag pans; a click would leave the pan stuck.
+                    if !resp.clicked() {
+                        self.drag = Some(Drag::Pan { last: start });
+                    }
                 } else {
                     self.begin(at, tol, &measure, resp.clicked(), ctrl);
                 }
@@ -1473,7 +1603,8 @@ Size: {w}x{h}"), "image-editor.cut-out");
             self.commit_text();
             return;
         }
-        // A press on a selection handle starts that handle's drag, with any tool.
+        // A press on a selection handle starts that handle's drag, with any tool (a click on
+        // one does nothing).
         if let Some(item) = self.selected.and_then(|id| self.doc.get(id)) {
             let id = item.id;
             let reach = 7.5 + 2.0 * tol / 10.0;
@@ -1481,6 +1612,9 @@ Size: {w}x{h}"), "image-editor.cut-out");
                 Handles::Ends(a, b) => {
                     for (p, first) in [(a, true), (b, false)] {
                         if at.dist(p) <= reach {
+                            if click_only {
+                                return;
+                            }
                             self.doc.checkpoint();
                             self.drag = Some(Drag::Handle { id, first });
                             return;
@@ -1489,6 +1623,9 @@ Size: {w}x{h}"), "image-editor.cut-out");
                 }
                 Handles::Box(mn, mx) => {
                     if let Some(node) = box_nodes(mn, mx).iter().position(|p| at.dist(*p) <= reach) {
+                        if click_only {
+                            return;
+                        }
                         self.doc.checkpoint();
                         self.drag = Some(Drag::Resize { id, node: node as u8, start: (mn, mx), press: at });
                         return;
@@ -1557,6 +1694,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
             // Cursor (EIC:398-425): the picture's top-left at the pointer, its own size, selected;
             // dragging before release moves it.
             Tool::Cursor => {
+                let at = Pt::new(at.x.round(), at.y.round());
                 let kind = self.styles.cursor;
                 if let Some(bmp) = cursor_picture(kind) {
                     self.doc.checkpoint();
@@ -1704,14 +1842,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
 
     fn end_drag(&mut self) {
         match self.drag.take() {
-            // A picture lands on whole pixels, so it stays sharp.
-            Some(Drag::Move { id, .. }) => self.doc.edit(id, |i| {
-                if let Shape::Picture { a, b, .. } = &mut i.shape {
-                    let (dx, dy) = (a.x.round() - a.x, a.y.round() - a.y);
-                    *a = Pt::new(a.x + dx, a.y + dy);
-                    *b = Pt::new(b.x + dx, b.y + dy);
-                }
-            }),
+            Some(Drag::Move { id, .. }) => self.snap_picture(id),
             Some(Drag::Create { id, .. }) => {
                 // ShareX throws a shape away when it is under 5 px both ways (a click is not a
                 // shape; a 2 x 300 line is). Freehand keeps even one point.
@@ -1824,10 +1955,13 @@ Size: {w}x{h}"), "image-editor.cut-out");
             }
         });
         let prims = ctx.tessellate(std::mem::take(&mut output.shapes), 1.0);
-        let result = painter.paint(&mut surface, [0.0, 0.0, 0.0, 1.0], 1.0, &prims, &mut output.textures_delta);
+        // Onto transparent, so a grown canvas stays transparent; out as straight alpha.
+        let result = painter.paint(&mut surface, [0.0, 0.0, 0.0, 0.0], 1.0, &prims, &mut output.textures_delta);
         output.textures_delta.clear();
         result.ok()?;
-        painter.read_offscreen(&surface).ok()
+        let mut out = painter.read_offscreen_alpha(&surface).ok()?;
+        out.unpremultiply();
+        Some(out)
     }
 }
 
@@ -1998,6 +2132,39 @@ mod tests {
         assert_eq!(a, Pt::new(300.0, 200.0));
         rig.editor.undo();
         assert_eq!(rig.editor.doc.items().len(), 1);
+    }
+
+    #[test]
+    fn inserted_images_go_centre_below_or_right() {
+        let mut rig = rig!(white());
+        let red = || Bitmap::filled(100, 50, [0, 0, 255, 255]);
+        rig.editor.insert_image(red(), Some(screen(150.0, 100.0)));
+        assert!(rig.editor.insert_pending.is_some(), "the dialog asks first");
+        // Centre: on the given point.
+        let (img, centre) = rig.editor.insert_pending.take().unwrap();
+        rig.editor.place_image(img, InsertAt::Centre, centre);
+        assert_eq!(rig.editor.tool, Tool::Select);
+        let Shape::Picture { a, b, kind, .. } = rig.editor.doc.items()[0].shape else { panic!() };
+        assert_eq!((a, b, kind), (Pt::new(100.0, 75.0), Pt::new(200.0, 125.0), annotate::PictureKind::Image));
+        assert!(is_red(rig.export().pixel(150, 100)));
+        // Below: the canvas grows by its height (and its extra width, if wider).
+        rig.editor.place_image(Bitmap::filled(500, 50, [0, 0, 255, 255]), InsertAt::Below, None);
+        assert_eq!((rig.editor.base.width(), rig.editor.base.height()), (500, 350));
+        assert_eq!(rig.editor.doc.items().len(), 2, "earlier annotations stay");
+        let Shape::Picture { a, .. } = rig.editor.doc.items()[1].shape else { panic!() };
+        assert_eq!(a, Pt::new(0.0, 300.0));
+        // Right side.
+        rig.frame(vec![]);
+        rig.editor.place_image(red(), InsertAt::Right, None);
+        assert_eq!((rig.editor.base.width(), rig.editor.base.height()), (600, 350));
+        let out = rig.export();
+        assert!(is_red(out.pixel(550, 20)));
+        assert_eq!(out.pixel(450, 200)[3], 0, "the new canvas is transparent");
+        // Undo goes back through the canvas growth.
+        for _ in 0..4 {
+            rig.editor.undo();
+        }
+        assert_eq!((rig.editor.base.width(), rig.editor.base.height()), (400, 300));
     }
 
     #[test]

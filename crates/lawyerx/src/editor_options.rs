@@ -35,6 +35,8 @@ pub(super) struct ToolStyles {
     pub spotlight: Style,
     /// The cursor type (CursorType), as `annotate::CURSOR_TYPES` lists them.
     pub cursor: u8,
+    /// Ask where an incoming image goes (ShowInsertImageDialog; read only here).
+    pub show_insert_dialog: bool,
     /// The tool the editor opens with (LastUsedAnnotationTool).
     pub last_tool: Tool,
     /// Something changed that should be written back.
@@ -158,7 +160,8 @@ impl ToolStyles {
         let last_tool = TOOL_NAMES.iter().find(|(_, n)| *n == last).map(|(t, _)| *t).unwrap_or(Tool::Rect);
         let cursor_name = text("CursorType", "Default");
         let cursor = annotate::CURSOR_TYPES.iter().position(|(n, _)| *n == cursor_name).map(|k| k as u8).unwrap_or(annotate::DEFAULT_CURSOR);
-        Self { shape, text: text_style, step, highlight: [hl[0], hl[1], hl[2]], magnify, spotlight, cursor, last_tool, changed: false }
+        let show_insert_dialog = flag("ShowInsertImageDialog", true);
+        Self { shape, text: text_style, step, highlight: [hl[0], hl[1], hl[2]], magnify, spotlight, cursor, show_insert_dialog, last_tool, changed: false }
     }
 
     /// Writes the fields back into ImageEditorOptions (other fields are kept).

@@ -267,7 +267,16 @@ impl Painter {
     }
 
     /// Reads an offscreen surface back as a bitmap.
+    /// The surface's pixels, opaque (screenshots in tests).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn read_offscreen(&self, surface: &Surface) -> Result<lx_core::Bitmap> {
+        let mut out = self.read_offscreen_alpha(surface)?;
+        out.make_opaque();
+        Ok(out)
+    }
+
+    /// The surface's pixels with their alpha as drawn (premultiplied).
+    pub fn read_offscreen_alpha(&self, surface: &Surface) -> Result<lx_core::Bitmap> {
         let Some(tex) = &surface.offscreen else { return Err(windows::core::Error::from(windows::Win32::Foundation::E_UNEXPECTED)) };
         let [w, h] = surface.size;
         let desc = D3D11_TEXTURE2D_DESC {
@@ -298,7 +307,6 @@ impl Painter {
             }
             self.ctx.Unmap(&staging, 0);
         }
-        out.make_opaque();
         Ok(out)
     }
 

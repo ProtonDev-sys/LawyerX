@@ -87,7 +87,7 @@ pub(super) const ITEMS: &[ItemInfo] = &[
 
 /// Items that work in LawyerX (the rest are greyed: "Not in LawyerX yet").
 fn live(i: &ItemInfo) -> bool {
-    i.tool.is_some() || matches!(i.item, Item::File | Item::ImageEffects)
+    i.tool.is_some() || matches!(i.item, Item::File | Item::ImageEffects | Item::Image)
 }
 
 // Menu actions.
@@ -427,6 +427,8 @@ impl Editor {
                             effects_anchor = Some(pos2(r.min.x, r.max.y + 4.0));
                             effects_button = Some(r);
                         }
+                        // Image is not a tool: it asks for a file (MVM:1142-1147).
+                        Item::Image if clicked => self.requests.push(Request::PickImage),
                         _ if clicked => chosen = i.tool,
                         _ => {}
                     }
@@ -710,6 +712,73 @@ impl Editor {
             }
         }
         self.tool
+    }
+
+    /// The Insert image dialog (InsertImageDialogView): the modal scrim, a 380-wide panel with
+    /// a header ("Insert image" and a close button) and three 58-high choices.
+    pub(super) fn insert_dialog(&mut self, ui: &mut egui::Ui, full: ERect) {
+        if self.insert_pending.is_none() {
+            return;
+        }
+        let sx = Sx::of(self.dark);
+        let mut choice = None;
+        let mut cancel = false;
+        egui::Area::new(ui.scope_id().with("insert-image")).order(egui::Order::Foreground).fixed_pos(full.min).fade_in(false).constrain(false).show(ui.ctx(), |ui| {
+            let p = ui.painter().clone();
+            // The scrim takes every press outside the panel.
+            let _ = ui.interact(full, ui.scope_id().with("scrim"), Sense::click_and_drag());
+            p.rect_filled(full, 0.0, Color32::from_black_alpha(0x80));
+            let (w, header) = (380.0, 48.0);
+            let body = 20.0 + 3.0 * 58.0 + 2.0 * 12.0 + 20.0;
+            let panel = ERect::from_center_size(full.center(), vec2(w, header + body));
+            let shadow = egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(0x50) };
+            p.add(shadow.as_shape(panel, CornerRadius::same(4)));
+            p.rect_filled(panel, CornerRadius::same(4), sx.bg_panel);
+            let _ = ui.interact(panel, ui.scope_id().with("panel"), Sense::click());
+            let head = ERect::from_min_size(panel.min, vec2(w, header));
+            p.rect_filled(head, CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, sx.bg_toolbar);
+            p.line_segment([head.left_bottom(), head.right_bottom()], Stroke::new(1.0, sx.border));
+            p.text(pos2(head.min.x + 14.0, head.center().y), Align2::LEFT_CENTER, "Insert image", theme::ui(15.0), sx.text);
+            let close = ERect::from_min_size(pos2(head.max.x - 14.0 - 32.0, head.center().y - 16.0), vec2(32.0, 32.0));
+            let resp = ui.interact(close, ui.scope_id().with("close"), Sense::click());
+            if resp.hovered() {
+                p.rect_filled(close, CornerRadius::same(4), sx.control_hover);
+            }
+            crate::icons::modern(&p, "app.close", close, 16.0, sx.text);
+            cancel |= resp.clicked();
+            let items = [
+                (InsertAt::Centre, "app.locate", "Insert image in the center", "Keeps the current canvas size."),
+                (InsertAt::Below, "app.arrow-down-to-line", "Insert image below", "Expands the canvas downward before adding the image."),
+                (InsertAt::Right, "app.arrow-right-to-line", "Insert image on right side", "Expands the canvas to the right before adding the image."),
+            ];
+            let mut y = head.max.y + 20.0;
+            for (how, icon, title, desc) in items {
+                let r = ERect::from_min_size(pos2(panel.min.x + 20.0, y), vec2(w - 40.0, 58.0));
+                let resp = ui.interact(r, ui.scope_id().with(("choice", how as u8)), Sense::click());
+                p.rect_filled(r, CornerRadius::same(4), if resp.hovered() { sx.control_hover } else { sx.control });
+                p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+                crate::icons::modern(&p, icon, ERect::from_min_size(pos2(r.min.x + 14.0, r.center().y - 9.0), vec2(18.0, 18.0)), 18.0, sx.text);
+                let tx = r.min.x + 14.0 + 18.0 + 12.0;
+                p.text(pos2(tx, r.center().y - 1.0), Align2::LEFT_BOTTOM, title, theme::ui(13.0), sx.text);
+                p.text(pos2(tx, r.center().y + 1.0), Align2::LEFT_TOP, desc, theme::ui(11.0), sx.text_secondary);
+                if resp.clicked() {
+                    choice = Some(how);
+                }
+                y = r.max.y + 12.0;
+            }
+            p.rect_stroke(panel, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+        });
+        if ui.input(|i| i.key_pressed(Key::Escape)) {
+            cancel = true;
+            self.chrome.esc_used = true;
+        }
+        if let Some(how) = choice {
+            if let Some((img, centre)) = self.insert_pending.take() {
+                self.place_image(img, how, centre);
+            }
+        } else if cancel {
+            self.insert_pending = None;
+        }
     }
 
     /// The cursor type the picker shows: a selected cursor's, else the remembered one.
@@ -1173,7 +1242,11 @@ impl Editor {
             if !cmd && !shift && !alt {
                 for t in ITEMS {
                     if live(t) && t.keys.iter().any(|k| i.key_pressed(*k)) {
-                        tool = t.tool;
+                        if t.item == Item::Image {
+                            requests.push(Request::PickImage);
+                        } else {
+                            tool = t.tool;
+                        }
                     }
                 }
             }
