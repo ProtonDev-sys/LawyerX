@@ -43,8 +43,13 @@ fn main() {
         eprintln!("development build: start it with tools/dev.ps1 (LAWYERX_HOME is not set)");
         return;
     }
-    let command = std::env::args().nth(1).and_then(|a| app::command::parse(&a));
-    // `lawyerx --edit-file <file>` and friends carry a path.
+    // Per-user install and uninstall, built in (see lx_platform::os::install).
+    match std::env::args().nth(1).as_deref() {
+        Some("--install") => return install(),
+        Some("--uninstall") => return uninstall(),
+        _ => {}
+    }
+    let command = std::env::args().nth(1).and_then(|a| app::command::parse(&a));    // `lawyerx --edit-file <file>` and friends carry a path.
     let path = command.filter(|c| app::command::takes_path(*c)).and_then(|_| std::env::args_os().nth(2)).map(std::path::PathBuf::from)
         // The resident instance has its own working directory: send an absolute path.
         .map(|p| std::path::absolute(&p).unwrap_or(p));
@@ -95,5 +100,38 @@ fn main() {
     let mut app = app::App::new(proxy, start, gfx_init);
     if let Err(e) = event_loop.run_app(&mut app) {
         log::error!("event loop ended with an error: {e}");
+    }
+}
+
+fn message(text: &str, error: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK};
+    let (t, c) = (windows::core::HSTRING::from(text), windows::core::HSTRING::from("LawyerX"));
+    unsafe {
+        MessageBoxW(None, &t, &c, MB_OK | if error { MB_ICONERROR } else { MB_ICONINFORMATION });
+    }
+}
+
+/// `lawyerx --install`: copies itself into the user's programs folder, adds it to the Start
+/// menu and Windows' installed apps, and starts the installed copy.
+fn install() {
+    match lx_platform::os::install::install(env!("CARGO_PKG_VERSION")) {
+        Ok(exe) => {
+            let started = std::process::Command::new(&exe).spawn().is_ok();
+            message(&format!("LawyerX is installed in {}.\n\nIt is in the Start menu{}. Remove it any time from Windows Settings > Apps.", exe.parent().map(|d| d.display().to_string()).unwrap_or_default(), if started { " and is running now (tray icon)" } else { "" }), false);
+        }
+        Err(e) => message(&format!("LawyerX could not be installed: {e}"), true),
+    }
+}
+
+/// `lawyerx --uninstall`: quits the running copy and removes the program, its shortcut and
+/// its registrations. Settings and history stay.
+fn uninstall() {
+    lx_platform::os::ipc::set_scope(&settings::home().to_string_lossy());
+    if lx_platform::os::ipc::send(app::command::QUIT) {
+        std::thread::sleep(std::time::Duration::from_millis(800));
+    }
+    match lx_platform::os::install::uninstall() {
+        Ok(()) => message(&format!("LawyerX has been removed.\n\nYour settings and history are kept in {}.", settings::home().display()), false),
+        Err(e) => message(&format!("LawyerX could not be removed completely: {e}"), true),
     }
 }

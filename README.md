@@ -35,6 +35,12 @@ has the measurement.
 4. **Native where it matters.** Capture, clipboard, OCR and recording use each OS's own APIs.
 5. **Power without clutter.** Advanced behaviour exists, but you meet it only when you look for it.
 
+## Install
+
+`lawyerx.exe --install` copies LawyerX to `%LOCALAPPDATA%\Programs\LawyerX`, adds it to the Start menu
+and to Windows' installed apps (for your account only, no admin rights), and starts it. Remove it from
+Windows Settings > Apps, or with `lawyerx.exe --uninstall`; settings and history are kept.
+
 ## Build and run
 
 ```

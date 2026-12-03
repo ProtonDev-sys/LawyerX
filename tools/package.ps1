@@ -2,7 +2,8 @@
 Builds a portable LawyerX package: dist\LawyerX-<version>-windows-x64.zip containing
 lawyerx.exe, lx.exe, README.md and LICENSE.
 
-Unzip anywhere and run lawyerx.exe. To keep settings and history next to the program
+Unzip anywhere and run lawyerx.exe, or run `lawyerx.exe --install` to install it for the current
+user (Start menu, Windows' installed apps). To keep settings and history next to the program
 (a USB stick, for example), create an empty folder named `data` beside lawyerx.exe.
 #>
 $ErrorActionPreference = 'Stop'

@@ -78,6 +78,12 @@ listed under "Numbers from the log" turn this session into measurements.
     (Show more options on Windows 11): Edit with LawyerX opens it in the editor, Pin with LawyerX
     pins it. Untick the option: the entries are gone.
 
+## Install
+
+22b. Run `target\release\lawyerx.exe --install`: a message says where it went; LawyerX is in the Start
+    menu and in Settings > Apps > Installed apps, and is running from the new folder. Uninstall it
+    from Settings > Apps: the shortcut and the folder are gone, `%APPDATA%\LawyerX` is still there.
+
 ## Benchmark
 
 23. With LawyerX and ShareX both quit, run `.\bench\compare.ps1 -Run` and leave the machine alone
