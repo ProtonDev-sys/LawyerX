@@ -315,21 +315,32 @@ In the running app, before that fix (one monitor):
 | Idle, 4-6 s after start | 44 MB / 29 MB |
 | After a capture, card closed | 72 MB / 58 MB |
 | Editor open on a 2560x1440 capture | 103 MB / 106 MB |
+## Head-to-head with ShareX 22.5.0
+
+Measured 2026-12-03 with `bench/compare.ps1 -Run` (report: `bench/results/compare-2026-12-03-1727.md`):
+i5-14600K, RX 6750 XT, three 2560x1440 monitors at 125%. Both apps are triggered the same way,
+through their own command line, and timed by Windows (compositor present times, clipboard
+sequence number), not by themselves. ShareX ran with `-sandbox`. Medians of 15 runs.
+
+| Action | LawyerX | ShareX | LawyerX is |
+|---|---|---|---|
+| Command to region overlay on all 3 monitors | 21.5 ms | 176.0 ms | 8.2x faster |
+| Command to overlay on the first monitor | 2.8 ms | 7.0 ms | 2.5x faster |
+| Selection release to image on clipboard | 3.4 ms | 95.4 ms (8 of 15 runs; 7 never changed the clipboard within 5 s) | 28x faster |
+| Memory while idle (working set) | 71 MB | 416 MB | 5.9x smaller |
+| CPU used in 10 s idle | 0 ms | 219 ms | |
+| Hotkey to overlay on all 3 monitors | 9.1 ms | not measured (sandboxed ShareX keeps default hotkeys) | |
+
+Not like for like, so not compared: LawyerX's launch to ready (median 112 ms) against ShareX's cold
+start straight into a region capture (304 ms to the overlay on every monitor, one run).
+
+The 5x goal holds for what a user waits on (the overlay on every screen, the clipboard) and for
+memory. The first monitor alone is 2.5x: both apps show it within a few milliseconds, near what the
+harness can tell apart. ShareX's missed clipboard runs are worth a look: the harness drags the same
+way for both apps, so ShareX may want a slower drag; its 8 good runs are the number used.
+
 ## Not measured yet
 
-- **Head-to-head with ShareX 22.5.0.** Ready to run as one command when nothing else uses the
-  screens. With ShareX and LawyerX both quit, run:
-
-  ```powershell
-  .\bench\compare.ps1 -Run
-  ```
-
-  Without `-Run` it only checks and prints the plan. It triggers both apps the same way, through
-  their own command line, and times them by the compositor and the clipboard, not by the apps.
-  ShareX runs with `-sandbox` and uploads are blocked during the run. The report goes to
-  `bench/results/compare-<date>.md`. Until it has run, LawyerX makes no speed claim against ShareX.
-- Hotkey to overlay with all three monitors, externally timed.
-- Selection release to clipboard, externally timed.
 - Selection frame pacing while dragging.
 - HDR, mixed DPI, rotated monitors, monitors on two GPUs: none available on the reference machine
   in its current setup.

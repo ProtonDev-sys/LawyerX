@@ -52,6 +52,25 @@ mod win {
 
     type Res<T> = std::result::Result<T, String>;
 
+    /// Starts a program that may stay running (ShareX's first launch) without handing it any
+    /// of this process's handles. `std::process::Command` lets the child inherit every
+    /// inheritable handle, the caller's output pipe included, and a script reading that pipe
+    /// then waits for as long as the program runs.
+    fn launch_detached(exe: &str, args: &[String]) -> Res<()> {
+        use windows::Win32::System::Threading::{CreateProcessW, DETACHED_PROCESS, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW};
+        let quote = |s: &str| format!("\"{}\"", s.replace('"', "\\\""));
+        let mut line: Vec<u16> = std::iter::once(quote(exe)).chain(args.iter().map(|a| quote(a))).collect::<Vec<_>>().join(" ").encode_utf16().chain(Some(0)).collect();
+        // Empty standard handles, so Windows does not copy ours into the child either.
+        let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, dwFlags: STARTF_USESTDHANDLES, ..Default::default() };
+        let mut pi = PROCESS_INFORMATION::default();
+        unsafe {
+            CreateProcessW(None, Some(windows::core::PWSTR(line.as_mut_ptr())), None, None, false, DETACHED_PROCESS, None, None, &si, &mut pi).map_err(|e| format!("{exe}: {e}"))?;
+            let _ = CloseHandle(pi.hThread);
+            let _ = CloseHandle(pi.hProcess);
+        }
+        Ok(())
+    }
+
     fn qpc() -> i64 {
         let mut v = 0;
         unsafe {
@@ -287,7 +306,7 @@ mod win {
                 Trigger::Keys(k) => Ok(press(k)),
                 Trigger::Launch { exe, args } => {
                     let t = qpc();
-                    std::process::Command::new(exe).args(args).spawn().map_err(|e| format!("{exe}: {e}"))?;
+                    launch_detached(exe, args)?;
                     Ok(t)
                 }
             }
