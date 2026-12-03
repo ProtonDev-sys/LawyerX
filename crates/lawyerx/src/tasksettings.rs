@@ -222,9 +222,9 @@ pub const AFTER_UPLOAD_INFO: &[(&str, &str, &str)] = &[
 
 /// The after capture tasks LawyerX carries out; the others are listed greyed out.
 pub const AFTER_CAPTURE_DONE: &[&str] = &[
-    "ShowAfterCaptureWindow", "BeautifyImage", "AnnotateImage", "CopyImageToClipboard", "PinToScreen", "SaveImageToFile", "SaveImageToFileWithDialog", "SaveThumbnailImageToFile", "PerformActions", "CopyFileToClipboard", "CopyFilePathToClipboard", "CopyFolderPathToClipboard", "ShowInExplorer", "DoOCR", "UploadImageToHost", "DeleteFile",
+    "ShowAfterCaptureWindow", "BeautifyImage", "AnnotateImage", "CopyImageToClipboard", "PinToScreen", "SaveImageToFile", "SaveImageToFileWithDialog", "SaveThumbnailImageToFile", "PerformActions", "CopyFileToClipboard", "CopyFilePathToClipboard", "CopyFolderPathToClipboard", "ShowInExplorer", "DoOCR", "UploadImageToHost", "DeleteFile", "ShowBeforeUploadWindow",
 ];
-pub const AFTER_UPLOAD_DONE: &[&str] = &["CopyURLToClipboard", "OpenURL"];
+pub const AFTER_UPLOAD_DONE: &[&str] = &["CopyURLToClipboard", "OpenURL", "ShowAfterUploadWindow"];
 
 /// Every field `TaskView` reads. The settings window greys out the rest.
 pub const HONOURED: &[&str] = &[
@@ -273,6 +273,8 @@ pub const HONOURED: &[&str] = &[
     "CaptureSettings.ScreenRecordAskConfirmationOnAbort",
     "UploadSettings.NameFormatPattern",
     "UploadSettings.NameFormatPatternActiveWindow",
+    "ImageSettings.FileExistAction",
+    "AdvancedSettings.AutoCloseAfterUploadForm",
 ];
 
 pub fn honoured(path: &str) -> bool {
@@ -356,6 +358,8 @@ pub struct TaskView {
     pub save_as: bool,
     /// "Perform actions": the active actions, run on the saved file in order.
     pub actions: Vec<crate::pipeline::ExternalProgram>,
+    /// ImageSettings.FileExistAction: Ask, Overwrite, UniqueName or Cancel.
+    pub file_exist: String,
 }
 
 impl TaskView {
@@ -416,6 +420,7 @@ impl TaskView {
             custom_region: parse_rect(doc.str("CaptureSettings.CaptureCustomRegion")),
             custom_window: doc.str("CaptureSettings.CaptureCustomWindow").to_string(),
             save_as: has("SaveImageToFileWithDialog"),
+            file_exist: doc.str("ImageSettings.FileExistAction").to_string(),
             actions: if has("PerformActions") {
                 doc.get("ExternalPrograms").and_then(|v| v.as_array()).map(|a| a.iter().map(crate::pipeline::ExternalProgram::of).filter(|p| p.active).collect()).unwrap_or_default()
             } else {

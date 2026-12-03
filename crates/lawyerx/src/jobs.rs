@@ -5,6 +5,7 @@
 use crate::app::Action;
 use crate::commands::{Cmd, Dialog, RecordArea};
 use crate::settings::CaptureKind;
+use crate::uploadwins::UpCmd;
 use serde::{Deserialize, Serialize};
 
 // The names are ShareX's, so settings and ShareX's HotkeysConfig.json read the same.
@@ -180,6 +181,12 @@ impl Job {
             Job::ExitShareX => Cmd::Exit,
             Job::ToggleTrayMenu => Cmd::ShowTrayMenu,
             Job::ToggleActionsToolbar => Cmd::ToggleActionsToolbar,
+            Job::FolderUpload => Cmd::Upload(UpCmd::Folder),
+            Job::ClipboardUploadWithContentViewer => Cmd::Upload(UpCmd::ClipboardViewer),
+            Job::UploadText => Cmd::Upload(UpCmd::Text),
+            Job::UploadURL => Cmd::Upload(UpCmd::Url),
+            Job::DragDropUpload => Cmd::Upload(UpCmd::DragDrop),
+            Job::ShortenURL => Cmd::Upload(UpCmd::Shorten),
             _ => return None,
         })
     }
