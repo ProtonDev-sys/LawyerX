@@ -11,7 +11,8 @@ Updated 2026-12-03.
   pointer, drag across monitors, size badge, magnifier with colour readout, guides, key hints.
 - Active-window and all-screens capture without an overlay.
 - Clipboard copy (CF_DIB immediately, PNG on demand) and PNG save to `Pictures/LawyerX/YYYY-MM`.
-- Post-capture card: thumbnail in the corner, never takes focus, hidden from later captures.
+- Post-capture card: thumbnail in the corner, never takes focus, hidden from later captures. Drag it
+  into another app to drop the file there.
 - Editor: arrow, line, rectangle, ellipse, pen, highlighter, text, step numbers, blur, pixelate,
   redact, crop, select and move, undo and redo, zoom and pan. Export is rendered by the same code
   that draws the screen. Copy text from the image; find sensitive information and redact it.
@@ -39,15 +40,21 @@ Updated 2026-12-03.
   input against a real Direct3D device, rendering offscreen, and assert on exported pixels.
 - Every window has been looked at on the left monitor of the reference machine, started through
   `tools/dev.ps1` so it took no focus and no real input.
-- Independent code review (2026-12-03) found 9 defects; all confirmed ones are fixed.
-- **Not yet exercised by hand:** real mouse dragging in the overlay and editor, keyboard focus
-  in the overlay, three monitors at once, and the real default hotkeys. The machine was in use.
+- Two independent code reviews (2026-12-03): 9 and 16 findings. Every confirmed defect is fixed,
+  and so are most of the plausible ones.
+- Every main-window page, the editor and the palette are rendered offscreen in both themes by the
+  tests and checked by eye.
+- **Not yet exercised by hand**, because the machine was in use by other work:
+  - real mouse dragging in the overlay, the editor, pins, and dragging the card out;
+  - keyboard focus in the overlay, and the overlay on three monitors at once;
+  - the real default hotkeys;
+  - recording with audible system sound;
+  - the ShareX comparison (`bench/compare.ps1 -Run`).
 
 ## Next, in order
 
 1. Run `bench/compare.ps1 -Run` (head-to-head with ShareX) when every screen can be used.
 2. Colour picker mode, ruler, capture delay.
-4. Drag the capture card into other apps.
 5. HDR capture path (FP16 duplication, tone-map with the display's SDR white level).
 6. Installer, executable icon, update check that is off by default.
 7. macOS and Linux backends (see platforms.md).
