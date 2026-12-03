@@ -1,4 +1,5 @@
-//! ShareX's Icon converter (`IconConverterService.cs`, spec section 7), byte for byte: each
+//! ShareX's Icon converter (`IconConverterService.cs`, spec section 7), the same file structure
+//! byte for byte (pixel values can differ slightly, see spec section 9): each
 //! size fitted into a transparent square, 256 as PNG, the others as BMP DIBs with an AND mask;
 //! 32 bit colour, or 8 bit on a fixed 6 x 7 x 6 palette.
 
