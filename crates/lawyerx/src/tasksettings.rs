@@ -244,6 +244,7 @@ pub const HONOURED: &[&str] = &[
     "CaptureSettings.ScreenshotDelay",
     "CaptureSettings.CaptureCustomRegion",
     "ExternalPrograms",
+    "AdvancedSettings.RegionCaptureDisableAnnotation",
     "CaptureSettings.ScreenRecordFPS",
     "CaptureSettings.GIFFPS",
     "CaptureSettings.ScreenRecordShowCursor",
