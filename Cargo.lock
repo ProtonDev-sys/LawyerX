@@ -1260,6 +1260,7 @@ dependencies = [
  "lx-core",
  "windows",
  "windows-core",
+ "windows-numerics",
 ]
 
 [[package]]

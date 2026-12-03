@@ -17,6 +17,7 @@ log.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.61"
+windows-numerics = "0.2"
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.61"
@@ -35,7 +36,10 @@ features = [
     "Security_Cryptography",
     "Storage_Streams",
     "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_Direct3D",
+    "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Direct3D_Fxc",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dwm",

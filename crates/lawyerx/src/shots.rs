@@ -1198,6 +1198,25 @@ fn shots_custom_uploaders() {
 
 #[test]
 #[ignore]
+fn shots_editor_emoji() {
+    use crate::editor::{EmojiPicker, Editor};
+    let Some(mut rig) = Rig::new(1280.0, 720.0, true) else { return };
+    let mut ed = Editor::new(std::sync::Arc::new(fake_window(1000, 560, [0x30, 0x8C, 0xF2, 255])), "test".into(), true);
+    ed.insert_emoji("1f60d", None);
+    ed.emoji = Some(EmojiPicker::default());
+    for _ in 0..12 {
+        rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    }
+    rig.save("editor-emoji-picker.png");
+    ed.emoji = None;
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    }
+    rig.save("editor-emoji.png");
+}
+
+#[test]
+#[ignore]
 fn shots_editor_insert_image() {
     use crate::editor::Editor;
     let Some(mut rig) = Rig::new(1280.0, 720.0, true) else { return };

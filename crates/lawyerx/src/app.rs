@@ -2670,6 +2670,9 @@ impl App {
                 let painter = &self.painters[win.device];
                 let surface = &mut win.surface;
                 let mut editor = self.editors.get_mut(eid);
+                if let Some(ed) = editor.as_deref_mut() {
+                    ed.window_origin = win.window.inner_position().ok().map(|p| (p.x, p.y));
+                }
                 win.egui.run_ui(raw, |ui| {
                     if let Some(ed) = editor.as_deref_mut() {
                         let mut gpu = Gpu { painter, surface: &mut *surface };
