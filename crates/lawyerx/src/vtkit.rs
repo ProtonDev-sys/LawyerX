@@ -539,6 +539,11 @@ impl SaveGate {
         self.pending = true;
     }
 
+    /// An edit is waiting to be saved.
+    pub fn pending(&self) -> bool {
+        self.pending
+    }
+
     /// True when the settings should be saved now.
     pub fn due(&mut self, ctx: &egui::Context) -> bool {
         if self.pending && !ctx.text_edit_focused() {

@@ -119,23 +119,29 @@ impl VideoPlayerWin {
         self.status = format!("Windows could not play this video. Check that Windows supports its format and that the Windows media components are installed. {e}");
     }
 
+    /// ShareX's IsPlaybackRequested: playing, or about to play again after a seek.
+    fn requested(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.peek(|s| s.play_requested))
+    }
+
     fn toggle_play(&mut self) {
-        let Some(p) = &self.player else { return };
         if !self.has_video() {
             return;
         }
-        if self.playing {
+        let requested = self.requested();
+        let Some(p) = &self.player else { return };
+        if requested {
             p.pause();
             self.playing = false;
         } else {
             p.play();
-            self.playing = true;
         }
     }
 
+    /// Position setter (VPVM:164-171): a seek that keeps playing if playback was asked for.
     fn seek_to(&mut self, t: f64) {
+        let resume = !self.seeking && self.requested();
         let Some(p) = &self.player else { return };
-        let resume = !self.seeking && self.playing;
         self.position = t.clamp(0.0, self.duration);
         p.seek(self.position);
         if resume {
@@ -170,13 +176,13 @@ impl VideoPlayerWin {
             self.status.clear();
             // The player starts playing once it has opened.
             p.play();
-            self.playing = true;
         }
+        // The engine's position, or the one asked for while a seek is on its way.
         if !self.seeking && loaded {
             self.position = position;
         }
         if loaded {
-            self.playing = playing || (self.playing && p.peek(|s| s.busy));
+            self.playing = playing;
         }
         if serial != self.serial {
             self.serial = serial;
@@ -306,16 +312,26 @@ impl VideoPlayerWin {
         let mut pos = self.position;
         let resp = k::slider(ui, sx, seek_r, "vp-seek", &mut pos, 0.0, self.duration.max(0.001), 0.0, has);
         let resp = resp.on_hover_text("Playback position");
-        if resp.drag_started() || (resp.is_pointer_button_down_on() && !self.seeking && has) {
-            // BeginSeek: pause, and play again afterwards if it was playing.
+        if resp.clicked() && !self.seeking && has {
+            // A click without a drag: one seek there.
+            self.seek_to(pos);
+            self.last_interaction = now;
+        } else if resp.drag_started() || (resp.is_pointer_button_down_on() && !self.seeking && has) {
+            // BeginSeek: pause, and play again afterwards if playback was asked for.
+            self.resume_after_seek = self.requested();
             self.seeking = true;
-            self.resume_after_seek = self.playing;
             if let Some(pl) = &self.player {
                 pl.pause();
             }
             self.playing = false;
         }
         if self.seeking {
+            // The picture follows the drag (OnPositionChanged seeks while seeking).
+            if (pos - self.position).abs() > 1e-6 {
+                if let Some(pl) = &self.player {
+                    pl.seek(pos);
+                }
+            }
             self.position = pos;
             self.last_interaction = now;
             if !ui.input(|i| i.pointer.primary_down()) {
@@ -325,7 +341,6 @@ impl VideoPlayerWin {
                     pl.seek(self.position);
                     if self.resume_after_seek {
                         pl.play();
-                        self.playing = true;
                     }
                 }
                 self.resume_after_seek = false;

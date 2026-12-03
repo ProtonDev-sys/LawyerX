@@ -12,7 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::{implement, Interface, BSTR};
 use windows::Win32::Foundation::{HANDLE, HMODULE, RECT};
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Foundation::S_OK;
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Media::MediaFoundation::*;
@@ -35,8 +36,20 @@ pub struct State {
     /// The newest frame and its number (it changes when a new frame arrives).
     pub frame: Option<Arc<Bitmap>>,
     pub frame_serial: u64,
-    /// A seek or frame step is still being carried out.
+    /// A seek or frame step is being carried out by the engine.
     pub busy: bool,
+    /// Seeks and steps asked for that the engine has not taken yet.
+    pub queued: u32,
+    /// Playback has been asked for (ShareX's IsPlaybackRequested): true from Play until Pause,
+    /// a seek, a step or the end.
+    pub play_requested: bool,
+}
+
+impl State {
+    /// A seek or step is on its way: the position shown is the one asked for.
+    pub fn seeking(&self) -> bool {
+        self.busy || self.queued > 0
+    }
 }
 
 enum Cmd {
@@ -107,16 +120,36 @@ impl Player {
         f(&self.state.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
+    fn with(&self, f: impl FnOnce(&mut State)) {
+        f(&mut self.state.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+
     pub fn play(&self) {
+        self.with(|s| s.play_requested = s.loaded);
         let _ = self.tx.send(Cmd::Play);
     }
     pub fn pause(&self) {
+        self.with(|s| s.play_requested = false);
         let _ = self.tx.send(Cmd::Pause);
     }
+    /// Seeks (pausing first, as ShareX does). The position reads as `seconds` at once.
     pub fn seek(&self, seconds: f64) {
+        self.with(|s| {
+            if s.loaded {
+                s.position = seconds.clamp(0.0, s.duration);
+                s.queued += 1;
+                s.play_requested = false;
+            }
+        });
         let _ = self.tx.send(Cmd::Seek(seconds));
     }
     pub fn step(&self, forward: bool) {
+        self.with(|s| {
+            if s.loaded {
+                s.queued += 1;
+                s.play_requested = false;
+            }
+        });
         let _ = self.tx.send(Cmd::Step(forward));
     }
     pub fn set_volume(&self, v: f64) {
@@ -130,8 +163,11 @@ impl Player {
 impl Drop for Player {
     fn drop(&mut self) {
         let _ = self.tx.send(Cmd::Quit);
+        // Shutting the engine down can take a moment; the window does not wait for it.
         if let Some(t) = self.thread.take() {
-            let _ = t.join();
+            let _ = std::thread::Builder::new().name("lx-player-end".into()).spawn(move || {
+                let _ = t.join();
+            });
         }
     }
 }
@@ -147,11 +183,15 @@ impl Drop for Mf {
 }
 
 fn device() -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
-    let make = |flags: D3D11_CREATE_DEVICE_FLAG| unsafe {
+    let make = |driver, flags: D3D11_CREATE_DEVICE_FLAG| unsafe {
         let (mut d, mut c) = (None, None);
-        D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut d), None, Some(&mut c)).map(|_| (d.unwrap(), c.unwrap()))
+        D3D11CreateDevice(None, driver, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut d), None, Some(&mut c)).map(|_| (d.unwrap(), c.unwrap()))
     };
-    let (d, c) = make(D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT).or_else(|_| make(D3D11_CREATE_DEVICE_BGRA_SUPPORT)).map_err(err("D3D11CreateDevice"))?;
+    // The GPU with video decoding, else without, else Windows' software renderer (VMs, RDP).
+    let (d, c) = make(D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT)
+        .or_else(|_| make(D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_BGRA_SUPPORT))
+        .or_else(|_| make(D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_BGRA_SUPPORT))
+        .map_err(err("D3D11CreateDevice"))?;
     if let Ok(mt) = d.cast::<ID3D11Multithread>() {
         unsafe {
             let _ = mt.SetMultithreadProtected(true);
@@ -241,15 +281,8 @@ fn run(path: &Path, volume: f64, muted: bool, rx: Receiver<Cmd>, state: &Mutex<S
         let e = factory.CreateInstance(0, &attrs).map_err(err("media engine"))?;
         e.cast::<IMFMediaEngineEx>().map_err(err("media engine"))?
     };
-    unsafe {
-        let _ = engine.SetAutoPlay(false);
-        let _ = engine.SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC);
-        let _ = engine.SetVolume(volume.clamp(0.0, 1.0));
-        let _ = engine.SetMuted(muted);
-        let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-        engine.SetSource(&BSTR::from(full.to_string_lossy().as_ref())).map_err(err("SetSource"))?;
-        engine.Load().map_err(err("Load"))?;
-    }
+    // OnVideoStreamTick through the vtable: only S_OK means a new frame (S_FALSE: none).
+    let base: IMFMediaEngine = engine.cast().map_err(err("media engine"))?;
     let set = |f: &mut dyn FnMut(&mut State)| {
         f(&mut state.lock().unwrap_or_else(|e| e.into_inner()));
         repaint();
@@ -265,6 +298,15 @@ fn run(path: &Path, volume: f64, muted: bool, rx: Receiver<Cmd>, state: &Mutex<S
     let mut force_frame = false;
     let mut last_position = Instant::now();
     let result = (|| -> Result<(), String> {
+        unsafe {
+            let _ = engine.SetAutoPlay(false);
+            let _ = engine.SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC);
+            let _ = engine.SetVolume(volume.clamp(0.0, 1.0));
+            let _ = engine.SetMuted(muted);
+            let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+            engine.SetSource(&BSTR::from(full.to_string_lossy().as_ref())).map_err(err("SetSource"))?;
+            engine.Load().map_err(err("Load"))?;
+        }
         loop {
             // Commands.
             // Often while playing or busy; when paused, commands still wake it at once.
@@ -279,6 +321,13 @@ fn run(path: &Path, volume: f64, muted: bool, rx: Receiver<Cmd>, state: &Mutex<S
                             return Ok(());
                         }
                         cmds.push(c);
+                    }
+                    let taken = cmds.iter().filter(|c| matches!(c, Cmd::Seek(_) | Cmd::Step(_))).count() as u32;
+                    if taken > 0 {
+                        let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+                        s.queued = s.queued.saturating_sub(taken);
+                        // The engine now knows; its own busy flag covers it from here.
+                        s.busy = true;
                     }
                     for c in cmds {
                         if duration <= 0.0 && !matches!(c, Cmd::Volume(_) | Cmd::Muted(_)) {
@@ -343,6 +392,17 @@ fn run(path: &Path, volume: f64, muted: bool, rx: Receiver<Cmd>, state: &Mutex<S
                             s.width = w;
                             s.height = h;
                         });
+                    } else if e == MF_MEDIA_ENGINE_EVENT_FORMATCHANGE && duration > 0.0 {
+                        let (mut w, mut h) = (0u32, 0u32);
+                        let _ = engine.GetNativeVideoSize(Some(&mut w), Some(&mut h));
+                        if w > 0 && h > 0 && tex.as_ref().is_none_or(|t| (t.w, t.h) != (w, h)) {
+                            tex = Some(frames(&dev, w, h)?);
+                            force_frame = true;
+                            set(&mut |s| {
+                                s.width = w;
+                                s.height = h;
+                            });
+                        }
                     } else if e == MF_MEDIA_ENGINE_EVENT_SEEKED {
                         seeking = false;
                         force_frame = true;
@@ -393,9 +453,9 @@ fn run(path: &Path, volume: f64, muted: bool, rx: Receiver<Cmd>, state: &Mutex<S
             }
             // A new frame.
             if let Some(f) = &tex {
-                let tick = unsafe { engine.OnVideoStreamTick() };
-                let pts = *tick.as_ref().unwrap_or(&last_pts);
-                if tick.is_ok() && (pts != last_pts || force_frame) {
+                let mut pts = last_pts;
+                let hr = unsafe { (Interface::vtable(&base).OnVideoStreamTick)(Interface::as_raw(&base), &mut pts) };
+                if hr == S_OK || force_frame {
                     let dst = RECT { left: 0, top: 0, right: f.w as i32, bottom: f.h as i32 };
                     if unsafe { engine.TransferVideoFrame(&f.target, None, &dst, None) }.is_ok() {
                         last_pts = pts;
@@ -405,7 +465,7 @@ fn run(path: &Path, volume: f64, muted: bool, rx: Receiver<Cmd>, state: &Mutex<S
                         set(&mut |s| {
                             s.frame = Some(b.clone());
                             s.frame_serial += 1;
-                            if p.is_finite() && !seeking && !stepping && pending_seek.is_none() {
+                            if p.is_finite() && !seeking && !stepping && pending_seek.is_none() && s.queued == 0 {
                                 s.position = p.clamp(0.0, duration);
                             }
                         });
@@ -413,17 +473,29 @@ fn run(path: &Path, volume: f64, muted: bool, rx: Receiver<Cmd>, state: &Mutex<S
                 }
             }
             // The position while playing (every 33 ms, as ShareX's timer).
+            // The state changes only when something in it changed, so a paused video costs
+            // the window no redraws.
             let busy = seeking || stepping || pending_seek.is_some() || pending_steps != 0;
-            if last_position.elapsed() >= Duration::from_millis(33) || busy != state.lock().map(|s| s.busy).unwrap_or(false) {
+            let (shown_busy, shown_requested, shown_position) = state.lock().map(|s| (s.busy, s.play_requested, s.position)).unwrap_or_default();
+            if busy != shown_busy || play_when_ready != shown_requested {
+                set(&mut |s| {
+                    s.busy = busy;
+                    if s.queued == 0 {
+                        s.play_requested = play_when_ready;
+                    }
+                });
+            }
+            if last_position.elapsed() >= Duration::from_millis(33) && !busy {
                 last_position = Instant::now();
                 let p = unsafe { engine.GetCurrentTime() };
                 let playing = unsafe { !engine.IsPaused().as_bool() };
-                set(&mut |s| {
-                    s.busy = busy;
-                    if playing && !busy && p.is_finite() {
-                        s.position = p.clamp(0.0, duration);
-                    }
-                });
+                if playing && p.is_finite() && (p - shown_position).abs() > 1e-6 {
+                    set(&mut |s| {
+                        if s.queued == 0 {
+                            s.position = p.clamp(0.0, duration);
+                        }
+                    });
+                }
             }
         }
     })();
@@ -438,7 +510,12 @@ fn run(path: &Path, volume: f64, muted: bool, rx: Receiver<Cmd>, state: &Mutex<S
 pub fn thumbnails(path: &Path, duration: f64, count: usize, cancel: &dyn Fn() -> bool) -> Result<Vec<(f64, Bitmap)>, String> {
     unsafe {
         let com = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
-        MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(err("MFStartup"))?;
+        if let Err(e) = MFStartup(MF_VERSION, MFSTARTUP_FULL) {
+            if com {
+                CoUninitialize();
+            }
+            return Err(format!("MFStartup: {}", e.message()));
+        }
         let r = (|| -> Result<Vec<(f64, Bitmap)>, String> {
             let mut attrs = None;
             MFCreateAttributes(&mut attrs, 1).map_err(err("attributes"))?;
@@ -553,7 +630,7 @@ mod tests {
         let first = s.frame_serial;
         p.seek(1.5);
         let until = Instant::now() + Duration::from_secs(10);
-        while !p.peek(|s| s.frame_serial > first && !s.busy) && Instant::now() < until {
+        while !p.peek(|s| s.frame_serial > first && !s.seeking()) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
         }
         let s = p.state();
@@ -561,7 +638,7 @@ mod tests {
         let before = s.frame_serial;
         p.step(true);
         let until = Instant::now() + Duration::from_secs(10);
-        while !p.peek(|s| s.frame_serial > before && !s.busy) && Instant::now() < until {
+        while !p.peek(|s| s.frame_serial > before && !s.seeking()) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(p.state().frame_serial > before, "a frame step shows a new frame");

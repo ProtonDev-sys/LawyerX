@@ -135,11 +135,13 @@ pub struct VideoTrimmerWin {
     missing: Option<String>,
     /// Tests: no sound.
     pub test_muted: bool,
+    /// The last time a seek was asked for, so holding still on the timeline does not seek again.
+    last_seek: Option<f64>,
 }
 
 impl Default for VideoTrimmerWin {
     fn default() -> Self {
-        Self { requests: Vec::new(), player: None, input: String::new(), output: String::new(), duration: 0.0, position: 0.0, start: 0.0, end: 0.0, playing: false, precise: false, loading: false, thumbs_rx: None, thumbs: Vec::new(), texture: None, serial: 0, export: None, progress: 0.0, status: "Open or drop a video to begin".into(), error: None, drag: Drag::default(), start_text: None, end_text: None, pending_open: None, pending_save: None, missing: None, test_muted: false }
+        Self { requests: Vec::new(), player: None, input: String::new(), output: String::new(), duration: 0.0, position: 0.0, start: 0.0, end: 0.0, playing: false, precise: false, loading: false, thumbs_rx: None, thumbs: Vec::new(), texture: None, serial: 0, export: None, progress: 0.0, status: "Open or drop a video to begin".into(), error: None, drag: Drag::default(), start_text: None, end_text: None, pending_open: None, pending_save: None, missing: None, test_muted: false, last_seek: None }
     }
 }
 
@@ -226,6 +228,11 @@ impl VideoTrimmerWin {
             return;
         }
         let t = if t.is_finite() { t.clamp(0.0, self.duration) } else { 0.0 };
+        // Position only "changes" (and seeks) when the value does (ObservableProperty).
+        if t == self.position && self.last_seek == Some(t) {
+            return;
+        }
+        self.last_seek = Some(t);
         self.position = t;
         if let Some(p) = &self.player {
             p.seek(t);
@@ -276,7 +283,7 @@ impl VideoTrimmerWin {
 
     fn sync(&mut self, ctx: &egui::Context) {
         let Some(p) = &self.player else { return };
-        let (loaded, duration, position, playing, error, serial, busy) = p.peek(|s| (s.loaded, s.duration, s.position, s.playing, s.error.clone(), s.frame_serial, s.busy));
+        let (loaded, duration, position, playing, error, serial, busy) = p.peek(|s| (s.loaded, s.duration, s.position, s.playing, s.error.clone(), s.frame_serial, s.seeking()));
         if let Some(e) = error {
             return self.failed(&e);
         }
@@ -539,6 +546,14 @@ impl VideoTrimmerWin {
         }
         if tresp.has_focus() && edit {
             let (l, r, home, end, i, o, space, shift) = ui.input(|i| (i.key_pressed(Key::ArrowLeft), i.key_pressed(Key::ArrowRight), i.key_pressed(Key::Home), i.key_pressed(Key::End), i.key_pressed(Key::I), i.key_pressed(Key::O), i.key_pressed(Key::Space), i.modifiers.shift));
+            // , and . step a frame (VideoTrimmerTimeline.OnKeyDown).
+            let (comma, period) = ui.input(|i| (i.key_pressed(Key::Comma), i.key_pressed(Key::Period)));
+            if comma {
+                self.step(false);
+            }
+            if period {
+                self.step(true);
+            }
             let step = if shift { 1.0 } else { 0.1 };
             if l {
                 self.set_position((self.position - step).max(0.0));

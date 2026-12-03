@@ -84,6 +84,9 @@ pub fn export(doc: &Doc, input: &Path, output: &Path, first: usize, end: usize, 
     let idx = &doc.frames.index;
     let whole = (0, 0, idx.width as i32, idx.height as i32);
     let reencode = reencode || crop != whole || size != (crop.2 as u32, crop.3 as u32);
+    if size.0 as u64 * size.1 as u64 > lx_core::gifanim::MAX_PIXELS {
+        return Err("The output size is too large.".into());
+    }
     let same = |a: &Path, b: &Path| a.canonicalize().ok().zip(b.parent().and_then(|p| p.canonicalize().ok()).map(|p| p.join(b.file_name().unwrap_or_default()))).is_some_and(|(a, b)| a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()));
     if same(input, output) {
         return Err("Save the trimmed GIF with a different file name or in another folder.".into());
@@ -118,8 +121,8 @@ pub fn export(doc: &Doc, input: &Path, output: &Path, first: usize, end: usize, 
                 return Err("cancelled".to_string());
             }
             if idx.needs_visual_validation(first) {
-                let trimmed = GifFrames::open(bytes, || cancel.load(Ordering::SeqCst))?;
-                if trimmed.render(0)?.bgra() != doc.frames.render(first)?.bgra() {
+                // FirstFrameMatches: the cut may be a single frame.
+                if lx_core::gifanim::first_frame(&bytes)?.bgra() != doc.frames.render(first)?.bgra() {
                     return Ok(false);
                 }
             }
@@ -454,7 +457,8 @@ impl GifTrimmerWin {
                 ctx2.request_repaint();
             };
             let r = export(&doc, &input, &out2, first, end, reencode, crop, size, &report, &c2);
-            let _ = tx.send(if c2.load(Ordering::SeqCst) { Err("cancelled".into()) } else { r });
+            // A cancel that came after the file was saved does not undo it.
+            let _ = tx.send(if c2.load(Ordering::SeqCst) && !matches!(r, Ok(true)) { Err("cancelled".into()) } else { r });
             ctx2.request_repaint();
         });
         self.progress = 0.0;

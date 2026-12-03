@@ -59,6 +59,8 @@ pub struct Tools {
     pub gif_trimmer: crate::giftrim::GifTrimmerWin,
     pub player: crate::videoplayer::VideoPlayerWin,
     pub trimmer: crate::videotrim::VideoTrimmerWin,
+    /// A closed window left an edit to save.
+    pub save_pending: bool,
 }
 
 impl Tools {
@@ -105,8 +107,15 @@ impl Tools {
         }
     }
 
-    /// The window closed: the next one starts fresh, as ShareX opens a new window each time.
+    /// The window closed: the next one starts fresh, as ShareX opens a new window each time. An
+    /// edit not yet saved (a text box still had the keyboard) is saved by the app (`save_pending`).
     pub fn closed(&mut self, d: Dialog) {
+        self.save_pending |= match d {
+            Dialog::VideoConverter => self.converter.save_pending(),
+            Dialog::VideoThumbnailer => self.thumbnailer.save_pending(),
+            Dialog::FFmpegOptions => self.options.save_pending(),
+            _ => false,
+        };
         match d {
             Dialog::VideoConverter => self.converter = Default::default(),
             Dialog::VideoThumbnailer => self.thumbnailer = Default::default(),

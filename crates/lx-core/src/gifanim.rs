@@ -87,8 +87,17 @@ fn word(b: &[u8], i: usize) -> u16 {
     b[i] as u16 | (b[i + 1] as u16) << 8
 }
 
+/// The largest canvas accepted (pixels), so a tiny file cannot ask for gigabytes.
+pub const MAX_PIXELS: u64 = 100_000_000;
+pub const TOO_LARGE: &str = "This GIF is too large to open.";
+
 impl GifIndex {
+    /// An animated GIF: at least two frames (GifLosslessTrimmer.Parse).
     pub fn parse(b: &[u8]) -> Result<GifIndex, String> {
+        Self::parse_min(b, 2)
+    }
+
+    fn parse_min(b: &[u8], min_frames: usize) -> Result<GifIndex, String> {
         let mut r = Reader { b, at: 0 };
         let header = r.take(13).map_err(|_| INVALID)?;
         if &header[..6] != b"GIF87a" && &header[..6] != b"GIF89a" {
@@ -178,7 +187,7 @@ impl GifIndex {
                     pending_packed = 0;
                 }
                 0x3B => {
-                    if pending_control.is_some() || frames.len() < 2 {
+                    if pending_control.is_some() || frames.len() < min_frames {
                         return Err(INVALID.into());
                     }
                     return Ok(GifIndex { width, height, frames, looped, repeat, header_len, blocks });
@@ -245,32 +254,44 @@ impl GifIndex {
 fn decode_rect(gif: &[u8]) -> Result<Vec<u8>, String> {
     let mut o = gif::DecodeOptions::new();
     o.set_color_output(gif::ColorOutput::RGBA);
+    // Frames up to the canvas limit (the crate's default stops at 50 MB).
+    o.set_memory_limit(gif::MemoryLimit::Bytes(std::num::NonZeroU64::new(MAX_PIXELS * 4).expect("non-zero")));
     let mut d = o.read_info(std::io::Cursor::new(gif)).map_err(|e| e.to_string())?;
     let f = d.read_next_frame().map_err(|e| e.to_string())?.ok_or("no frame")?;
     Ok(f.buffer.to_vec())
 }
 
+/// Checkpoints are taken at least every 16 frames, further apart for big GIFs so that they
+/// stay within this many bytes together.
 const CHECKPOINT: usize = 16;
+const CHECKPOINT_BUDGET: u64 = 256 * 1024 * 1024;
 
 /// Renders frames of a GIF as it plays (SkiaAnimatedImage.GetFrame in ShareX).
 pub struct GifFrames {
     pub index: GifIndex,
     bytes: std::sync::Arc<Vec<u8>>,
-    /// Canvas (RGBA) before frame `i` is drawn, for every `CHECKPOINT`th frame.
+    /// Canvas (RGBA) before frame `i` is drawn, for every `every`th frame.
     checkpoints: HashMap<usize, Vec<u8>>,
+    every: usize,
 }
 
 impl GifFrames {
     /// Reads the GIF and walks every frame once to take the checkpoints.
     pub fn open(bytes: Vec<u8>, mut cancel: impl FnMut() -> bool) -> Result<GifFrames, String> {
         let index = GifIndex::parse(&bytes)?;
-        let mut g = GifFrames { index, bytes: std::sync::Arc::new(bytes), checkpoints: HashMap::new() };
-        let mut canvas = vec![0u8; g.index.width as usize * g.index.height as usize * 4];
+        let canvas_bytes = index.width as u64 * index.height as u64 * 4;
+        if canvas_bytes / 4 > MAX_PIXELS {
+            return Err(TOO_LARGE.into());
+        }
+        let n = index.frames.len() as u64;
+        let every = (n * canvas_bytes).div_ceil(CHECKPOINT_BUDGET).max(CHECKPOINT as u64) as usize;
+        let mut g = GifFrames { index, bytes: std::sync::Arc::new(bytes), checkpoints: HashMap::new(), every };
+        let mut canvas = vec![0u8; canvas_bytes as usize];
         for i in 0..g.index.frames.len() {
             if cancel() {
                 return Err("cancelled".into());
             }
-            if i % CHECKPOINT == 0 {
+            if i % every == 0 {
                 g.checkpoints.insert(i, canvas.clone());
             }
             let mut previous = None;
@@ -326,7 +347,7 @@ impl GifFrames {
 
     /// Frame `i` as shown, full size.
     pub fn render(&self, i: usize) -> Result<Bitmap, String> {
-        let start = (i / CHECKPOINT) * CHECKPOINT;
+        let start = (i / self.every) * self.every;
         let mut canvas = self.checkpoints.get(&start).cloned().ok_or("no checkpoint")?;
         for j in start..i {
             let mut previous = None;
@@ -337,6 +358,20 @@ impl GifFrames {
         self.draw(i, &mut canvas, &mut previous)?;
         Bitmap::from_rgba(self.index.width as u32, self.index.height as u32, canvas).ok_or_else(|| "bad frame".into())
     }
+}
+
+/// The first frame of a GIF of any length, as shown (for checking a lossless cut's first frame,
+/// which may be a one-frame GIF).
+pub fn first_frame(bytes: &[u8]) -> Result<Bitmap, String> {
+    let index = GifIndex::parse_min(bytes, 1)?;
+    if index.width as u64 * index.height as u64 > MAX_PIXELS {
+        return Err(TOO_LARGE.into());
+    }
+    let g = GifFrames { index, bytes: std::sync::Arc::new(bytes.to_vec()), checkpoints: [(0, Vec::new())].into(), every: usize::MAX };
+    let mut canvas = vec![0u8; g.index.width as usize * g.index.height as usize * 4];
+    let mut previous = None;
+    g.draw(0, &mut canvas, &mut previous)?;
+    Bitmap::from_rgba(g.index.width as u32, g.index.height as u32, canvas).ok_or_else(|| "bad frame".into())
 }
 
 /// Picks up to 256 colours for one frame: exact when it has that few, else NeuQuant.
@@ -490,6 +525,14 @@ mod tests {
         let all = GifFrames::open(bytes, || false).unwrap();
         assert_eq!(all.render(17).unwrap().pixel(0, 0), [170, 0, 0, 255]);
         assert!(GifIndex::parse(b"GIF89a").is_err());
+        // A one-frame cut still has a first frame to check.
+        let single = all.index.copy(all.bytes(), 5, 6, |_| {}).unwrap();
+        assert!(GifIndex::parse(&single).is_err());
+        assert_eq!(first_frame(&single).unwrap().pixel(0, 0), [50, 0, 0, 255]);
+        // A tiny file claiming a huge screen is refused, not allocated.
+        let mut huge = make(&[(solid(1, 1, [1, 1, 1, 255]), 10), (solid(1, 1, [2, 2, 2, 255]), 10)], None);
+        huge[6..10].copy_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF]);
+        assert_eq!(GifFrames::open(huge, || false).err().as_deref(), Some(TOO_LARGE));
     }
 
     #[test]

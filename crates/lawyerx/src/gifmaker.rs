@@ -361,7 +361,8 @@ impl GifMakerWin {
         y += 50.0;
         k::wrapped(ui, ERect::from_min_size(pos2(a.min.x, y), vec2(a.width(), 40.0)), "0 repeats forever.", k::semi(13.0), sx.text_secondary);
         let mut y = anim.max.y + 12.0;
-        if !self.output.is_empty() && Path::new(&self.output).is_file() {
+        // HasOutput: the file was written (checked once, when the output was set).
+        if !self.output.is_empty() {
             let r = ERect::from_min_size(pos2(c2.min.x, y), vec2(c2.width(), 12.0 + 20.0 + 8.0 + 40.0 + 12.0));
             k::panel(ui, &sx, r);
             let o = r.shrink(12.0);
@@ -452,14 +453,21 @@ impl GifMakerWin {
                 }
             }
         });
-        // SelectionMode="Multiple": a click toggles the item.
+        // SelectionMode="Multiple": a click selects the item alone, Ctrl+click adds or
+        // removes it, Shift+click selects the range from the last clicked item.
         if let Some(i) = clicked {
-            if !self.selected.remove(&i) {
-                self.selected.insert(i);
-                self.current = Some(i);
-            } else if self.current == Some(i) {
-                self.current = self.selected.iter().next().copied();
+            let m = ui.input(|i| i.modifiers);
+            if m.command {
+                if !self.selected.remove(&i) {
+                    self.selected.insert(i);
+                }
+            } else if m.shift {
+                let a = self.current.unwrap_or(i);
+                self.selected = (a.min(i)..=a.max(i)).collect();
+            } else {
+                self.selected = [i].into();
             }
+            self.current = Some(i);
         }
     }
 

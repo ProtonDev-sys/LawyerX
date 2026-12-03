@@ -3922,6 +3922,9 @@ impl App {
             }
             if let WinKind::Dialog(d) = win.kind {
                 self.dialogs.closed(d);
+                if std::mem::take(&mut self.dialogs.video.save_pending) {
+                    self.settings_changed();
+                }
             }
             if win.kind == WinKind::Main {
                 self.main = None;

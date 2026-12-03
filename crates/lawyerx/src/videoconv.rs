@@ -325,6 +325,11 @@ impl VideoConverterWin {
         self.status.clear();
     }
 
+    /// An edit is in the settings but not yet saved to disk.
+    pub fn save_pending(&self) -> bool {
+        self.gate.pending()
+    }
+
     pub fn picked(&mut self, slot: &str, paths: Vec<PathBuf>) {
         let Some(p) = paths.into_iter().next() else { return };
         if self.job.is_some() {

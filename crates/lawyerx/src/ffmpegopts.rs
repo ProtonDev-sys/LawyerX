@@ -290,6 +290,11 @@ impl FFmpegOptionsWin {
         self.doc.is_some()
     }
 
+    /// An edit is in the settings but not yet saved to disk.
+    pub fn save_pending(&self) -> bool {
+        self.gate.pending()
+    }
+
     pub fn picked(&mut self, slot: &str, paths: Vec<PathBuf>) {
         let (Some(doc), Some(p)) = (self.doc.as_mut(), paths.into_iter().next()) else { return };
         if slot == "ffmpeg" {
