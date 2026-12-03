@@ -268,7 +268,7 @@ impl Builder {
             ("System", vec![
                 Self::soon("borderless-window", "Borderless window..."),
                 self.item("clipboard-viewer", "Clipboard viewer...", Cmd::Dialog(Dialog::Tool(Tool::ClipboardViewer))),
-                Self::soon("inspect-window", "Inspect window..."),
+                self.item("inspect-window", "Inspect window...", Cmd::Dialog(Dialog::Tool(Tool::InspectWindow))),
                 self.item("monitor-test", "Monitor test...", Cmd::Dialog(Dialog::Tool(Tool::MonitorTest))),
                 self.item("activity", "Network monitor...", Cmd::Dialog(Dialog::Tool(Tool::NetworkMonitor))),
             ]),

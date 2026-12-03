@@ -77,6 +77,10 @@ pub enum Request {
     Pick(crate::tools::Pick),
     /// Make this dialog window this many points high (ShareX's SizeToContent="Height").
     FitDialog(crate::commands::Dialog, f32),
+    /// Inspect window: hide it and pick a window (true) or a control on screen.
+    InspectPick(bool),
+    /// Show (true) or hide a dialog window without closing it.
+    ShowDialog(crate::commands::Dialog, bool),
 }
 
 /// What the main window's title bar and edges ask of its window.

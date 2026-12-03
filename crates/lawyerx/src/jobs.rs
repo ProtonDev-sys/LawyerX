@@ -181,6 +181,7 @@ impl Job {
             Job::ClipboardViewer => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::ClipboardViewer)),
             Job::MonitorTest => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::MonitorTest)),
             Job::NetworkMonitor => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::NetworkMonitor)),
+            Job::InspectWindow => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::InspectWindow)),
             Job::ExitShareX => Cmd::Exit,
             _ => return None,
         })

@@ -393,3 +393,60 @@ brought forward when opened again (`ToolsIntegration.cs:115-134`). The log file 
 - Pings use Windows' ICMP API (`IcmpSendEcho`) on worker threads. ShareX's "no network interface" check is not made
   (it only changes an error text the window never shows).
 - The log is `NetworkMonitor.log` in LawyerX's `logs` folder.
+
+## 7. Inspect window and its picker overlay
+
+Files: `InspectWindow/InspectWindowWindow.axaml` (`IWW.axaml`), `.axaml.cs` (`IWW.cs`), `InspectWindowViewModel.cs`
+(`IWVM`), `InspectWindowService.cs` (`IWS`), `InspectWindowPickerOverlay.axaml` (`IWPO.axaml`), `.axaml.cs`
+(`IWPO.cs`); `ShareX.HelpersLib/Native/WindowInfo.cs` and the `WindowStyles` enum
+(`ShareX.HelpersLib/Native/NativeEnums.cs:1597`). Opened by `TaskHelpers.OpenInspectWindow`
+(`ShareX/TaskHelpers.cs:1411-1414`) for the `InspectWindow` hotkey task and Tools > Inspect window....
+
+### 7.1 Window
+
+- Title "ShareX - Inspect Window"; 940 x 650, min 800 x 540, centred. Margin 16, rows `Auto,*` spacing 12.
+- Row 0, `tool-panel`, grid `Auto,Auto,*` spacing 8: "Pick window" (`region`), "Pick control" (`pointer`), and a
+  combo of windows (placeholder "Select window", Normal): each item a 20 px icon (else `window` in `Text.Secondary`)
+  and "{title}  —  {process}" (ellipsis), 8 apart. Opening the combo reads the list again.
+- Row 1, grid `300,*` spacing 12:
+  - Left, spacing 12: a `tool-panel` (padding 16), rows spacing 8: the 16 px window icon (else `window` 16) and the
+    title (`section-heading`, wrapping, at most 3 lines), 8 apart; under it (spacing 5) the subtitle (Normal,
+    `Text.Secondary`, wrapping) and, with a target, a badge (`Control.Background`, border, radius 4, padding 7,3)
+    "Window" or "Control". Without a target: "No target selected" / "Pick a window or control to inspect its
+    properties".
+  - For a top-level window, a second `tool-panel` (padding 16), rows spacing 12: "Window settings"; a ToggleSwitch
+    "Always on top" (Normal); "Opacity" (`row-label`) with "{n}%" at the right over a slider 10-100 snapping to 10.
+  - Right, `tool-panel` padding 0: header (margin 12): "Window information"; "Copy all" (`copy`) and "Refresh"
+    (`refresh`), both enabled with a target. Then (margin 12,0,12,12) a scroll list: for each detail a `row-label`
+    and, 5 below, a read-only Consolas text box (padding 10,8, min height 40, top aligned when it has several
+    lines), 10 apart. Without a target: icon `inspect-window` 48 over "Pick a target to inspect its window
+    properties".
+
+### 7.2 Details (`IWVM` `UpdateWindowInfo`)
+
+Window handle `0x{handle:X8}`; Window title; Class name; Process name (no extension); Process file name; Process
+identifier; Window rectangle and Client rectangle as "X: {x}  Y: {y}  |  Width: {w}  Height: {h}" (the frame from
+DWM's extended frame bounds, else GetWindowRect; the client area on the screen); Window styles and Extended window
+styles: the value cast to `WindowStyles` and written by .NET's `Enum.ToString`, one name per line. Copy all: each
+name and value on two lines, a blank line between details.
+
+The subtitle is "{process}  |  {class}" (or whichever exists). The title is "Untitled window" when empty.
+
+### 7.3 Behaviour
+
+- Pick window / Pick control (`IWW.cs:56-95`): the window hides; an overlay covers each screen; a left click picks
+  the window under the point (`WindowFromPoint`, then its root for Pick window), the window shows again and inspects
+  it; a right click or Escape cancels. The window's own handle is never inspected.
+- The list (`IWS:52-97`): visible, uncloaked windows with a title and a size, not `Progman` or `Button`, not this
+  window, sorted by title (current culture, ignoring case). Choosing one inspects it as a window.
+- Refresh reads the window again. Always on top sets HWND_TOPMOST / HWND_NOTOPMOST; Opacity makes the window layered
+  with alpha `round(n / 100 x 255)` (100 % removes the layered style). Both apply at once to top-level windows.
+- The overlay (`IWPO.axaml`): no decorations, topmost, not in the taskbar, background #19000000, a cross pointer; a
+  `tool-panel` (padding 18,12) at the top centre, margin 16: `crosshair` 20 and "Click a window to inspect  |  Esc
+  to cancel" (or "Click a control to inspect  |  Esc to cancel"), Normal, 10 apart.
+
+### 7.4 LawyerX
+
+- The overlay is a layered Win32 window per monitor (the dim and the panel as one image, the panel drawn by egui), so
+  the desktop shows through as in ShareX.
+- Tests never change a real window: the topmost and opacity setters are not called by any test.

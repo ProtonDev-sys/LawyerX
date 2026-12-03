@@ -6,6 +6,7 @@ pub mod dragdrop;
 pub mod tools;
 pub mod gfx;
 pub mod image;
+pub mod inspect;
 pub mod install;
 pub mod ipc;
 pub mod keyrec;

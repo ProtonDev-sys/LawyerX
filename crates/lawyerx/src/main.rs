@@ -25,6 +25,7 @@ mod gfx;
 mod historywin;
 mod hotkeys;
 mod icons;
+mod inspectwin;
 mod jobs;
 mod logger;
 mod logo;

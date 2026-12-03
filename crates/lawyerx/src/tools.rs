@@ -15,6 +15,7 @@ pub enum Tool {
     ClipboardViewer,
     MonitorTest,
     NetworkMonitor,
+    InspectWindow,
 }
 
 impl Tool {
@@ -31,6 +32,7 @@ impl Tool {
             Tool::ClipboardViewer => "LawyerX - Clipboard Viewer",
             Tool::MonitorTest => "LawyerX - Monitor Test",
             Tool::NetworkMonitor => "LawyerX - Network Monitor",
+            Tool::InspectWindow => "LawyerX - Inspect Window",
         }
     }
 
@@ -42,6 +44,7 @@ impl Tool {
             Tool::ClipboardViewer => (900.0, 580.0),
             Tool::MonitorTest => (1200.0, 760.0),
             Tool::NetworkMonitor => (1080.0, 760.0),
+            Tool::InspectWindow => (940.0, 650.0),
         }
     }
 
@@ -53,6 +56,7 @@ impl Tool {
             Tool::ClipboardViewer => (720.0, 460.0),
             Tool::MonitorTest => (100.0, 100.0),
             Tool::NetworkMonitor => (840.0, 620.0),
+            Tool::InspectWindow => (800.0, 540.0),
         }
     }
 }
@@ -117,6 +121,8 @@ impl Out {
 #[derive(Default)]
 pub struct Tools {
     hash: crate::hashcheck::HashWin,
+    /// The Inspect window (the app hands it the picker overlay).
+    pub inspect: crate::inspectwin::InspectWin,
     dirindex: crate::dirindex::DirIndexWin,
     clipview: crate::clipview::ClipViewWin,
     monitortest: crate::monitortest::MonitorTestWin,
@@ -132,6 +138,7 @@ impl Tools {
             Tool::ClipboardViewer => self.clipview.show(ui, dark),
             Tool::MonitorTest => self.monitortest.show(ui, dark, &mut out),
             Tool::NetworkMonitor => self.netmon.show(ui, dark, &mut out),
+            Tool::InspectWindow => self.inspect.show(ui, dark, &mut out),
         }
         requests.append(&mut out.requests);
     }
@@ -144,7 +151,14 @@ impl Tools {
             Tool::ClipboardViewer => self.clipview = Default::default(),
             Tool::MonitorTest => self.monitortest = Default::default(),
             Tool::NetworkMonitor => self.netmon = Default::default(),
+            Tool::InspectWindow => self.inspect = Default::default(),
         }
+    }
+
+    /// Work that ends while a tool window is hidden (the Inspect window's pick): what it asks
+    /// of the app. `ctx` is the hidden window's.
+    pub fn background(&mut self, ctx: Option<&egui::Context>) -> Vec<Request> {
+        self.inspect.finish_pick(ctx)
     }
 
     /// The answer to a `Pick`.

@@ -3195,6 +3195,30 @@ impl App {
         }
     }
 
+    /// The Inspect window's picker: the window hides and a light layer over every monitor
+    /// takes one click (InspectWindowWindow.StartPicking).
+    fn inspect_pick(&mut self, top_level: bool) {
+        let d = Dialog::Tool(crate::tools::Tool::InspectWindow);
+        let Some(id) = self.dialog_window(d) else { return };
+        let (Some(gfx), Some(fonts)) = (self.gfx.as_ref(), self.fonts.as_ref()) else { return };
+        let mut layers = Vec::new();
+        for m in gfx.monitors() {
+            let dev = gfx.device_index_for_monitor(&m.id);
+            if let Some(panel) = self.painters.get_mut(dev).and_then(|p| crate::inspectwin::picker_panel(p, fonts, self.dark, top_level, m.scale)) {
+                layers.push((m.rect, panel, (16.0 * m.scale).round() as i32));
+            }
+        }
+        if let Some(w) = self.wins.get(&id) {
+            self.dialogs.tools.inspect.set_own(hwnd_of(&w.window).0 as isize);
+            w.window.set_visible(false);
+        }
+        let proxy = self.proxy.clone();
+        let overlay = lx_platform::os::inspect::PickOverlay::start(&layers, Box::new(move || {
+            let _ = proxy.send_event(UserEvent::Wake);
+        }));
+        self.dialogs.tools.inspect.start_pick(overlay, top_level);
+    }
+
     /// Makes a window borderless, topmost and out of the taskbar over its whole monitor.
     fn cover_monitor(&self, id: WindowId) {
         let Some(w) = self.wins.get(&id) else { return };
@@ -3294,6 +3318,16 @@ impl App {
                     if let Some(path) = pick.run(owner) {
                         self.dialogs.tools.picked(pick.tool, pick.slot, path);
                         self.redraw_dialogs();
+                    }
+                }
+                R::InspectPick(top_level) => self.inspect_pick(top_level),
+                R::ShowDialog(d, show) => {
+                    if let Some(w) = self.dialog_window(d).and_then(|id| self.wins.get(&id)) {
+                        w.window.set_visible(show);
+                        if show {
+                            w.window.focus_window();
+                            w.window.request_redraw();
+                        }
                     }
                 }
                 R::FitDialog(d, height) => {
@@ -4057,6 +4091,12 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Wake => {
                 os::clipboard::settle();
+                // A tool window's work that ended while it was hidden (the Inspect window's pick).
+                let ctx = self.dialog_window(Dialog::Tool(crate::tools::Tool::InspectWindow)).and_then(|id| self.wins.get(&id)).map(|w| w.egui.clone());
+                let requests = self.dialogs.tools.background(ctx.as_ref());
+                if !requests.is_empty() {
+                    self.handle_requests(requests, false);
+                }
                 // LAWYERX_TEST_NOWARM measures what the warm overlay windows cost at rest.
                 if std::mem::take(&mut self.pending_warm) && std::env::var_os("LAWYERX_TEST_NOWARM").is_none() {
                     self.warm_overlays(el);

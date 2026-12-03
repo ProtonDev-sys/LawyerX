@@ -1066,3 +1066,41 @@ fn shots_network_monitor() {
         rig.save(name);
     }
 }
+
+/// ShareX's Inspect window: nothing picked, a window, a control; and the picker's layer over a
+/// made-up desktop.
+#[test]
+#[ignore]
+fn shots_inspect_window() {
+    for (name, sample, dark) in [("inspect-empty.png", None, true), ("inspect-window.png", Some(true), true), ("inspect-control.png", Some(false), false)] {
+        let Some(mut rig) = Rig::new(940.0, 650.0, dark) else { return };
+        let mut w = match sample {
+            Some(top) => crate::inspectwin::InspectWin::sample(top),
+            None => Default::default(),
+        };
+        let mut out = crate::tools::Out::default();
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| w.show(ui, dark, &mut out));
+        }
+        rig.save(name);
+    }
+    // The picker: its panel drawn by egui, laid over a desktop as the layered window shows it.
+    let Some(mut rig) = Rig::new(900.0, 46.0, true) else { return };
+    let Some(panel) = crate::inspectwin::picker_panel(&mut rig.painter, &theme::Fonts::load(), true, true, 1.0) else { return };
+    let (w, h) = (1280u32, 720u32);
+    let desk = fake_window(w, h, [0x40, 0x90, 0x20, 255]);
+    let layer = lx_platform::os::inspect::layer_pixels(w, h, &panel, 16);
+    let mut out = desk.clone();
+    for y in 0..h {
+        for x in 0..w {
+            let i = ((y * w + x) * 4) as usize;
+            let a = layer[i + 3] as u32;
+            let d = desk.pixel(x, y);
+            let mix = |c: usize| (layer[i + c] as u32 + d[c] as u32 * (255 - a) / 255) as u8;
+            out.set_pixel(x, y, [mix(0), mix(1), mix(2), 255]);
+        }
+    }
+    if let Some(dir) = std::env::var_os("LAWYERX_TEST_OUT") {
+        std::fs::write(std::path::Path::new(&dir).join("inspect-picker.png"), lx_core::encode::png_bytes(&out, lx_core::encode::PngEffort::Fast).unwrap()).unwrap();
+    }
+}

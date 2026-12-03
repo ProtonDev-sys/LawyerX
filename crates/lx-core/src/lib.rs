@@ -22,6 +22,7 @@ pub mod ocr;
 pub mod redact;
 pub mod sharex;
 pub mod upload;
+pub mod winstyle;
 
 pub use bitmap::Bitmap;
 pub use geom::{Point, Rect};
