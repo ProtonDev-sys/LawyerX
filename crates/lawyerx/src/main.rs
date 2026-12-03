@@ -11,6 +11,7 @@ mod logger;
 mod logo;
 mod mainwin;
 mod overlay;
+mod palette;
 mod pipeline;
 mod services;
 mod settings;

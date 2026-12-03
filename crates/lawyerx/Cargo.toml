@@ -10,6 +10,10 @@ publish = false
 name = "lawyerx"
 path = "src/main.rs"
 
+[features]
+default = ["record"]
+record = ["lx-platform/record"]
+
 [dependencies]
 lx-core.workspace = true
 lx-platform.workspace = true

@@ -8,6 +8,7 @@
 use crate::editor::{Editor, Gpu, Request};
 use crate::gfx::{Painter, Surface};
 use crate::mainwin::{self, MainWin, Page};
+use crate::palette::{self, CommandPalette};
 use crate::services::{Job, LoadPurpose, Reply, Services};
 use crate::overlay::{self, FrameTex, Outcome, Session};
 use crate::pipeline::{self, Capture};
@@ -62,6 +63,7 @@ pub mod command {
     pub const EDIT: u32 = 6;
     pub const SHOW: u32 = 7;
     pub const SETTINGS: u32 = 8;
+    pub const PALETTE: u32 = 9;
 
     pub fn parse(arg: &str) -> Option<u32> {
         Some(match arg.trim_start_matches('-') {
@@ -73,6 +75,7 @@ pub mod command {
             "edit" => EDIT,
             "show" | "history" => SHOW,
             "settings" => SETTINGS,
+            "palette" => PALETTE,
             _ => return None,
         })
     }
@@ -83,6 +86,27 @@ pub enum Action {
     Region,
     Fullscreen,
     ActiveWindow,
+    Palette,
+}
+
+impl Action {
+    pub fn hotkey(self, s: &Settings) -> &String {
+        match self {
+            Action::Region => &s.hotkeys.region,
+            Action::Fullscreen => &s.hotkeys.fullscreen,
+            Action::ActiveWindow => &s.hotkeys.window,
+            Action::Palette => &s.hotkeys.palette,
+        }
+    }
+
+    pub fn hotkey_mut(self, s: &mut Settings) -> &mut String {
+        match self {
+            Action::Region => &mut s.hotkeys.region,
+            Action::Fullscreen => &mut s.hotkeys.fullscreen,
+            Action::ActiveWindow => &mut s.hotkeys.window,
+            Action::Palette => &mut s.hotkeys.palette,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -95,6 +119,8 @@ enum WinKind {
     Toast,
     /// Launcher, history and settings.
     Main,
+    /// The command palette.
+    Palette,
 }
 
 struct Win {
@@ -138,10 +164,12 @@ pub struct App {
     pending_edit: Option<Capture>,
     services: Option<Services>,
     main: Option<MainWin>,
+    palette: CommandPalette,
     hotkey_errors: HashMap<Action, String>,
     registered: Vec<HotKey>,
     modifiers: winit::keyboard::ModifiersState,
     pending_action: Option<(Action, Instant)>,
+    pending_command: Option<palette::Command>,
     system_dark: bool,
     hotkeys: Option<GlobalHotKeyManager>,
     hotkey_actions: HashMap<u32, Action>,
@@ -149,6 +177,9 @@ pub struct App {
     settings: Settings,
     dark: bool,
 }
+
+/// Search serials at or above this belong to the palette, below it to the main window.
+const PALETTE_SERIAL: u64 = 1 << 40;
 
 fn hwnd_of(window: &Window) -> HWND {
     match window.window_handle().map(|h| h.as_raw()) {
@@ -180,10 +211,12 @@ impl App {
             pending_edit: None,
             services: None,
             main: None,
+            palette: CommandPalette::new(),
             hotkey_errors: HashMap::new(),
             registered: Vec::new(),
             modifiers: Default::default(),
             pending_action: None,
+            pending_command: None,
             system_dark: true,
             hotkeys: None,
             hotkey_actions: HashMap::new(),
@@ -275,11 +308,7 @@ impl App {
         }
         self.hotkey_actions.clear();
         self.hotkey_errors.clear();
-        let bindings = [
-            (Action::Region, self.settings.hotkeys.region.clone()),
-            (Action::Fullscreen, self.settings.hotkeys.fullscreen.clone()),
-            (Action::ActiveWindow, self.settings.hotkeys.window.clone()),
-        ];
+        let bindings = [Action::Region, Action::Fullscreen, Action::ActiveWindow, Action::Palette].map(|a| (a, a.hotkey(&self.settings).clone()));
         for (action, text) in bindings {
             if text.trim().is_empty() {
                 continue;
@@ -455,6 +484,7 @@ impl App {
                 let rect = wins::foreground_window().map(|w| w.rect);
                 self.capture_direct(rect);
             }
+            Action::Palette => self.open_palette(el),
         }
     }
 
@@ -680,6 +710,17 @@ impl App {
                     }
                 })
             }
+            WinKind::Palette => {
+                let painter = &self.painters[win.device];
+                let surface = &mut win.surface;
+                let palette = &mut self.palette;
+                let settings = &self.settings;
+                let dark = self.dark;
+                win.egui.run_ui(raw, |ui| {
+                    let mut gpu = Gpu { painter, surface: &mut *surface };
+                    palette.ui(ui, &mut gpu, settings, dark);
+                })
+            }
             WinKind::Toast => {
                 let painter = &self.painters[win.device];
                 let surface = &mut win.surface;
@@ -750,6 +791,9 @@ impl App {
         }
         if kind == WinKind::Main {
             self.main_requests();
+        }
+        if kind == WinKind::Palette {
+            self.palette_requests();
         }
     }
 
@@ -888,8 +932,144 @@ impl App {
         }
     }
 
-    // ---- main window ----
+    // ---- command palette ----
 
+    fn palette_window(&self) -> Option<WindowId> {
+        self.wins.iter().find(|(_, w)| w.kind == WinKind::Palette).map(|(id, _)| *id)
+    }
+
+    fn redraw_palette(&self) {
+        if let Some(w) = self.palette_window().and_then(|id| self.wins.get(&id)) {
+            w.window.request_redraw();
+        }
+    }
+
+    fn hide_palette(&mut self) {
+        if let Some(w) = self.palette_window().and_then(|id| self.wins.get(&id)) {
+            w.window.set_visible(false);
+        }
+    }
+
+    /// Shows the palette on the monitor with the pointer, a little above centre.
+    pub fn open_palette(&mut self, el: &ActiveEventLoop) {
+        let no_focus = std::env::var_os("LAWYERX_TEST_NOFOCUS").is_some();
+        let Some(gfx) = self.gfx.as_ref() else { return };
+        let monitors = gfx.monitors();
+        let cursor = wins::cursor_pos();
+        let Some(m) = monitors.iter().find(|m| m.rect.contains(cursor)).or_else(|| monitors.iter().find(|m| m.primary)).or(monitors.first()).cloned() else { return };
+        let device = gfx.device_index_for_monitor(&m.id);
+        let w = (palette::WIDTH * m.scale).round() as u32;
+        let h = (palette::HEIGHT * m.scale).round() as u32;
+        let pos = PhysicalPosition::new(m.rect.x + (m.rect.w - w as i32) / 2, m.rect.y + ((m.rect.h - h as i32) as f32 * 0.36) as i32);
+        let size = PhysicalSize::new(w, h);
+        let mut id = self.palette_window();
+        if let Some(existing) = id {
+            if self.wins.get(&existing).map(|w| w.device != device).unwrap_or(true) {
+                self.close_window(existing);
+                self.palette = CommandPalette::new();
+                id = None;
+            }
+        }
+        let id = match id {
+            Some(id) => id,
+            None => {
+                let attrs = Window::default_attributes()
+                    .with_title("LawyerX")
+                    .with_decorations(false)
+                    .with_resizable(false)
+                    .with_visible(false)
+                    .with_active(!no_focus)
+                    .with_position(pos)
+                    .with_inner_size(size)
+                    .with_window_level(WindowLevel::AlwaysOnTop)
+                    .with_skip_taskbar(true)
+                    .with_undecorated_shadow(true)
+                    .with_corner_preference(CornerPreference::Round);
+                let window = match el.create_window(attrs) {
+                    Ok(w) => Arc::new(w),
+                    Err(e) => {
+                        log::error!("could not create the command palette: {e}");
+                        return;
+                    }
+                };
+                os::wins::prepare_overlay_window(hwnd_of(&window).0 as isize);
+                let surface = match self.painters[device].create_surface(hwnd_of(&window), size.width, size.height) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        log::error!("could not create the command palette surface: {e}");
+                        return;
+                    }
+                };
+                let id = window.id();
+                let (egui, input) = self.new_egui(&window, id);
+                self.wins.insert(id, Win { window, kind: WinKind::Palette, egui, input, surface, device, repaint_at: None, last_present: Instant::now(), frame_tex: None, monitor: Some(m.clone()) });
+                id
+            }
+        };
+        self.palette.reset();
+        if let Some(win) = self.wins.get_mut(&id) {
+            win.window.set_outer_position(pos);
+            let _ = win.window.request_inner_size(size);
+        }
+        self.render(id);
+        if let Some(win) = self.wins.get(&id) {
+            win.window.set_visible(true);
+            if !no_focus {
+                win.window.focus_window();
+            }
+            win.window.request_redraw();
+        }
+    }
+
+    fn palette_requests(&mut self) {
+        if self.palette.requests.is_empty() {
+            return;
+        }
+        for request in std::mem::take(&mut self.palette.requests) {
+            match request {
+                palette::Request::Search { query, serial } => self.service(Job::Search { query, serial: serial + PALETTE_SERIAL }),
+                palette::Request::Thumbnail(id) => self.service(Job::Thumbnail { id }),
+                palette::Request::Open(id, purpose) => self.service(Job::Load { id, purpose }),
+                palette::Request::Delete(id) => self.service(Job::Delete { id }),
+                palette::Request::Reveal(path) => wins::reveal_in_folder(std::path::Path::new(&path)),
+                palette::Request::CopyText(text) => {
+                    os::clipboard::set_text(&text);
+                }
+                palette::Request::Close => self.hide_palette(),
+                palette::Request::Run(command) => {
+                    self.hide_palette();
+                    self.pending_command = Some(command);
+                    let _ = self.proxy.send_event(UserEvent::Wake);
+                }
+            }
+        }
+    }
+
+    fn run_palette_command(&mut self, el: &ActiveEventLoop, command: palette::Command) {
+        match command {
+            palette::Command::Capture(action) => {
+                // Give the palette a moment to leave the screen before capturing it.
+                self.pending_action = Some((action, Instant::now() + Duration::from_millis(120)));
+            }
+            palette::Command::EditLast => {
+                if let Some(c) = self.last_capture.clone() {
+                    self.open_editor(el, &c);
+                }
+            }
+            palette::Command::History => self.open_main(el, Page::History),
+            palette::Command::Settings => self.open_main(el, Page::Settings),
+            palette::Command::Shortcuts => self.open_main(el, Page::Shortcuts),
+            palette::Command::AfterCapture => self.open_main(el, Page::AfterCapture),
+            palette::Command::OpenFolder => {
+                let dir = self.settings.save_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                wins::shell_open(&dir);
+            }
+            palette::Command::Quit => el.exit(),
+        }
+    }
+
+    // ---- main window ----
     fn main_window(&self) -> Option<WindowId> {
         self.wins.iter().find(|(_, w)| w.kind == WinKind::Main).map(|(id, _)| *id)
     }
@@ -1060,6 +1240,10 @@ impl App {
                     }
                 }
             }
+            Reply::Results { serial, entries, .. } if serial >= PALETTE_SERIAL => {
+                self.palette.set_results(serial - PALETTE_SERIAL, entries);
+                self.redraw_palette();
+            }
             Reply::Results { serial, entries, total, apps } => {
                 if let Some(m) = self.main.as_mut() {
                     m.set_results(serial, entries, total, apps);
@@ -1067,12 +1251,18 @@ impl App {
                 }
             }
             Reply::Thumbnail { id, bitmap } => {
+                if self.palette_window().map(|w| self.wins.get(&w).map(|w| w.window.is_visible().unwrap_or(false)).unwrap_or(false)).unwrap_or(false) {
+                    self.palette.set_thumbnail(id, bitmap.clone());
+                    self.redraw_palette();
+                }
                 if let Some(m) = self.main.as_mut() {
                     m.set_thumbnail(id, bitmap);
                     self.redraw_main();
                 }
             }
             Reply::Changed => {
+                self.palette.refresh();
+                self.redraw_palette();
                 if let Some(m) = self.main.as_mut() {
                     m.refresh();
                     self.redraw_main();
@@ -1135,11 +1325,7 @@ impl App {
         if HotKey::from_str(&combo).is_err() {
             return true;
         }
-        match action {
-            Action::Region => self.settings.hotkeys.region = combo,
-            Action::ActiveWindow => self.settings.hotkeys.window = combo,
-            Action::Fullscreen => self.settings.hotkeys.fullscreen = combo,
-        }
+        *action.hotkey_mut(&mut self.settings) = combo;
         if let Some(m) = self.main.as_mut() {
             m.recording = None;
         }
@@ -1301,6 +1487,7 @@ impl ApplicationHandler<UserEvent> for App {
                 _ if { log::info!("command {code}"); false } => {}
                 command::SHOW => self.open_main(el, Page::History),
                 command::SETTINGS => self.open_main(el, Page::Settings),
+                command::PALETTE => self.open_palette(el),
                 command::REGION => self.run_action(el, Action::Region),
                 command::FULLSCREEN => self.run_action(el, Action::Fullscreen),
                 command::WINDOW => self.run_action(el, Action::ActiveWindow),
@@ -1328,6 +1515,9 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 if let Some(capture) = self.pending_edit.take() {
                     self.open_editor(el, &capture);
+                }
+                if let Some(command) = self.pending_command.take() {
+                    self.run_palette_command(el, command);
                 }
                 if let Some((action, at)) = self.pending_action {
                     if Instant::now() >= at {
@@ -1393,6 +1583,13 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::KeyboardInput { event: key, .. } if win.kind == WinKind::Main => {
                 let key = key.clone();
                 if self.record_hotkey(&key) {
+                    return;
+                }
+            }
+            WindowEvent::Focused(false) if win.kind == WinKind::Palette => {
+                // Like any launcher, the palette goes away when you click elsewhere.
+                if std::env::var_os("LAWYERX_TEST_NOFOCUS").is_none() {
+                    self.hide_palette();
                     return;
                 }
             }

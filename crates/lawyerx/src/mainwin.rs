@@ -72,7 +72,7 @@ pub struct MainWin {
     pub requests: Vec<Request>,
 }
 
-fn relative_time(created_ms: i64) -> String {
+pub fn relative_time(created_ms: i64) -> String {
     let now = chrono::Local::now();
     let Some(then) = chrono::DateTime::from_timestamp_millis(created_ms).map(|t| t.with_timezone(&chrono::Local)) else {
         return String::new();
@@ -88,7 +88,7 @@ fn relative_time(created_ms: i64) -> String {
     }
 }
 
-fn truncate(painter: &egui::Painter, text: &str, font: egui::FontId, max_width: f32) -> String {
+pub fn truncate(painter: &egui::Painter, text: &str, font: egui::FontId, max_width: f32) -> String {
     if painter.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x <= max_width {
         return text.to_string();
     }
@@ -457,17 +457,14 @@ impl MainWin {
             let mut rebind = false;
 
             if page == Page::Shortcuts {
-            let rows: [(Action, &str, &str); 3] = [
+            let rows: [(Action, &str, &str); 4] = [
+                (Action::Palette, "Open command palette", "Search captures and run any command from the keyboard"),
                 (Action::Region, "Capture region", "Drag an area, or click a window to take all of it"),
                 (Action::ActiveWindow, "Capture active window", "The window you are working in, no overlay"),
                 (Action::Fullscreen, "Capture all screens", "Every monitor in one image"),
             ];
             for (action, label, description) in rows {
-                let current = match action {
-                    Action::Region => s.hotkeys.region.clone(),
-                    Action::ActiveWindow => s.hotkeys.window.clone(),
-                    Action::Fullscreen => s.hotkeys.fullscreen.clone(),
-                };
+                let current = action.hotkey(s).clone();
                 let error = self.hotkey_errors.get(&action).cloned();
                 let description = error.clone().unwrap_or_else(|| description.to_string());
                 let recording = self.recording == Some(action);
@@ -495,11 +492,7 @@ impl MainWin {
                     self.recording = if recording { None } else { Some(action) };
                 }
                 if clear {
-                    match action {
-                        Action::Region => s.hotkeys.region.clear(),
-                        Action::ActiveWindow => s.hotkeys.window.clear(),
-                        Action::Fullscreen => s.hotkeys.fullscreen.clear(),
-                    }
+                    action.hotkey_mut(s).clear();
                     changed = true;
                     rebind = true;
                 }

@@ -5,6 +5,8 @@ pub mod clipboard;
 pub mod gfx;
 pub mod ipc;
 pub mod ocr;
+#[cfg(feature = "record")]
+pub mod record;
 pub mod wins;
 
 pub use capture::{capture_all, compose, CaptureJob, Frame};

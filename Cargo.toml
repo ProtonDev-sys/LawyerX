@@ -11,7 +11,7 @@ authors = ["LawyerX contributors"]
 
 [workspace.dependencies]
 lx-core = { path = "crates/lx-core" }
-lx-platform = { path = "crates/lx-platform" }
+lx-platform = { path = "crates/lx-platform", default-features = false }
 egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

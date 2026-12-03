@@ -14,11 +14,13 @@ pub struct Hotkeys {
     pub region: String,
     pub fullscreen: String,
     pub window: String,
+    /// Opens the command palette.
+    pub palette: String,
 }
 
 impl Default for Hotkeys {
     fn default() -> Self {
-        Self { region: "PrintScreen".into(), fullscreen: "ctrl+PrintScreen".into(), window: "alt+PrintScreen".into() }
+        Self { region: "PrintScreen".into(), fullscreen: "ctrl+PrintScreen".into(), window: "alt+PrintScreen".into(), palette: "alt+shift+Space".into() }
     }
 }
 
