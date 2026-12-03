@@ -181,58 +181,71 @@ impl Builder {
         v
     }
 
-    /// Tools (MainMenuBuilder.BuildToolCategories), its five categories one after another.
-    pub fn tools(&mut self, _s: &Settings) -> Vec<Entry> {
+    /// Tools (MainMenuBuilder.BuildToolCategories): five categories, each in ShareX's order.
+    pub fn tool_categories(&mut self) -> Vec<(&'static str, Vec<Entry>)> {
         vec![
-            // Screen & color
-            Self::soon("palette", "Color picker..."),
-            self.item("measure", "Measure...", Cmd::Ruler),
-            Self::soon("mouse-highlighter", "Mouse highlighter..."),
-            self.item("pin", "Pin to screen...", Cmd::PinRegion),
-            Self::soon("ruler", "Ruler..."),
-            self.item("screen-color-picker", "Screen color picker...", Cmd::ScreenColorPicker),
-            Entry::Sep,
-            // Images
-            Self::soon("background-remover", "Background remover..."),
-            Self::soon("icon-converter", "Icon converter..."),
-            Self::soon("image-beautifier", "Image beautifier..."),
-            Self::soon("combine", "Image combiner..."),
-            Self::soon("image-comparer", "Image comparer..."),
-            Self::soon("image-converter", "Image converter..."),
-            self.item("image-editor", "Image editor...", Cmd::OpenImageEditor),
-            Self::soon("magic-wand", "Image effects..."),
-            Self::soon("resize", "Image resizer..."),
-            Self::soon("split", "Image splitter..."),
-            Self::soon("image-thumbnailer", "Image thumbnailer..."),
-            Self::soon("layers", "Photo editor..."),
-            Self::soon("pixel-editor", "Pixel editor..."),
-            Self::soon("eye", "Image viewer..."),
-            Self::soon("stamp", "Image watermark..."),
-            Entry::Sep,
-            // Video
-            Self::soon("animated-gif-maker", "Animated GIF maker..."),
-            Self::soon("scissors-frame", "Animated GIF trimmer..."),
-            Self::soon("video-converter", "Video converter..."),
-            Self::soon("circle-play", "Video player..."),
-            Self::soon("clapperboard", "Video thumbnailer..."),
-            Self::soon("scissors", "Video trimmer..."),
-            Entry::Sep,
-            // Data & text
-            Self::soon("robot", "Analyze image..."),
-            Self::soon("hash", "Hash checker..."),
-            Self::soon("folder-tree", "Index folder..."),
-            Self::soon("tag", "Metadata..."),
-            self.item("text-recognition", "OCR...", Cmd::OcrRegion),
-            self.item("qr-code", "QR code...", Cmd::QrScan),
-            Self::soon("remote-storage-browser", "Remote storage browser..."),
-            Entry::Sep,
-            // System
-            Self::soon("borderless-window", "Borderless window..."),
-            Self::soon("clipboard-viewer", "Clipboard viewer..."),
-            Self::soon("inspect-window", "Inspect window..."),
-            Self::soon("monitor-test", "Monitor test..."),
-            Self::soon("activity", "Network monitor..."),
+            ("Screen & color", vec![
+                Self::soon("palette", "Color picker..."),
+                self.item("measure", "Measure...", Cmd::Ruler),
+                Self::soon("mouse-highlighter", "Mouse highlighter..."),
+                self.item("pin", "Pin to screen...", Cmd::PinRegion),
+                Self::soon("ruler", "Ruler..."),
+                self.item("screen-color-picker", "Screen color picker...", Cmd::ScreenColorPicker),
+            ]),
+            ("Images", vec![
+                Self::soon("background-remover", "Background remover..."),
+                Self::soon("icon-converter", "Icon converter..."),
+                Self::soon("image-beautifier", "Image beautifier..."),
+                Self::soon("combine", "Image combiner..."),
+                Self::soon("image-comparer", "Image comparer..."),
+                Self::soon("image-converter", "Image converter..."),
+                self.item("image-editor", "Image editor...", Cmd::OpenImageEditor),
+                Self::soon("magic-wand", "Image effects..."),
+                Self::soon("resize", "Image resizer..."),
+                Self::soon("split", "Image splitter..."),
+                Self::soon("image-thumbnailer", "Image thumbnailer..."),
+                Self::soon("layers", "Photo editor..."),
+                Self::soon("pixel-editor", "Pixel editor..."),
+                Self::soon("eye", "Image viewer..."),
+                Self::soon("stamp", "Image watermark..."),
+            ]),
+            ("Video", vec![
+                Self::soon("animated-gif-maker", "Animated GIF maker..."),
+                Self::soon("scissors-frame", "Animated GIF trimmer..."),
+                Self::soon("video-converter", "Video converter..."),
+                Self::soon("circle-play", "Video player..."),
+                Self::soon("clapperboard", "Video thumbnailer..."),
+                Self::soon("scissors", "Video trimmer..."),
+            ]),
+            ("Data & text", vec![
+                Self::soon("robot", "Analyze image..."),
+                Self::soon("hash", "Hash checker..."),
+                Self::soon("folder-tree", "Index folder..."),
+                Self::soon("tag", "Metadata..."),
+                self.item("text-recognition", "OCR...", Cmd::OcrRegion),
+                self.item("qr-code", "QR code...", Cmd::QrScan),
+                Self::soon("remote-storage-browser", "Remote storage browser..."),
+            ]),
+            ("System", vec![
+                Self::soon("borderless-window", "Borderless window..."),
+                Self::soon("clipboard-viewer", "Clipboard viewer..."),
+                Self::soon("inspect-window", "Inspect window..."),
+                Self::soon("monitor-test", "Monitor test..."),
+                Self::soon("activity", "Network monitor..."),
+            ]),
         ]
+    }
+
+    /// Tools as one menu, its categories divided by separators (MainMenuBuilder.BuildToolsMenu).
+    pub fn tools(&mut self, _s: &Settings) -> Vec<Entry> {
+        let mut out = Vec::new();
+        for (_, entries) in self.tool_categories() {
+            if !out.is_empty() {
+                out.push(Entry::Sep);
+            }
+            out.extend(entries);
+        }
+        out
     }
 
     /// After capture tasks (AfterCaptureTasks, in ShareX's order and words).

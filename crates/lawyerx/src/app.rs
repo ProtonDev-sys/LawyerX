@@ -2837,6 +2837,16 @@ impl App {
                 }
                 R::ThemeChanged => self.apply_theme(None),
                 R::Chrome(a) => self.main_chrome(a),
+                R::SetToolHidden(name, hide) => {
+                    self.settings.hidden_tools.retain(|t| *t != name);
+                    if hide {
+                        self.settings.hidden_tools.push(name);
+                    }
+                    if let Err(e) = self.settings.save() {
+                        log::error!("could not save settings: {e}");
+                    }
+                    self.redraw_main();
+                }
                 R::ImportDestination => self.import_destination(),
                 R::ImportShareXHistory(db) => self.service(Job::ImportShareXHistory { db }),
                 R::WorkflowRemoved(i) => {

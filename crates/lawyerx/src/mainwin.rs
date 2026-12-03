@@ -51,6 +51,8 @@ pub enum Request {
     ImportShareXHistory(std::path::PathBuf),
     /// The main window's own title bar and edges (it has no system frame).
     Chrome(ChromeAction),
+    /// Hide (true) or show a tool in the Tools grid, by its name.
+    SetToolHidden(String, bool),
 }
 
 /// What the main window's title bar and edges ask of its window.
@@ -116,6 +118,10 @@ pub struct MainWin {
     last_clicked: Option<i64>,
     view: View,
     menu: Option<(Popup, MenuKind)>,
+    /// The Tools grid, while open.
+    grid: Option<ToolGrid>,
+    /// Settings' hidden tools, kept for the grid.
+    hidden_tools: Vec<String>,
     /// Which left-menu item has its dropdown open, by index.
     open_item: Option<usize>,
     loaded: bool,
@@ -279,6 +285,8 @@ impl MainWin {
             last_clicked: None,
             view: View::Thumbnails,
             menu: None,
+            grid: None,
+            hidden_tools: Vec::new(),
             open_item: None,
             loaded: false,
         }
@@ -327,6 +335,7 @@ impl MainWin {
     pub fn ui(&mut self, ui: &mut egui::Ui, gpu: &mut Gpu, settings: &Settings, monitors: &[MonitorInfo], dark: bool) {
         let sx = Sx::of(dark);
         self.sync(gpu);
+        self.hidden_tools.clone_from(&settings.hidden_tools);
         let full = ui.max_rect();
         // WindowFrame: the main background inside a 1 px border.
         ui.painter().rect_filled(full, 0.0, sx.bg_main);
@@ -465,6 +474,14 @@ impl MainWin {
                 match item.does {
                     Nav::Run(cmd) => self.requests.push(Request::Cmd(cmd)),
                     Nav::Url(url) => self.requests.push(Request::OpenPath(url.into())),
+                    Nav::Menu(NavMenu::Tools) => {
+                        // Tools opens ShareX's category grid, to the right of the button.
+                        let mut b = Builder::default();
+                        let cats = b.tool_categories();
+                        self.grid = Some(ToolGrid { anchor: pos2(row.max.x + 1.0, row.min.y), editing: false, builder: b, cats });
+                        self.menu = None;
+                        self.open_item = Some(i);
+                    }
                     Nav::Menu(which) => {
                         let mut b = Builder::default();
                         let entries = match which {
@@ -808,7 +825,156 @@ impl MainWin {
         self.open_item = None;
     }
 
+    /// ShareX's Tools grid (MainWindow.axaml.cs BuildGridMenuContent): each category a centred
+    /// accent heading over a three-column grid of 34 px buttons, separated by 1 px lines;
+    /// "Edit" in the corner switches to choosing which tools show.
+    fn tool_grid(&mut self, ctx: &egui::Context, sx: &Sx) {
+        let Some(g) = self.grid.as_mut() else { return };
+        let font = theme::ui(sx::FONT);
+        let header_font = theme::ui(16.0);
+        let badge_font = theme::semibold(10.0);
+        let is_new = |label: &str| matches!(label, "Photo editor..." | "Pixel editor...");
+        let label_of = |e: &MenuEntry| match e {
+            MenuEntry::Item { label, .. } | MenuEntry::Sub { label, .. } => label.clone(),
+            MenuEntry::Sep => String::new(),
+        };
+        // UniformGrid: every column as wide as the widest item.
+        let probe = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::NULL.with("grid-probe")));
+        let switch_w = if g.editing { 40.0 + 2.0 } else { 0.0 };
+        let mut col_w: f32 = 120.0;
+        for (_, entries) in &g.cats {
+            for e in entries {
+                let l = label_of(e);
+                let text = probe.layout_no_wrap(l.clone(), font.clone(), Color32::WHITE).size().x;
+                let badge = if is_new(&l) { 8.0 + probe.layout_no_wrap("New".into(), badge_font.clone(), Color32::WHITE).size().x + 12.0 } else { 0.0 };
+                col_w = col_w.max(switch_w + 16.0 + 8.0 + text + badge + 16.0);
+            }
+        }
+        let visible = |e: &MenuEntry, hidden: &[String], editing: bool| editing || !hidden.contains(&label_of(e));
+        let cats: Vec<(&'static str, Vec<MenuEntry>)> = g.cats.iter().map(|(h, es)| (*h, es.iter().filter(|e| visible(e, &self.hidden_tools, g.editing)).cloned().collect::<Vec<_>>())).filter(|(_, es)| !es.is_empty()).collect();
+        let pad = 10.0;
+        let header_h = probe.layout_no_wrap("Ag".into(), header_font.clone(), Color32::WHITE).size().y;
+        let mut h = 2.0 * pad + 2.0;
+        for (i, (_, es)) in cats.iter().enumerate() {
+            h += if i == 0 { 1.0 } else { 9.0 + 1.0 + 7.0 + 3.0 } + header_h + 3.0;
+            h += es.len().div_ceil(3) as f32 * 34.0;
+        }
+        let w = 3.0 * col_w + 2.0 * pad + 2.0;
+        let screen = ctx.content_rect();
+        let o = pos2(g.anchor.x.min(screen.max.x - w).max(screen.min.x), g.anchor.y.min(screen.max.y - h).max(screen.min.y));
+        let rect = ERect::from_min_size(o, vec2(w, h));
+        let mut chosen: Option<Cmd> = None;
+        let mut toggle: Option<(String, bool)> = None;
+        let mut flip_edit = false;
+        let mut over = false;
+        egui::Area::new(Id::NULL.with("tool-grid")).order(egui::Order::Foreground).fixed_pos(o).constrain(false).fade_in(false).interactable(true).show(ctx, |ui| {
+            let painter = ui.painter().clone();
+            painter.rect_filled(rect.translate(vec2(0.0, 2.0)).expand(2.0), CornerRadius::same(10), Color32::from_black_alpha(if sx.dark { 70 } else { 30 }));
+            painter.rect_filled(rect, CornerRadius::same(8), sx.bg_menu);
+            painter.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+            over |= ui.allocate_rect(rect, Sense::click()).hovered();
+            let inner = rect.shrink(1.0 + pad);
+            // The Edit / Done button, top right, over the first heading.
+            let edit_label = if g.editing { "Done" } else { "Edit" };
+            let edit_w = 5.0 + 14.0 + 6.0 + probe.layout_no_wrap(edit_label.into(), theme::ui(11.0), Color32::WHITE).size().x + 5.0;
+            let edit = ERect::from_min_size(pos2(inner.max.x - edit_w - 2.0, inner.min.y), vec2(edit_w, 22.0));
+            let er = ui.interact(edit, Id::NULL.with("grid-edit"), Sense::click());
+            if er.hovered() {
+                painter.rect_filled(edit, CornerRadius::same(5), sx.control_hover);
+            }
+            icons::modern(&painter, if g.editing { "check" } else { "edit" }, ERect::from_min_size(pos2(edit.min.x + 5.0, edit.min.y), vec2(14.0, 22.0)), 14.0, sx.accent_icon);
+            painter.text(pos2(edit.min.x + 5.0 + 14.0 + 6.0, edit.center().y), Align2::LEFT_CENTER, edit_label, theme::ui(11.0), sx.text);
+            if er.clicked() {
+                flip_edit = true;
+            }
+            let mut y = inner.min.y;
+            for (ci, (header, entries)) in cats.iter().enumerate() {
+                if ci > 0 {
+                    y += 9.0;
+                    painter.hline((inner.min.x + 7.0)..=(inner.max.x - 7.0), y + 0.5, Stroke::new(1.0, sx.separator));
+                    y += 1.0 + 7.0 + 3.0;
+                } else {
+                    y += 1.0;
+                }
+                painter.text(pos2(inner.center().x, y + header_h / 2.0), Align2::CENTER_CENTER, *header, header_font.clone(), sx.accent_text);
+                y += header_h + 3.0;
+                for (n, e) in entries.iter().enumerate() {
+                    let MenuEntry::Item { icon, label, enabled, action, .. } = e else { continue };
+                    let cell = ERect::from_min_size(pos2(inner.min.x + (n % 3) as f32 * col_w, y + (n / 3) as f32 * 34.0), vec2(col_w, 34.0));
+                    let shown = !self.hidden_tools.contains(label);
+                    let active = if g.editing { true } else { *enabled };
+                    let r = ui.interact(cell, Id::NULL.with(("grid-item", ci, n)), if active { Sense::click() } else { Sense::hover() });
+                    if active && r.hovered() {
+                        painter.rect_filled(cell, CornerRadius::same(5), sx.control_hover);
+                    }
+                    let mut x = cell.min.x + 8.0;
+                    if g.editing {
+                        // A ToggleSwitch: accent track and dark knob when on, outline when off.
+                        let track = ERect::from_min_size(pos2(x, cell.center().y - 10.0), vec2(40.0, 20.0));
+                        if shown {
+                            painter.rect_filled(track, CornerRadius::same(10), sx.accent);
+                            painter.circle_filled(pos2(track.max.x - 10.0, track.center().y), 6.0, sx.on_accent);
+                        } else {
+                            painter.rect_stroke(track, CornerRadius::same(10), Stroke::new(1.0, sx.text), StrokeKind::Inside);
+                            painter.circle_filled(pos2(track.min.x + 10.0, track.center().y), 5.0, sx.text);
+                        }
+                        x = track.max.x + 2.0 + 6.0;
+                    }
+                    let ink = if active { sx.text } else { sx.text.gamma_multiply(0.45) };
+                    if let Some(name) = icon {
+                        icons::modern(&painter, name, ERect::from_min_size(pos2(x, cell.min.y), vec2(16.0, 34.0)), 16.0, if active { sx.accent_icon } else { sx.accent_icon.gamma_multiply(0.4) });
+                    }
+                    x += 16.0 + 8.0;
+                    let badge_w = if is_new(label) { probe.layout_no_wrap("New".into(), badge_font.clone(), Color32::WHITE).size().x + 12.0 } else { 0.0 };
+                    let text = truncate(&painter, label, font.clone(), cell.max.x - 8.0 - x - if badge_w > 0.0 { badge_w + 8.0 } else { 0.0 });
+                    let tw = painter.layout_no_wrap(text.clone(), font.clone(), ink).size().x;
+                    painter.text(pos2(x, cell.center().y), Align2::LEFT_CENTER, &text, font.clone(), ink);
+                    if badge_w > 0.0 {
+                        let badge = ERect::from_min_size(pos2(x + tw + 8.0, cell.center().y - 8.0), vec2(badge_w, 16.0));
+                        painter.rect_filled(badge, CornerRadius::same(8), sx.accent);
+                        painter.text(badge.center(), Align2::CENTER_CENTER, "New", badge_font.clone(), sx.on_accent);
+                    }
+                    let r = if !*enabled && !g.editing { r.on_hover_text("Not in LawyerX yet") } else { r };
+                    if r.clicked() {
+                        if g.editing {
+                            toggle = Some((label.clone(), shown));
+                        } else if let Some(cmd) = g.builder.get(*action) {
+                            chosen = Some(cmd);
+                        }
+                    }
+                }
+                y += entries.len().div_ceil(3) as f32 * 34.0;
+            }
+        });
+        if flip_edit {
+            g.editing = !g.editing;
+        }
+        if let Some((name, hide)) = toggle {
+            // Optimistic: the grid redraws with the change before the app saves it.
+            if hide {
+                self.hidden_tools.push(name.clone());
+            } else {
+                self.hidden_tools.retain(|t| *t != name);
+            }
+            self.requests.push(Request::SetToolHidden(name, hide));
+        }
+        if let Some(cmd) = chosen {
+            self.requests.push(Request::Cmd(cmd));
+            self.grid = None;
+            self.open_item = None;
+            return;
+        }
+        let (escape, pressed) = ctx.input(|i| (i.key_pressed(egui::Key::Escape), i.pointer.any_pressed()));
+        if escape || (pressed && !over && !flip_edit) {
+            self.grid = None;
+            self.open_item = None;
+        }
+    }
+
     fn popups(&mut self, ui: &mut egui::Ui, dark: bool) {
+        if self.grid.is_some() {
+            self.tool_grid(ui.ctx(), &Sx::of(dark));
+        }
         let Some((popup, _)) = self.menu.as_mut() else { return };
         match menus::show(ui.ctx(), popup, dark) {
             menus::Outcome::Open => {}
@@ -868,6 +1034,14 @@ impl MainWin {
             }
         }
     }
+}
+
+/// The Tools grid while open: where, whether choosing which tools show, and its commands.
+struct ToolGrid {
+    anchor: egui::Pos2,
+    editing: bool,
+    builder: Builder,
+    cats: Vec<(&'static str, Vec<MenuEntry>)>,
 }
 
 enum MenuKind {

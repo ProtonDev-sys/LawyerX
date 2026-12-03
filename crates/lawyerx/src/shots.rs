@@ -171,6 +171,11 @@ fn shots_main_window() {
         rig.frame(events, |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
     }
     rig.save("main-after-capture-menu.png");
+    // Tools: ShareX's category grid.
+    for events in click(pos2(800.0, 650.0)).into_iter().chain(click(pos2(60.0, 149.0))).chain(hover(pos2(330.0, 230.0))) {
+        rig.frame(events, |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
+    }
+    rig.save("main-tools-grid.png");
     // Right-click on the first thumbnail: ShareX's task menu.
     let at = pos2(320.0, 130.0);
     let right = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
