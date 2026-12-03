@@ -8,8 +8,11 @@ pub mod gfx;
 pub mod image;
 pub mod install;
 pub mod ipc;
+pub mod jobobj;
 pub mod keyrec;
 pub mod ocr;
+pub mod pick;
+pub mod player;
 #[cfg(feature = "record")]
 pub mod record;
 #[cfg(feature = "record")]

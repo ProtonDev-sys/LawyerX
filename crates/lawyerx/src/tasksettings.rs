@@ -222,7 +222,7 @@ pub const AFTER_UPLOAD_INFO: &[(&str, &str, &str)] = &[
 
 /// The after capture tasks LawyerX carries out; the others are listed greyed out.
 pub const AFTER_CAPTURE_DONE: &[&str] = &[
-    "ShowAfterCaptureWindow", "BeautifyImage", "AnnotateImage", "CopyImageToClipboard", "PinToScreen", "SaveImageToFile", "SaveImageToFileWithDialog", "SaveThumbnailImageToFile", "PerformActions", "CopyFileToClipboard", "CopyFilePathToClipboard", "CopyFolderPathToClipboard", "ShowInExplorer", "DoOCR", "UploadImageToHost", "DeleteFile", "ShowBeforeUploadWindow",
+    "ShowQuickTaskMenu", "ShowAfterCaptureWindow", "BeautifyImage", "AnnotateImage", "CopyImageToClipboard", "PinToScreen", "SaveImageToFile", "SaveImageToFileWithDialog", "SaveThumbnailImageToFile", "PerformActions", "CopyFileToClipboard", "CopyFilePathToClipboard", "CopyFolderPathToClipboard", "ShowInExplorer", "DoOCR", "UploadImageToHost", "DeleteFile", "ShowBeforeUploadWindow",
 ];
 pub const AFTER_UPLOAD_DONE: &[&str] = &["CopyURLToClipboard", "OpenURL", "ShowAfterUploadWindow"];
 
@@ -319,6 +319,8 @@ pub struct TaskView {
     pub card_seconds: f32,
     /// "Show After capture window": the capture waits for that window.
     pub after_capture_window: bool,
+    /// "Show quick task menu": the capture waits for that menu (before the After capture window).
+    pub quick_task_menu: bool,
     /// The screen recorder setup bar shows before recording.
     pub record_bar: bool,
     /// Seconds to wait before recording starts, when on.
@@ -395,6 +397,7 @@ impl TaskView {
             toast: crate::toast::ToastConfig::of(doc),
             record_bar: doc.bool("CaptureSettings.ScreenRecordShowBar"),
             after_capture_window: has("ShowAfterCaptureWindow"),
+            quick_task_menu: has("ShowQuickTaskMenu"),
             start_delay: doc.bool("CaptureSettings.ScreenRecordStartDelayEnabled").then(|| doc.num("CaptureSettings.ScreenRecordStartDelay").clamp(0.0, 3600.0) as f32).filter(|d| *d > 0.0),
             // ShareX: a duration of 0 means no limit.
             fixed_duration: doc.bool("CaptureSettings.ScreenRecordFixedDuration").then(|| doc.num("CaptureSettings.ScreenRecordDuration").min(86400.0) as f32).filter(|d| *d > 0.0),

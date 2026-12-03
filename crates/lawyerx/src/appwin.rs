@@ -29,6 +29,8 @@ pub enum AppRequest {
     OpenScreenshotsFolder,
     /// LawyerX's import of a ShareX setup.
     ImportShareX,
+    /// Open ShareX's quick task menu editor.
+    EditQuickTaskMenu,
 }
 
 /// State read from Windows when the window opens (the Integration page).
@@ -79,7 +81,11 @@ impl AppWin {
         self.ui.show(ui, &sx, &items, |id, p| {
             let mut c = Ctx::new(&mut doc, false);
             match id {
-                "general" => general_page(p, &mut c),
+                "general" => {
+                    if general_page(p, &mut c) {
+                        out.push(AppRequest::EditQuickTaskMenu);
+                    }
+                }
                 "theme" => theme_page(p, &mut c),
                 "integration" => integration_page(p, &mut integ, &mut out),
                 "paths" => paths_page(p, &mut c, &screenshots, (&recordings, recordings_custom), &mut out),
@@ -129,7 +135,9 @@ fn job_options() -> Vec<(String, &'static str)> {
     Job::ALL.iter().map(|j| (format!("{j:?}"), j.name())).collect()
 }
 
-fn general_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
+/// Returns whether "Edit quick task menu..." was clicked.
+fn general_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) -> bool {
+    let mut edit_quick = false;
     p.card("Application", |p| {
         c.label_w = 190.0;
         c.combo(p, "Language:", "Language", &[("Automatic", "Automatic")], None);
@@ -151,7 +159,9 @@ fn general_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
         c.combo_some(p, "On tray icon double left click:", "TrayLeftDoubleClickAction", &opts, &available);
         c.combo_some(p, "On tray icon left click:", "TrayLeftClickAction", &opts, &available);
         c.combo_some(p, "On tray icon middle click:", "TrayMiddleClickAction", &opts, &available);
-        p.button_soon("Edit quick task menu...");
+        if p.button("Edit quick task menu...") {
+            edit_quick = true;
+        }
     });
     p.card("Updates", |p| {
         c.label_w = 190.0;
@@ -160,6 +170,7 @@ fn general_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
         p.enabled(auto, |p| c.combo(p, "Update channel:", "UpdateChannel", &[("Release", "Release"), ("PreRelease", "Pre-release")], None));
         p.button_soon("Install dev build...");
     });
+    edit_quick
 }
 
 fn theme_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
@@ -518,7 +529,9 @@ mod tests {
             let mut integ = Integration::default();
             let mut out = Vec::new();
             match item.id {
-                "general" => general_page(&mut p, &mut c),
+                "general" => {
+                    general_page(&mut p, &mut c);
+                }
                 "theme" => theme_page(&mut p, &mut c),
                 "integration" => integration_page(&mut p, &mut integ, &mut out),
                 "paths" => paths_page(&mut p, &mut c, std::path::Path::new("C:\\x"), (std::path::Path::new("C:\\v"), false), &mut out),

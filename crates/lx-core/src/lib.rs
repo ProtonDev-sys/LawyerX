@@ -14,6 +14,7 @@ pub mod stitch;
 pub mod yuv;
 pub mod encode;
 pub mod geom;
+pub mod gifanim;
 pub mod gifenc;
 pub mod history;
 pub mod imagetools;

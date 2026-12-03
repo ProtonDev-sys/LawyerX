@@ -38,6 +38,9 @@ pub fn title(d: Dialog) -> &'static str {
         // Set from the window's content when it opens (UploadWins::title).
         Dialog::Upload(_) => "LawyerX",
         Dialog::Tool(t) => t.title(),
+        d @ (Dialog::VideoConverter | Dialog::VideoThumbnailer | Dialog::FFmpegOptions | Dialog::GifMaker | Dialog::GifTrimmer | Dialog::VideoPlayer | Dialog::VideoTrimmer) => crate::videotools::title(d),
+        Dialog::QuickTaskEditor => "LawyerX - Quick task menu editor",
+        Dialog::StartScreen => crate::startscreen::TITLE,
     }
 }
 
@@ -45,12 +48,16 @@ pub fn title(d: Dialog) -> &'static str {
 pub fn min_size(d: Dialog) -> (f32, f32) {
     match d {
         Dialog::Tool(t) => t.min_size(),
+        d if crate::videotools::min_size(d).is_some() => crate::videotools::min_size(d).unwrap_or_default(),
         Dialog::About => (650.0, 500.0),
         Dialog::DebugLog => (600.0, 420.0),
         // Not resizable in ShareX.
         Dialog::AutoCapture => (460.0, 430.0),
         Dialog::ActionsToolbarEditor => (520.0, 430.0),
         Dialog::ImageHistory => (720.0, 500.0),
+        Dialog::QuickTaskEditor => (620.0, 500.0),
+        // Not resizable in ShareX.
+        Dialog::StartScreen => size(d),
         _ => {
             let (w, h) = size(d);
             (w * 0.75, h * 0.75)
@@ -74,6 +81,9 @@ pub fn size(d: Dialog) -> (f32, f32) {
         Dialog::ImportShareX => (640.0, 600.0),
         Dialog::Upload(w) => crate::uploadwins::attrs(w).size,
         Dialog::Tool(t) => t.size(),
+        d @ (Dialog::VideoConverter | Dialog::VideoThumbnailer | Dialog::FFmpegOptions | Dialog::GifMaker | Dialog::GifTrimmer | Dialog::VideoPlayer | Dialog::VideoTrimmer) => crate::videotools::size(d),
+        Dialog::QuickTaskEditor => (760.0, 640.0),
+        Dialog::StartScreen => (crate::startscreen::WIDTH, crate::startscreen::height()),
     }
 }
 
@@ -123,6 +133,11 @@ pub struct Dialogs {
     pub up: crate::uploadwins::UploadWins,
     /// ShareX's image tools.
     pub tools: crate::toolwin::Tools,
+    /// ShareX's video tools.
+    pub video: crate::videotools::Tools,
+    /// ShareX's quick task menu editor and start screen.
+    quick_editor: crate::quicktask::QuickTaskEditor,
+    start_screen: crate::startscreen::StartScreen,
 }
 
 /// Search serials for History are offset so replies can be routed.
@@ -200,8 +215,11 @@ impl Dialogs {
             auto_total: 0,
             desktop: lx_core::Rect::default(),
             tools: Default::default(),
+            video: Default::default(),
             image_history_title: String::new(),
             up: Default::default(),
+            quick_editor: Default::default(),
+            start_screen: Default::default(),
         }
     }
 
@@ -247,6 +265,8 @@ impl Dialogs {
             // The clicker is never saved: a new game with every window.
             Dialog::About => self.aboutwin = Default::default(),
             Dialog::AutoCapture => self.autocapture = Default::default(),
+            Dialog::QuickTaskEditor => self.quick_editor = Default::default(),
+            Dialog::StartScreen => self.start_screen = Default::default(),
             Dialog::ActionsToolbarEditor => self.atb_editor = Default::default(),
             Dialog::History => {
                 // A new window each time, as ShareX.
@@ -257,6 +277,7 @@ impl Dialogs {
                 self.notice = None;
                 self.up.custom = Default::default();
             }
+            d if crate::videotools::owns(d) => self.video.closed(d),
             Dialog::ImportShareX => {
                 self.sharex = None;
                 self.sharex_loaded = false;
@@ -287,6 +308,7 @@ impl Dialogs {
                         A::PickScreenshotsFolder => Request::PickFolder(false),
                         A::OpenScreenshotsFolder => Request::OpenFolder,
                         A::ImportShareX => Request::Cmd(crate::commands::Cmd::Dialog(Dialog::ImportShareX)),
+                        A::EditQuickTaskMenu => Request::Cmd(crate::commands::Cmd::Dialog(Dialog::QuickTaskEditor)),
                     });
                 }
             }
@@ -298,6 +320,10 @@ impl Dialogs {
                         crate::taskwin::TaskRequest::PickScreenshotsFolder => {}
                         crate::taskwin::TaskRequest::SelectRegion => self.requests.push(Request::SelectCustomRegion(self.taskwin.row)),
                         crate::taskwin::TaskRequest::BrowseProgram => self.requests.push(Request::BrowseActionProgram),
+                        crate::taskwin::TaskRequest::ScreenRecordingOptions => {
+                            self.video.options_for(self.taskwin.row);
+                            self.requests.push(Request::Cmd(crate::commands::Cmd::Dialog(Dialog::FFmpegOptions)));
+                        }
                     }
                 }
             }
@@ -365,6 +391,39 @@ impl Dialogs {
                         T::Reveal(path) => Request::Reveal(path.to_string_lossy().into_owned()),
                         T::RunImageTask(bitmap) => Request::RunImageTask(bitmap),
                         T::SaveSettings => Request::SaveSettings,
+                    });
+                }
+            }
+            d @ (Dialog::VideoConverter | Dialog::VideoThumbnailer | Dialog::FFmpegOptions | Dialog::GifMaker | Dialog::GifTrimmer | Dialog::VideoPlayer | Dialog::VideoTrimmer) => self.video.ui(d, ui, s, dark, &mut self.requests),
+            Dialog::QuickTaskEditor => {
+                // A copy, so the application settings change only when something was changed.
+                let mut doc = s.app_doc().clone();
+                self.quick_editor.show(ui, &mut doc, dark);
+                if doc != *s.app_doc() {
+                    *s.app_mut() = doc;
+                }
+                for r in std::mem::take(&mut self.quick_editor.requests) {
+                    use crate::quicktask::EditorRequest as E;
+                    self.requests.push(match r {
+                        E::Changed => Request::SaveSettings,
+                        E::Close => Request::CloseDialog(d),
+                    });
+                }
+            }
+            Dialog::StartScreen => {
+                // A copy, so the application settings change only when something was changed.
+                let mut doc = s.app_doc().clone();
+                self.start_screen.show(ui, &mut doc, self.autostart, dark);
+                if doc != *s.app_doc() {
+                    *s.app_mut() = doc;
+                }
+                for r in std::mem::take(&mut self.start_screen.requests) {
+                    use crate::startscreen::StartRequest as S;
+                    self.requests.push(match r {
+                        S::Save => Request::SaveSettings,
+                        S::Theme => Request::ThemeChanged,
+                        S::SetAutostart(on) => Request::SetAutostart(on),
+                        S::Close => Request::CloseDialog(d),
                     });
                 }
             }

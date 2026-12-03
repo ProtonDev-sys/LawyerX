@@ -1126,24 +1126,6 @@ fn shots_editor_effects() {
     rig.save("editor-effects.png");
 }
 
-#[test]
-#[ignore]
-fn shots_editor_clone() {
-    use crate::editor::Editor;
-    use lx_core::annotate::{PictureKind, Pt, Shape, Style};
-    let Some(mut rig) = Rig::new(1280.0, 720.0, true) else { return };
-    let img = fake_window(1000, 560, [0x30, 0x8C, 0xF2, 255]);
-    let mut ed = Editor::new(std::sync::Arc::new(img.clone()), "test".into(), true);
-    let (rect, bmp) = lx_core::annotate::clone_rect(&img, Pt::new(0.0, 0.0), Pt::new(320.0, 160.0)).unwrap();
-    let key = ed.doc.add_picture(bmp);
-    let _ = rect;
-    ed.doc.add(Shape::Picture { a: Pt::new(560.0, 300.0), b: Pt::new(880.0, 460.0), key, kind: PictureKind::Clone }, Style::default());
-    for _ in 0..3 {
-        rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
-    }
-    rig.save("editor-clone.png");
-}
-
 // ---- ShareX's upload windows (docs/port/upload-windows-spec.md) ----
 
 fn upload_settings() -> Settings {
@@ -1217,21 +1199,6 @@ fn shots_editor_emoji() {
 
 #[test]
 #[ignore]
-fn shots_editor_insert_image() {
-    use crate::editor::Editor;
-    let Some(mut rig) = Rig::new(1280.0, 720.0, true) else { return };
-    let mut ed = Editor::new(std::sync::Arc::new(fake_window(1000, 560, [0x30, 0x8C, 0xF2, 255])), "test".into(), true);
-    rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
-    ed.insert_image(fake_window(300, 200, [0xF2, 0x3C, 0x3C, 255]), None);
-    for ev in hover(egui::pos2(640.0, 330.0)) {
-        rig.frame(ev, |ui, gpu| ed.ui(ui, gpu));
-    }
-    rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
-    rig.save("editor-insert-image.png");
-}
-
-#[test]
-#[ignore]
 fn shots_destination_settings() {
     let (w, h) = crate::destsettings::SIZE;
     let Some(mut rig) = Rig::new(w, h, true) else { return };
@@ -1247,34 +1214,6 @@ fn shots_destination_settings() {
         d.show(ui, &mut empty, true);
     });
     rig.save("destination-settings-empty.png");
-}
-
-#[test]
-#[ignore]
-fn shots_editor_cursor() {
-    use crate::editor::{cursor_picture, Editor};
-    use lx_core::annotate::{PictureKind, Pt, Shape, Style};
-    let Some(mut rig) = Rig::new(1280.0, 720.0, true) else { return };
-    let mut ed = Editor::new(std::sync::Arc::new(fake_window(1000, 560, [0x30, 0x8C, 0xF2, 255])), "test".into(), true);
-    for (n, kind) in [1u8, 4, 7, 12, 20, 27].into_iter().enumerate() {
-        let bmp = cursor_picture(kind).unwrap();
-        let (w, h) = (bmp.width() as f32, bmp.height() as f32);
-        let key = ed.doc.add_shared_picture(bmp);
-        let at = Pt::new(120.0 + n as f32 * 60.0, 420.0);
-        ed.doc.add(Shape::Picture { a: at, b: Pt::new(at.x + w, at.y + h), key, kind: PictureKind::Cursor(kind) }, Style::default());
-    }
-    let key = |pressed| vec![egui::Event::Key { key: egui::Key::K, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE }];
-    rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
-    rig.frame(key(true), |ui, gpu| ed.ui(ui, gpu));
-    rig.frame(key(false), |ui, gpu| ed.ui(ui, gpu));
-    rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
-    for ev in click(egui::pos2(660.0, 68.0)) {
-        rig.frame(ev, |ui, gpu| ed.ui(ui, gpu));
-    }
-    for _ in 0..3 {
-        rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
-    }
-    rig.save("editor-cursor.png");
 }
 
 #[test]
@@ -1768,4 +1707,395 @@ fn tool_windows_answer_clicks() {
     }
     assert_eq!(dl.tools.resizer.list.selected, vec![1]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore]
+fn shots_editor_clone() {
+    use crate::editor::Editor;
+    use lx_core::annotate::{PictureKind, Pt, Shape, Style};
+    let Some(mut rig) = Rig::new(1280.0, 720.0, true) else { return };
+    let img = fake_window(1000, 560, [0x30, 0x8C, 0xF2, 255]);
+    let mut ed = Editor::new(std::sync::Arc::new(img.clone()), "test".into(), true);
+    let (rect, bmp) = lx_core::annotate::clone_rect(&img, Pt::new(0.0, 0.0), Pt::new(320.0, 160.0)).unwrap();
+    let key = ed.doc.add_picture(bmp);
+    let _ = rect;
+    ed.doc.add(Shape::Picture { a: Pt::new(560.0, 300.0), b: Pt::new(880.0, 460.0), key, kind: PictureKind::Clone }, Style::default());
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    }
+    rig.save("editor-clone.png");
+}
+
+#[test]
+#[ignore]
+fn shots_editor_insert_image() {
+    use crate::editor::Editor;
+    let Some(mut rig) = Rig::new(1280.0, 720.0, true) else { return };
+    let mut ed = Editor::new(std::sync::Arc::new(fake_window(1000, 560, [0x30, 0x8C, 0xF2, 255])), "test".into(), true);
+    rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    ed.insert_image(fake_window(300, 200, [0xF2, 0x3C, 0x3C, 255]), None);
+    for ev in hover(egui::pos2(640.0, 330.0)) {
+        rig.frame(ev, |ui, gpu| ed.ui(ui, gpu));
+    }
+    rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    rig.save("editor-insert-image.png");
+}
+
+#[test]
+#[ignore]
+fn shots_editor_cursor() {
+    use crate::editor::{cursor_picture, Editor};
+    use lx_core::annotate::{PictureKind, Pt, Shape, Style};
+    let Some(mut rig) = Rig::new(1280.0, 720.0, true) else { return };
+    let mut ed = Editor::new(std::sync::Arc::new(fake_window(1000, 560, [0x30, 0x8C, 0xF2, 255])), "test".into(), true);
+    for (n, kind) in [1u8, 4, 7, 12, 20, 27].into_iter().enumerate() {
+        let bmp = cursor_picture(kind).unwrap();
+        let (w, h) = (bmp.width() as f32, bmp.height() as f32);
+        let key = ed.doc.add_shared_picture(bmp);
+        let at = Pt::new(120.0 + n as f32 * 60.0, 420.0);
+        ed.doc.add(Shape::Picture { a: at, b: Pt::new(at.x + w, at.y + h), key, kind: PictureKind::Cursor(kind) }, Style::default());
+    }
+    let key = |pressed| vec![egui::Event::Key { key: egui::Key::K, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE }];
+    rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    rig.frame(key(true), |ui, gpu| ed.ui(ui, gpu));
+    rig.frame(key(false), |ui, gpu| ed.ui(ui, gpu));
+    rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    for ev in click(egui::pos2(660.0, 68.0)) {
+        rig.frame(ev, |ui, gpu| ed.ui(ui, gpu));
+    }
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    }
+    rig.save("editor-cursor.png");
+}
+
+
+/// ShareX's Video converter: empty, then with an input, VP9 quality and a result.
+#[test]
+#[ignore]
+fn shots_video_converter() {
+    use crate::videoconv::{Choice, Codec, OutputInfo, VideoConverterWin};
+    for dark in [true, false] {
+        let Some(mut rig) = Rig::new(850.0, 550.0, dark) else { return };
+        let mut s = Settings::default();
+        let mut w = VideoConverterWin::default();
+        w.set_for_test(Choice { input: String::new(), folder: String::new(), name: String::new(), codec: Codec::X264, use_bitrate: false, quality: 23.0, bitrate: 3000.0, auto_open: true }, "Choose a video or animation to get started.", None);
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| w.show(ui, &mut s, dark));
+        }
+        rig.save(if dark { "video-converter-empty.png" } else { "video-converter-empty-light.png" });
+    }
+    let Some(mut rig) = Rig::new(850.0, 550.0, true) else { return };
+    let mut s = Settings::default();
+    let mut w = VideoConverterWin::default();
+    let dir = r"C:\Users\me\Videos\LawyerX";
+    w.set_for_test(
+        Choice { input: format!(r"{dir}\Code_2026-12-03_10-12-44.mp4"), folder: dir.into(), name: "Code_2026-12-03_10-12-44-output".into(), codec: Codec::Vp9, use_bitrate: false, quality: 31.0, bitrate: 3000.0, auto_open: true },
+        &format!(r"Conversion complete: {dir}\Code_2026-12-03_10-12-44-output.webm"),
+        Some(OutputInfo { size: 4_820_113, bitrate: Some(1284.0), resolution: Some((1920, 1080)) }),
+    );
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.show(ui, &mut s, true));
+    }
+    rig.save("video-converter-result.png");
+}
+
+/// ShareX's Video thumbnailer with a video chosen (dark), and with its error (light).
+#[test]
+#[ignore]
+fn shots_video_thumbnailer() {
+    use crate::videothumb::VideoThumbnailerWin;
+    for dark in [true, false] {
+        let Some(mut rig) = Rig::new(900.0, 650.0, dark) else { return };
+        let mut s = Settings::default();
+        let mut w = VideoThumbnailerWin::default();
+        let error = if dark { "" } else { "No thumbnails were created. Check that the video is valid and FFmpeg can read it." };
+        w.set_for_test(&s, r"C:\Users\me\Videos\LawyerX\Code_2026-12-03_10-12-44.mp4", error);
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| w.show(ui, &mut s, dark));
+        }
+        rig.save(if dark { "video-thumbnailer.png" } else { "video-thumbnailer-light.png" });
+    }
+}
+
+/// ShareX's Screen recording options: its four tabs (a slow x264 preset shows the warning).
+#[test]
+#[ignore]
+fn shots_ffmpeg_options() {
+    use crate::ffmpegopts::FFmpegOptionsWin;
+    let mut s = Settings::default();
+    s.task_mut().set("CaptureSettings.FFmpegOptions.x264_Preset", "slow");
+    for (tab, name) in [(0, "ffmpeg-options-sources.png"), (1, "ffmpeg-options-video.png"), (2, "ffmpeg-options-audio.png"), (3, "ffmpeg-options-advanced.png")] {
+        let Some(mut rig) = Rig::new(940.0, 720.0, true) else { return };
+        let mut w = FFmpegOptionsWin::default();
+        w.set_tab(tab);
+        for _ in 0..4 {
+            rig.frame(vec![], |ui, _| w.show(ui, &mut s, true));
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        rig.save(name);
+    }
+    let Some(mut rig) = Rig::new(940.0, 720.0, false) else { return };
+    let mut w = FFmpegOptionsWin::default();
+    w.set_tab(0);
+    for _ in 0..4 {
+        rig.frame(vec![], |ui, _| w.show(ui, &mut s, false));
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    rig.save("ffmpeg-options-sources-light.png");
+}
+
+/// ShareX's Animated GIF maker: empty, then with three images, the preview and a message.
+#[test]
+#[ignore]
+fn shots_gif_maker() {
+    use crate::gifmaker::GifMakerWin;
+    let Some(mut rig) = Rig::new(1120.0, 650.0, true) else { return };
+    let mut w = GifMakerWin::default();
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.show(ui, true));
+    }
+    rig.save("gif-maker-empty.png");
+    let dir = std::env::temp_dir().join(format!("lx-shot-gifmaker-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut files = Vec::new();
+    for (i, c) in [[0xE6, 0x99, 0x08, 255], [0x5A, 0xB5, 0x79, 255], [0x44, 0x44, 0xEF, 255]].iter().enumerate() {
+        let mut b = Bitmap::filled(640, 400, *c);
+        for y in 150..250 {
+            for x in (100 + i as u32 * 150)..(200 + i as u32 * 150) {
+                b.set_pixel(x, y, [255, 255, 255, 255]);
+            }
+        }
+        let f = dir.join(format!("Frame_{:02}.png", i + 1));
+        std::fs::write(&f, lx_core::encode::png_bytes(&b, lx_core::encode::PngEffort::Fast).unwrap()).unwrap();
+        files.push(f);
+    }
+    w.add_files(files, 0.0);
+    let ctx = rig.ctx.clone();
+    w.load_preview_now(&ctx);
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.show(ui, true));
+    }
+    rig.save("gif-maker.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ShareX's Animated GIF trimmer: empty, then a GIF with a selection and a crop.
+#[test]
+#[ignore]
+fn shots_gif_trimmer() {
+    use crate::giftrim::GifTrimmerWin;
+    let Some(mut rig) = Rig::new(900.0, 720.0, true) else { return };
+    let mut w = GifTrimmerWin::default();
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.show(ui, true));
+    }
+    rig.save("gif-trimmer-empty.png");
+    let dir = std::env::temp_dir().join(format!("lx-shot-giftrim-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("Code_2026-12-03_10-12-44.gif");
+    crate::giftrim::test_gif(&f, 14);
+    let ctx = rig.ctx.clone();
+    w.load_now(&f, &ctx);
+    w.select_for_test(3, 11, Some((8, 6, 40, 28)));
+    for _ in 0..6 {
+        rig.frame(vec![], |ui, _| w.show(ui, true));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    rig.save("gif-trimmer.png");
+    let Some(mut rig) = Rig::new(900.0, 720.0, false) else { return };
+    let mut w = GifTrimmerWin::default();
+    let ctx = rig.ctx.clone();
+    w.load_now(&f, &ctx);
+    for _ in 0..6 {
+        rig.frame(vec![], |ui, _| w.show(ui, false));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    rig.save("gif-trimmer-light.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A short test clip made by the ffmpeg on this PC (headless), if there is one.
+fn test_clip(dir: &std::path::Path, seconds: u32) -> Option<std::path::PathBuf> {
+    let exe = crate::ffmpeg::locate(&crate::tasksettings::TaskDoc::default())?;
+    let clip = dir.join("Code_2026-12-03_10-12-44.mp4");
+    let (ok, _) = crate::ffmpeg::run_to_end(&exe, &format!("-hide_banner -f lavfi -i testsrc2=size=1280x720:rate=30 -t {seconds} -pix_fmt yuv420p -y \"{}\"", clip.display()), std::time::Duration::from_secs(60));
+    ok.then_some(clip)
+}
+
+/// ShareX's Video player: empty, then a clip (muted, paused) with its bar.
+#[test]
+#[ignore]
+fn shots_video_player() {
+    use crate::videoplayer::VideoPlayerWin;
+    let Some(mut rig) = Rig::new(960.0, 600.0, true) else { return };
+    let mut w = VideoPlayerWin::default();
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.show(ui, true));
+    }
+    rig.save("video-player-empty.png");
+    let dir = std::env::temp_dir().join(format!("lx-shot-player-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let Some(clip) = test_clip(&dir, 4) else { return };
+    w.test_muted = true;
+    let ctx = rig.ctx.clone();
+    w.load(clip, &ctx);
+    assert!(w.wait_loaded(&ctx), "the clip plays");
+    w.pause_for_test();
+    for _ in 0..4 {
+        rig.frame(hover(pos2(480.0, 300.0)).concat(), |ui, _| w.show(ui, true));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    rig.save("video-player.png");
+    drop(w);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ShareX's Video trimmer: empty, then a clip (muted) with a selection and its filmstrip.
+#[test]
+#[ignore]
+fn shots_video_trimmer() {
+    use crate::videotrim::VideoTrimmerWin;
+    let Some(mut rig) = Rig::new(900.0, 720.0, true) else { return };
+    let mut s = Settings::default();
+    let mut w = VideoTrimmerWin::default();
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.show(ui, &mut s, true));
+    }
+    rig.save("video-trimmer-empty.png");
+    let dir = std::env::temp_dir().join(format!("lx-shot-vtrim-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let Some(clip) = test_clip(&dir, 12) else { return };
+    w.test_muted = true;
+    let ctx = rig.ctx.clone();
+    w.load(clip, &ctx);
+    assert!(w.wait_loaded(&ctx), "the clip opens");
+    w.select_for_test(2.5, 9.0);
+    for _ in 0..6 {
+        rig.frame(vec![], |ui, _| w.show(ui, &mut s, true));
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    rig.save("video-trimmer.png");
+    drop(w);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The Video thumbnailer at ShareX's minimum size, with the custom folder row: rows are cut at
+/// the panel's edge, not drawn over the footer.
+#[test]
+#[ignore]
+fn shots_video_thumbnailer_small() {
+    use crate::videothumb::VideoThumbnailerWin;
+    let Some(mut rig) = Rig::new(760.0, 580.0, true) else { return };
+    let mut s = Settings::default();
+    let mut w = VideoThumbnailerWin::default();
+    w.set_for_test(&s, r"C:\Users\me\Videos\clip.mp4", "");
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.show(ui, &mut s, true));
+    }
+    rig.save("video-thumbnailer-small.png");
+}
+
+/// ShareX's quick task menu with its default presets.
+#[test]
+#[ignore]
+fn shots_quick_task_menu() {
+    use crate::quicktask::{defaults, QuickMenu};
+    let mut menu = QuickMenu::new(&defaults());
+    // The window is the menu's size.
+    let Some(mut probe) = Rig::new(400.0, 600.0, true) else { return };
+    let mut size = egui::Vec2::ZERO;
+    probe.frame(vec![], |ui, _| size = menu.size(ui.ctx()));
+    for dark in [true, false] {
+        let Some(mut rig) = Rig::new(size.x, size.y, dark) else { return };
+        for events in hover(pos2(40.0, 3.0 + 28.0 + 5.0 + 28.0 + 14.0)) {
+            rig.frame(events, |ui, _| menu.ui(ui, dark));
+        }
+        rig.save(if dark { "quick-task-menu-dark.png" } else { "quick-task-menu-light.png" });
+    }
+    assert!(menu.result.is_none());
+}
+
+/// ShareX's quick task menu editor, its item editor (Add...) and its reset question.
+#[test]
+#[ignore]
+fn shots_quick_task_editor() {
+    let mut doc = crate::appsettings::AppDoc::default();
+    let mut e = crate::quicktask::QuickTaskEditor::default();
+    let Some(mut rig) = Rig::new(760.0, 640.0, true) else { return };
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, _| e.show(ui, &mut doc, true));
+    }
+    rig.save("quick-task-editor.png");
+    // Edit... on the first preset.
+    for events in click(pos2(12.0 + 8.0 + 80.0 + 6.0 + 30.0, 8.0 + 17.0)) {
+        rig.frame(events, |ui, _| e.show(ui, &mut doc, true));
+    }
+    rig.frame(vec![], |ui, _| e.show(ui, &mut doc, true));
+    rig.save("quick-task-editor-item.png");
+    rig.frame(vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }], |ui, _| e.show(ui, &mut doc, true));
+    // Reset... at the far right.
+    for events in click(pos2(760.0 - 12.0 - 8.0 - 30.0, 8.0 + 17.0)) {
+        rig.frame(events, |ui, _| e.show(ui, &mut doc, true));
+    }
+    rig.save("quick-task-editor-reset.png");
+}
+
+/// ShareX's start screen, in both themes.
+#[test]
+#[ignore]
+fn shots_start_screen() {
+    for dark in [true, false] {
+        let mut doc = crate::appsettings::AppDoc::default();
+        if !dark {
+            crate::startscreen::set_theme_choice(&mut doc, "Light");
+        }
+        let mut s = crate::startscreen::StartScreen::default();
+        let Some(mut rig) = Rig::new(crate::startscreen::WIDTH, crate::startscreen::height(), dark) else { return };
+        for _ in 0..2 {
+            rig.frame(vec![], |ui, _| s.show(ui, &mut doc, false, dark));
+        }
+        rig.save(if dark { "start-screen-dark.png" } else { "start-screen-light.png" });
+        // Nothing here writes the start-with-Windows setting; only a click asks for it.
+        assert!(s.requests.iter().all(|r| !matches!(r, crate::startscreen::StartRequest::SetAutostart(_))));
+    }
+}
+
+/// The main window's task right-click menu for a saved image with a URL, with Copy open.
+#[test]
+#[ignore]
+fn shots_task_menu() {
+    let dir = std::env::temp_dir().join(format!("lx-shot-taskmenu-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("LawyerX_001.png");
+    std::fs::write(&f, b"x").unwrap();
+    let mut e = entries().remove(0);
+    e.path = Some(f.display().to_string());
+    e.url = Some("https://i.example.com/u/LawyerX_001.png".into());
+    let items = crate::mainwin::task_menu_for_shot(&e, std::slice::from_ref(&e), false);
+    let Some(mut rig) = Rig::new(640.0, 760.0, true) else { return };
+    let mut popup = crate::menus::Popup::new(egui::Id::NULL.with("shot-task-menu"), pos2(10.0, 10.0), items);
+    // Hover Copy (the second row) to open its submenu.
+    let at = pos2(60.0, 10.0 + 3.0 + 28.0 + 14.0);
+    for events in hover(at).into_iter().chain((0..4).map(|_| vec![egui::Event::PointerMoved(at)])) {
+        rig.frame(events, |ui, _| {
+            crate::menus::show(ui.ctx(), &mut popup, true);
+        });
+    }
+    rig.save("task-menu.png");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The start screen on a short screen: the content scrolls above the footer.
+#[test]
+#[ignore]
+fn shots_start_screen_short() {
+    let mut doc = crate::appsettings::AppDoc::default();
+    let mut s = crate::startscreen::StartScreen::default();
+    let Some(mut rig) = Rig::new(crate::startscreen::WIDTH, 560.0, true) else { return };
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, _| s.show(ui, &mut doc, false, true));
+    }
+    rig.save("start-screen-short.png");
 }
