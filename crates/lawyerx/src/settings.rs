@@ -464,13 +464,37 @@ impl Settings {
     pub fn parse(text: &str) -> serde_json::Result<Self> {
         let mut v: serde_json::Value = serde_json::from_str(text)?;
         migrate(&mut v);
-        serde_json::from_value(v)
+        match serde_json::from_value(v.clone()) {
+            Ok(s) => Ok(s),
+            Err(e) => {
+                // One setting LawyerX cannot read (a value from a newer version, an edit by
+                // hand) loses only that setting, not the whole file.
+                let Some(obj) = v.as_object() else { return Err(e) };
+                let mut kept = serde_json::Map::new();
+                for (k, x) in obj {
+                    let one = serde_json::Value::Object(std::iter::once((k.clone(), x.clone())).collect());
+                    if serde_json::from_value::<Settings>(one).is_ok() {
+                        kept.insert(k.clone(), x.clone());
+                    } else {
+                        log::warn!("settings.json: {k} could not be read ({e}); using its default");
+                    }
+                }
+                serde_json::from_value(serde_json::Value::Object(kept))
+            }
+        }
     }
 
     pub fn save(&self) -> std::io::Result<()> {
         let path = Self::path();
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
+        }
+        // The first save after task settings moved into ShareX's shape keeps the older file.
+        if let Ok(old) = std::fs::read_to_string(&path) {
+            let backup = path.with_file_name("settings.before-task-settings.json");
+            if !old.contains("\"default_task\"") && !backup.exists() {
+                let _ = std::fs::write(&backup, old);
+            }
         }
         // Write to a temp file and rename, so a crash mid-write cannot corrupt settings.
         let tmp = path.with_extension("json.tmp");
@@ -610,6 +634,13 @@ mod tests {
         assert_eq!(s.workflows.len(), 6);
         assert_eq!(s.task_doc().str("AfterCaptureJob"), "BeautifyImage, AnnotateImage, CopyImageToClipboard, DoOCR");
         assert_eq!(Settings::parse(&serde_json::to_string(&s).unwrap()).unwrap(), s);
+    }
+
+    #[test]
+    fn one_unreadable_setting_keeps_the_others() {
+        let s = Settings::parse(r#"{ "theme": "purple", "history": false, "show_tray": false }"#).unwrap();
+        assert_eq!(s.theme, ThemePref::System, "the bad one falls back");
+        assert!(!s.history && !s.show_tray, "the rest are kept");
     }
 
     #[test]
