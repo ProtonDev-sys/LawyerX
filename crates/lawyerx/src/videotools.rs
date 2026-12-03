@@ -43,6 +43,7 @@ pub struct Tools {
     pub converter: crate::videoconv::VideoConverterWin,
     pub thumbnailer: crate::videothumb::VideoThumbnailerWin,
     pub options: crate::ffmpegopts::FFmpegOptionsWin,
+    pub gif_maker: crate::gifmaker::GifMakerWin,
 }
 
 impl Tools {
@@ -59,6 +60,10 @@ impl Tools {
             Dialog::FFmpegOptions => {
                 self.options.show(ui, s, dark);
                 std::mem::take(&mut self.options.requests)
+            }
+            Dialog::GifMaker => {
+                self.gif_maker.show(ui, dark);
+                std::mem::take(&mut self.gif_maker.requests)
             }
             _ => Vec::new(),
         };
@@ -79,6 +84,7 @@ impl Tools {
             Dialog::VideoConverter => self.converter = Default::default(),
             Dialog::VideoThumbnailer => self.thumbnailer = Default::default(),
             Dialog::FFmpegOptions => self.options = Default::default(),
+            Dialog::GifMaker => self.gif_maker = Default::default(),
             _ => {}
         }
     }
@@ -89,6 +95,7 @@ impl Tools {
             Dialog::VideoConverter => self.converter.picked(slot, paths),
             Dialog::VideoThumbnailer => self.thumbnailer.picked(slot, paths),
             Dialog::FFmpegOptions => self.options.picked(slot, paths),
+            Dialog::GifMaker => self.gif_maker.picked(slot, paths),
             _ => {}
         }
     }

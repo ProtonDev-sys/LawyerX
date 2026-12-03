@@ -31,6 +31,7 @@ $windows = @{
     'VideoConverterWindow' = 'Ported'
     'VideoThumbnailerWindow' = 'Ported'
     'FFmpegOptionsWindow' = 'Ported'
+    'AnimatedGifMakerWindow' = 'Ported'
 }
 # Hotkey tasks LawyerX can run (HotkeyType names; jobs.rs Job::supported).
 $jobs = 'FileUpload','ClipboardUpload','PrintScreen','ActiveWindow','ActiveMonitor','RectangleRegion','RectangleTransparent','CustomRegion','LastRegion','ScrollingCapture','AutoCapture','ScreenRecorder','ScreenRecorderGIF','ScreenColorPicker','Ruler','PinToScreenFromScreen','PinToScreenFromFile','ImageEditor','StartAutoCapture','StopAutoCapture','ScreenRecorderActiveWindow','ScreenRecorderCustomRegion','StartScreenRecorder','ScreenRecorderGIFActiveWindow','ScreenRecorderGIFCustomRegion','StartScreenRecorderGIF','StopScreenRecording','PauseScreenRecording','AbortScreenRecording','PinToScreenFromClipboard','PinToScreenCloseAll','ActiveWindowTopMost','OCR','QRCode','QRCodeScanRegion','DisableHotkeys','OpenMainWindow','OpenScreenshotsFolder','OpenHistory','OpenImageHistory','ExitShareX','VideoConverter','VideoThumbnailer'

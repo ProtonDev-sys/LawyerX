@@ -1022,3 +1022,38 @@ fn shots_ffmpeg_options() {
     }
     rig.save("ffmpeg-options-sources-light.png");
 }
+
+/// ShareX's Animated GIF maker: empty, then with three images, the preview and a message.
+#[test]
+#[ignore]
+fn shots_gif_maker() {
+    use crate::gifmaker::GifMakerWin;
+    let Some(mut rig) = Rig::new(1120.0, 650.0, true) else { return };
+    let mut w = GifMakerWin::default();
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.show(ui, true));
+    }
+    rig.save("gif-maker-empty.png");
+    let dir = std::env::temp_dir().join(format!("lx-shot-gifmaker-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut files = Vec::new();
+    for (i, c) in [[0xE6, 0x99, 0x08, 255], [0x5A, 0xB5, 0x79, 255], [0x44, 0x44, 0xEF, 255]].iter().enumerate() {
+        let mut b = Bitmap::filled(640, 400, *c);
+        for y in 150..250 {
+            for x in (100 + i as u32 * 150)..(200 + i as u32 * 150) {
+                b.set_pixel(x, y, [255, 255, 255, 255]);
+            }
+        }
+        let f = dir.join(format!("Frame_{:02}.png", i + 1));
+        std::fs::write(&f, lx_core::encode::png_bytes(&b, lx_core::encode::PngEffort::Fast).unwrap()).unwrap();
+        files.push(f);
+    }
+    w.add_files(files, 0.0);
+    let ctx = rig.ctx.clone();
+    w.load_preview_now(&ctx);
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.show(ui, true));
+    }
+    rig.save("gif-maker.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
