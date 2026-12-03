@@ -652,7 +652,9 @@ mod tests {
     fn output_folders() {
         let s = Settings::default();
         let mut o = Options::read(&s);
-        assert_eq!(o.output_dir(Path::new(r"C:\v\a.mp4")), s.save_dir());
+        // The screenshots folder with its sub folder pattern ("%y-%mo" by default).
+        let default = o.output_dir(Path::new(r"C:\v\a.mp4"));
+        assert!(default.starts_with(s.save_dir()) && default != s.save_dir(), "{}", default.display());
         o.location = 1;
         assert_eq!(o.output_dir(Path::new(r"C:\v\a.mp4")), PathBuf::from(r"C:\v"));
         assert_eq!((o.count, o.columns, FORMATS[o.format].2), (9.0, 3.0, "png"));
