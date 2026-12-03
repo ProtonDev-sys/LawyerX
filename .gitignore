@@ -7,3 +7,6 @@ Thumbs.db
 
 /dist
 bench/results/.sharex-upload-restore.json
+
+# ShareX's source, checked out read-only as the reference for the port (git worktree).
+/reference/
