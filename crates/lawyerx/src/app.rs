@@ -301,6 +301,10 @@ pub struct App {
     pending_scroll: Option<Rect>,
     /// Area of the last region screenshot, for "capture last region again".
     last_region: Option<Rect>,
+    /// Each area of the last region capture (several in multi-region mode).
+    last_regions: Vec<Rect>,
+    /// The next direct capture keeps only these areas (repeating a multi-region capture).
+    direct_mask: Vec<Rect>,
     /// Screen area of the most recent capture, kept after its pixels are released.
     last_capture_rect: Option<Rect>,
     /// Where a pin being loaded from a file should appear.
@@ -511,6 +515,8 @@ impl App {
             pending_scroll: None,
             pending_text_notice: None,
             last_region: None,
+            last_regions: Vec::new(),
+            direct_mask: Vec::new(),
             last_capture_rect: None,
             pin_rect_pending: None,
             active_workflow: None,
@@ -1156,7 +1162,10 @@ impl App {
             Action::RecordGif => self.toggle_recording(el, true),
             Action::Workflow(i) => self.start_workflow(el, i),
             Action::LastRegion => match self.last_region {
-                Some(r) => self.capture_direct(Some(r)),
+                Some(r) => {
+                    self.direct_mask = self.last_regions.clone();
+                    self.capture_direct(Some(r))
+                }
                 // Nothing to repeat yet: ask for an area instead.
                 None => self.begin_region(el, Purpose::Screenshot),
             },
@@ -1175,6 +1184,7 @@ impl App {
         let t = Instant::now();
         // Only this capture is a window capture, whether or not it succeeds.
         let window = std::mem::take(&mut self.window_capture);
+        let mask = std::mem::take(&mut self.direct_mask);
         let foreground = wins::foreground_window();
         let cursor = if self.capture_view().show_cursor && self.forced_tasks.is_none() { wins::cursor_shot() } else { None };
         let Some(gfx) = self.gfx.as_mut() else { return };
@@ -1202,6 +1212,9 @@ impl App {
             Ok(mut bitmap) => {
                 if let Some(c) = &cursor {
                     wins::draw_cursor(&mut bitmap, area.x, area.y, c);
+                }
+                if mask.len() > 1 {
+                    crate::overlay::mask_outside(&mut bitmap, area, &mask);
                 }
                 let capture = Capture {
                     bitmap: Arc::new(bitmap),
@@ -1395,7 +1408,7 @@ impl App {
         let mut session = Session::new(monitors.clone(), cursor);
         session.purpose = purpose;
         session.dark = self.dark;
-        session.last_region = self.last_region;
+        session.last_regions = self.last_regions.clone();
         // ShareX's region capture options (above): the capture's task settings; Pin to screen
         // uses the defaults (as ShareX's PinToScreenFromScreen does).
         let scale = monitors.iter().find(|m| m.rect.contains(cursor)).map(|m| m.scale).unwrap_or(1.0);
@@ -1492,7 +1505,7 @@ impl App {
         );
     }
     fn finish_overlay(&mut self, outcome: Outcome) {
-        let Some(ov) = self.overlay.take() else { return };
+        let Some(mut ov) = self.overlay.take() else { return };
         // The magnifier's size and zoom, changed with the wheel, are kept (as ShareX writes
         // them into its options); not for Pin, which uses the defaults.
         if ov.session.opts_changed && ov.session.purpose != Purpose::Pin {
@@ -1517,6 +1530,9 @@ impl App {
                             if let Some(c) = &ov.cursor {
                                 wins::draw_cursor(&mut bitmap, rect.x, rect.y, c);
                             }
+                            if ov.session.completed.len() > 1 {
+                                crate::overlay::mask_outside(&mut bitmap, *rect, &ov.session.completed);
+                            }
                             // The window for naming (RegionCaptureWindow.GetWindowInfo).
                             let source = ov.session.window_for(rect).and_then(wins::window_info);
                             capture = Some(Capture {
@@ -1535,6 +1551,7 @@ impl App {
             }
             Outcome::Cancelled => self.active_workflow = None,
         }
+        let completed = std::mem::take(&mut ov.session.completed);
         if let Some(c) = capture {
             match ov.session.purpose {
                 Purpose::Pin => {
@@ -1556,6 +1573,7 @@ impl App {
                 }
                 Purpose::Screenshot => {
                     self.last_region = Some(c.rect);
+                    self.last_regions = completed;
                     self.deliver(c, t)
                 }
                 Purpose::ColorPicker | Purpose::Ruler => {}
@@ -1761,7 +1779,10 @@ impl App {
             }
             CaptureKind::Fullscreen => self.capture_direct(None),
             CaptureKind::LastRegion => match self.last_region {
-                Some(r) => self.capture_direct(Some(r)),
+                Some(r) => {
+                    self.direct_mask = self.last_regions.clone();
+                    self.capture_direct(Some(r))
+                }
                 None => self.begin_region(el, Purpose::Screenshot),
             },
             CaptureKind::ActiveMonitor => {

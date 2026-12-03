@@ -375,6 +375,29 @@ fn shots_overlay() {
         });
     }
     rig.save("overlay-edit.png");
+
+    // Multi-region: two picked areas stay undimmed and outlined, and the window under the
+    // pointer is outlined as well.
+    let mut s = Session::new(ms.clone(), Point::new(200, 150));
+    s.set_snaps(vec![lx_platform::os::wins::SnapRect { rect: Rect::new(760, 360, 420, 300), hwnd: 2, window: true }]);
+    s.set_opts(overlay::RegionOpts { multi_region: true, ..Default::default() }, 1.0);
+    let button = |x: f32, y: f32, down| egui::Event::PointerButton { pos: pos2(x, y), button: egui::PointerButton::Primary, pressed: down, modifiers: egui::Modifiers::NONE };
+    let mv = |x: f32, y: f32| egui::Event::PointerMoved(pos2(x, y));
+    let steps = vec![
+        vec![mv(200.0, 150.0)], vec![button(200.0, 150.0, true)], vec![mv(400.0, 300.0)], vec![button(400.0, 300.0, false)],
+        vec![mv(450.0, 380.0)], vec![button(450.0, 380.0, true)], vec![mv(620.0, 520.0)], vec![button(620.0, 520.0, false)],
+        vec![mv(1000.0, 600.0)], vec![],
+    ];
+    s.pixel = Some((Point::new(1000, 600), desktop.pixel(1000, 600)));
+    for events in steps {
+        rig.frame(events, |ui, gpu| {
+            if tex.is_none() {
+                tex = gpu.upload_pair(&desktop).map(|[linear, nearest]| FrameTex { linear, nearest });
+            }
+            overlay::draw(ui, &mut s, &m, tex, &mut fx);
+        });
+    }
+    rig.save("overlay-multi.png");
 }
 
 #[test]

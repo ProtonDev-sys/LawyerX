@@ -82,6 +82,8 @@ impl RegionAction {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RegionOpts {
     pub quick_capture: bool,
+    /// Several areas can be picked and are captured together (MultiRegionMode).
+    pub multi_region: bool,
     pub detect_windows: bool,
     /// Controls and client areas are snapped to as well (DetectControls).
     pub detect_controls: bool,
@@ -108,6 +110,7 @@ impl Default for RegionOpts {
     fn default() -> Self {
         Self {
             quick_capture: true,
+            multi_region: false,
             detect_windows: true,
             detect_controls: true,
             dim_strength: 20.0,
@@ -136,6 +139,7 @@ impl RegionOpts {
         let custom = doc.bool(&k("UseCustomInfoText")).then(|| doc.str(&k("CustomInfoText")).to_string());
         Self {
             quick_capture: doc.bool(&k("QuickCapture")),
+            multi_region: doc.bool(&k("MultiRegionMode")),
             detect_windows: doc.bool(&k("DetectWindows")),
             detect_controls: doc.bool(&k("DetectControls")),
             dim_strength: doc.num(&k("BackgroundDimStrength")),
@@ -159,6 +163,7 @@ impl RegionOpts {
     /// The fields above, for the "acted on" list of task settings.
     pub const PATHS: &'static [&'static str] = &[
         "QuickCapture",
+        "MultiRegionMode",
         "DetectWindows",
         "DetectControls",
         "BackgroundDimStrength",
@@ -224,6 +229,58 @@ enum Node {
 
 const NODES: [Node; 8] = [Node::TopLeft, Node::TopCenter, Node::TopRight, Node::RightCenter, Node::BottomRight, Node::BottomCenter, Node::BottomLeft, Node::LeftCenter];
 
+/// The parts of `surface` no hole covers, as non-overlapping rectangles: a column sweep over
+/// every distinct left and right edge, each column filled between merged spans
+/// (ShareX's GetUncoveredRectangles), so nothing is dimmed twice.
+pub fn uncovered(surface: Rect, holes: &[Rect]) -> Vec<Rect> {
+    let holes: Vec<Rect> = holes.iter().filter_map(|h| h.intersect(&surface)).collect();
+    if holes.is_empty() {
+        return vec![surface];
+    }
+    let mut xs: Vec<i32> = vec![surface.x, surface.right()];
+    for h in &holes {
+        xs.push(h.x);
+        xs.push(h.right());
+    }
+    xs.sort_unstable();
+    xs.dedup();
+    let mut out = Vec::new();
+    let mut spans: Vec<(i32, i32)> = Vec::new();
+    for w in xs.windows(2) {
+        let (x0, x1) = (w[0], w[1]);
+        spans.clear();
+        spans.extend(holes.iter().filter(|h| h.x <= x0 && h.right() >= x1).map(|h| (h.y, h.bottom())));
+        spans.sort_unstable();
+        let mut y = surface.y;
+        for &(a, b) in &spans {
+            if a > y {
+                out.push(Rect::new(x0, y, x1 - x0, a - y));
+            }
+            y = y.max(b);
+        }
+        if y < surface.bottom() {
+            out.push(Rect::new(x0, y, x1 - x0, surface.bottom() - y));
+        }
+    }
+    out
+}
+
+/// Makes everything outside `rects` transparent in a capture of `area` (several areas
+/// captured together, as ShareX's region mask).
+pub fn mask_outside(bitmap: &mut lx_core::Bitmap, area: Rect, rects: &[Rect]) {
+    let (w, h) = (bitmap.width() as i32, bitmap.height() as i32);
+    let keep: Vec<Rect> = rects.iter().filter_map(|r| r.intersect(&area)).map(|r| Rect::new(r.x - area.x, r.y - area.y, r.w, r.h)).collect();
+    let px = bitmap.bgra_mut();
+    for r in uncovered(Rect::new(0, 0, w, h), &keep) {
+        for y in r.y..r.bottom() {
+            let row = (y * w) as usize * 4;
+            for x in r.x..r.right() {
+                px[row + x as usize * 4 + 3] = 0;
+            }
+        }
+    }
+}
+
 /// A selection must be at least this big to capture (MinimumSize).
 const MIN_SIZE: i32 = 5;
 /// Keys other than Escape wait this long after the overlay opens (InputDelay).
@@ -241,8 +298,14 @@ pub struct Session {
     pub opts: RegionOpts,
     /// The overlay follows the dark theme (labels).
     pub dark: bool,
-    /// The last region captured, for CaptureLastRegion.
-    pub last_region: Option<Rect>,
+    /// The last capture's areas, for CaptureLastRegion.
+    pub last_regions: Vec<Rect>,
+    /// Areas already picked in multi-region mode (the selection is the one being edited).
+    regions: Vec<Rect>,
+    /// On completion: every area captured (more than one in multi-region mode).
+    pub completed: Vec<Rect>,
+    /// The completion was the whole screen, a monitor or the last region: no window to name.
+    whole: bool,
     /// Colour of the frozen frame under the pointer, with the position it was read at.
     /// The host reads this single pixel from the GPU when the pointer moves, which is
     /// far cheaper than copying whole frames to memory for a readout.
@@ -281,7 +344,10 @@ impl Session {
             hover_window: None,
             opts: RegionOpts::default(),
             dark: true,
-            last_region: None,
+            last_regions: Vec::new(),
+            regions: Vec::new(),
+            completed: Vec::new(),
+            whole: false,
             pixel: None,
             cursor,
             selection: None,
@@ -331,6 +397,41 @@ impl Session {
         self.selection.filter(Self::capturable)
     }
 
+    /// Multi-region mode: only for Capture region (ShareX allows it for no other caller).
+    fn multi(&self) -> bool {
+        self.opts.multi_region && self.purpose == Purpose::Screenshot
+    }
+
+    /// Quick capture: the first area completes on release (never in multi-region mode).
+    fn quick(&self) -> bool {
+        self.opts.quick_capture && !self.multi()
+    }
+
+    fn in_any_region(&self, p: Point) -> bool {
+        self.valid_selection().is_some_and(|r| r.contains(p)) || self.regions.iter().any(|r| r.contains(p))
+    }
+
+    /// Multi-region mode: the selection joins the picked areas before a new one starts.
+    fn stash_selection(&mut self) {
+        if self.multi() {
+            if let Some(sel) = self.valid_selection() {
+                self.regions.push(sel);
+                self.revision += 1;
+            }
+        }
+    }
+
+    /// The areas already picked in multi-region mode.
+    pub fn regions(&self) -> &[Rect] {
+        &self.regions
+    }
+
+    /// The hovered window while an area is selected (multi-region mode, idle).
+    pub fn extra_hover(&self) -> Option<Rect> {
+        let sel = self.valid_selection()?;
+        self.hover.filter(|h| self.multi() && self.interaction == Interaction::None && *h != sel)
+    }
+
     /// The listing of windows and controls arrived (ShareX builds it after the overlay opens).
     pub fn set_snaps(&mut self, snaps: Vec<SnapRect>) {
         self.snaps = Some(snaps);
@@ -355,6 +456,9 @@ impl Session {
     /// The window a capture of `rect` came from, for naming (GetWindowInfo): the window it
     /// was picked from, else the first window holding the pointer (if inside) or the centre.
     pub fn window_for(&self, rect: &Rect) -> Option<u64> {
+        if self.whole {
+            return None;
+        }
         if self.picked_window.is_some() {
             return self.picked_window;
         }
@@ -368,7 +472,7 @@ impl Session {
     fn update_hover(&mut self) {
         let hover = if matches!(self.purpose, Purpose::ColorPicker | Purpose::Ruler) {
             None
-        } else if self.interaction == Interaction::None && self.valid_selection().is_none() {
+        } else if self.interaction == Interaction::None && (if self.multi() { !self.in_any_region(self.cursor) } else { self.valid_selection().is_none() }) {
             self.hover_at(self.cursor)
         } else {
             None
@@ -403,7 +507,7 @@ impl Session {
     }
 
     fn nodes_visible(&self) -> bool {
-        self.interaction == Interaction::None && !self.opts.quick_capture && self.valid_selection().is_some() && self.purpose != Purpose::Ruler
+        self.interaction == Interaction::None && !self.quick() && self.valid_selection().is_some() && self.purpose != Purpose::Ruler
     }
 
     fn node_at(&self, p: Point) -> Option<Node> {
@@ -424,20 +528,48 @@ impl Session {
     }
 
     fn complete(&mut self, r: Rect) {
-        if let Some(r) = r.intersect(&self.desktop()).filter(|r| r.w > 0 && r.h > 0) {
-            self.outcome = Some(Outcome::Region(r));
+        self.complete_many(vec![r]);
+    }
+
+    /// Completes with these areas (clipped to the desktop); the result is their bounds.
+    fn complete_many(&mut self, rects: Vec<Rect>) {
+        let d = self.desktop();
+        let rects: Vec<Rect> = rects.iter().filter_map(|r| r.intersect(&d)).filter(|r| r.w > 0 && r.h > 0).collect();
+        if let Some(first) = rects.first() {
+            let bounds = rects.iter().fold(*first, |a, r| a.union(r));
+            self.outcome = Some(Outcome::Region(bounds));
+            self.completed = rects;
         }
     }
 
-    /// Completes with the selection, or the hovered window when nothing is selected
-    /// (TryCompleteSelection).
-    fn try_complete(&mut self) {
-        if let Some(r) = self.valid_selection() {
-            self.complete(r);
-        } else if let Some(h) = self.hover {
-            self.picked_window = self.hover_window;
-            self.complete(h);
+    /// The whole screen, a monitor or the last region: no window names the capture.
+    fn complete_whole(&mut self, rects: Vec<Rect>) {
+        self.whole = true;
+        self.complete_many(rects);
+        if self.outcome.is_none() {
+            self.whole = false;
         }
+    }
+
+    /// Every picked area and the selection.
+    fn complete_all(&mut self) {
+        let mut all = self.regions.clone();
+        all.extend(self.valid_selection());
+        if all.len() > 1 {
+            self.picked_window = None;
+        }
+        self.complete_many(all);
+    }
+
+    /// Completes with what is picked, or the hovered window when nothing is (TryCompleteSelection).
+    fn try_complete(&mut self) {
+        if self.valid_selection().is_none() && self.regions.is_empty() {
+            if let Some(h) = self.hover {
+                self.set_selection(Some(h));
+                self.picked_window = self.hover_window;
+            }
+        }
+        self.complete_all();
     }
 
     fn set_cursor(&mut self, p: Point, ctrl: bool, shift: bool) {
@@ -515,11 +647,9 @@ impl Session {
             self.set_selection(Some(Rect::new(p.x, p.y, 1, 1)));
             return;
         }
-        if double {
-            if let Some(sel) = self.valid_selection().filter(|r| r.contains(p)) {
-                self.complete(sel);
-                return;
-            }
+        if double && self.in_any_region(p) {
+            self.complete_all();
+            return;
         }
         if self.nodes_visible() {
             if let Some(node) = self.node_at(p) {
@@ -533,6 +663,17 @@ impl Session {
             self.revision += 1;
             return;
         }
+        // A picked area (topmost first) becomes the selection again, to be moved.
+        if let Some(i) = self.regions.iter().rposition(|r| r.contains(p)) {
+            let picked = self.regions.remove(i);
+            self.stash_selection();
+            self.set_selection(Some(picked));
+            self.interaction = Interaction::Moving { start: picked, press: p };
+            self.hover = None;
+            self.revision += 1;
+            return;
+        }
+        self.stash_selection();
         self.press = p;
         self.anchor = p;
         self.last_creation = p;
@@ -576,7 +717,7 @@ impl Session {
         }
         self.pressed_hover = None;
         match self.valid_selection() {
-            Some(sel) if self.opts.quick_capture => self.complete(sel),
+            Some(sel) if self.quick() => self.complete(sel),
             Some(_) => {}
             None => self.update_hover(),
         }
@@ -609,23 +750,35 @@ impl Session {
                 if self.valid_selection().is_some_and(|r| r.contains(p)) {
                     self.set_selection(None);
                     self.update_hover();
+                } else if let Some(i) = self.regions.iter().rposition(|r| r.contains(p)) {
+                    self.regions.remove(i);
+                    self.revision += 1;
+                    self.update_hover();
                 } else if action == RegionAction::RemoveShapeCancelCapture {
                     self.outcome = Some(Outcome::Cancelled);
                 }
             }
-            RegionAction::CaptureFullscreen => self.complete(self.desktop()),
+            RegionAction::CaptureFullscreen => self.complete_whole(vec![self.desktop()]),
             RegionAction::CaptureActiveMonitor => {
                 if let Some(m) = self.monitor_at(p).map(|m| m.rect) {
-                    self.complete(m);
+                    self.complete_whole(vec![m]);
                 }
             }
-            RegionAction::CaptureLastRegion => {
-                if let Some(r) = self.last_region {
-                    self.complete(r);
-                }
-            }
+            RegionAction::CaptureLastRegion => self.complete_whole(self.last_regions.clone()),
             RegionAction::CaptureSelection => self.try_complete(),
         }
+    }
+
+    /// Delete: the selection, else the last picked area.
+    fn delete(&mut self) {
+        if self.valid_selection().is_some() {
+            self.set_selection(None);
+        } else if self.regions.pop().is_some() {
+            self.revision += 1;
+        } else {
+            return;
+        }
+        self.update_hover();
     }
 
     /// The wheel over the overlay: resize the magnifier (keeping its cell size) or zoom it
@@ -920,14 +1073,13 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
                 }
                 if space {
                     let d = s.desktop();
-                    s.complete(d);
+                    s.complete_whole(vec![d]);
                 }
                 if tilde {
                     s.run(RegionAction::CaptureActiveMonitor);
                 }
-                if delete && s.selection.is_some() {
-                    s.set_selection(None);
-                    s.update_hover();
+                if delete {
+                    s.delete();
                 }
             }
         }
@@ -957,23 +1109,16 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
     if alpha > 0 {
         let dim = Color32::from_black_alpha(alpha);
         let pending = matches!(s.interaction, Interaction::PendingHover) || s.valid_selection().is_none() && s.interaction == Interaction::None;
-        let clear = if s.opts.dim_all_except_selection && pending { None } else { active };
-        match clear.and_then(|a| a.intersect(&origin)).map(rect_local) {
-            Some(h) => {
-                for r in [
-                    ERect::from_min_max(full.min, pos2(full.max.x, h.min.y)),
-                    ERect::from_min_max(pos2(full.min.x, h.min.y), pos2(h.min.x, h.max.y)),
-                    ERect::from_min_max(pos2(h.max.x, h.min.y), pos2(full.max.x, h.max.y)),
-                    ERect::from_min_max(pos2(full.min.x, h.max.y), full.max),
-                ] {
-                    if r.width() > 0.0 && r.height() > 0.0 {
-                        painter.rect_filled(r, 0.0, dim);
-                    }
-                }
-            }
-            None => {
-                painter.rect_filled(full, 0.0, dim);
-            }
+        // Picked areas are never dimmed; the extra hover only without "dim all except selection".
+        let mut holes: Vec<Rect> = s.regions().to_vec();
+        if !(s.opts.dim_all_except_selection && pending) {
+            holes.extend(active);
+        }
+        if !s.opts.dim_all_except_selection {
+            holes.extend(s.extra_hover());
+        }
+        for r in uncovered(origin, &holes) {
+            painter.rect_filled(rect_local(r), 0.0, dim);
         }
     }
 
@@ -983,13 +1128,25 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
         painter.line_segment([pa, pb], Stroke::new(px, ink.accent));
         painter.extend(egui::Shape::dashed_line(&[pa, pb], Stroke::new(px, ink.halo.gamma_multiply(230.0 / 255.0)), 5.0 * px, 5.0 * px));
     };
-    if let Some(a) = active {
+    let outline = |a: Rect| {
+        if a.intersect(&origin).is_none() {
+            return;
+        }
         let (l, t) = (a.x as f32 + 0.5, a.y as f32 + 0.5);
         let (r, b) = (l + (a.w - 1).max(0) as f32, t + (a.h - 1).max(0) as f32);
         ant((l, t), (r, t));
         ant((l, t), (l, b));
         ant((r, t), (r, b));
         ant((l, b), (r, b));
+    };
+    for r in s.regions() {
+        outline(*r);
+    }
+    if let Some(h) = s.extra_hover() {
+        outline(h);
+    }
+    if let Some(a) = active {
+        outline(a);
         if let Some((p, q)) = ruler_line {
             let (lp, lq) = (to_local((p.x as f32 + 0.5, p.y as f32 + 0.5)), to_local((q.x as f32 + 0.5, q.y as f32 + 0.5)));
             painter.line_segment([lp, lq], Stroke::new(3.0 * px, ink.halo));
@@ -1398,6 +1555,74 @@ mod tests {
         s.press(false);
         s.release();
         assert_eq!(s.window_for(&Rect::new(100, 100, 800, 600)), Some(1));
+    }
+
+    #[test]
+    fn uncovered_parts_tile_the_surface_once() {
+        let surface = Rect::new(0, 0, 100, 100);
+        let holes = [Rect::new(10, 10, 30, 30), Rect::new(30, 20, 40, 50), Rect::new(-5, 90, 20, 30)];
+        let parts = uncovered(surface, &holes);
+        let mut covered = vec![0u8; 100 * 100];
+        for r in &parts {
+            for y in r.y..r.bottom() {
+                for x in r.x..r.right() {
+                    covered[(y * 100 + x) as usize] += 1;
+                }
+            }
+        }
+        for y in 0..100 {
+            for x in 0..100 {
+                let in_hole = holes.iter().any(|h| h.contains(Point::new(x, y)));
+                assert_eq!(covered[(y * 100 + x) as usize], u8::from(!in_hole), "at {x},{y}");
+            }
+        }
+        assert_eq!(uncovered(surface, &[]), vec![surface]);
+    }
+
+    #[test]
+    fn multi_region_keeps_each_area_and_captures_them_together() {
+        let mut s = session(Point::new(10, 10), vec![]);
+        s.set_opts(RegionOpts { multi_region: true, ..Default::default() }, 1.0);
+        let drag = |s: &mut Session, a: (i32, i32), b: (i32, i32)| {
+            at(s, a.0, a.1);
+            s.press(false);
+            at(s, b.0, b.1);
+            s.release();
+        };
+        drag(&mut s, (10, 10), (59, 59));
+        assert_eq!(s.outcome, None, "no quick capture in multi-region mode");
+        drag(&mut s, (100, 100), (149, 129));
+        drag(&mut s, (300, 300), (319, 319));
+        assert_eq!(s.regions(), &[Rect::new(10, 10, 50, 50), Rect::new(100, 100, 50, 30)]);
+        // Delete drops the selection, then the last area.
+        s.delete();
+        assert_eq!(s.regions().len(), 2);
+        s.delete();
+        assert_eq!(s.regions(), &[Rect::new(10, 10, 50, 50)]);
+        drag(&mut s, (100, 100), (149, 129));
+        // Pressing on a picked area takes it back as the selection, to be moved.
+        drag(&mut s, (20, 20), (30, 20));
+        assert_eq!(s.selection, Some(Rect::new(20, 10, 50, 50)));
+        assert_eq!(s.regions(), &[Rect::new(100, 100, 50, 30)]);
+        // The right button removes the area under the pointer.
+        at(&mut s, 110, 110);
+        s.run(RegionAction::RemoveShape);
+        assert!(s.regions().is_empty());
+        drag(&mut s, (100, 100), (149, 129));
+        s.try_complete();
+        assert_eq!(s.outcome, Some(Outcome::Region(Rect::new(20, 10, 130, 120))));
+        assert_eq!(s.completed, vec![Rect::new(20, 10, 50, 50), Rect::new(100, 100, 50, 30)]);
+        assert_eq!(s.window_for(&Rect::new(20, 10, 130, 120)), None);
+    }
+
+    #[test]
+    fn the_mask_clears_only_what_lies_outside() {
+        let mut b = lx_core::Bitmap::filled(10, 10, [1, 2, 3, 255]);
+        mask_outside(&mut b, Rect::new(100, 100, 10, 10), &[Rect::new(100, 100, 3, 3), Rect::new(105, 105, 5, 5)]);
+        assert_eq!(b.pixel(1, 1)[3], 255);
+        assert_eq!(b.pixel(9, 9)[3], 255);
+        assert_eq!(b.pixel(4, 4)[3], 0);
+        assert_eq!(b.pixel(9, 0), [1, 2, 3, 0]);
     }
 
     #[test]
