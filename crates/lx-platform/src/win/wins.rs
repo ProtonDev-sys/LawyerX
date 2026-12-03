@@ -136,6 +136,16 @@ pub fn set_cursor_pos(p: lx_core::Point) {
     }
 }
 
+/// Puts the calling thread into (or out of) Windows' background mode: lowest CPU priority,
+/// and low I/O and memory priority, so work nobody is waiting for never slows the
+/// foreground app. Calling it twice with the same value is harmless.
+pub fn set_background_mode(on: bool) {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END};
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), if on { THREAD_MODE_BACKGROUND_BEGIN } else { THREAD_MODE_BACKGROUND_END });
+    }
+}
+
 /// Turns the mouse wheel by `notches` (positive scrolls down) over the window at the
 /// pointer. Used by scrolling capture, which moves the pointer there first.
 pub fn scroll_wheel(notches: i32) -> bool {

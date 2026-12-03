@@ -105,6 +105,13 @@ fn now_ms() -> i64 {
 const THUMB_W: u32 = 520;
 const THUMB_H: u32 = 360;
 
+fn reads_or_index(job: OcrJob, reads: &mut std::collections::VecDeque<OcrJob>, indexing: &mut std::collections::VecDeque<OcrJob>) {
+    match job {
+        OcrJob::Read(..) => reads.push_back(job),
+        OcrJob::Index(..) => indexing.push_back(job),
+    }
+}
+
 impl Services {
     pub fn start(home: &Path, proxy: EventLoopProxy<UserEvent>) -> Self {
         let (tx, rx) = channel::<Job>();
@@ -117,7 +124,27 @@ impl Services {
         std::thread::Builder::new()
             .name("lx-ocr".into())
             .spawn(move || {
-                for job in ocr_rx {
+                // Requested reads (Tools > OCR, the editor) go before indexing, and indexing
+                // runs in Windows' background mode so it never slows the app in front.
+                let mut reads = std::collections::VecDeque::new();
+                let mut indexing = std::collections::VecDeque::new();
+                let mut background = false;
+                loop {
+                    if reads.is_empty() && indexing.is_empty() {
+                        match ocr_rx.recv() {
+                            Ok(j) => reads_or_index(j, &mut reads, &mut indexing),
+                            Err(_) => break,
+                        }
+                    }
+                    while let Ok(j) = ocr_rx.try_recv() {
+                        reads_or_index(j, &mut reads, &mut indexing);
+                    }
+                    let Some(job) = reads.pop_front().or_else(|| indexing.pop_front()) else { continue };
+                    let want_background = matches!(job, OcrJob::Index(..));
+                    if want_background != background {
+                        lx_platform::os::wins::set_background_mode(want_background);
+                        background = want_background;
+                    }
                     let t = Instant::now();
                     match job {
                         OcrJob::Index(id, bitmap) => match lx_platform::os::ocr::recognize(&bitmap, None) {
