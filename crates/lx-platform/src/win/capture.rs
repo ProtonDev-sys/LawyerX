@@ -180,6 +180,29 @@ pub fn gdi_capture(rect: Rect) -> Option<Bitmap> {
     }
 }
 
+/// Captures `area` with GDI and no graphics device, monitor by monitor; parts on no
+/// monitor stay transparent. For one-shot tools (`lx`): in a new process, creating a
+/// device costs more than a GDI capture. Measured (`gdi_paths`): GDI reads are serialised
+/// by Windows, about 30 ms per 2560x1440 monitor whether in one call, in turn, or on a
+/// thread each (threads were slightly slower), so they are done in turn.
+pub fn gdi_compose(monitors: &[MonitorInfo], area: Rect) -> Option<Bitmap> {
+    if area.is_empty() {
+        return None;
+    }
+    if monitors.iter().any(|m| m.rect.contains_rect(&area)) {
+        return gdi_capture(area);
+    }
+    let parts: Vec<Rect> = monitors.iter().filter_map(|m| area.intersect(&m.rect)).collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let mut out = Bitmap::new(area.w as u32, area.h as u32);
+    for p in parts {
+        out.blit(&gdi_capture(p)?, p.x - area.x, p.y - area.y);
+    }
+    Some(out)
+}
+
 fn gdi_frame(gfx: &Gfx, out: &Output) -> Option<Frame> {
     let bitmap = gdi_capture(out.info.rect)?;
     let dev = gfx.device(out.device_index);
@@ -599,6 +622,45 @@ mod rotation_tests {
 mod bench {
     use super::*;
     use std::time::{Duration, Instant};
+
+    /// The device-free path `lx` uses, by step. Reads the screen only.
+    /// `cargo test -p lx-platform --release gdi_paths -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn gdi_paths() {
+        super::super::init_process();
+        let time = |label: &str, f: &dyn Fn()| {
+            let v: Vec<f64> = (0..12)
+                .map(|_| {
+                    let t = Instant::now();
+                    f();
+                    t.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            stats(label, v);
+        };
+        let list = super::super::list_monitors().unwrap();
+        let desktop = list.iter().fold(Rect::default(), |a, m| a.union(&m.rect));
+        let primary = list.iter().find(|m| m.primary).unwrap_or(&list[0]).rect;
+        time("list monitors (no device)", &|| drop(super::super::list_monitors().unwrap()));
+        time("GDI 1280x720 region", &|| drop(gdi_capture(Rect::new(primary.x + 100, primary.y + 100, 1280, 720))));
+        time("GDI 64x64 region", &|| drop(gdi_capture(Rect::new(primary.x + 100, primary.y + 100, 64, 64))));
+        time("GDI one monitor", &|| drop(gdi_capture(primary)));
+        time("GDI every monitor, one call", &|| drop(gdi_capture(desktop)));
+        time("GDI every monitor, one call each, in turn", &|| {
+            for m in &list {
+                drop(gdi_capture(m.rect));
+            }
+        });
+        time("GDI every monitor, a thread each", &|| {
+            std::thread::scope(|s| {
+                for m in &list {
+                    s.spawn(move || drop(gdi_capture(m.rect)));
+                }
+            })
+        });
+        time("gdi_compose, every monitor", &|| drop(gdi_compose(&list, desktop)));
+    }
 
     /// What a rotated monitor's capture costs now (read the surface, turn it on all cores,
     /// upload) against the GDI capture it used before, measured on the primary monitor.

@@ -205,13 +205,20 @@ private in all; sharing one interface context between them would save only part 
 
 ### Command-line capture (`lx capture`, nothing on screen)
 
-A new process each time, so creating the graphics device is included.
+A new process each time. Timed from outside (PowerShell, median of 8, 2026-12-03); starting and
+ending a process alone (`lx --help`) costs 19 ms.
 
-| Area | Capture | PNG encode | Total, process start to file written |
-|---|---|---|---|
-| 1280x720 region | 62-70 ms | 5-6 ms | 77-87 ms |
-| One 2560x1440 monitor | 62 ms | 20 ms | 158 ms |
-| All three monitors, 7680x1440 | 114 ms | 57 ms | 181 ms |
+| Area | Before: graphics device + duplication | Now: GDI, no device |
+|---|---|---|
+| 1280x720 region | 121 ms | 52 ms |
+| One 2560x1440 monitor (`monitor 2`) | 178 ms (the device was created twice: once to list monitors) | 86 ms |
+| All three monitors, 7680x1440 | 193 ms | 185 ms (a tie: GDI reads are serialised, about 30 ms per monitor) |
+
+Why (`cargo test -p lx-platform --release gdi_paths -- --ignored --nocapture`, warm): listing
+monitors without a device 0.63 ms; GDI 64x64 4.2 ms, 1280x720 10.7 ms, one monitor 32 ms, every
+monitor 86-94 ms whether in one call, in turn or on a thread each. Creating a device costs 50-100 ms
+before duplication can even start, so a one-shot process is better off with GDI. The app keeps its
+device and uses duplication.
 
 ### Memory, by stage (`memprobe`, headless)
 

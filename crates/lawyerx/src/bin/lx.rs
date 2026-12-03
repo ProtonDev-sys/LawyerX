@@ -55,9 +55,9 @@ mod imp {
     use super::*;
     use lx_platform::os;
 
+    /// Listed without a graphics device, which would cost 50-100 ms in a new process.
     pub fn monitors() -> Result<Vec<lx_platform::MonitorInfo>, String> {
-        let gfx = os::Gfx::new().map_err(|e| e.to_string())?;
-        Ok(gfx.monitors())
+        os::list_monitors().map_err(|e| e.to_string())
     }
 
     /// Resolves what to capture into a screen rectangle (None = every monitor).
@@ -82,17 +82,18 @@ mod imp {
         }
     }
 
+    /// Captured with GDI, one thread per monitor. The app uses desktop duplication on a
+    /// device it keeps; a one-shot process would spend longer creating that device than
+    /// GDI takes for the whole capture (docs/benchmarks.md).
     pub fn capture(area: Option<Rect>) -> Result<(Bitmap, f64), String> {
         let t = Instant::now();
-        let mut gfx = os::Gfx::new().map_err(|e| e.to_string())?;
-        let frames = os::capture_area(&mut gfx, area);
-        let desktop = gfx.virtual_desktop();
+        let list = monitors()?;
+        let desktop = list.iter().fold(Rect::default(), |acc, m| acc.union(&m.rect));
         let area = match area {
             Some(r) => r.intersect(&desktop).ok_or("that area is not on any monitor")?,
             None => desktop,
         };
-        let refs: Vec<&os::Frame> = frames.iter().collect();
-        let bitmap = os::compose(&gfx, &refs, area).map_err(|e| e.to_string())?;
+        let bitmap = os::gdi_compose(&list, area).ok_or("the screen could not be read")?;
         Ok((bitmap, t.elapsed().as_secs_f64() * 1000.0))
     }
 

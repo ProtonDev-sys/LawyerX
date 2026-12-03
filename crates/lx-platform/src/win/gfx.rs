@@ -44,6 +44,68 @@ fn same_luid(a: LUID, b: LUID) -> bool {
     a.LowPart == b.LowPart && a.HighPart == b.HighPart
 }
 
+fn describe(output: &IDXGIOutput, od: &DXGI_OUTPUT_DESC) -> MonitorInfo {
+    let r = od.DesktopCoordinates;
+    let (mut dx, mut dy) = (96u32, 96u32);
+    unsafe {
+        let _ = GetDpiForMonitor(od.Monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+    }
+    let mut hdr = false;
+    if let Ok(o6) = output.cast::<IDXGIOutput6>() {
+        if let Ok(d1) = unsafe { o6.GetDesc1() } {
+            hdr = d1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+        }
+    }
+    let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+    let refresh_hz = unsafe {
+        if EnumDisplaySettingsW(windows::core::PCWSTR(od.DeviceName.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm).as_bool() {
+            dm.dmDisplayFrequency as f32
+        } else {
+            60.0
+        }
+    };
+    MonitorInfo {
+        id: super::from_wide(&od.DeviceName),
+        rect: Rect::from_ltrb(r.left, r.top, r.right, r.bottom),
+        scale: dx as f32 / 96.0,
+        primary: r.left == 0 && r.top == 0,
+        hdr,
+        refresh_hz,
+    }
+}
+
+/// LAWYERX_MONITORS=DISPLAY1,DISPLAY2 limits LawyerX to those displays. It exists so
+/// development and tests can stay off a screen that is in use.
+fn wanted(m: &MonitorInfo) -> bool {
+    let Ok(only) = std::env::var("LAWYERX_MONITORS") else { return true };
+    let list: Vec<&str> = only.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    list.is_empty() || list.iter().any(|w| m.id.ends_with(w))
+}
+
+/// Every monitor, left to right, without creating a graphics device: a device costs
+/// 50-100 ms, listing a few. For one-shot tools such as `lx`.
+pub fn list_monitors() -> Result<Vec<MonitorInfo>> {
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1()? };
+    let mut list = Vec::new();
+    let mut ai = 0;
+    while let Ok(adapter) = unsafe { factory.EnumAdapters1(ai) } {
+        ai += 1;
+        let mut oi = 0;
+        while let Ok(output) = unsafe { adapter.EnumOutputs(oi) } {
+            oi += 1;
+            if let Ok(od) = unsafe { output.GetDesc() } {
+                if od.AttachedToDesktop.as_bool() {
+                    list.push(describe(&output, &od));
+                }
+            }
+        }
+    }
+    list.retain(wanted);
+    // Left to right, then top to bottom: a stable, human order.
+    list.sort_by_key(|m| (m.rect.x, m.rect.y));
+    Ok(list)
+}
+
 fn create_device(adapter: &IDXGIAdapter1) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
     let mut device = None;
     let mut ctx = None;
@@ -124,51 +186,10 @@ impl Gfx {
                     continue;
                 }
                 let device_index = self.device_for(&adapter)?;
-                let r = od.DesktopCoordinates;
-                let mut dx = 96u32;
-                let mut dy = 96u32;
-                unsafe {
-                    let _ = GetDpiForMonitor(od.Monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
-                }
-                let mut hdr = false;
-                if let Ok(o6) = output.cast::<IDXGIOutput6>() {
-                    if let Ok(d1) = unsafe { o6.GetDesc1() } {
-                        hdr = d1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
-                    }
-                }
-                let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
-                let refresh_hz = unsafe {
-                    if EnumDisplaySettingsW(windows::core::PCWSTR(od.DeviceName.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm).as_bool() {
-                        dm.dmDisplayFrequency as f32
-                    } else {
-                        60.0
-                    }
-                };
-                outputs.push(Output {
-                    info: MonitorInfo {
-                        id: super::from_wide(&od.DeviceName),
-                        rect: Rect::from_ltrb(r.left, r.top, r.right, r.bottom),
-                        scale: dx as f32 / 96.0,
-                        primary: r.left == 0 && r.top == 0,
-                        hdr,
-                        refresh_hz,
-                    },
-                    device_index,
-                    output: output.cast()?,
-                    hmonitor: od.Monitor,
-                    rotation: od.Rotation,
-                });
+                outputs.push(Output { info: describe(&output, &od), device_index, output: output.cast()?, hmonitor: od.Monitor, rotation: od.Rotation });
             }
         }
-        // LAWYERX_MONITORS=DISPLAY1,DISPLAY2 limits LawyerX to those displays. It exists so
-        // development and tests can stay off a screen that is in use.
-        if let Ok(only) = std::env::var("LAWYERX_MONITORS") {
-            let wanted: Vec<&str> = only.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
-            if !wanted.is_empty() {
-                outputs.retain(|o| wanted.iter().any(|w| o.info.id.ends_with(w)));
-            }
-        }
-        // Left to right, then top to bottom: a stable, human order.
+        outputs.retain(|o| wanted(&o.info));
         outputs.sort_by_key(|o| (o.info.rect.x, o.info.rect.y));
         self.outputs = outputs;
         Ok(())
