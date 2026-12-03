@@ -709,5 +709,22 @@ MP4 for exact cut points.`), both enabled when not exporting; primary button `Sa
 - Tools > Video menu entries become live; each opens its window (`Dialog::VideoConverter`, ...).
 - Hotkey tasks `VideoConverter`, `VideoTrimmer`, `VideoThumbnailer`, `AnimatedGifTrimmer` open their windows.
 - Task settings > Screen recorder > `Screen recording options...` opens the options window for the edited task.
-- The tools read their settings from the default task settings (ShareX's `ToolsSettingsReference` for a default
-  task); a hotkey row's own settings when the hotkey started the tool.
+- The tools read and write the default task settings (ShareX's `ToolsSettingsReference` for a default task);
+  Screen recording options edits the task open in Task settings (a hotkey row or the defaults), and writes only
+  `CaptureSettings.FFmpegOptions`.
+
+## 9. Where LawyerX differs, and why
+
+- **One window per tool.** ShareX opens a new window on every call; LawyerX raises the open one (as its other ports).
+- **Hotkeys carry no file.** ShareX passes a file to the converter, trimmers and player when one comes with the task
+  (watch folders, history); LawyerX's hotkeys have none, so the windows open empty.
+- **Message boxes are in-window cards** (FFmpeg missing, trimmer errors), as the other ported windows do.
+- **No "action completed" sound** after a trimmer saves: LawyerX does not play sounds yet.
+- **No video-only fallback.** When Windows has no decoder for a file's audio, ShareX reopens it with the audio
+  stream removed (`WindowsVideoOnlySource`); LawyerX shows the playback error for such files.
+- **GIF colours.** LawyerX's GIF writer picks each frame's palette exactly when it has 256 colours or fewer, else with
+  NeuQuant; ShareX's `GIFQuality.Adaptive` uses its own quantizer. Delays, loop count, disposal and sizes match.
+- **WebP and GIF contact sheets** are encoded by ffmpeg from a PNG (LawyerX has no WebP encoder of its own).
+- **The player's controls** are drawn over the video in the same window (ShareX needs a popup above its video HWND).
+- **Greyed:** every Screen recording option except the FFmpeg executable card, the tabs, Refresh devices and Reset
+  (LawyerX records with Media Foundation), and `Get recorder devices`.
