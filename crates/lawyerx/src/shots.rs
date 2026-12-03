@@ -196,7 +196,7 @@ fn shots_main_window() {
 fn shots_dialogs() {
     // The import window reads a sample ShareX setup, not the machine's.
     std::env::set_var("LAWYERX_SHAREX_DIR", crate::sharex::tests::sample_dir());
-    for d in [Dialog::HotkeySettings, Dialog::ApplicationSettings, Dialog::TaskSettings, Dialog::CustomUploaders, Dialog::History, Dialog::ImageHistory, Dialog::About, Dialog::ImportShareX] {
+    for d in [Dialog::HotkeySettings, Dialog::ApplicationSettings, Dialog::TaskSettings, Dialog::CustomUploaders, Dialog::History, Dialog::ImageHistory, Dialog::About, Dialog::DebugLog, Dialog::ImportShareX] {
         let (w, h) = dialogs::size(d);
         let Some(mut rig) = Rig::new(w, h, true) else { return };
         let mut s = settings();
@@ -906,4 +906,24 @@ fn shots_image_history_window() {
         feed(&mut w);
     }
     rig.save("image-history-settings.png");
+}
+
+/// ShareX's Debug log window with a few lines, then its upload warning.
+#[test]
+#[ignore]
+fn shots_debug_log_window() {
+    let Some(mut rig) = Rig::new(850.0, 600.0, true) else { return };
+    for l in ["LawyerX 0.1.0 started", "Settings loaded in 3 ms", "Hotkeys registered: 12", "Region capture: 2560x1440 at 0,0", r"Saved C:\Users\me\Pictures\LawyerX\2026-12\Code_01.png", "Upload done: https://i.example.com/abc.png"] {
+        crate::logger::push_for_test(l);
+    }
+    let mut w = crate::debuglog::DebugLogWin::default();
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.show(ui, true));
+    }
+    rig.save("debug-log.png");
+    w.ask_upload();
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, _| w.show(ui, true));
+    }
+    rig.save("debug-log-upload.png");
 }

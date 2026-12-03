@@ -829,3 +829,28 @@ mod explorer_tests {
         assert_eq!(c, r#""C:\Program Files\LawyerX\lawyerx.exe" --edit-file "%1""#);
     }
 }
+
+/// The modules (EXE and DLLs) this process has loaded from `dir`, by file name: ShareX's
+/// "Loaded assemblies" for a native program.
+pub fn loaded_modules_in(dir: &std::path::Path) -> Vec<String> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, MODULEENTRY32W, TH32CS_SNAPMODULE};
+    let mut out = Vec::new();
+    // SAFETY: a snapshot of our own process, walked with a correctly sized entry, then closed.
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, std::process::id()) else { return out };
+        let mut e = MODULEENTRY32W { dwSize: std::mem::size_of::<MODULEENTRY32W>() as u32, ..Default::default() };
+        let mut ok = Module32FirstW(snap, &mut e).is_ok();
+        while ok {
+            let len = e.szExePath.iter().position(|&c| c == 0).unwrap_or(e.szExePath.len());
+            let path = std::path::PathBuf::from(String::from_utf16_lossy(&e.szExePath[..len]));
+            if path.parent().is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(dir.as_os_str())) {
+                if let Some(n) = path.file_name() {
+                    out.push(n.to_string_lossy().into_owned());
+                }
+            }
+            ok = Module32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    out
+}

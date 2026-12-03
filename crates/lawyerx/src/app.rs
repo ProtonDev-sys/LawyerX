@@ -2040,7 +2040,7 @@ impl App {
                 let _ = std::fs::create_dir_all(&dir);
                 wins::shell_open(&dir);
             }
-            Cmd::DebugLog => wins::shell_open(&crate::settings::home().join("logs").join("lawyerx.log")),
+            Cmd::DebugLog => self.open_dialog(el, Dialog::DebugLog),
             Cmd::ToggleHotkeys => {
                 let off = self.settings.app().hotkeys_enabled;
                 self.settings.app_mut().set("DisableHotkeys", off);
@@ -2182,6 +2182,17 @@ impl App {
         self.pending_toast = Some((Capture { bitmap, rect, app: String::new(), title }, false));
         let _ = self.proxy.send_event(UserEvent::Wake);    }
 
+    /// Text goes up as a text file, as ShareX's UploadManager.UploadText.
+    fn upload_text(&mut self, dest: lx_core::upload::Destination, text: String, title: &str) {
+        self.capture_seq += 1;
+        let name = crate::pipeline::name_from_pattern(&self.settings.task().name_pattern, chrono::Local::now(), "", "", "txt");
+        self.service(Job::UploadBytes { seq: self.capture_seq, name, mime: "text/plain; charset=utf-8", bytes: text.into_bytes(), dest });
+        let blank = Capture { bitmap: Arc::new(lx_core::Bitmap::filled(180, 100, [32, 32, 32, 255])), rect: Rect::new(0, 0, 180, 100), app: String::new(), title: title.into() };
+        self.pending_upload = true;
+        self.pending_toast = Some((blank, false));
+        let _ = self.proxy.send_event(UserEvent::Wake);
+    }
+
     /// "Upload from clipboard": files copied in Explorer go up as they are; an image is
     /// uploaded in the chosen format; text goes up as a text file.
     fn upload_clipboard(&mut self, el: &ActiveEventLoop) {
@@ -2206,15 +2217,7 @@ impl App {
             }
             None => match os::clipboard::get_text().filter(|t| !t.trim().is_empty()) {
                 // As ShareX: text goes up as a text file.
-                Some(text) => {
-                    self.capture_seq += 1;
-                    let name = crate::pipeline::name_from_pattern(&self.settings.task().name_pattern, chrono::Local::now(), "", "", "txt");
-                    self.service(Job::UploadBytes { seq: self.capture_seq, name, mime: "text/plain; charset=utf-8", bytes: text.into_bytes(), dest });
-                    let blank = Capture { bitmap: Arc::new(lx_core::Bitmap::filled(180, 100, [32, 32, 32, 255])), rect: Rect::new(0, 0, 180, 100), app: String::new(), title: "Clipboard text".into() };
-                    self.pending_upload = true;
-                    self.pending_toast = Some((blank, false));
-                    let _ = self.proxy.send_event(UserEvent::Wake);
-                }
+                Some(text) => self.upload_text(dest, text, "Clipboard text"),
                 None => self.show_notice(el, "The clipboard has nothing to upload".into()),
             },
         }
@@ -3194,6 +3197,10 @@ impl App {
                 }
                 R::UploadPath(path) => match self.settings.upload_destination().cloned() {
                     Some(dest) => self.upload_path(dest, std::path::PathBuf::from(path)),
+                    None => log::warn!("no upload destination is set"),
+                },
+                R::UploadText(text) => match self.settings.upload_destination().cloned() {
+                    Some(dest) => self.upload_text(dest, text, "Debug log"),
                     None => log::warn!("no upload destination is set"),
                 },
                 R::Reveal(path) => wins::reveal_in_folder(std::path::Path::new(&path)),

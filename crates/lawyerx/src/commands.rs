@@ -17,6 +17,8 @@ pub enum Dialog {
     History,
     ImageHistory,
     About,
+    /// ShareX's Debug log window.
+    DebugLog,
     /// Bring hotkeys, settings, uploaders and history over from ShareX.
     ImportShareX,
 }

@@ -45,6 +45,8 @@ pub enum Request {
     SetTags(i64, Vec<String>),
     SetPath(i64, String),
     UploadPath(String),
+    /// Upload this text as a text file (Debug log's Upload log...).
+    UploadText(String),
     /// Add or remove Explorer's right-click entries.
     SetExplorerMenu(bool),
     ThemeChanged,

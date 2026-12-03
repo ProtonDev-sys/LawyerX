@@ -31,6 +31,7 @@ pub fn title(d: Dialog) -> &'static str {
         Dialog::History => "LawyerX - History",
         Dialog::ImageHistory => "LawyerX - Image History",
         Dialog::About => "LawyerX - About",
+        Dialog::DebugLog => "LawyerX - Debug log",
         Dialog::ImportShareX => "LawyerX - Import from ShareX",
     }
 }
@@ -45,6 +46,7 @@ pub fn size(d: Dialog) -> (f32, f32) {
         Dialog::History => (1300.0, 700.0),
         Dialog::ImageHistory => (1100.0, 720.0),
         Dialog::About => (460.0, 340.0),
+        Dialog::DebugLog => (850.0, 600.0),
         Dialog::ImportShareX => (640.0, 600.0),
     }
 }
@@ -83,6 +85,7 @@ pub struct Dialogs {
     pub history_title: String,
     pub imagehistorywin: crate::historywin::HistoryWin,
     pub image_history_title: String,
+    debuglog: crate::debuglog::DebugLogWin,
     selected_uploader: Option<usize>,
 }
 
@@ -153,6 +156,7 @@ impl Dialogs {
             historywin: crate::historywin::HistoryWin::new(),
             history_title: String::new(),
             imagehistorywin: crate::historywin::HistoryWin::new_images(),
+            debuglog: Default::default(),
             image_history_title: String::new(),
             selected_uploader: None,
         }
@@ -195,6 +199,7 @@ impl Dialogs {
                 self.imagehistorywin = crate::historywin::HistoryWin::new_images();
                 self.image_history_title.clear();
             }
+            Dialog::DebugLog => self.debuglog = Default::default(),
             Dialog::History => {
                 // A new window each time, as ShareX.
                 self.historywin = crate::historywin::HistoryWin::new();
@@ -255,6 +260,18 @@ impl Dialogs {
                 self.history_requests(true);
             }
             Dialog::About => self.about(ui, full, &p),
+            Dialog::DebugLog => {
+                self.debuglog.show(ui, dark);
+                for r in std::mem::take(&mut self.debuglog.requests) {
+                    use crate::debuglog::LogRequest as L;
+                    self.requests.push(match r {
+                        L::CopyText(t) => Request::CopyText(t),
+                        L::OpenPath(p) => Request::OpenPath(p),
+                        L::Upload(t) => Request::UploadText(t),
+                        L::Close => Request::CloseDialog(Dialog::DebugLog),
+                    });
+                }
+            }
             Dialog::ImportShareX => self.import_sharex(ui, full, s, &p),
         }
     }

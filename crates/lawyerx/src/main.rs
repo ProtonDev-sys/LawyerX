@@ -14,6 +14,7 @@ mod appwin;
 mod bind;
 mod colors;
 mod commands;
+mod debuglog;
 mod dialogs;
 mod editor;
 mod gfx;
