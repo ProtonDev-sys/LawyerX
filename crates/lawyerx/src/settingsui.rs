@@ -83,6 +83,11 @@ pub struct SettingsUi {
 }
 
 impl SettingsUi {
+    /// A drop-down list is open (an Escape then closes it, not the window).
+    pub fn popup_open(&self) -> bool {
+        self.combo.is_some()
+    }
+
     pub fn new(first: &'static str) -> Self {
         Self { search: String::new(), selected: first, collapsed: Default::default(), combo: None, chosen: None }
     }

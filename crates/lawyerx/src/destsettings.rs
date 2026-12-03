@@ -58,10 +58,18 @@ impl DestSettingsWin {
         }
         let mut changed = false;
         let mut open = false;
+        let had_popup = self.ui.popup_open();
         self.ui.show(ui, &sx, &nav(), |id, p| {
             let Some(&(_, _, _, _, t)) = CATEGORIES.iter().find(|c| c.3 == id) else { return };
             p.card("Settings", |p| {
-                let list = candidates(s, t);
+                let mut list = candidates(s, t);
+                // The uploader these uploads go to now is always listed (it may be the image
+                // uploader they fall back to).
+                if let Some(cur) = customuploaders::selected_name(s, t).and_then(|n| s.destinations.iter().position(|d| d.name == n)) {
+                    if !list.contains(&cur) {
+                        list.insert(0, cur);
+                    }
+                }
                 if list.is_empty() {
                     p.hint("There are no custom uploaders yet. Add one in Custom uploader settings, or import a ShareX .sxcu file there.");
                 } else {
@@ -83,7 +91,7 @@ impl DestSettingsWin {
         if open {
             self.open_custom = true;
         }
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) && !ui.ctx().text_edit_focused() {
+        if !had_popup && ui.input(|i| i.key_pressed(egui::Key::Escape)) && !ui.ctx().text_edit_focused() {
             self.close = true;
         }
         changed

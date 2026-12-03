@@ -148,8 +148,9 @@ mod tests {
     #[test]
     fn a_dropped_question_answers_as_its_window_closed() {
         let (tx, rx) = mpsc::channel();
-        drop(Pending { ask: Ask::FileExist(PathBuf::from("a.png")), reply: Some(tx) });
-        assert_eq!(rx.recv().unwrap(), Answer::Path(Some(PathBuf::from("a.png"))), "a free name is kept; a taken one would get a unique name");
+        let free = std::env::temp_dir().join(format!("lx-prompt-free-{}.png", std::process::id()));
+        drop(Pending { ask: Ask::FileExist(free.clone()), reply: Some(tx) });
+        assert_eq!(rx.recv().unwrap(), Answer::Path(Some(free)), "a free name is kept; a taken one would get a unique name");
         let (tx, rx) = mpsc::channel();
         drop(Pending { ask: Ask::Select(vec!["one".into(), "two".into()]), reply: Some(tx) });
         assert_eq!(rx.recv().unwrap(), Answer::Text("one".into()));

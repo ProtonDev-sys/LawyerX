@@ -100,6 +100,9 @@ pub fn xml_format(s: &str) -> Option<String> {
     let mut out = String::new();
     let mut stack: Vec<String> = Vec::new();
     let mut rest = s.trim();
+    if !rest.starts_with('<') {
+        return None;
+    }
     let mut first = true;
     let mut open_inline = false;
     while !rest.is_empty() {
@@ -314,6 +317,7 @@ mod tests {
         assert_eq!(json_format("not json"), None);
         assert_eq!(xml_format("<?xml version=\"1.0\"?><r><url>x</url><empty/></r>").unwrap(), "<r>\r\n  <url>x</url>\r\n  <empty/>\r\n</r>");
         assert_eq!(xml_format("<r><a></b></r>"), None);
+        assert_eq!(xml_format("plain text"), None, "not XML: Formatting failed.");
         let mut w = ResponseWin::new(Record { body: "nope".into(), ..Default::default() });
         w.format(json_format);
         assert!(w.format_failed);

@@ -167,23 +167,25 @@ impl AfterUploadWin {
         p.text(pos2(band.min.x + 10.0 + 16.0 + 7.0, band.center().y), Align2::LEFT_CENTER, "Clipboard formats", theme::semibold(13.0), sx.text_secondary);
         let list = Rect::from_min_max(pos2(left.min.x + 8.0, band.max.y + 6.0), pos2(left.max.x - 8.0, left.max.y - 8.0));
         let row_h = 6.0 + 14.0 + 1.0 + 17.0 + 6.0;
-        let mut y = list.min.y;
-        let clip = p.with_clip_rect(list);
         let mut double = false;
+        // A ListBox: it scrolls when the formats do not fit.
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list).id_salt("au-list"));
+        child.set_clip_rect(list.intersect(ui.clip_rect()));
+        let selected = &mut self.selected;
+        egui::ScrollArea::vertical().id_salt("au-list-scroll").auto_shrink([false, false]).show(&mut child, |ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        let clip = ui.painter().clone();
         for (i, f) in self.formats.iter().enumerate() {
-            let r = Rect::from_min_size(pos2(list.min.x, y + 1.0), vec2(list.width(), row_h));
-            if r.min.y > list.max.y {
-                break;
-            }
-            let resp = ui.interact(r.intersect(list), Id::NULL.with(("au-row", i)), Sense::click());
+            let (slot, resp) = ui.allocate_exact_size(vec2(list.width(), row_h + 2.0), Sense::click());
+            let r = Rect::from_min_size(pos2(slot.min.x, slot.min.y + 1.0), vec2(slot.width(), row_h));
             if resp.clicked() {
-                self.selected = i;
+                *selected = i;
             }
             if resp.double_clicked() {
-                self.selected = i;
+                *selected = i;
                 double = true;
             }
-            let on = self.selected == i;
+            let on = *selected == i;
             if on {
                 uploadui::accent_fill(&clip, sx, r, 4, 1.0);
             } else if resp.hovered() {
@@ -200,8 +202,8 @@ impl AfterUploadWin {
             if resp.hovered() {
                 resp.on_hover_text(&f.text);
             }
-            y += row_h + 2.0;
         }
+        });
 
         // Preview.
         uploadui::card(&p, sx, right, 6);

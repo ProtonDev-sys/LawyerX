@@ -123,6 +123,8 @@ pub enum UpRequest {
     TestDone(Box<Record>, Option<lx_core::upload::ResponseView>),
     /// A background step failed; tell the user.
     Notice(String),
+    /// Windows were asked for again (another question took over a window): the loop turns.
+    Refresh,
 }
 
 /// What the Multi upload window is confirming.
@@ -202,6 +204,24 @@ impl UploadWins {
             Win::Confirm => self.confirm.as_ref().map(|(c, _)| c.kind.title()).unwrap_or("LawyerX").to_string(),
             Win::FileExist => "LawyerX - How should the file be saved?".into(),
             Win::DragDrop => "LawyerX - Drag and drop upload".into(),
+        }
+    }
+
+    /// The window has something to show (an empty one is never opened).
+    pub fn has(&self, w: Win) -> bool {
+        match w {
+            Win::Destinations => true,
+            Win::TextUpload => self.text.is_some(),
+            Win::Response => self.response.is_some(),
+            Win::Select => self.select.is_some(),
+            Win::ShortenUrl => self.shorten.is_some(),
+            Win::UrlUpload => self.url_upload.is_some(),
+            Win::Clipboard => self.clipboard.is_some(),
+            Win::BeforeUpload => self.before.is_some(),
+            Win::AfterUpload(seq) => self.after.contains_key(&seq),
+            Win::Confirm => self.confirm.is_some(),
+            Win::FileExist => self.file_exist.is_some(),
+            Win::DragDrop => self.drop.is_some(),
         }
     }
 
@@ -318,6 +338,16 @@ impl UploadWins {
 
     /// Files to upload: asked first when there are more than ten (UploadManager.cs:66-92).
     pub fn upload_files(&mut self, files: Vec<PathBuf>, s: &Settings) {
+        // A folder is every file in it (UploadManager.UploadFile(string), UploadManager.cs:56-63).
+        let mut expanded = Vec::new();
+        for f in files {
+            if f.is_dir() {
+                collect_files(&f, &mut expanded);
+            } else {
+                expanded.push(f);
+            }
+        }
+        let files = expanded;
         if files.is_empty() {
             return;
         }
@@ -568,7 +598,10 @@ impl UploadWins {
             Win::FileExist => self.file_exist.is_some(),
             _ => false,
         };
-        if !taken {
+        if taken {
+            // The open window shows the next question: retitled and redrawn on the loop's turn.
+            self.requests.push(UpRequest::Refresh);
+        } else {
             self.requests.push(UpRequest::Close(w));
         }
     }
@@ -605,10 +638,9 @@ impl UploadWins {
             }
         }
         self.next_ask(s);
-        if self.confirm.is_none() {
-            if let Some(files) = self.waiting_files.pop_front() {
-                self.upload_files(files, s);
-            }
+        while self.confirm.is_none() {
+            let Some(files) = self.waiting_files.pop_front() else { break };
+            self.upload_files(files, s);
         }
     }
 
@@ -616,6 +648,8 @@ impl UploadWins {
     /// "closed" answer (spec 0.5).
     pub fn closed(&mut self, w: Win, s: &mut Settings) {
         self.sizes.remove(&w);
+        // A takeover may have asked for this window again; it is gone now (next_ask asks anew).
+        self.open.retain(|x| *x != w);
         match w {
             Win::Confirm => {
                 if let Some((c, _)) = &self.confirm {
@@ -646,7 +680,15 @@ impl UploadWins {
             Win::Response => self.response = None,
             Win::ShortenUrl => self.shorten = None,
             Win::UrlUpload => self.url_upload = None,
-            Win::Clipboard => self.clipboard = None,
+            Win::Clipboard => {
+                // The tick counts however the window closes (ClipboardUploadWindowIntegration.cs:49-53).
+                if let Some(c) = self.clipboard.take() {
+                    if c.show_dont_show_again && c.dont_show_again {
+                        s.app_mut().set("ShowClipboardContentViewer", false);
+                        self.requests.push(UpRequest::SaveSettings);
+                    }
+                }
+            }
             Win::AfterUpload(seq) => {
                 self.after.remove(&seq);
             }
@@ -665,12 +707,27 @@ pub fn choices(kind: DataKind, own: &Destination, s: &Settings) -> Vec<crate::be
     match kind {
         DataKind::Image | DataKind::Text => {
             let mut v = vec![choice(own)];
-            if let Some(f) = file {
+            if let Some(f) = file.filter(|f| f.name != own.name) {
                 v.push(choice(f));
             }
             v
         }
         DataKind::File => vec![choice(own)],
+    }
+}
+
+/// Every file under `dir` (Directory.GetFiles with AllDirectories). Links to folders are not
+/// followed, so a junction loop cannot recurse forever.
+pub fn collect_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<_> = entries.flatten().filter_map(|e| Some((e.path(), e.file_type().ok()?))).collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (p, t) in entries {
+        if t.is_dir() && !t.is_symlink() {
+            collect_files(&p, out);
+        } else if p.is_file() {
+            out.push(p);
+        }
     }
 }
 
@@ -912,7 +969,7 @@ mod tests {
         assert_eq!(u.open, vec![Win::FileExist]);
         u.closed(Win::FileExist, &mut s);
         assert_eq!(rx.recv().unwrap(), Answer::Path(Some(PathBuf::from(r"C:\a.png"))), "the title bar overwrites");
-        assert_eq!(u.open, vec![Win::FileExist, Win::Select], "then the next question");
+        assert_eq!(u.open, vec![Win::Select], "then the next question; the closed window is not reopened");
         u.closed(Win::Select, &mut s);
         assert_eq!(qrx.recv().unwrap(), Answer::Text("one".into()));
     }

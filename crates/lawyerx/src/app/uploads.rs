@@ -76,6 +76,9 @@ impl App {
             }
             return;
         }
+        if !self.dialogs.up.has(w) {
+            return;
+        }
         let a = crate::uploadwins::attrs(w);
         let title = self.dialogs.up.title(w);
         let Some(id) = self.open_app_window_with(el, WinKind::Dialog(d), &title, a.size, a.min, a.activate) else {
@@ -151,7 +154,7 @@ impl App {
                 let start = self.settings.save_dir();
                 if let Some(dir) = wins::pick_folder(self.owner_hwnd(), "LawyerX - Folder upload", Some(&start)) {
                     let mut files = Vec::new();
-                    collect_files(&dir, &mut files);
+                    crate::uploadwins::collect_files(&dir, &mut files);
                     self.upload_files(files);
                 }
             }
@@ -221,6 +224,7 @@ impl App {
                 self.redraw_dialogs();
             }
             UpRequest::Notice(n) => log::warn!("{n}"),
+            UpRequest::Refresh => {}
         }
         if !self.dialogs.up.open.is_empty() {
             let _ = self.proxy.send_event(UserEvent::Wake);
@@ -451,21 +455,6 @@ impl App {
                 w.repaint_at = Some(at);
                 w.window.request_redraw();
             }
-        }
-    }
-}
-
-/// Every file under `dir` (Directory.GetFiles with AllDirectories). Links to folders are not
-/// followed, so a junction loop cannot recurse forever.
-fn collect_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut entries: Vec<_> = entries.flatten().filter_map(|e| Some((e.path(), e.file_type().ok()?))).collect();
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
-    for (p, t) in entries {
-        if t.is_dir() && !t.is_symlink() {
-            collect_files(&p, out);
-        } else if p.is_file() {
-            out.push(p);
         }
     }
 }
