@@ -13,6 +13,7 @@ mod overlay;
 mod pipeline;
 mod settings;
 mod theme;
+mod toast;
 
 use std::time::Instant;
 use winit::event_loop::EventLoop;

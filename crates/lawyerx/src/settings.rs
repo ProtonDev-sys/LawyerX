@@ -40,11 +40,15 @@ pub struct Settings {
     pub save_dir: Option<PathBuf>,
     pub copy_to_clipboard: bool,
     pub save_to_disk: bool,
+    /// Show the thumbnail card after a capture.
+    pub show_card: bool,
+    /// How long the card stays, in seconds.
+    pub card_seconds: f32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { hotkeys: Hotkeys::default(), theme: ThemePref::System, save_dir: None, copy_to_clipboard: true, save_to_disk: true }
+        Self { hotkeys: Hotkeys::default(), theme: ThemePref::System, save_dir: None, copy_to_clipboard: true, save_to_disk: true, show_card: true, card_seconds: 5.0 }
     }
 }
 

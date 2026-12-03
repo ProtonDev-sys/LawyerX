@@ -11,6 +11,7 @@ use crate::overlay::{self, FrameTex, Outcome, Session};
 use crate::pipeline::{self, Capture};
 use crate::settings::{Settings, ThemePref};
 use crate::theme;
+use crate::toast::{self, Toast};
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use lx_core::Rect;
@@ -39,6 +40,8 @@ pub enum UserEvent {
     /// A command from the command line or another instance; see `Command`.
     Command(u32),
     Repaint(WindowId, Duration),
+    /// Something queued work that needs the event loop (creating a window).
+    Wake,
     Saved { path: PathBuf, ms: f64 },
     SaveFailed(String),
 }
@@ -78,6 +81,8 @@ enum WinKind {
     Overlay(String),
     /// Annotation editor; the number keys into `App::editors`.
     Editor(u64),
+    /// The post-capture card.
+    Toast,
 }
 
 struct Win {
@@ -115,6 +120,10 @@ pub struct App {
     next_editor: u64,
     /// The most recent capture, kept so it can be edited or re-sent.
     last_capture: Option<Capture>,
+    toast: Option<Toast>,
+    /// A capture waiting for its card to be shown on the next turn of the event loop.
+    pending_toast: Option<(Capture, bool)>,
+    pending_edit: Option<Capture>,
     hotkeys: Option<GlobalHotKeyManager>,
     hotkey_actions: HashMap<u32, Action>,
     _tray: Option<TrayIcon>,
@@ -147,6 +156,9 @@ impl App {
             editors: HashMap::new(),
             next_editor: 1,
             last_capture: None,
+            toast: None,
+            pending_toast: None,
+            pending_edit: None,
             hotkeys: None,
             hotkey_actions: HashMap::new(),
             _tray: None,
@@ -562,6 +574,10 @@ impl App {
         if self.settings.save_to_disk {
             pipeline::save_async(capture.bitmap.clone(), self.settings.save_dir(), generation, self.proxy.clone());
         }
+        if self.settings.show_card {
+            self.pending_toast = Some((capture, generation.is_some()));
+            let _ = self.proxy.send_event(UserEvent::Wake);
+        }
     }
 
     // ---- rendering ----
@@ -571,6 +587,7 @@ impl App {
         let raw = win.input.take_egui_input(&win.window);
         let mut fx = overlay::Effects::default();
         let mut outcome = None;
+        let mut toast_action = None;
         let kind = win.kind.clone();
         let mut output = match &kind {
             WinKind::Overlay(_) => {
@@ -586,6 +603,20 @@ impl App {
                     outcome = ov.session.outcome.take();
                 }
                 out
+            }
+            WinKind::Toast => {
+                let painter = &self.painters[win.device];
+                let surface = &mut win.surface;
+                let mut state = self.toast.as_mut();
+                let dark = self.dark;
+                win.egui.run_ui(raw, |ui| {
+                    if let Some(t) = state.as_deref_mut() {
+                        let mut gpu = Gpu { painter, surface: &mut *surface };
+                        if let Some(a) = toast::ui(ui, t, &mut gpu, dark) {
+                            toast_action = Some(a);
+                        }
+                    }
+                })
             }
             WinKind::Editor(eid) => {
                 let painter = &self.painters[win.device];
@@ -638,10 +669,147 @@ impl App {
         if let WinKind::Editor(eid) = kind {
             self.editor_requests(id, eid);
         }
+        if let Some(action) = toast_action {
+            self.toast_action(action);
+        }
+    }
+
+    // ---- post-capture card ----
+
+    fn toast_window(&self) -> Option<WindowId> {
+        self.wins.iter().find(|(_, w)| w.kind == WinKind::Toast).map(|(id, _)| *id)
+    }
+
+    /// Shows the card for a capture in the corner of the monitor it came from.
+    fn show_toast(&mut self, el: &ActiveEventLoop, capture: Capture, copied: bool) {
+        let Some(gfx) = self.gfx.as_ref() else { return };
+        let monitors = gfx.monitors();
+        let centre = capture.rect.center();
+        let Some(m) = monitors.iter().find(|m| m.rect.contains(centre)).or(monitors.first()).cloned() else { return };
+        let device = gfx.device_index_for_monitor(&m.id);
+        let work = wins::work_area_at(m.rect.center()).and_then(|w| w.intersect(&m.rect)).unwrap_or(m.rect);
+        let margin = (16.0 * m.scale) as i32;
+        let w = (toast::WIDTH * m.scale).round() as u32;
+        let h = (toast::height(&capture) * m.scale).round() as u32;
+        let pos = PhysicalPosition::new(work.right() - w as i32 - margin, work.bottom() - h as i32 - margin);
+        let size = PhysicalSize::new(w, h);
+
+        // Reuse the window when it is on the right GPU; otherwise rebuild it there.
+        let mut id = self.toast_window();
+        if let Some(existing) = id {
+            if self.wins.get(&existing).map(|w| w.device != device).unwrap_or(true) {
+                self.close_window(existing);
+                id = None;
+            }
+        }
+        let id = match id {
+            Some(id) => id,
+            None => {
+                let attrs = Window::default_attributes()
+                    .with_title("LawyerX capture")
+                    .with_decorations(false)
+                    .with_resizable(false)
+                    .with_visible(false)
+                    .with_active(false)
+                    .with_position(pos)
+                    .with_inner_size(size)
+                    .with_window_level(WindowLevel::AlwaysOnTop)
+                    .with_skip_taskbar(true)
+                    .with_undecorated_shadow(true)
+                    .with_corner_preference(CornerPreference::Round);
+                let window = match el.create_window(attrs) {
+                    Ok(w) => Arc::new(w),
+                    Err(e) => {
+                        log::error!("could not create the capture card: {e}");
+                        return;
+                    }
+                };
+                let hwnd = hwnd_of(&window);
+                wins::make_floating(hwnd.0 as isize, std::env::var_os("LAWYERX_TEST_CAPTURABLE").is_none());
+                let surface = match self.painters[device].create_surface(hwnd, size.width, size.height) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        log::error!("could not create the capture card surface: {e}");
+                        return;
+                    }
+                };
+                let id = window.id();
+                let (egui, input) = self.new_egui(&window, id);
+                self.wins.insert(id, Win { window, kind: WinKind::Toast, egui, input, surface, device, repaint_at: None, last_present: Instant::now(), frame_tex: None, monitor: Some(m.clone()) });
+                id
+            }
+        };
+        // Free the previous thumbnail before replacing the state.
+        if let (Some(old), Some(win)) = (self.toast.take(), self.wins.get_mut(&id)) {
+            if let Some(tex) = old.tex {
+                win.surface.free_texture(tex);
+            }
+        }
+        let seconds = self.settings.card_seconds.clamp(1.0, 60.0);
+        self.toast = Some(Toast { capture, tex: None, copied, saved: None, error: None, deadline: Instant::now() + Duration::from_secs_f32(seconds), hovered: false });
+        if let Some(win) = self.wins.get_mut(&id) {
+            win.window.set_outer_position(pos);
+            let _ = win.window.request_inner_size(size);
+        }
+        self.render(id);
+        if let Some(win) = self.wins.get_mut(&id) {
+            wins::show_no_activate(hwnd_of(&win.window).0 as isize);
+            win.repaint_at = Some(Instant::now() + Duration::from_secs_f32(seconds));
+            win.window.request_redraw();
+        }
+    }
+
+    fn hide_toast(&mut self) {
+        let Some(id) = self.toast_window() else { return };
+        if let Some(win) = self.wins.get_mut(&id) {
+            win.window.set_visible(false);
+            win.repaint_at = None;
+            if let Some(tex) = self.toast.take().and_then(|t| t.tex) {
+                win.surface.free_texture(tex);
+            }
+        }
+        self.toast = None;
+    }
+
+    fn toast_action(&mut self, action: toast::Action) {
+        match action {
+            toast::Action::Close => self.hide_toast(),
+            toast::Action::Reveal => {
+                if let Some(path) = self.toast.as_ref().and_then(|t| t.saved.clone()) {
+                    wins::reveal_in_folder(&path);
+                }
+            }
+            toast::Action::Edit => {
+                if let Some(t) = self.toast.as_ref() {
+                    self.pending_edit = Some(t.capture.clone());
+                    let _ = self.proxy.send_event(UserEvent::Wake);
+                }
+                self.hide_toast();
+            }
+        }
+    }
+
+    /// Called when the card's timer fires: hide it unless the pointer is resting on it.
+    fn toast_tick(&mut self) {
+        let Some(t) = self.toast.as_mut() else { return };
+        if Instant::now() < t.deadline {
+            return;
+        }
+        if t.hovered {
+            // Reading it or about to click: give it another moment.
+            t.deadline = Instant::now() + Duration::from_millis(1500);
+            let at = t.deadline;
+            if let Some(id) = self.toast_window() {
+                if let Some(win) = self.wins.get_mut(&id) {
+                    win.repaint_at = Some(at);
+                }
+            }
+        } else {
+            self.hide_toast();
+        }
     }
 
     // ---- editor ----
-
     /// Opens the editor on a capture, on the monitor the capture came from.
     pub fn open_editor(&mut self, el: &ActiveEventLoop, capture: &Capture) {
         let Some(gfx) = self.gfx.as_ref() else { return };
@@ -798,8 +966,31 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             }
-            UserEvent::Saved { path, ms } => log::info!("saved {} ({ms:.1} ms encode+write)", path.display()),
-            UserEvent::SaveFailed(error) => log::error!("save failed: {error}"),
+            UserEvent::Wake => {
+                if let Some((capture, copied)) = self.pending_toast.take() {
+                    self.show_toast(el, capture, copied);
+                }
+                if let Some(capture) = self.pending_edit.take() {
+                    self.open_editor(el, &capture);
+                }
+            }
+            UserEvent::Saved { path, ms } => {
+                log::info!("saved {} ({ms:.1} ms encode+write)", path.display());
+                if let Some(t) = self.toast.as_mut() {
+                    t.saved = Some(path);
+                    if let Some(id) = self.toast_window() {
+                        if let Some(w) = self.wins.get(&id) {
+                            w.window.request_redraw();
+                        }
+                    }
+                }
+            }
+            UserEvent::SaveFailed(error) => {
+                log::error!("save failed: {error}");
+                if let Some(t) = self.toast.as_mut() {
+                    t.error = Some("Could not save".into());
+                }
+            }
         }
     }
 
@@ -810,6 +1001,12 @@ impl ApplicationHandler<UserEvent> for App {
                 // Only draw overlay windows while a capture is in progress.
                 if matches!(win.kind, WinKind::Overlay(_)) && self.overlay.is_none() {
                     return;
+                }
+                if matches!(win.kind, WinKind::Toast) {
+                    self.toast_tick();
+                    if self.toast.is_none() {
+                        return;
+                    }
                 }
                 self.render(id);
                 return;

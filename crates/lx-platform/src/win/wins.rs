@@ -4,6 +4,7 @@
 use crate::types::WindowInfo;
 use lx_core::Rect;
 use std::collections::HashMap;
+use std::os::windows::process::CommandExt;
 use windows::core::{BOOL, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
@@ -151,4 +152,45 @@ pub fn prepare_overlay_window(hwnd: isize) {
     unsafe {
         let _ = DwmSetWindowAttribute(HWND(hwnd as *mut _), DWMWA_TRANSITIONS_FORCEDISABLED, &on as *const _ as *const _, 4);
     }
+}
+
+/// Makes a window a floating card: it never takes keyboard focus when clicked, stays
+/// out of Alt+Tab, and (optionally) is invisible to every screen-capture API, so it
+/// cannot end up in the user's next screenshot.
+pub fn make_floating(hwnd: isize, hide_from_capture: bool) {
+    let hwnd = HWND(hwnd as *mut _);
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as isize);
+        if hide_from_capture {
+            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        }
+    }
+}
+
+/// Shows a window without activating it.
+pub fn show_no_activate(hwnd: isize) {
+    unsafe {
+        let _ = ShowWindow(HWND(hwnd as *mut _), SW_SHOWNOACTIVATE);
+    }
+}
+
+/// The usable area (monitor minus taskbar) of the monitor containing `p`.
+pub fn work_area_at(p: lx_core::Point) -> Option<Rect> {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    unsafe {
+        let mon = MonitorFromPoint(windows::Win32::Foundation::POINT { x: p.x, y: p.y }, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(mon, &mut info).as_bool() {
+            return None;
+        }
+        let r = info.rcWork;
+        Some(Rect::from_ltrb(r.left, r.top, r.right, r.bottom))
+    }
+}
+
+/// Opens the file manager with the given file selected.
+pub fn reveal_in_folder(path: &std::path::Path) {
+    let arg = format!("/select,\"{}\"", path.display());
+    let _ = std::process::Command::new("explorer.exe").raw_arg(arg).spawn();
 }
