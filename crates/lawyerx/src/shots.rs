@@ -278,21 +278,40 @@ fn shots_hotkey_states() {
 #[ignore]
 fn shots_toast() {
     use crate::pipeline::Capture;
-    use crate::toast::{self, Toast};
+    use crate::toast::{self, Toast, ToastConfig};
     let capture = Capture { bitmap: std::sync::Arc::new(fake_window(1280, 720, [0x30, 0x8C, 0xF2, 255])), rect: Rect::new(0, 0, 1280, 720), app: String::new(), title: String::new() };
-    let (w, h) = toast::size(&capture);
+    let config = ToastConfig::default();
+    let (w, h) = toast::card_size(Some((1280, 720)), &config, None);
     let Some(mut rig) = Rig::new(w, h, true) else { return };
-    let mut t = Toast { capture, tex: None, copied: true, saved: Some("C:\\Users\\me\\Pictures\\LawyerX\\2026-12\\LawyerX_2026-12-03_14-02-11.png".into()), error: None, deadline: std::time::Instant::now(), hovered: false, uploading: false, link: None, link_copied: false, seq: 1, video: None };
+    let mut t = Toast::new(Some(capture), config.clone(), 1);
+    t.saved = Some(r"C:\Users\me\Pictures\LawyerX\2026-12\LawyerX_2026-12-03_14-02-11.png".into());
     rig.frame(vec![], |ui, gpu| {
-        toast::ui(ui, &mut t, gpu, true);
+        toast::ui(ui, &mut t, gpu);
     });
     rig.save("toast.png");
+    t.hovered = true;
+    t.link = Some("https://i.example.com/Ab3dE9.png".into());
     for events in hover(pos2(200.0, 120.0)) {
         rig.frame(events, |ui, gpu| {
-            toast::ui(ui, &mut t, gpu, true);
+            toast::ui(ui, &mut t, gpu);
         });
     }
     rig.save("toast-hover.png");
+    // A message card.
+    let mut m = Toast::new(None, config.clone(), 2);
+    m.title = "LawyerX - Error".into();
+    m.message = Some("Upload to Imgur failed: the server took too long to answer. The capture is saved in your screenshots folder.".into());
+    let Some(mut rig) = Rig::new(400.0, 120.0, true) else { return };
+    rig.frame(vec![], |ui, gpu| {
+        toast::ui(ui, &mut m, gpu);
+    });
+    let want = m.want.unwrap_or((400.0, 120.0));
+    let Some(mut rig2) = Rig::new(want.0, want.1, true) else { return };
+    rig2.frame(vec![], |ui, gpu| {
+        toast::ui(ui, &mut m, gpu);
+    });
+    drop(rig);
+    rig2.save("toast-text.png");
 }
 
 #[test]
@@ -501,17 +520,17 @@ fn first_frames() {
         use crate::pipeline::Capture;
         use crate::toast::{self, Toast};
         let capture = Capture { bitmap: std::sync::Arc::new(fake_window(2560, 1440, [0x30, 0x8C, 0xF2, 255])), rect: Rect::new(0, 0, 2560, 1440), app: String::new(), title: String::new() };
-        let (w, h) = toast::size(&capture);
+        let (w, h) = toast::card_size(Some((2560, 1440)), &toast::ToastConfig::default(), None);
         let Some(mut rig) = Rig::new(w, h, true) else { return };
-        let mut card = Toast { capture, tex: None, copied: true, saved: None, error: None, deadline: std::time::Instant::now(), hovered: false, uploading: false, link: None, link_copied: false, seq: 1, video: None };
+        let mut card = Toast::new(Some(capture), toast::ToastConfig::default(), 1);
         let t = std::time::Instant::now();
         rig.frame(vec![], |ui, gpu| {
-            toast::ui(ui, &mut card, gpu, true);
+            toast::ui(ui, &mut card, gpu);
         });
         let first = ms_(t);
         let t = std::time::Instant::now();
         rig.frame(vec![], |ui, gpu| {
-            toast::ui(ui, &mut card, gpu, true);
+            toast::ui(ui, &mut card, gpu);
         });
         println!("toast (2560x1440 capture): first frame {first:.1} ms, next {:.2} ms", ms_(t));
     }

@@ -107,6 +107,7 @@ impl App {
             log::warn!("a recording is already running; the new one was not started");
             return;
         }
+        self.auto_hide_toast();
         let Some(gfx) = self.gfx.as_ref() else { return };
         let monitors = gfx.monitors();
         // A recording covers one monitor: keep the part of the area on the monitor that
@@ -336,10 +337,8 @@ impl App {
             Err(message) => {
                 log::error!("recording failed: {message}");
                 self.pending_upload = false;
-                self.show_toast(el, capture, false);
-                if let Some(t) = self.toast.as_mut() {
-                    t.error = Some(message);
-                }
+                let _ = capture;
+                self.show_error_toast(el, message);
             }
         }
     }

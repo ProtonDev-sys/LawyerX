@@ -112,6 +112,11 @@ pub fn modern(painter: &egui::Painter, key: &str, rect: Rect, size_pt: f32, colo
     }
 }
 
+/// A saved icon key that this build has (toast buttons keep ShareX's icon names).
+pub fn modern_known(key: &str) -> bool {
+    modern_source(key).is_some()
+}
+
 #[cfg(test)]
 pub fn modern_exists(key: &str) -> bool {
     modern_source(key).is_some()

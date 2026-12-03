@@ -252,7 +252,10 @@ pub struct App {
     /// The capture under way is of a window: it is named with the window capture pattern.
     window_capture: bool,
     /// How long the next card stays: the capture's own task settings, else the defaults.
-    card_seconds: Option<f32>,
+    /// The toast settings of the task being carried out (taken with its toast).
+    toast_config: Option<toast::ToastConfig>,
+    /// When the toast's timers look again.
+    toast_next: Option<Instant>,
     /// The settings a recording started from a hotkey with its own settings uses.
     record_view: Option<crate::tasksettings::TaskView>,
     pending_edit: Option<Capture>,
@@ -495,7 +498,8 @@ impl App {
             last_saved: None,
             toast: None,
             pending_toast: None,
-            card_seconds: None,
+            toast_config: None,
+            toast_next: None,
             window_capture: false,
             record_view: None,
             pending_edit: None,
@@ -1166,6 +1170,7 @@ impl App {
         if !self.ready || self.overlay.is_some() {
             return;
         }
+        self.auto_hide_toast();
         // ShareX's "Screenshot delay" applies to every screenshot, hotkeys included.
         let screenshot = matches!(action, Action::Region | Action::Fullscreen | Action::ActiveWindow | Action::LastRegion);
         let delay = self.settings.task().delay_s;
@@ -1390,6 +1395,7 @@ impl App {
             log::info!("region capture ignored: a scrolling capture is running");
             return;
         }
+        self.auto_hide_toast();
         let t0 = Instant::now();
         // Taken before the overlay covers the screen (the pointer is hidden under it).
         let cursor_shot = if self.capture_view().show_cursor && matches!(purpose, Purpose::Screenshot | Purpose::Pin) { wins::cursor_shot() } else { None };
@@ -1716,7 +1722,7 @@ impl App {
         if !capture.title.is_empty() && !self.settings.app().sub_folder_window.trim().is_empty() {
             format.sub_folder = self.settings.app().sub_folder_window.clone();
         }
-        self.card_seconds = Some(view.card_seconds);
+        self.toast_config = Some(view.toast.clone());
         let mut capture = capture;
         if tasks.beautify {
             // The result must still fit in one texture (editor, pins); padding shrinks if needed.
@@ -1988,8 +1994,7 @@ impl App {
                     }
                     (text, _) => {
                         let why = if text.is_none() { "The clipboard has no text to turn into a QR code" } else { "The text is too long for a QR code" };
-                        let blank = Capture { bitmap: Arc::new(lx_core::Bitmap::filled(180, 100, [32, 32, 32, 255])), rect: Rect::new(0, 0, 180, 100), app: String::new(), title: String::new() };
-                        self.show_text_toast(el, blank, Err(why.into()));
+                        self.show_error_toast(el, why.into());
                     }
                 }
             }
@@ -2401,11 +2406,10 @@ impl App {
                 let painter = &self.painters[win.device];
                 let surface = &mut win.surface;
                 let mut state = self.toast.as_mut();
-                let dark = self.dark;
                 win.egui.run_ui(raw, |ui| {
                     if let Some(t) = state.as_deref_mut() {
                         let mut gpu = Gpu { painter, surface: &mut *surface };
-                        if let Some(a) = toast::ui(ui, t, &mut gpu, dark) {
+                        if let Some(a) = toast::ui(ui, t, &mut gpu) {
                             toast_action = Some(a);
                         }
                     }
@@ -2449,7 +2453,6 @@ impl App {
         }
         // The card's timer is its deadline; a redraw must not cancel it.
         win.repaint_at = match kind {
-            WinKind::Toast => self.toast.as_ref().map(|t| t.deadline),
             // The recording clock ticks; a quarter second keeps it current at no real cost.
             WinKind::RecBar => Some(Instant::now() + Duration::from_millis(250)),
             _ => None,
@@ -2499,26 +2502,97 @@ impl App {
         }
     }
 
-    // ---- post-capture card ----
+    // ---- toast notification (ShareX's NotificationWindow) ----
 
     fn toast_window(&self) -> Option<WindowId> {
         self.wins.iter().find(|(_, w)| w.kind == WinKind::Toast).map(|(id, _)| *id)
     }
 
-    /// Shows the card for a capture in the corner of the monitor it came from.
+    /// The default task's toast settings (for messages, as ShareX's ShowNotificationTip).
+    fn default_toast_config(&self) -> toast::ToastConfig {
+        self.settings.task().toast.clone()
+    }
+
+    /// The toast for a finished capture, with that task's settings.
     fn show_toast(&mut self, el: &ActiveEventLoop, capture: Capture, copied: bool) {
+        let config = self.toast_config.take().unwrap_or_else(|| self.default_toast_config());
+        if config.off_on_fullscreen && wins::foreground_is_fullscreen() {
+            self.pending_upload = false;
+            return;
+        }
+        let mut t = Toast::new(Some(capture), config, self.capture_seq);
+        t.copied = copied;
+        t.uploading = std::mem::take(&mut self.pending_upload);
+        self.present_toast(el, t);
+    }
+
+    /// A message card (no image).
+    fn show_message_toast(&mut self, el: &ActiveEventLoop, title: &str, message: String, duration: Option<f32>) {
+        let mut config = self.default_toast_config();
+        if let Some(d) = duration {
+            config.duration = d;
+        }
+        let mut t = Toast::new(None, config, self.capture_seq);
+        t.title = title.into();
+        t.message = Some(message);
+        self.present_toast(el, t);
+    }
+
+    /// A message in the toast.
+    fn show_notice(&mut self, el: &ActiveEventLoop, msg: String) {
+        self.show_message_toast(el, "LawyerX", msg, None);
+    }
+
+    /// A failed task (TaskManager.cs:239-243): its error for 5 seconds, unless full screen.
+    fn show_error_toast(&mut self, el: &ActiveEventLoop, msg: String) {
+        let config = self.default_toast_config();
+        if config.off_on_fullscreen && wins::foreground_is_fullscreen() {
+            return;
+        }
+        self.show_message_toast(el, "LawyerX - Error", msg, Some(5.0));
+    }
+
+    /// Copies text read from an area and shows the area with that text (or why there was none).
+    fn show_text_toast(&mut self, el: &ActiveEventLoop, capture: Capture, result: Result<String, String>) {
+        match result {
+            Ok(text) => {
+                let copied = os::clipboard::set_text(&text);
+                self.capture_seq += 1;
+                self.show_toast(el, capture, false);
+                if let Some(t) = self.toast.as_mut() {
+                    t.link = Some(text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("  ·  "));
+                    t.link_copied = copied;
+                }
+                self.redraw_toast();
+            }
+            Err(e) => self.show_error_toast(el, e),
+        }
+    }
+
+    /// Shows a toast, reusing the one window (NW.cs:132-149: no queue, no stacking).
+    fn present_toast(&mut self, el: &ActiveEventLoop, mut t: Toast) {
+        if !t.config.shows() || (t.capture.is_none() && t.text().trim().is_empty() && t.title.trim().is_empty()) {
+            return;
+        }
         let Some(gfx) = self.gfx.as_ref() else { return };
         let monitors = gfx.monitors();
-        let centre = capture.rect.center();
-        let Some(m) = monitors.iter().find(|m| m.rect.contains(centre)).or(monitors.first()).cloned() else { return };
+        let primary = monitors.iter().find(|m| m.primary).or(monitors.first()).cloned();
+        let m = match &t.config.monitor {
+            toast::MonitorChoice::Active => {
+                let c = wins::cursor_pos();
+                monitors.iter().find(|m| m.rect.contains(c)).cloned().or(primary)
+            }
+            toast::MonitorChoice::Primary => primary,
+            toast::MonitorChoice::Specific(name) => monitors.iter().find(|m| &m.id == name).cloned().or(primary),
+        };
+        let Some(m) = m else { return };
         let device = gfx.device_index_for_monitor(&m.id);
+        let image = t.capture.as_ref().map(|c| (c.bitmap.width(), c.bitmap.height()));
+        let (tw, th) = toast::card_size(image, &t.config, None);
+        let size = PhysicalSize::new((tw * m.scale).round().max(1.0) as u32, (th * m.scale).round().max(1.0) as u32);
         let work = wins::work_area_at(m.rect.center()).and_then(|w| w.intersect(&m.rect)).unwrap_or(m.rect);
-        let margin = (16.0 * m.scale) as i32;
-        let (tw, th) = toast::size(&capture);
-        let w = (tw * m.scale).round() as u32;
-        let h = (th * m.scale).round() as u32;
-        let pos = PhysicalPosition::new(work.right() - w as i32 - margin, work.bottom() - h as i32 - margin);
-        let size = PhysicalSize::new(w, h);
+        let (x, y) = toast::place(work, (size.width as i32, size.height as i32), t.config.placement);
+        let pos = PhysicalPosition::new(x, y);
 
         // Reuse the window when it is on the right GPU; otherwise rebuild it there.
         let mut id = self.toast_window();
@@ -2532,7 +2606,7 @@ impl App {
             Some(id) => id,
             None => {
                 let attrs = Window::default_attributes()
-                    .with_title("LawyerX capture")
+                    .with_title("LawyerX notification")
                     .with_decorations(false)
                     .with_resizable(false)
                     .with_visible(false)
@@ -2542,11 +2616,11 @@ impl App {
                     .with_window_level(WindowLevel::AlwaysOnTop)
                     .with_skip_taskbar(true)
                     .with_undecorated_shadow(true)
-                    .with_corner_preference(CornerPreference::DoNotRound);
+                    .with_corner_preference(CornerPreference::RoundSmall);
                 let window = match el.create_window(attrs) {
                     Ok(w) => Arc::new(w),
                     Err(e) => {
-                        log::error!("could not create the capture card: {e}");
+                        log::error!("could not create the toast: {e}");
                         return;
                     }
                 };
@@ -2555,7 +2629,7 @@ impl App {
                 let surface = match self.painters[device].create_surface(hwnd, size.width, size.height) {
                     Ok(s) => s,
                     Err(e) => {
-                        log::error!("could not create the capture card surface: {e}");
+                        log::error!("could not create the toast surface: {e}");
                         return;
                     }
                 };
@@ -2565,60 +2639,52 @@ impl App {
                 id
             }
         };
-        // Free the previous thumbnail before replacing the state.
+        // The old content and image go; timers and opacity start over.
         if let (Some(old), Some(win)) = (self.toast.take(), self.wins.get_mut(&id)) {
             if let Some(tex) = old.tex {
                 win.surface.free_texture(tex);
             }
         }
-        let seconds = self.card_seconds.take().unwrap_or(self.settings.task().card_seconds).clamp(1.0, 60.0);
-        self.toast = Some(Toast { capture, tex: None, copied, saved: None, error: None, deadline: Instant::now() + Duration::from_secs_f32(seconds), hovered: false, uploading: std::mem::take(&mut self.pending_upload), link: None, link_copied: false, seq: self.capture_seq, video: None });
+        t.shown_at = Instant::now();
+        t.hovered = false;
+        self.toast = Some(t);
         if let Some(win) = self.wins.get_mut(&id) {
+            wins::set_window_alpha(hwnd_of(&win.window).0 as isize, 1.0);
             win.window.set_outer_position(pos);
             let _ = win.window.request_inner_size(size);
         }
         self.render(id);
+        // A text card knows its height once its text is laid out.
+        if let Some((ww, wh)) = self.toast.as_ref().and_then(|t| t.want) {
+            if (ww - tw).abs() > 0.5 || (wh - th).abs() > 0.5 {
+                let size = PhysicalSize::new((ww * m.scale).round().max(1.0) as u32, (wh * m.scale).round().max(1.0) as u32);
+                let (x, y) = toast::place(work, (size.width as i32, size.height as i32), self.toast.as_ref().map(|t| t.config.placement).unwrap_or(toast::Placement::BottomRight));
+                if let Some(win) = self.wins.get_mut(&id) {
+                    win.window.set_outer_position(PhysicalPosition::new(x, y));
+                    let _ = win.window.request_inner_size(size);
+                }
+                self.render(id);
+            }
+        }
         if let Some(win) = self.wins.get_mut(&id) {
             wins::show_no_activate(hwnd_of(&win.window).0 as isize);
-            win.repaint_at = Some(Instant::now() + Duration::from_secs_f32(seconds));
             win.window.request_redraw();
         }
+        self.toast_next = Some(Instant::now());
     }
 
-    /// A message in the toast, with no image of its own.
-    fn show_notice(&mut self, el: &ActiveEventLoop, msg: String) {
-        let blank = Capture { bitmap: Arc::new(lx_core::Bitmap::filled(180, 100, [32, 32, 32, 255])), rect: Rect::new(0, 0, 180, 100), app: String::new(), title: String::new() };
-        self.show_text_toast(el, blank, Err(msg));
-    }
-
-    /// Copies text read from an area and shows the area in the toast, with the text (or
-    /// why there was none) along its top.
-    fn show_text_toast(&mut self, el: &ActiveEventLoop, capture: Capture, result: Result<String, String>) {
-        let copied = result.as_ref().map(|t| os::clipboard::set_text(t)).unwrap_or(false);
-        self.capture_seq += 1;
-        self.show_toast(el, capture, false);
-        if let Some(t) = self.toast.as_mut() {
-            match result {
-                Ok(text) => {
-                    t.link = Some(text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("  ·  "));
-                    t.link_copied = copied;
-                }
-                Err(e) => t.error = Some(e),
-            }
-            // Long enough to read.
-            t.deadline = Instant::now() + Duration::from_secs(6);
-            let at = t.deadline;
-            if let Some(w) = self.toast_window().and_then(|id| self.wins.get_mut(&id)) {
-                w.repaint_at = Some(at);
-                w.window.request_redraw();
-            }
+    fn redraw_toast(&self) {
+        if let Some(w) = self.toast_window().and_then(|id| self.wins.get(&id)) {
+            w.window.request_redraw();
         }
     }
 
     fn hide_toast(&mut self) {
+        self.toast_next = None;
         let Some(id) = self.toast_window() else { return };
         if let Some(win) = self.wins.get_mut(&id) {
             wins::hide_window(hwnd_of(&win.window).0 as isize);
+            wins::set_window_alpha(hwnd_of(&win.window).0 as isize, 1.0);
             win.repaint_at = None;
             if let Some(tex) = self.toast.take().and_then(|t| t.tex) {
                 win.surface.free_texture(tex);
@@ -2630,65 +2696,195 @@ impl App {
         }
     }
 
+    /// ToastWindowAutoHide: the toast goes when a screen capture or recording starts.
+    fn auto_hide_toast(&mut self) {
+        if self.toast.as_ref().is_some_and(|t| t.config.auto_hide) {
+            self.hide_toast();
+        }
+    }
+
     fn toast_action(&mut self, action: toast::Action) {
         match action {
-            toast::Action::Close => self.hide_toast(),
             toast::Action::DragOut => {
                 let Some(t) = self.toast.as_ref() else { return };
                 // Drop targets want a file. Use the saved one, or write a temporary copy.
-                let path = t.video.as_ref().map(|v| v.0.clone()).or_else(|| t.saved.clone()).or_else(|| {
+                let path = t.file().cloned().filter(|p| p.is_file()).or_else(|| {
+                    let c = t.capture.as_ref()?;
                     let dir = std::env::temp_dir().join("LawyerX");
                     let _ = std::fs::create_dir_all(&dir);
                     let path = dir.join(pipeline::file_name(chrono::Local::now()));
-                    let png = lx_core::encode::png_bytes(&t.capture.bitmap, lx_core::encode::PngEffort::Fast).ok()?;
+                    let png = lx_core::encode::png_bytes(&c.bitmap, lx_core::encode::PngEffort::Fast).ok()?;
                     std::fs::write(&path, png).ok().map(|_| path)
                 });
                 if let Some(path) = path {
                     if os::dragdrop::drag_file(&path) {
-                        log::info!("capture dropped into another application");
-                        self.hide_toast();
+                        log::info!("file dropped into another application");
                     }
                 }
-            }
-            toast::Action::Reveal => {
-                if let Some(path) = self.toast.as_ref().and_then(|t| t.saved.clone()) {
-                    wins::reveal_in_folder(&path);
+                // The fade starts over once the pointer is away (toast_tick).
+                if let Some(t) = self.toast.as_mut() {
+                    t.fade_from = None;
+                    t.shown_at = t.shown_at.min(Instant::now());
                 }
             }
-            toast::Action::Edit if self.toast.as_ref().map(|t| t.video.is_some()).unwrap_or(false) => {
-                // A recording opens in the system's player.
-                if let Some((path, _, _)) = self.toast.as_ref().and_then(|t| t.video.clone()) {
-                    wins::shell_open(&path);
-                }
+            toast::Action::Run(a) => {
+                // The window always closes first, then the action runs if it can.
+                let Some(t) = self.toast.as_ref() else { return };
+                let job = ToastJob::of(t, a);
                 self.hide_toast();
-            }
-            toast::Action::Edit => {
-                if let Some(t) = self.toast.as_ref() {
-                    self.pending_edit = Some(t.capture.clone());
-                    let _ = self.proxy.send_event(UserEvent::Wake);
+                if let Some(job) = job {
+                    self.run_toast_job(job);
                 }
-                self.hide_toast();
+            }
+            toast::Action::Button(a, dismiss) => {
+                let Some(t) = self.toast.as_ref() else { return };
+                let job = ToastJob::of(t, a);
+                if dismiss {
+                    self.hide_toast();
+                }
+                if let Some(job) = job {
+                    self.run_toast_job(job);
+                }
             }
         }
     }
 
-    /// Called when the card's timer fires: hide it unless the pointer is resting on it.
-    fn toast_tick(&mut self) {
-        let Some(t) = self.toast.as_mut() else { return };
-        if Instant::now() < t.deadline {
-            return;
-        }
-        if t.hovered || t.uploading {
-            // Being read, about to be clicked, or still uploading: give it another moment.
-            t.deadline = Instant::now() + Duration::from_millis(1500);
-            let at = t.deadline;
-            if let Some(id) = self.toast_window() {
-                if let Some(win) = self.wins.get_mut(&id) {
-                    win.repaint_at = Some(at);
+    /// NW.cs:725-743: what each toast action does.
+    fn run_toast_job(&mut self, job: ToastJob) {
+        use toast::ClickAction as C;
+        let image = || -> Option<Capture> {
+            job.capture.clone().or_else(|| {
+                let p = job.file.as_ref()?;
+                let b = os::image::load(p).ok()?;
+                let rect = Rect::new(0, 0, b.width() as i32, b.height() as i32);
+                Some(Capture { bitmap: Arc::new(b), rect, app: String::new(), title: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() })
+            })
+        };
+        match job.action {
+            C::CloseNotification => {}
+            C::AnnotateImage => {
+                if let Some(c) = image() {
+                    self.pending_edit = Some(c);
+                    let _ = self.proxy.send_event(UserEvent::Wake);
                 }
             }
-        } else {
-            self.hide_toast();
+            C::CopyImageToClipboard => {
+                if let Some(c) = image() {
+                    os::clipboard::set_image(c.bitmap);
+                }
+            }
+            C::PinToScreen => {
+                if let Some(c) = image() {
+                    self.pending_pin = Some(c);
+                    let _ = self.proxy.send_event(UserEvent::Wake);
+                }
+            }
+            C::Upload => match self.settings.upload_destination().cloned() {
+                Some(dest) => match (&job.file, &job.capture) {
+                    (Some(f), _) => self.upload_path(dest, f.clone()),
+                    (None, Some(c)) => {
+                        self.capture_seq += 1;
+                        self.service(Job::Add { seq: self.capture_seq, capture: c.clone(), save_dir: None, clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: Some(dest), format: self.settings.save_format(), actions: Vec::new(), save_as: None });
+                        self.pending_upload = true;
+                        self.pending_toast = Some((c.clone(), false));
+                        let _ = self.proxy.send_event(UserEvent::Wake);
+                    }
+                    _ => {}
+                },
+                None => log::warn!("no upload destination is set"),
+            },
+            C::CopyFile => {
+                if let Some(f) = &job.file {
+                    os::clipboard::set_files(std::slice::from_ref(f));
+                }
+            }
+            C::CopyFilePath => {
+                if let Some(f) = &job.file {
+                    os::clipboard::set_text(&f.to_string_lossy());
+                }
+            }
+            C::OpenFile => {
+                if let Some(f) = &job.file {
+                    wins::shell_open(f);
+                }
+            }
+            C::OpenFolder => {
+                if let Some(f) = &job.file {
+                    wins::reveal_in_folder(f);
+                }
+            }
+            C::CopyUrl => match (&job.url, &job.file) {
+                (Some(u), _) => {
+                    os::clipboard::set_text(u);
+                }
+                (None, Some(f)) => {
+                    os::clipboard::set_text(&f.to_string_lossy());
+                }
+                _ => {}
+            },
+            C::OpenUrl => match (&job.url, &job.file) {
+                (Some(u), _) => wins::shell_open(std::path::Path::new(u)),
+                (None, Some(f)) => wins::shell_open(f),
+                _ => {}
+            },
+            C::DeleteFile => {
+                // TaskHelpers.ConfirmFileDelete, then the Recycle Bin. The question is asked off
+                // the event loop so the app keeps drawing meanwhile.
+                if let Some(f) = job.file.clone() {
+                    let ask = self.settings.app_doc().bool("ShowFileDeleteConfirmation");
+                    std::thread::spawn(move || {
+                        if !ask || wins::ask_yes_no("LawyerX - Delete file", &format!("Do you really want to delete this file?\n\n{}", f.display())) {
+                            if wins::recycle(&f) {
+                                log::info!("moved to the Recycle Bin: {}", f.display());
+                            } else {
+                                log::warn!("could not move to the Recycle Bin: {}", f.display());
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    /// The toast's timers (NW.cs:162-196, 325-487), polled every 40 ms while it shows.
+    fn toast_tick(&mut self) {
+        let Some(id) = self.toast_window() else {
+            self.toast_next = None;
+            return;
+        };
+        let Some(win) = self.wins.get(&id) else { return };
+        let hwnd = hwnd_of(&win.window).0 as isize;
+        // Hover is the global cursor over the card, so it works without the window active.
+        let over = match (win.window.outer_position(), win.window.outer_size()) {
+            (Ok(p), s) => Rect::new(p.x, p.y, s.width as i32, s.height as i32).contains(wins::cursor_pos()),
+            _ => false,
+        };
+        let now = Instant::now();
+        let Some(t) = self.toast.as_mut() else {
+            self.toast_next = None;
+            return;
+        };
+        let changed = t.hovered != over;
+        t.hovered = over;
+        let was_fading = t.fade_from.is_some();
+        match toast::step(t, now, over) {
+            toast::Phase::Shown(at) => {
+                if was_fading {
+                    wins::set_window_alpha(hwnd, 1.0);
+                }
+                self.toast_next = Some(at.min(now + Duration::from_millis(40)));
+            }
+            toast::Phase::Fading(a) => {
+                wins::set_window_alpha(hwnd, a);
+                self.toast_next = Some(now + Duration::from_millis(16));
+            }
+            toast::Phase::Close => {
+                self.hide_toast();
+                return;
+            }
+        }
+        if changed {
+            win.window.request_redraw();
         }
     }
 
@@ -3469,13 +3665,12 @@ impl App {
                     log::error!("save failed: {e}");
                 }
                 // Only the card of the capture this reply is about may show it.
-                if let Some(t) = self.toast.as_mut().filter(|t| t.seq == seq) {
-                    t.saved = path;
+                if self.toast.as_ref().is_some_and(|t| t.seq == seq) {
                     if error.is_some() {
-                        t.error = Some("Could not save".into());
-                    }
-                    if let Some(w) = self.toast_window().and_then(|id| self.wins.get(&id)) {
-                        w.window.request_redraw();
+                        self.show_error_toast(el, "Could not save the capture".into());
+                    } else if let Some(t) = self.toast.as_mut() {
+                        t.saved = path;
+                        self.redraw_toast();
                     }
                 }
             }
@@ -3552,19 +3747,21 @@ impl App {
                         wins::shell_open(std::path::Path::new(url));
                     }
                 }
-                if let Some(t) = self.toast.as_mut().filter(|t| t.seq == seq) {
-                    t.uploading = false;
-                    t.link_copied = copied;
+                let _ = ok;
+                if self.toast.as_ref().is_some_and(|t| t.seq == seq) {
                     match result {
-                        Ok(url) => t.link = Some(url),
-                        Err(_) => t.error = Some(format!("Upload to {destination} failed")),
-                    }
-                    // Leave the outcome on screen long enough to read.
-                    t.deadline = Instant::now() + Duration::from_millis(if ok { 3000 } else { 6000 });
-                    let at = t.deadline;
-                    if let Some(w) = self.toast_window().and_then(|id| self.wins.get_mut(&id)) {
-                        w.repaint_at = Some(at);
-                        w.window.request_redraw();
+                        Ok(url) => {
+                            if let Some(t) = self.toast.as_mut() {
+                                t.uploading = false;
+                                t.link_copied = copied;
+                                t.link = Some(url);
+                                // The task is complete now: its duration starts (ShareX shows the toast here).
+                                t.shown_at = Instant::now();
+                                t.fade_from = None;
+                            }
+                            self.redraw_toast();
+                        }
+                        Err(_) => self.show_error_toast(el, format!("Upload to {destination} failed")),
                     }
                 }
             }
@@ -3605,8 +3802,7 @@ impl App {
             Reply::Loaded { purpose, capture, error, .. } => {
                 if let Some(e) = error {
                     log::warn!("could not load the capture: {e}");
-                    let blank = Capture { bitmap: Arc::new(lx_core::Bitmap::filled(180, 100, [32, 32, 32, 255])), rect: Rect::new(0, 0, 180, 100), app: String::new(), title: String::new() };
-                    self.show_text_toast(el, blank, Err(e));
+                    self.show_error_toast(el, e);
                 }
                 if let Some(capture) = capture {
                     match purpose {
@@ -4079,11 +4275,8 @@ impl ApplicationHandler<UserEvent> for App {
                         return;
                     }
                 }
-                if matches!(kind, WinKind::Toast) {
-                    self.toast_tick();
-                    if self.toast.is_none() {
-                        return;
-                    }
+                if matches!(kind, WinKind::Toast) && self.toast.is_none() {
+                    return;
                 }
                 self.render(id);
                 return;
@@ -4176,6 +4369,12 @@ impl ApplicationHandler<UserEvent> for App {
         os::clipboard::settle();
         let now = Instant::now();
         let mut next: Option<Instant> = None;
+        if self.toast_next.is_some_and(|at| at <= now) {
+            self.toast_tick();
+        }
+        if let Some(at) = self.toast_next {
+            next = Some(at);
+        }
         // Recording a shortcut gives up after 20 s without a key; wake for that.
         if let Some(t) = self.keyrec_since {
             next = Some(t + Duration::from_secs(20) + Duration::from_millis(50));
@@ -4262,5 +4461,19 @@ impl ApplicationHandler<UserEvent> for App {
             Some(at) => ControlFlow::WaitUntil(at),
             None => ControlFlow::Wait,
         });
+    }
+}
+
+/// What a toast action needs, taken before the toast closes (ShareX copies the image first).
+struct ToastJob {
+    action: toast::ClickAction,
+    capture: Option<Capture>,
+    file: Option<std::path::PathBuf>,
+    url: Option<String>,
+}
+
+impl ToastJob {
+    fn of(t: &Toast, action: toast::ClickAction) -> Option<Self> {
+        t.can_run(action).then(|| ToastJob { action, capture: t.capture.clone(), file: t.file().cloned(), url: t.url().map(String::from) })
     }
 }
