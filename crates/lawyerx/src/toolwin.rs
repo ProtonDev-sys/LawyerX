@@ -115,6 +115,7 @@ pub fn run_pick(owner: isize, pick: &Pick) -> Vec<PathBuf> {
 pub struct Tools {
     pub combiner: crate::imgcombiner::CombinerWin,
     pub resizer: crate::imgresizer::ResizerWin,
+    pub converter: crate::imgconverter::ConverterWin,
     pub splitter: crate::imgsplitter::SplitterWin,
 }
 
@@ -123,6 +124,7 @@ impl Tools {
         match t {
             Tool::ImageCombiner => self.combiner.show(ui, gpu, s, dark),
             Tool::ImageResizer => self.resizer.show(ui, gpu, dark),
+            Tool::ImageConverter => self.converter.show(ui, gpu, dark),
             Tool::ImageSplitter => self.splitter.show(ui, dark),
             _ => Vec::new(),
         }
@@ -133,6 +135,7 @@ impl Tools {
         match t {
             Tool::ImageCombiner => self.combiner.picked(paths),
             Tool::ImageResizer => self.resizer.picked(slot, paths),
+            Tool::ImageConverter => self.converter.picked(slot, paths),
             Tool::ImageSplitter => self.splitter.picked(slot, paths),
             _ => {}
         }
@@ -144,6 +147,7 @@ impl Tools {
         match t {
             Tool::ImageCombiner => self.combiner = Default::default(),
             Tool::ImageResizer => self.resizer = Default::default(),
+            Tool::ImageConverter => self.converter = Default::default(),
             Tool::ImageSplitter => self.splitter = Default::default(),
             _ => {}
         }
@@ -452,7 +456,7 @@ pub fn combo(ui: &mut egui::Ui, sx: &Sx, r: Rect, id: Id, selected: usize, optio
             .enumerate()
             .map(|(i, o)| {
                 let ok = available.get(i).copied().unwrap_or(true);
-                MenuEntry::Item { icon: None, label: if ok { o.to_string() } else { format!("{o}  ({})", NOT_YET.to_lowercase()) }, shortcut: String::new(), checked: Some(i == selected), enabled: ok, action: i as u32 }
+                MenuEntry::Item { icon: None, label: if ok { o.to_string() } else { format!("{o}  (not in LawyerX yet)") }, shortcut: String::new(), checked: Some(i == selected), enabled: ok, action: i as u32 }
             })
             .collect();
         ui.data_mut(|d| d.insert_temp(pid, Popup::new(pid, r.left_bottom() + vec2(0.0, 2.0), entries)));

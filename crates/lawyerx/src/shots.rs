@@ -1056,3 +1056,42 @@ fn shots_image_resizer() {
     rig.save("image-resizer.png");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// ShareX's Image converter: PNG options, then GIF with the grey palette, then the format list
+/// with WebP greyed out.
+#[test]
+#[ignore]
+fn shots_image_converter() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::ImageConverter);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    let dir = tool_dir("converter");
+    dl.tools.picked(Tool::ImageConverter, 0, vec![tool_image(&dir, "diagram.png", 640, 400), tool_image(&dir, "logo.png", 256, 256)]);
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    let (painter, surface) = (&rig.painter, &mut rig.surface);
+    assert!(dl.tools.converter.wait_preview(&mut Gpu { painter, surface }));
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-converter.png");
+    dl.tools.converter.opts.format = lx_core::imagetools::convert::Format::Gif;
+    dl.tools.converter.opts.gif_quality = lx_core::imagetools::convert::GifQuality::Grayscale;
+    dl.tools.converter.refresh_soon();
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    let (painter, surface) = (&rig.painter, &mut rig.surface);
+    assert!(dl.tools.converter.wait_preview(&mut Gpu { painter, surface }));
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-converter-gif.png");
+    // Open the format list.
+    for events in click(pos2(388.0 + 120.0 + 100.0, 16.0 + 17.0 + 20.0 + 10.0 + 20.0)).into_iter().chain([vec![]]) {
+        rig.frame(events, |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-converter-formats.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+

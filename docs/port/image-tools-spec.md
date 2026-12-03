@@ -398,5 +398,7 @@ in the common area; similarity = matching / (max width x max height) x 100.
   no hand cursor, tooltip "Not in LawyerX yet".
 - Images are decoded with Windows Imaging Component; EXIF orientation is not applied yet.
 - Colour pickers: swatch + popup picker.
+- The Image converter's preview decodes the PNG and GIF it would write; JPEG and BMP previews are the image flattened on
+  the background colour (JPEG artefacts are not shown).
 - GIF quantisers: LawyerX's own (exact palette when the image has 256 colours or fewer, else median-cut style
   quantisation); the five choices are kept.

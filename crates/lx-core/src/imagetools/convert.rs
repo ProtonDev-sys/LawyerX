@@ -136,6 +136,37 @@ pub fn encode(img: &Bitmap, opts: &Options) -> Result<Vec<u8>, String> {
     }
 }
 
+/// What a converted image looks like (`CVS:90-108` shows the encoded file decoded again): PNG
+/// and GIF go through their encoders; JPEG and BMP are shown flattened where they have no alpha
+/// (JPEG's compression artefacts are not shown).
+pub fn preview(img: &Bitmap, opts: &Options) -> Result<Bitmap, String> {
+    match opts.format {
+        Format::Png => crate::encode::decode_png(&encode(img, opts)?),
+        Format::Gif => decode_gif(&gif(img, opts.gif_quality)?),
+        Format::Jpeg => Ok(flatten(img, opts.background)),
+        Format::Bmp if opts.bmp_depth == Depth::Bit24 => Ok(flatten(img, opts.background)),
+        Format::Bmp | Format::Webp => Ok(img.clone()),
+    }
+}
+
+/// The first frame of a GIF.
+pub fn decode_gif(bytes: &[u8]) -> Result<Bitmap, String> {
+    let mut dec = gif::DecodeOptions::new();
+    dec.set_color_output(gif::ColorOutput::RGBA);
+    let mut d = dec.read_info(bytes).map_err(|e| e.to_string())?;
+    let (w, h) = (d.width() as u32, d.height() as u32);
+    let f = d.read_next_frame().map_err(|e| e.to_string())?.ok_or("no frame")?;
+    let mut out = Bitmap::new(w, h);
+    let (fw, fl, ft) = (f.width as u32, f.left as u32, f.top as u32);
+    for (i, p) in f.buffer.chunks_exact(4).enumerate() {
+        let (x, y) = (fl + i as u32 % fw, ft + i as u32 / fw);
+        if x < w && y < h {
+            out.set_pixel(x, y, [p[2], p[1], p[0], p[3]]);
+        }
+    }
+    Ok(out)
+}
+
 /// PNG (`SIH:424-470`): 24 bit or Automatic-on-an-opaque-image is written RGB (alpha dropped),
 /// else RGBA.
 pub fn png(img: &Bitmap, depth: Depth, level: u8, filter: PngFilter) -> Result<Vec<u8>, String> {
@@ -377,6 +408,18 @@ mod tests {
         assert_eq!(u16::from_le_bytes(b32[28..30].try_into().unwrap()), 32);
         assert_eq!(u32::from_le_bytes(b32[30..34].try_into().unwrap()), 3, "BI_BITFIELDS");
         assert_eq!(b32.len(), 122 + 12 * 2);
+    }
+
+    #[test]
+    fn previews_show_the_converted_image() {
+        let clear = gradient(16, 8, true);
+        let png24 = Options { png_depth: Depth::Bit24, ..Default::default() };
+        assert_eq!(preview(&clear, &png24).unwrap().pixel(0, 0)[3], 255);
+        assert_eq!(preview(&clear, &Options::default()).unwrap(), clear, "PNG keeps everything");
+        let g = preview(&Bitmap::filled(4, 4, [10, 20, 30, 255]), &Options { format: Format::Gif, ..Default::default() }).unwrap();
+        assert_eq!(g.pixel(3, 3), [10, 20, 30, 255]);
+        let grey = preview(&Bitmap::filled(2, 2, [0, 0, 255, 255]), &Options { format: Format::Gif, gif_quality: GifQuality::Grayscale, ..Default::default() }).unwrap();
+        assert_eq!(grey.pixel(0, 0), [85, 85, 85, 255]);
     }
 
     #[test]
