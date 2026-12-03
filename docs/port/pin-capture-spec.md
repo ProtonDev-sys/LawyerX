@@ -299,7 +299,9 @@ Background.Main, margin 16, rows `Auto,*,Auto` spacing 12. `remover-panel` = Bac
 
 LawyerX: the models folder is `%APPDATA%\LawyerX\Models` (ShareX's `PersonalFolder\Models`). Saving is PNG only (no WebP
 encoder here): Save as offers PNG, and Save on a .webp source goes to Save as. Errors (a model Windows ML cannot load, a
-failed run) show in the notification as well as the log; ShareX only logs them. Verified with rembg's u2netp.onnx.
+failed run) show in the notification as well as the log; ShareX only logs them. Verified on this PC with rembg's
+u2netp.onnx (320 x 320) and birefnet-general-lite.onnx (1024 x 1024) on Automatic (GPU), GPU and CPU; the first GPU
+run of a model is slow while Windows ML prepares it (seconds for u2netp, a minute or more for BiRefNet).
 
 ---
 

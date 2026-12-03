@@ -160,4 +160,29 @@ mod tests {
         assert!(cached);
         drop(m);
     }
+
+    /// Every device and every model on this PC (u2netp, BiRefNet lite), reported rather than
+    /// asserted: what LawyerX can claim about the inbox Windows ML. `--nocapture` shows it.
+    #[test]
+    #[ignore = "slow: several minutes for BiRefNet; run with --ignored --nocapture"]
+    fn report_devices_and_models() {
+        let Some(home) = std::env::var_os("USERPROFILE") else { return };
+        let home = std::path::Path::new(&home);
+        for rel in [".rembg/models/u2netp/u2netp.onnx", ".rembg/models/birefnet-general-lite/birefnet-general-lite.onnx"] {
+            let path = home.join(rel);
+            if !path.is_file() {
+                continue;
+            }
+            for device in [Device::Auto, Device::Gpu, Device::Cpu] {
+                let t = std::time::Instant::now();
+                let out = Model::load(None, &path, device).and_then(|(m, _)| {
+                    let dims: Vec<i64> = m.input_shape.iter().enumerate().map(|(i, &d)| if d > 0 { d } else if i == 1 { 3 } else if i == 0 { 1 } else { 1024 }).collect();
+                    let n: i64 = dims.iter().product();
+                    let o = m.run(&dims, &vec![0.1f32; n as usize])?;
+                    Ok(format!("ok on {}: in {:?} out {:?}", m.device_name, dims, o.shape))
+                });
+                eprintln!("{} {device:?}: {} ({} ms)", path.file_name().unwrap().to_string_lossy(), out.unwrap_or_else(|e| format!("FAILED: {e}")), t.elapsed().as_millis());
+            }
+        }
+    }
 }

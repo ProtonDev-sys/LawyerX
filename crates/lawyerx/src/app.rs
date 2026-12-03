@@ -1552,6 +1552,14 @@ impl App {
             title: info.map(|w| w.title).unwrap_or_default(),
             opts,
         });
+        // The frame was drawn before the capture existed: draw it again in Lime.
+        if let Some(s) = self.scrolling.as_ref() {
+            for (id, _) in &s.frame {
+                if let Some(w) = self.wins.get(id) {
+                    w.window.request_redraw();
+                }
+            }
+        }
         self.dialogs.scrollwin.busy = true;
         self.redraw_dialogs();
         log::info!("scrolling capture of {area:?} started");
@@ -5408,7 +5416,8 @@ impl ApplicationHandler<UserEvent> for App {
                 next = Some(next.map_or(at, |n: Instant| n.min(at)));
             }
         }
-        for at in [self.scroll_select_at, self.pin_start_at].into_iter().flatten() {
+        // Waiting while a capture overlay is open; its end wakes the loop.
+        for at in [self.scroll_select_at, self.pin_start_at].into_iter().flatten().filter(|_| self.overlay.is_none()) {
             if at <= now {
                 let _ = self.proxy.send_event(UserEvent::Wake);
             } else {
