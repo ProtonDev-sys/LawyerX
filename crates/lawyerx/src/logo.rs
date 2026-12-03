@@ -1,8 +1,9 @@
-//! The LawyerX mark, rasterised in code so it is exact at every size (tray 16 px to
-//! 256 px) and the app ships no image assets.
-//!
-//! The mark is a capture frame reduced to two corners: a heavy yellow "L" at the
-//! bottom-left and a light corner at the top-right, on a graphite tile.
+// (Plain comments, not //!: build.rs includes this file to make the executable's icon.)
+// The LawyerX mark, rasterised in code so it is exact at every size (tray 16 px to
+// 256 px) and the app ships no image assets.
+// 
+// The mark is a capture frame reduced to two corners: a heavy yellow "L" at the
+// bottom-left and a light corner at the top-right, on a graphite tile.
 
 /// Returns straight (non-premultiplied) RGBA pixels, `size` x `size`.
 pub fn rgba(size: u32) -> Vec<u8> {

@@ -10,6 +10,9 @@ publish = false
 name = "lawyerx"
 path = "src/main.rs"
 
+[build-dependencies]
+embed-resource = "3"
+
 [features]
 default = ["record"]
 record = ["lx-platform/record"]
