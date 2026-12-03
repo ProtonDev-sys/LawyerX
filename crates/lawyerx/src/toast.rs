@@ -34,6 +34,8 @@ pub struct Toast {
     pub link_copied: bool,
     /// Which capture this card is for.
     pub seq: u64,
+    /// Set for a recording: its file, length, and whether it is a GIF.
+    pub video: Option<(PathBuf, std::time::Duration, bool)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,8 +90,9 @@ pub fn ui(ui: &mut egui::Ui, toast: &mut Toast, gpu: &mut Gpu, dark: bool) -> Op
     }
     if resp.hovered() {
         ui.painter().rect_filled(area, CornerRadius::same(5), Color32::from_black_alpha(120));
-        ui.painter().text(area.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, theme::icon(Icon::Pencil), theme::ui(18.0), Color32::WHITE);
-        ui.painter().text(area.center() + vec2(0.0, 12.0), Align2::CENTER_CENTER, "Edit", theme::semibold(12.0), Color32::WHITE);
+        let (icon, label) = if toast.video.is_some() { (Icon::Play, "Play") } else { (Icon::Pencil, "Edit") };
+        ui.painter().text(area.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, theme::icon(icon), theme::ui(18.0), Color32::WHITE);
+        ui.painter().text(area.center() + vec2(0.0, 12.0), Align2::CENTER_CENTER, label, theme::semibold(12.0), Color32::WHITE);
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if resp.clicked() {
@@ -101,6 +104,10 @@ pub fn ui(ui: &mut egui::Ui, toast: &mut Toast, gpu: &mut Gpu, dark: bool) -> Op
     let y = foot.center().y;
     let (icon, text, ink) = match (&toast.error, toast.copied, &toast.saved) {
         (Some(e), _, _) => (Icon::Info, e.clone(), p.danger),
+        _ if toast.video.is_some() && toast.link.is_none() && !toast.uploading => {
+            let (_, d, gif) = toast.video.as_ref().unwrap();
+            (Icon::Check, format!("{} saved · {}{}", if *gif { "GIF" } else { "Recording" }, crate::recbar::format_elapsed(*d), if toast.copied { " · copied" } else { "" }), p.dim)
+        }
         _ if toast.link.is_some() => (Icon::Link, if toast.link_copied { "Uploaded · link copied" } else { "Uploaded" }.to_string(), p.dim),
         _ if toast.uploading => (Icon::Upload, "Uploading…".to_string(), p.dim),
         (None, true, Some(_)) => (Icon::Check, "Copied · Saved".to_string(), p.dim),

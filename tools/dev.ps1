@@ -16,7 +16,8 @@ param(
     [switch]$Release,
     [string]$Monitors = 'DISPLAY1',
     [string]$Cursor = '-1500,600',
-    [int]$Scale = 2
+    [int]$Scale = 2,
+    [string]$Select = ''
 )
 $root = Split-Path $PSScriptRoot -Parent
 $env:LAWYERX_HOME = Join-Path $root '.dev-home'
@@ -24,6 +25,7 @@ $env:LAWYERX_MONITORS = $Monitors
 $env:LAWYERX_TEST_NOFOCUS = '1'
 $env:LAWYERX_TEST_CURSOR = $Cursor
 $env:LAWYERX_TEST_CAPTURABLE = '1'
+if ($Select) { $env:LAWYERX_TEST_SELECT = $Select } else { Remove-Item Env:LAWYERX_TEST_SELECT -ErrorAction SilentlyContinue }
 $exe = Join-Path $root ('target\' + $(if ($Release) { 'release' } else { 'debug' }) + '\lawyerx.exe')
 switch ($Command) {
     'start' { Start-Process -FilePath $exe -WindowStyle Hidden }

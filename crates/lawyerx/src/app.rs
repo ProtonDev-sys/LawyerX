@@ -10,7 +10,9 @@ use crate::gfx::{Painter, Surface};
 use crate::mainwin::{self, MainWin, Page};
 use crate::palette::{self, CommandPalette};
 use crate::services::{Job, LoadPurpose, Reply, Services};
-use crate::overlay::{self, FrameTex, Outcome, Session};
+use crate::overlay::{self, FrameTex, Outcome, Purpose, Session};
+use crate::pipeline;
+use crate::recbar;
 use crate::pipeline::Capture;
 use crate::settings::{Settings, ThemePref};
 use crate::theme;
@@ -48,6 +50,8 @@ pub enum UserEvent {
     Service(Reply),
     /// The tray icon was clicked.
     TrayClick,
+    /// A recording was finalised (or failed).
+    Recorded(Result<recording::Recorded, String>),
 }
 
 /// Command codes shared by the command line and the control channel.
@@ -61,6 +65,8 @@ pub mod command {
     pub const SHOW: u32 = 7;
     pub const SETTINGS: u32 = 8;
     pub const PALETTE: u32 = 9;
+    pub const RECORD: u32 = 10;
+    pub const RECORD_GIF: u32 = 11;
 
     pub fn parse(arg: &str) -> Option<u32> {
         Some(match arg.trim_start_matches('-') {
@@ -73,6 +79,8 @@ pub mod command {
             "show" | "history" => SHOW,
             "settings" => SETTINGS,
             "palette" => PALETTE,
+            "record" => RECORD,
+            "gif" | "record-gif" => RECORD_GIF,
             _ => return None,
         })
     }
@@ -84,6 +92,8 @@ pub enum Action {
     Fullscreen,
     ActiveWindow,
     Palette,
+    Record,
+    RecordGif,
 }
 
 impl Action {
@@ -93,6 +103,8 @@ impl Action {
             Action::Fullscreen => &s.hotkeys.fullscreen,
             Action::ActiveWindow => &s.hotkeys.window,
             Action::Palette => &s.hotkeys.palette,
+            Action::Record => &s.hotkeys.record,
+            Action::RecordGif => &s.hotkeys.record_gif,
         }
     }
 
@@ -102,6 +114,8 @@ impl Action {
             Action::Fullscreen => &mut s.hotkeys.fullscreen,
             Action::ActiveWindow => &mut s.hotkeys.window,
             Action::Palette => &mut s.hotkeys.palette,
+            Action::Record => &mut s.hotkeys.record,
+            Action::RecordGif => &mut s.hotkeys.record_gif,
         }
     }
 }
@@ -116,6 +130,10 @@ enum WinKind {
     Toast,
     /// Launcher, history and settings.
     Main,
+    /// Controls shown while recording.
+    RecBar,
+    /// One edge of the frame around the recorded area.
+    RecFrame,
     /// The command palette.
     Palette,
 }
@@ -173,6 +191,10 @@ pub struct App {
     pending_upload: bool,
     /// When to check whether the overlay really lost keyboard focus.
     focus_check: Option<Instant>,
+    recording: Option<recording::ActiveRecording>,
+    /// The first frame of the recording being finalised, for its card and history.
+    recording_capture: Option<Capture>,
+    pending_recording: Option<(Capture, bool)>,
     /// Counts captures, so late replies are matched to the capture they belong to.
     capture_seq: u64,
     system_dark: bool,
@@ -182,6 +204,9 @@ pub struct App {
     settings: Settings,
     dark: bool,
 }
+
+#[path = "recording.rs"]
+mod recording;
 
 /// Search serials at or above this belong to the palette, below it to the main window.
 const PALETTE_SERIAL: u64 = 1 << 40;
@@ -225,6 +250,9 @@ impl App {
             pending_command: None,
             pending_upload: false,
             focus_check: None,
+            recording: None,
+            recording_capture: None,
+            pending_recording: None,
             capture_seq: 0,
             system_dark: true,
             hotkeys: None,
@@ -317,7 +345,7 @@ impl App {
         }
         self.hotkey_actions.clear();
         self.hotkey_errors.clear();
-        let bindings = [Action::Region, Action::Fullscreen, Action::ActiveWindow, Action::Palette].map(|a| (a, a.hotkey(&self.settings).clone()));
+        let bindings = [Action::Region, Action::Fullscreen, Action::ActiveWindow, Action::Palette, Action::Record, Action::RecordGif].map(|a| (a, a.hotkey(&self.settings).clone()));
         for (action, text) in bindings {
             if text.trim().is_empty() {
                 continue;
@@ -505,7 +533,9 @@ impl App {
             return;
         }
         match action {
-            Action::Region => self.begin_region(el),
+            Action::Region => self.begin_region(el, Purpose::Screenshot),
+            Action::Record => self.toggle_recording(el, false),
+            Action::RecordGif => self.toggle_recording(el, true),
             Action::Fullscreen => self.capture_direct(None),
             Action::ActiveWindow => {
                 let rect = wins::foreground_window().map(|w| w.rect);
@@ -541,7 +571,7 @@ impl App {
         }
     }
 
-    fn begin_region(&mut self, el: &ActiveEventLoop) {
+    fn begin_region(&mut self, el: &ActiveEventLoop, purpose: Purpose) {
         let t0 = Instant::now();
         let foreground = wins::foreground_window();
         let mut cursor = wins::cursor_pos();
@@ -566,6 +596,7 @@ impl App {
         self.sync_painters();
         let ids: Vec<Option<WindowId>> = monitors.iter().zip(&device_of).map(|(m, d)| self.ensure_overlay_window(el, m, *d)).collect();
         let mut session = Session::new(monitors.clone(), cursor);
+        session.purpose = purpose;
         session.windows = wins::list_windows();
         self.overlay = Some(ActiveOverlay { session, frames: Vec::new(), t_hotkey: t0, seen_revision: 0, foreground });
         let t_prep = t0.elapsed();
@@ -633,6 +664,14 @@ impl App {
                 w.window.request_redraw();
             }
         }
+        // Tests choose the area here instead of dragging with the real mouse.
+        if let Some(r) = std::env::var("LAWYERX_TEST_SELECT").ok().and_then(|v| {
+            let n: Vec<i32> = v.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+            (n.len() == 4).then(|| Rect::new(n[0], n[1], n[2], n[3]))
+        }) {
+            self.finish_overlay(Outcome::Region(r));
+            return;
+        }
         let per: Vec<String> = shown.iter().map(|(i, t)| format!("{} {:.1}", monitors[*i].id.trim_start_matches("\\\\.\\"), ms(*t))).collect();
         log::info!(
             "overlay: prep {:.2} ms, monitors shown at [{}] ms, all shown {:.2} ms",
@@ -670,7 +709,14 @@ impl App {
             Outcome::Cancelled => {}
         }
         if let Some(c) = capture {
-            self.deliver(c, t);
+            match ov.session.purpose {
+                Purpose::Screenshot => self.deliver(c, t),
+                // Recording needs the event loop to make its windows; start it next turn.
+                purpose => {
+                    self.pending_recording = Some((c, purpose == Purpose::RecordGif));
+                    let _ = self.proxy.send_event(UserEvent::Wake);
+                }
+            }
         }
         // Hide after the clipboard is set: the image is ready by the time the desktop is back.
         for win in self.wins.values_mut() {
@@ -735,7 +781,10 @@ impl App {
         let mut fx = overlay::Effects::default();
         let mut outcome = None;
         let mut toast_action = None;
+        let mut recbar_action = None;
         let kind = win.kind.clone();
+        let recbar_view = if kind == WinKind::RecBar { self.recbar_view() } else { None };
+        let Some(win) = self.wins.get_mut(&id) else { return };
         let mut output = match &kind {
             WinKind::Overlay(_) => {
                 // Colour readout: one pixel from the GPU, only when the pointer has moved.
@@ -786,6 +835,15 @@ impl App {
                     palette.ui(ui, &mut gpu, settings, dark);
                 })
             }
+            WinKind::RecFrame => win.egui.run_ui(raw, |_| {}),
+            WinKind::RecBar => {
+                let view = recbar_view;
+                win.egui.run_ui(raw, |ui| {
+                    if let Some(v) = &view {
+                        recbar_action = recbar::ui(ui, v);
+                    }
+                })
+            }
             WinKind::Toast => {
                 let painter = &self.painters[win.device];
                 let surface = &mut win.surface;
@@ -818,7 +876,8 @@ impl App {
         let size = win.window.inner_size();
         let is_overlay = matches!(kind, WinKind::Overlay(_));
         let bg = theme::Palette::of(self.dark).bg0;
-        let clear = if is_overlay { [0.0, 0.0, 0.0, 1.0] } else { [bg.r() as f32 / 255.0, bg.g() as f32 / 255.0, bg.b() as f32 / 255.0, 1.0] };
+        let accent = theme::ACCENT;
+        let clear = if kind == WinKind::RecFrame { [accent.r() as f32 / 255.0, accent.g() as f32 / 255.0, accent.b() as f32 / 255.0, 1.0] } else if is_overlay { [0.0, 0.0, 0.0, 1.0] } else { [bg.r() as f32 / 255.0, bg.g() as f32 / 255.0, bg.b() as f32 / 255.0, 1.0] };
         let painter = &mut self.painters[win.device];
         let _ = painter.resize(&mut win.surface, size.width, size.height);
         if let Err(e) = painter.paint(&mut win.surface, clear, ppp, &prims, &mut output.textures_delta) {
@@ -828,7 +887,12 @@ impl App {
         painter.present(&mut win.surface, !is_overlay);
         win.last_present = Instant::now();
         // The card's timer is its deadline; a redraw must not cancel it.
-        win.repaint_at = if kind == WinKind::Toast { self.toast.as_ref().map(|t| t.deadline) } else { None };
+        win.repaint_at = match kind {
+            WinKind::Toast => self.toast.as_ref().map(|t| t.deadline),
+            // The recording clock ticks; a quarter second keeps it current at no real cost.
+            WinKind::RecBar => Some(Instant::now() + Duration::from_millis(250)),
+            _ => None,
+        };
 
         if let Some((dx, dy)) = fx.nudge {
             let p = wins::cursor_pos();
@@ -854,6 +918,9 @@ impl App {
         }
         if let Some(action) = toast_action {
             self.toast_action(action);
+        }
+        if let Some(action) = recbar_action {
+            self.recbar_action(action);
         }
         if kind == WinKind::Main {
             self.main_requests();
@@ -935,7 +1002,7 @@ impl App {
             }
         }
         let seconds = self.settings.card_seconds.clamp(1.0, 60.0);
-        self.toast = Some(Toast { capture, tex: None, copied, saved: None, error: None, deadline: Instant::now() + Duration::from_secs_f32(seconds), hovered: false, uploading: std::mem::take(&mut self.pending_upload), link: None, link_copied: false, seq: self.capture_seq });
+        self.toast = Some(Toast { capture, tex: None, copied, saved: None, error: None, deadline: Instant::now() + Duration::from_secs_f32(seconds), hovered: false, uploading: std::mem::take(&mut self.pending_upload), link: None, link_copied: false, seq: self.capture_seq, video: None });
         if let Some(win) = self.wins.get_mut(&id) {
             win.window.set_outer_position(pos);
             let _ = win.window.request_inner_size(size);
@@ -970,6 +1037,13 @@ impl App {
                 if let Some(path) = self.toast.as_ref().and_then(|t| t.saved.clone()) {
                     wins::reveal_in_folder(&path);
                 }
+            }
+            toast::Action::Edit if self.toast.as_ref().map(|t| t.video.is_some()).unwrap_or(false) => {
+                // A recording opens in the system's player.
+                if let Some((path, _, _)) = self.toast.as_ref().and_then(|t| t.video.clone()) {
+                    wins::shell_open(&path);
+                }
+                self.hide_toast();
             }
             toast::Action::Edit => {
                 if let Some(t) = self.toast.as_ref() {
@@ -1636,12 +1710,22 @@ impl ApplicationHandler<UserEvent> for App {
                 "quit" => el.exit(),
                 _ => {}
             },
-            UserEvent::TrayClick => self.open_main(el, Page::History),
+            UserEvent::TrayClick => {
+                // While recording, the tray icon is the quickest way to stop.
+                if self.recording_active() {
+                    self.stop_recording();
+                } else {
+                    self.open_main(el, Page::History);
+                }
+            }
+            UserEvent::Recorded(result) => self.recorded(el, result),
             UserEvent::Service(reply) => self.service_reply(el, reply),
             UserEvent::Command(code) => match code {
                 command::SHOW => self.open_main(el, Page::History),
                 command::SETTINGS => self.open_main(el, Page::Settings),
                 command::PALETTE => self.open_palette(el),
+                command::RECORD => self.run_action(el, Action::Record),
+                command::RECORD_GIF => self.run_action(el, Action::RecordGif),
                 command::REGION => self.run_action(el, Action::Region),
                 command::FULLSCREEN => self.run_action(el, Action::Fullscreen),
                 command::WINDOW => self.run_action(el, Action::ActiveWindow),
@@ -1666,6 +1750,9 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(capture) = self.pending_edit.take() {
                     self.open_editor(el, &capture);
                 }
+                if let Some((capture, gif)) = self.pending_recording.take() {
+                    self.start_recording(el, capture, gif);
+                }
                 if let Some(command) = self.pending_command.take() {
                     self.run_palette_command(el, command);
                 }
@@ -1687,7 +1774,14 @@ impl ApplicationHandler<UserEvent> for App {
                 if matches!(win.kind, WinKind::Overlay(_)) && self.overlay.is_none() {
                     return;
                 }
-                if matches!(win.kind, WinKind::Toast) {
+                let kind = win.kind.clone();
+                if kind == WinKind::RecBar {
+                    self.recording_health();
+                    if !self.recording_active() {
+                        return;
+                    }
+                }
+                if matches!(kind, WinKind::Toast) {
                     self.toast_tick();
                     if self.toast.is_none() {
                         return;
@@ -1696,6 +1790,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.render(id);
                 return;
             }
+            WindowEvent::CloseRequested if matches!(win.kind, WinKind::RecBar | WinKind::RecFrame) => return,
             WindowEvent::CloseRequested => {
                 if matches!(win.kind, WinKind::Overlay(_)) {
                     if self.overlay.is_some() {
@@ -1750,6 +1845,13 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
+        // A recording in progress is finalised, not lost.
+        #[cfg(feature = "record")]
+        if let Some(rec) = self.recording.as_mut().and_then(|r| r.take_recorder()) {
+            if let Err(e) = rec.stop() {
+                log::error!("recording could not be finalised on exit: {e}");
+            }
+        }
         // An image copied from LawyerX must stay pasteable after LawyerX has gone.
         os::clipboard::flush();
         // Swap chains go before the windows they present to.

@@ -13,6 +13,7 @@ mod mainwin;
 mod overlay;
 mod palette;
 mod pipeline;
+mod recbar;
 mod services;
 mod settings;
 mod theme;

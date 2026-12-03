@@ -19,7 +19,17 @@ pub enum Outcome {
     Color(String),
 }
 
+/// What the selected area will be used for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Purpose {
+    #[default]
+    Screenshot,
+    Record,
+    RecordGif,
+}
+
 pub struct Session {
+    pub purpose: Purpose,
     pub monitors: Vec<MonitorInfo>,
     pub windows: Vec<WindowInfo>,
     /// Colour of the frozen frame under the pointer, with the position it was read at.
@@ -52,6 +62,7 @@ impl Session {
             outcome: None,
             zoom: 8.0,
             revision: 0,
+            purpose: Purpose::Screenshot,
         }
     }
 
@@ -371,7 +382,11 @@ fn draw_hint(painter: &egui::Painter, s: &Session, full: ERect) {
     let parts: &[(&str, &str)] = if s.anchor.is_some() {
         &[("Release", "capture"), ("Space", "move"), ("Esc", "back")]
     } else {
-        &[("Drag", "region"), ("Click", "window"), ("C", "copy colour"), ("Esc", "cancel")]
+        match s.purpose {
+            Purpose::Screenshot => &[("Drag", "region"), ("Click", "window"), ("C", "copy colour"), ("Esc", "cancel")],
+            Purpose::Record => &[("Drag", "area to record"), ("Click", "window or screen"), ("Esc", "cancel")],
+            Purpose::RecordGif => &[("Drag", "area for a GIF"), ("Click", "window or screen"), ("Esc", "cancel")],
+        }
     };
     let key_font = theme::mono(11.0);
     let label_font = theme::ui(12.0);

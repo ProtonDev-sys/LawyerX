@@ -217,10 +217,12 @@ impl MainWin {
         ui.painter().text(pos2(tile.max.x + 10.0, tile.center().y), Align2::LEFT_CENTER, "LawyerX", theme::semibold(15.0), p.text);
         y += 46.0;
 
-        let captures: [(Action, Icon, &str, &str); 3] = [
+        let captures: [(Action, Icon, &str, &str); 5] = [
             (Action::Region, Icon::SquareDashed, "Region", settings.hotkeys.region.as_str()),
             (Action::ActiveWindow, Icon::AppWindow, "Window", settings.hotkeys.window.as_str()),
             (Action::Fullscreen, Icon::Monitor, "All screens", settings.hotkeys.fullscreen.as_str()),
+            (Action::Record, Icon::Video, "Record", settings.hotkeys.record.as_str()),
+            (Action::RecordGif, Icon::Film, "GIF", settings.hotkeys.record_gif.as_str()),
         ];
         ui.painter().text(pos2(x0, y), Align2::LEFT_CENTER, "CAPTURE", theme::semibold(10.5), p.faint);
         y += 14.0;
@@ -517,11 +519,13 @@ impl MainWin {
                     ui.label(egui::RichText::new(notice).font(theme::ui(12.0)).color(p.dim));
                 }
             }            if page == Page::Shortcuts {
-            let rows: [(Action, &str, &str); 4] = [
+            let rows: [(Action, &str, &str); 6] = [
                 (Action::Palette, "Open command palette", "Search captures and run any command from the keyboard"),
                 (Action::Region, "Capture region", "Drag an area, or click a window to take all of it"),
                 (Action::ActiveWindow, "Capture active window", "The window you are working in, no overlay"),
                 (Action::Fullscreen, "Capture all screens", "Every monitor in one image"),
+                (Action::Record, "Record screen", "Press again to stop. Saves an MP4"),
+                (Action::RecordGif, "Record GIF", "Press again to stop. Saves an animated GIF"),
             ];
             for (action, label, description) in rows {
                 let current = action.hotkey(s).clone();

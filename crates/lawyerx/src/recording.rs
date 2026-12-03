@@ -1,0 +1,339 @@
+//! Screen recording, as the user experiences it.
+//!
+//! The record shortcut opens the same overlay as a screenshot. The chosen area is then
+//! recorded to MP4 by the hardware encoder; a thin accent frame marks the area and a
+//! small bar shows the time with pause and stop. Pressing the shortcut again stops.
+//!
+//! GIFs are recorded as MP4 first and converted afterwards, on a worker thread. That
+//! keeps recording itself as light as a video recording, and does the slow part (colour
+//! reduction) when nothing else is competing for the machine.
+//!
+//! This is a child module of `app`, so it works directly with the app's windows.
+
+use super::*;
+use crate::overlay::Purpose;
+use crate::recbar;
+use std::path::PathBuf;
+
+/// A finished recording, as reported back to the event loop.
+#[derive(Debug)]
+pub struct Recorded {
+    pub path: PathBuf,
+    pub duration: Duration,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: u64,
+    pub gif: bool,
+}
+
+pub(super) struct ActiveRecording {
+    #[cfg(feature = "record")]
+    recorder: Option<os::record::Recorder>,
+    gif: bool,
+    /// What the recording shows, for the card and history: the frozen first frame.
+    capture: Capture,
+    path: PathBuf,
+    bar: Option<WindowId>,
+    frame: Vec<WindowId>,
+    shown_at: Instant,
+}
+
+impl App {
+    pub(super) fn recording_active(&self) -> bool {
+        self.recording.is_some()
+    }
+
+    /// The record shortcut: start choosing an area, or stop the running recording.
+    pub(super) fn toggle_recording(&mut self, el: &ActiveEventLoop, gif: bool) {
+        if self.recording.is_some() {
+            self.stop_recording();
+        } else if self.overlay.is_none() {
+            self.begin_region(el, if gif { Purpose::RecordGif } else { Purpose::Record });
+        }
+    }
+
+    /// Called with the area picked in the overlay.
+    pub(super) fn start_recording(&mut self, el: &ActiveEventLoop, capture: Capture, gif: bool) {
+        let Some(gfx) = self.gfx.as_ref() else { return };
+        let monitors = gfx.monitors();
+        // A recording covers one monitor: keep the part of the area on the monitor that
+        // holds most of it.
+        let Some(monitor) = monitors.iter().max_by_key(|m| m.rect.intersect(&capture.rect).map(|r| r.area()).unwrap_or(0)).cloned() else { return };
+        let Some(area) = capture.rect.intersect(&monitor.rect) else { return };
+        let now = chrono::Local::now();
+        let stem = pipeline::file_name(now).trim_end_matches(".png").to_string();
+        let path = if gif {
+            // The MP4 is only an intermediate step for a GIF.
+            std::env::temp_dir().join(format!("{stem} {}.mp4", std::process::id()))
+        } else {
+            let dir = self.settings.video_dir().join(now.format("%Y-%m").to_string());
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                log::error!("could not create {}: {e}", dir.display());
+                return;
+            }
+            pipeline::unique_path(&dir, &format!("{stem}.mp4"))
+        };
+        #[cfg(feature = "record")]
+        let recorder = {
+            use os::record::{Options, Recorder, Target};
+            let target = if area == monitor.rect { Target::Monitor(monitor.id.clone()) } else { Target::Region(area) };
+            let rs = &self.settings.recording;
+            let options = Options { fps: if gif { rs.gif_fps.max(10) * 2 } else { rs.fps }, bitrate_kbps: None, cursor: rs.cursor, system_audio: rs.system_audio && !gif, path: path.clone() };
+            match Recorder::start(target, options) {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    log::error!("recording could not start: {e}");
+                    self.recording_failed(capture, format!("Could not record: {e}"));
+                    return;
+                }
+            }
+        };
+        #[cfg(not(feature = "record"))]
+        {
+            let _ = (el, area, monitor, path, gif);
+            self.recording_failed(capture, "This build cannot record".into());
+            return;
+        }
+        #[cfg(feature = "record")]
+        {
+            log::info!("recording {}x{} at ({}, {}) to {}", area.w, area.h, area.x, area.y, path.display());
+            let device = gfx.device_index_for_monitor(&monitor.id);
+            let frame = self.create_record_frame(el, area, &monitor, device);
+            let bar = self.create_record_bar(el, area, &monitor, device);
+            self.recording = Some(ActiveRecording { recorder, gif, capture: Capture { rect: area, ..capture }, path, bar, frame, shown_at: Instant::now() });
+        }
+    }
+
+    /// A small always-on-top window that is invisible to capture and never takes focus.
+    fn floating_window(&mut self, el: &ActiveEventLoop, kind: WinKind, pos: PhysicalPosition<i32>, size: PhysicalSize<u32>, device: usize, monitor: &MonitorInfo, rounded: bool) -> Option<WindowId> {
+        let attrs = Window::default_attributes()
+            .with_title("LawyerX recording")
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_visible(false)
+            .with_active(false)
+            .with_position(pos)
+            .with_inner_size(size)
+            .with_window_level(WindowLevel::AlwaysOnTop)
+            .with_skip_taskbar(true)
+            .with_undecorated_shadow(rounded)
+            .with_corner_preference(if rounded { CornerPreference::Round } else { CornerPreference::DoNotRound });
+        let window = Arc::new(el.create_window(attrs).map_err(|e| log::error!("could not create a recording window: {e}")).ok()?);
+        let hwnd = hwnd_of(&window);
+        wins::make_floating(hwnd.0 as isize, std::env::var_os("LAWYERX_TEST_CAPTURABLE").is_none());
+        os::wins::prepare_overlay_window(hwnd.0 as isize);
+        let surface = self.painters.get(device)?.create_surface(hwnd, size.width, size.height).map_err(|e| log::error!("could not create a recording surface: {e}")).ok()?;
+        let id = window.id();
+        let (egui, input) = self.new_egui(&window, id);
+        self.wins.insert(id, Win { window, kind, egui, input, surface, device, repaint_at: None, last_present: Instant::now(), frame_tex: None, monitor: Some(monitor.clone()) });
+        self.render(id);
+        if let Some(w) = self.wins.get(&id) {
+            wins::show_no_activate(hwnd_of(&w.window).0 as isize);
+        }
+        Some(id)
+    }
+
+    /// Four thin strips just outside the recorded area, so it is clear what is recorded.
+    fn create_record_frame(&mut self, el: &ActiveEventLoop, area: Rect, monitor: &MonitorInfo, device: usize) -> Vec<WindowId> {
+        let t = (2.0 * monitor.scale).round().max(2.0) as i32;
+        let strips = [
+            Rect::new(area.x - t, area.y - t, area.w + 2 * t, t),
+            Rect::new(area.x - t, area.bottom(), area.w + 2 * t, t),
+            Rect::new(area.x - t, area.y, t, area.h),
+            Rect::new(area.right(), area.y, t, area.h),
+        ];
+        strips
+            .iter()
+            // A whole-screen recording has no outside; its frame would be off screen.
+            .filter_map(|s| s.intersect(&monitor.rect))
+            .filter_map(|s| self.floating_window(el, WinKind::RecFrame, PhysicalPosition::new(s.x, s.y), PhysicalSize::new(s.w as u32, s.h as u32), device, monitor, false))
+            .collect()
+    }
+
+    fn create_record_bar(&mut self, el: &ActiveEventLoop, area: Rect, monitor: &MonitorInfo, device: usize) -> Option<WindowId> {
+        let (w, h) = ((recbar::WIDTH * monitor.scale).round() as i32, (recbar::HEIGHT * monitor.scale).round() as i32);
+        let gap = (10.0 * monitor.scale) as i32;
+        let work = wins::work_area_at(monitor.rect.center()).and_then(|r| r.intersect(&monitor.rect)).unwrap_or(monitor.rect);
+        let x = (area.center().x - w / 2).clamp(work.x + gap, work.right() - w - gap);
+        // Below the area if there is room, else above, else inside its bottom edge
+        // (the bar is invisible to capture, so it never appears in the recording).
+        let y = if area.bottom() + gap + h <= work.bottom() {
+            area.bottom() + gap
+        } else if area.y - gap - h >= work.y {
+            area.y - gap - h
+        } else {
+            area.bottom() - gap - h
+        };
+        self.floating_window(el, WinKind::RecBar, PhysicalPosition::new(x, y), PhysicalSize::new(w as u32, h as u32), device, monitor, true)
+    }
+
+    pub(super) fn recbar_view(&self) -> Option<recbar::View> {
+        let r = self.recording.as_ref()?;
+        #[cfg(feature = "record")]
+        {
+            let rec = r.recorder.as_ref()?;
+            let starting = matches!(rec.status(), os::record::Status::Starting);
+            Some(recbar::View { elapsed: rec.elapsed(), paused: rec.is_paused(), starting, gif: r.gif, clock: r.shown_at.elapsed().as_secs_f64() })
+        }
+        #[cfg(not(feature = "record"))]
+        Some(recbar::View { elapsed: Duration::ZERO, paused: false, starting: true, gif: r.gif, clock: r.shown_at.elapsed().as_secs_f64() })
+    }
+
+    /// Checked on every bar redraw: a recorder that failed on its own is stopped, so the
+    /// user sees what went wrong instead of a clock that never moves.
+    pub(super) fn recording_health(&mut self) {
+        #[cfg(feature = "record")]
+        {
+            let failed = self.recording.as_ref().and_then(|r| r.recorder.as_ref()).map(|rec| matches!(rec.status(), os::record::Status::Failed(_))).unwrap_or(false);
+            if failed {
+                self.stop_recording();
+            }
+        }
+    }
+
+    pub(super) fn recbar_action(&mut self, action: recbar::Action) {
+        match action {
+            recbar::Action::Stop => self.stop_recording(),
+            recbar::Action::TogglePause => {
+                #[cfg(feature = "record")]
+                if let Some(rec) = self.recording.as_ref().and_then(|r| r.recorder.as_ref()) {
+                    if rec.is_paused() {
+                        rec.resume();
+                    } else {
+                        rec.pause();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Stops and finalises on a worker thread: writing the file index (and, for a GIF,
+    /// the conversion) must not freeze the interface.
+    pub(super) fn stop_recording(&mut self) {
+        let Some(mut active) = self.recording.take() else { return };
+        for id in active.bar.take().into_iter().chain(active.frame.drain(..)) {
+            self.close_window(id);
+        }
+        let proxy = self.proxy.clone();
+        let gif = active.gif;
+        let capture = active.capture.clone();
+        let settings = self.settings.recording.clone();
+        let gif_dir = self.settings.video_dir();
+        self.recording_capture = Some(capture);
+        #[cfg(feature = "record")]
+        {
+            let Some(recorder) = active.recorder.take() else { return };
+            let mp4 = active.path.clone();
+            let _ = std::thread::Builder::new().name("lx-record-finish".into()).spawn(move || {
+                let result = finish(recorder, mp4, gif, &settings, &gif_dir);
+                let _ = proxy.send_event(UserEvent::Recorded(result));
+            });
+        }
+        #[cfg(not(feature = "record"))]
+        {
+            let _ = (proxy, gif, settings, gif_dir);
+        }
+    }
+
+    fn recording_failed(&mut self, capture: Capture, message: String) {
+        self.recording_capture = Some(capture);
+        let _ = self.proxy.send_event(UserEvent::Recorded(Err(message)));
+    }
+
+    /// The event loop's side of a finished recording.
+    pub(super) fn recorded(&mut self, el: &ActiveEventLoop, result: Result<Recorded, String>) {
+        let Some(capture) = self.recording_capture.take() else { return };
+        self.capture_seq += 1;
+        match result {
+            Ok(rec) => {
+                log::info!("recording saved: {} ({:.1} s, {} KB)", rec.path.display(), rec.duration.as_secs_f64(), rec.bytes / 1024);
+                // As a file on the clipboard it pastes as an attachment in chat and mail.
+                let copied = self.settings.copy_to_clipboard && os::clipboard::set_files(std::slice::from_ref(&rec.path));
+                let upload = self.settings.upload_destination().cloned();
+                self.pending_upload = upload.is_some();
+                if let Some(services) = &self.services {
+                    services.send(Job::AddFile {
+                        seq: self.capture_seq,
+                        path: rec.path.clone(),
+                        gif: rec.gif,
+                        width: rec.width,
+                        height: rec.height,
+                        bytes: rec.bytes,
+                        thumb: capture.bitmap.clone(),
+                        app: capture.app.clone(),
+                        title: capture.title.clone(),
+                        remember: self.settings.history,
+                        upload,
+                    });
+                }
+                self.show_toast(el, capture, copied);
+                if let Some(t) = self.toast.as_mut() {
+                    t.saved = Some(rec.path.clone());
+                    t.video = Some((rec.path, rec.duration, rec.gif));
+                }
+            }
+            Err(message) => {
+                log::error!("recording failed: {message}");
+                self.pending_upload = false;
+                self.show_toast(el, capture, false);
+                if let Some(t) = self.toast.as_mut() {
+                    t.error = Some(message);
+                }
+            }
+        }
+    }
+}
+
+/// Stops the recorder and, for a GIF, converts the intermediate MP4.
+#[cfg(feature = "record")]
+fn finish(recorder: os::record::Recorder, mp4: PathBuf, gif: bool, settings: &crate::settings::RecordingSettings, gif_dir: &std::path::Path) -> Result<Recorded, String> {
+    let t = Instant::now();
+    let done = recorder.stop().map_err(|e| e.to_string())?;
+    log::info!("recording finalised in {:.0} ms: {} frames, {} dropped, encoder {}", t.elapsed().as_secs_f64() * 1000.0, done.frames, done.dropped, done.encoder);
+    let duration = Duration::from_millis(done.duration_ms);
+    if !gif {
+        return Ok(Recorded { path: done.path, duration, width: done.width, height: done.height, bytes: done.bytes, gif: false });
+    }
+    let result = to_gif(&done, settings, gif_dir, duration);
+    let _ = std::fs::remove_file(&mp4);
+    result
+}
+
+#[cfg(feature = "record")]
+fn to_gif(done: &os::record::Finished, settings: &crate::settings::RecordingSettings, dir: &std::path::Path, duration: Duration) -> Result<Recorded, String> {
+    use lx_core::gifenc::{GifEncoder, GifOptions};
+    let t = Instant::now();
+    let now = chrono::Local::now();
+    let dir = dir.join(now.format("%Y-%m").to_string());
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let name = pipeline::file_name(now).replace(".png", ".gif");
+    let path = pipeline::unique_path(&dir, &name);
+    let file = std::io::BufWriter::new(std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?);
+    let fps = settings.gif_fps.clamp(5, 50);
+    let options = GifOptions { fps, max_width: Some(settings.gif_max_width.max(160)), repeat: true };
+    let mut encoder = GifEncoder::new(file, done.width, done.height, options).map_err(|e| e.to_string())?;
+    let mut error = None;
+    let frames = os::video::decode(&done.path, fps, done.width, done.height, |bitmap, _| match encoder.frame(&bitmap) {
+        Ok(()) => true,
+        Err(e) => {
+            error = Some(e.to_string());
+            false
+        }
+    })?;
+    if let Some(e) = error {
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
+    let (w, h) = encoder.size();
+    encoder.finish().map_err(|e| e.to_string())?;
+    let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    log::info!("GIF made from {frames} frames in {:.0} ms ({} KB)", t.elapsed().as_secs_f64() * 1000.0, bytes / 1024);
+    Ok(Recorded { path, duration, width: w, height: h, bytes, gif: true })
+}
+
+impl ActiveRecording {
+    #[cfg(feature = "record")]
+    pub(super) fn take_recorder(&mut self) -> Option<os::record::Recorder> {
+        self.recorder.take()
+    }
+}

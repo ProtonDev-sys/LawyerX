@@ -25,6 +25,8 @@ pub enum Job {
     /// Record a new capture: optionally save it, add it to history, index its text.
     Add { seq: u64, capture: Capture, save_dir: Option<PathBuf>, clipboard_generation: Option<u64>, remember: bool, index_text: bool, upload: Option<Destination> },
     SetUrl { id: i64, url: String },
+    /// Record a finished screen recording (already on disk).
+    AddFile { seq: u64, path: PathBuf, gif: bool, width: u32, height: u32, bytes: u64, thumb: Arc<Bitmap>, app: String, title: String, remember: bool, upload: Option<Destination> },
     Search { query: Query, serial: u64 },
     Thumbnail { id: i64 },
     /// Load the full image of a history entry (to edit or copy it).
@@ -170,7 +172,7 @@ impl Services {
                             }
                             if let (Some(dest), Some(png)) = (upload, png) {
                                 let name = path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| pipeline::file_name(chrono::Local::now()));
-                                spawn_upload(seq, dest, name, png, id, upload_tx.clone(), proxy.clone());
+                                spawn_upload(seq, dest, name, png, "image/png", id, upload_tx.clone(), proxy.clone());
                             }
                             reply(Reply::Added { seq, id, path, error, ms: t.elapsed().as_secs_f64() * 1000.0 });
                             if id.is_some() {
@@ -179,6 +181,30 @@ impl Services {
                         }
                         Job::Recognize { tag, bitmap } => {
                             let _ = ocr_tx.send(OcrJob::Read(tag, bitmap));
+                        }
+                        Job::AddFile { seq, path, gif, width, height, bytes, thumb, app, title, remember, upload } => {
+                            let mut id = None;
+                            if let (true, Some(h)) = (remember, history.as_ref()) {
+                                let entry = NewEntry { created_ms: now_ms(), kind: if gif { MediaKind::Gif } else { MediaKind::Video }, path: Some(path.to_string_lossy().into_owned()), width, height, bytes, app, title };
+                                if let Ok(new_id) = h.insert(&entry) {
+                                    id = Some(new_id);
+                                    if let Ok(png) = encode::png_bytes(&thumb.thumbnail(THUMB_W, THUMB_H), encode::PngEffort::Fast) {
+                                        let _ = h.set_thumbnail(new_id, &png);
+                                    }
+                                }
+                            }
+                            if let Some(dest) = upload {
+                                match std::fs::read(&path) {
+                                    Ok(data) => {
+                                        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                        spawn_upload(seq, dest, name, Arc::new(data), if gif { "image/gif" } else { "video/mp4" }, id, upload_tx.clone(), proxy.clone());
+                                    }
+                                    Err(e) => reply(Reply::Uploaded { seq, destination: dest.name.clone(), result: Err(format!("could not read the recording: {e}")) }),
+                                }
+                            }
+                            if id.is_some() {
+                                reply(Reply::Changed);
+                            }
                         }
                         Job::SetUrl { id, url } => {
                             if let Some(h) = history.as_ref() {
@@ -263,10 +289,10 @@ fn save(png: &Arc<Vec<u8>>, dir: &Path, clipboard_generation: Option<u64>) -> Re
 }
 
 /// Uploads on its own thread: a slow server must not hold up saving or searching.
-fn spawn_upload(seq: u64, dest: Destination, name: String, png: Arc<Vec<u8>>, history_id: Option<i64>, store: Sender<Job>, proxy: EventLoopProxy<UserEvent>) {
+fn spawn_upload(seq: u64, dest: Destination, name: String, png: Arc<Vec<u8>>, mime: &'static str, history_id: Option<i64>, store: Sender<Job>, proxy: EventLoopProxy<UserEvent>) {
     let _ = std::thread::Builder::new().name("lx-upload".into()).spawn(move || {
         let t = Instant::now();
-        let file = upload::File { name: &name, mime: "image/png", bytes: &png };
+        let file = upload::File { name: &name, mime, bytes: &png };
         let result = match upload::upload(&dest, &file, std::time::Duration::from_secs(60)) {
             Ok(done) => {
                 log::info!("uploaded to {} in {:.0} ms", dest.name, t.elapsed().as_secs_f64() * 1000.0);

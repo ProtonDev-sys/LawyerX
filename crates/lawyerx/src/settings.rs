@@ -16,11 +16,15 @@ pub struct Hotkeys {
     pub window: String,
     /// Opens the command palette.
     pub palette: String,
+    /// Starts (and stops) a video recording of a region.
+    pub record: String,
+    /// Starts (and stops) a GIF recording of a region.
+    pub record_gif: String,
 }
 
 impl Default for Hotkeys {
     fn default() -> Self {
-        Self { region: "PrintScreen".into(), fullscreen: "ctrl+PrintScreen".into(), window: "alt+PrintScreen".into(), palette: "alt+shift+Space".into() }
+        Self { region: "PrintScreen".into(), fullscreen: "ctrl+PrintScreen".into(), window: "alt+PrintScreen".into(), palette: "alt+shift+Space".into(), record: "shift+PrintScreen".into(), record_gif: "ctrl+shift+PrintScreen".into() }
     }
 }
 
@@ -57,11 +61,31 @@ pub struct Settings {
     pub upload_to: Option<String>,
     /// After an upload, put the link on the clipboard (replacing the image).
     pub copy_link: bool,
+    pub recording: RecordingSettings,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RecordingSettings {
+    pub fps: u32,
+    pub gif_fps: u32,
+    /// GIFs wider than this are scaled down; GIF files grow fast with size.
+    pub gif_max_width: u32,
+    pub cursor: bool,
+    pub system_audio: bool,
+    /// Where recordings are saved. `None` means Videos/LawyerX.
+    pub dir: Option<PathBuf>,
+}
+
+impl Default for RecordingSettings {
+    fn default() -> Self {
+        Self { fps: 30, gif_fps: 15, gif_max_width: 960, cursor: true, system_audio: false, dir: None }
+    }
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { hotkeys: Hotkeys::default(), theme: ThemePref::System, save_dir: None, copy_to_clipboard: true, save_to_disk: true, show_card: true, card_seconds: 5.0, history: true, index_text: true, destinations: Vec::new(), upload_to: None, copy_link: true }
+        Self { hotkeys: Hotkeys::default(), theme: ThemePref::System, save_dir: None, copy_to_clipboard: true, save_to_disk: true, show_card: true, card_seconds: 5.0, history: true, index_text: true, destinations: Vec::new(), upload_to: None, copy_link: true, recording: RecordingSettings::default() }
     }
 }
 
@@ -117,6 +141,10 @@ impl Settings {
     pub fn upload_destination(&self) -> Option<&lx_core::upload::Destination> {
         let name = self.upload_to.as_ref()?;
         self.destinations.iter().find(|d| &d.name == name)
+    }
+
+    pub fn video_dir(&self) -> PathBuf {
+        self.recording.dir.clone().unwrap_or_else(|| dirs::video_dir().unwrap_or_else(home).join("LawyerX"))
     }
 
     pub fn save_dir(&self) -> PathBuf {

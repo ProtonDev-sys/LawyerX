@@ -7,6 +7,8 @@ pub mod ipc;
 pub mod ocr;
 #[cfg(feature = "record")]
 pub mod record;
+#[cfg(feature = "record")]
+pub mod video;
 pub mod wins;
 
 pub use capture::{capture_all, compose, CaptureJob, Frame};

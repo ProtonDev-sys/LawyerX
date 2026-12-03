@@ -232,3 +232,49 @@ pub fn flush() {
     }
     *PENDING.lock().unwrap() = None;
 }
+
+/// Puts files on the clipboard as a file list (CF_HDROP), the way Explorer's Copy does.
+/// Pasting then attaches the file in chat apps and mail, or copies it in Explorer.
+pub fn set_files(paths: &[std::path::PathBuf]) -> bool {
+    const CF_HDROP: u32 = 15;
+    let Some(owner) = owner() else { return false };
+    if paths.is_empty() || !open(owner) {
+        return false;
+    }
+    // DROPFILES header, then each path as UTF-16 with a terminator, then one more.
+    let mut list: Vec<u16> = Vec::new();
+    for p in paths {
+        list.extend(p.as_os_str().to_string_lossy().encode_utf16());
+        list.push(0);
+    }
+    list.push(0);
+    #[repr(C)]
+    struct DropFiles {
+        p_files: u32,
+        x: i32,
+        y: i32,
+        non_client: i32,
+        wide: i32,
+    }
+    let header = std::mem::size_of::<DropFiles>();
+    unsafe {
+        let _ = EmptyClipboard();
+        let h = to_global(header + list.len() * 2, |dst| {
+            let df = DropFiles { p_files: header as u32, x: 0, y: 0, non_client: 0, wide: 1 };
+            std::ptr::copy_nonoverlapping(&df as *const _ as *const u8, dst.as_mut_ptr(), header);
+            std::ptr::copy_nonoverlapping(list.as_ptr() as *const u8, dst.as_mut_ptr().add(header), list.len() * 2);
+        });
+        let ok = match h {
+            Some(h) => {
+                let set = SetClipboardData(CF_HDROP, Some(HANDLE(h.0))).is_ok();
+                if !set {
+                    let _ = GlobalFree(Some(h));
+                }
+                set
+            }
+            None => false,
+        };
+        let _ = CloseClipboard();
+        ok
+    }
+}

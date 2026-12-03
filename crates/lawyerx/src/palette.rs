@@ -61,6 +61,8 @@ const COMMANDS: &[CommandInfo] = &[
     CommandInfo { command: Command::Capture(Action::Region), icon: Icon::SquareDashed, title: "Capture region", keywords: "screenshot area select snip" },
     CommandInfo { command: Command::Capture(Action::ActiveWindow), icon: Icon::AppWindow, title: "Capture active window", keywords: "screenshot window" },
     CommandInfo { command: Command::Capture(Action::Fullscreen), icon: Icon::Monitor, title: "Capture all screens", keywords: "screenshot fullscreen monitor display" },
+    CommandInfo { command: Command::Capture(Action::Record), icon: Icon::Video, title: "Record screen", keywords: "video mp4 screencast capture" },
+    CommandInfo { command: Command::Capture(Action::RecordGif), icon: Icon::Film, title: "Record GIF", keywords: "animation animated gif" },
     CommandInfo { command: Command::EditLast, icon: Icon::Pencil, title: "Edit last capture", keywords: "annotate draw arrow blur redact" },
     CommandInfo { command: Command::History, icon: Icon::History, title: "Open history", keywords: "library captures browse" },
     CommandInfo { command: Command::AfterCapture, icon: Icon::Workflow, title: "After capture tasks", keywords: "copy save clipboard workflow" },
@@ -386,9 +388,7 @@ impl CommandPalette {
                                 ui.painter().text(tile.center(), Align2::CENTER_CENTER, theme::icon(c.icon), theme::ui(14.0), if selected { p.on_accent } else { p.dim });
                                 ui.painter().text(pos2(text_x, r.center().y), Align2::LEFT_CENTER, c.title, theme::ui(13.5), p.text);
                                 let keys = match c.command {
-                                    Command::Capture(Action::Region) => settings.hotkeys.region.as_str(),
-                                    Command::Capture(Action::ActiveWindow) => settings.hotkeys.window.as_str(),
-                                    Command::Capture(Action::Fullscreen) => settings.hotkeys.fullscreen.as_str(),
+                                    Command::Capture(action) => action.hotkey(settings).as_str(),
                                     _ => "",
                                 };
                                 if !keys.is_empty() && widgets::keycaps_width(ui, keys) < r.width() - 260.0 {
