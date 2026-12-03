@@ -69,6 +69,113 @@ fn texture(ctx: &egui::Context, name: &str, b: &lx_core::Bitmap) -> TextureHandl
     ctx.load_texture(name, img, egui::TextureOptions::LINEAR)
 }
 
+/// This window's handle: the one in front while it is being used.
+fn own_window() -> isize {
+    lx_platform::os::wins::foreground_window().map(|w| w.id as isize).unwrap_or(0)
+}
+
+/// The window list combo of the Inspect and Borderless windows (InspectWindowListItem): each
+/// window's icon and "title  —  process"; the list is read again whenever it opens.
+#[derive(Default)]
+pub struct WindowList {
+    items: Vec<(Listed, Option<TextureHandle>)>,
+    open: bool,
+    /// The entry chosen (shown in the combo until something else is chosen).
+    pub choice: Option<usize>,
+}
+
+impl WindowList {
+    fn reload(&mut self, ctx: &egui::Context, own: isize) {
+        let mut l = inspect::windows_to_inspect(own, 32);
+        // OrderBy(Title, CurrentCultureIgnoreCase).
+        l.sort_by(|a, b| lx_platform::os::tools::culture_order(&a.title.to_lowercase(), &b.title.to_lowercase()));
+        self.items = l.into_iter().enumerate().map(|(i, w)| {
+            let t = w.icon.as_ref().map(|b| texture(ctx, &format!("window-list-{i}"), b));
+            (w, t)
+        }).collect();
+        self.choice = None;
+    }
+
+    /// The chosen entry's window.
+    pub fn chosen(&self) -> Option<&Listed> {
+        self.choice.and_then(|i| self.items.get(i)).map(|(l, _)| l)
+    }
+
+    /// The combo at `r` (icons `icon` points square), and its drop-down when open. Returns the
+    /// window just chosen.
+    pub fn show(&mut self, ui: &mut Ui, sx: &Sx, r: Rect, id: Id, icon: f32, own: isize) -> Option<isize> {
+        let resp = ui.interact(r, id, Sense::click());
+        let p = ui.painter().clone();
+        p.rect_filled(r, CornerRadius::same(4), if resp.hovered() { sx.control_hover } else { sx.control });
+        p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+        match self.choice.and_then(|i| self.items.get(i)) {
+            Some((l, t)) => Self::row(&p, sx, Rect::from_min_max(pos2(r.min.x + 8.0, r.min.y), pos2(r.max.x - 28.0, r.max.y)), l, t.as_ref(), icon),
+            None => {
+                p.text(pos2(r.min.x + 12.0, r.center().y), Align2::LEFT_CENTER, "Select window", tu::font(), sx.text_secondary.gamma_multiply(0.6));
+            }
+        }
+        crate::icons::modern(&p, "chevron-down", Rect::from_min_size(pos2(r.max.x - 24.0, r.min.y), vec2(12.0, r.height())), 12.0, sx.text);
+        if resp.clicked() {
+            // DropDownOpened: the list is read again.
+            self.open = !self.open;
+            if self.open {
+                self.reload(ui.ctx(), own);
+            }
+        }
+        if self.open { self.popup(ui, sx, r, id, icon) } else { None }
+    }
+
+    fn row(p: &egui::Painter, sx: &Sx, r: Rect, l: &Listed, t: Option<&TextureHandle>, size: f32) {
+        let icon = Rect::from_min_size(pos2(r.min.x, r.center().y - size / 2.0), vec2(size, size));
+        match t {
+            Some(t) => {
+                p.image(t.id(), icon, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            }
+            None => crate::icons::modern(p, "window", icon, 13.0, sx.text_secondary),
+        }
+        let tx = icon.max.x + 8.0;
+        p.text(pos2(tx, r.center().y), Align2::LEFT_CENTER, crate::mainwin::truncate(p, &list_name(l), tu::font(), r.max.x - tx), tu::font(), sx.text);
+    }
+
+    fn popup(&mut self, ui: &mut Ui, sx: &Sx, anchor: Rect, id: Id, size: f32) -> Option<isize> {
+        let ctx = ui.ctx().clone();
+        let rows = self.items.len().max(1);
+        let h = (rows as f32 * 36.0 + 8.0).min(420.0);
+        let at = pos2(anchor.min.x, anchor.max.y + 4.0);
+        let mut chosen = None;
+        let area = egui::Area::new(id.with("popup")).order(egui::Order::Foreground).fixed_pos(at).fade_in(false).constrain(true).show(&ctx, |ui| {
+            let r = Rect::from_min_size(at, vec2(anchor.width(), h));
+            let p = ui.painter().clone();
+            p.rect_filled(r, CornerRadius::same(4), sx.bg_menu);
+            p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+            let inner = r.shrink(4.0);
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+            child.set_clip_rect(inner);
+            egui::ScrollArea::vertical().id_salt(id.with("scroll")).auto_shrink([false, false]).show(&mut child, |ui| {
+                for (i, (l, t)) in self.items.iter().enumerate() {
+                    let (row, resp) = ui.allocate_exact_size(vec2(inner.width(), 36.0), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(row, CornerRadius::same(4), sx.control_hover);
+                    }
+                    Self::row(ui.painter(), sx, row.shrink2(vec2(10.0, 0.0)), l, t.as_ref(), size);
+                    if resp.clicked() {
+                        chosen = Some(i);
+                    }
+                }
+            });
+        });
+        if let Some(i) = chosen {
+            self.open = false;
+            self.choice = Some(i);
+            return self.items.get(i).map(|(l, _)| l.hwnd);
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape) || (i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p) && !anchor.contains(p)))) {
+            self.open = false;
+        }
+        None
+    }
+}
+
 #[derive(Default)]
 pub struct InspectWin {
     selected: Option<Inspected>,
@@ -77,10 +184,7 @@ pub struct InspectWin {
     topmost: bool,
     opacity: f64,
     icon: Option<TextureHandle>,
-    list: Vec<(Listed, Option<TextureHandle>)>,
-    list_open: bool,
-    /// The window chosen in the list (shown in the combo until the next pick).
-    list_choice: Option<usize>,
+    list: WindowList,
     /// This window's own handle, left out of the list and of picks.
     own: isize,
     pick: Option<(PickOverlay, bool)>,
@@ -120,7 +224,7 @@ impl InspectWin {
             return;
         }
         self.top_level = top_level;
-        self.list_choice = None;
+        self.list.choice = None;
         self.refresh(h, ctx);
     }
 
@@ -152,21 +256,6 @@ impl InspectWin {
         self.icon = None;
     }
 
-    fn reload_list(&mut self, ctx: &egui::Context) {
-        // This window is left out (it is the one in front while its list opens).
-        if self.own == 0 {
-            self.own = lx_platform::os::wins::foreground_window().map(|w| w.id as isize).unwrap_or(0);
-        }
-        let mut l = inspect::windows_to_inspect(self.own, 32);
-        // OrderBy(Title, CurrentCultureIgnoreCase).
-        l.sort_by(|a, b| lx_platform::os::tools::culture_order(&a.title.to_lowercase(), &b.title.to_lowercase()));
-        self.list = l.into_iter().enumerate().map(|(i, w)| {
-            let t = w.icon.as_ref().map(|b| texture(ctx, &format!("inspect-list-{i}"), b));
-            (w, t)
-        }).collect();
-        self.list_choice = None;
-    }
-
     pub fn show(&mut self, ui: &mut Ui, dark: bool, out: &mut Out) {
         let sx = Sx::of(dark);
         let id = Id::NULL.with("inspect-window");
@@ -190,7 +279,14 @@ impl InspectWin {
             x = r.max.x + 8.0;
         }
         let combo = Rect::from_min_max(pos2(x, y), pos2(bar.max.x - tu::PANEL_PAD, y + CONTROL_H));
-        self.combo(ui, &sx, combo, id);
+        if self.own == 0 {
+            self.own = own_window();
+        }
+        if let Some(h) = self.list.show(ui, &sx, combo, id.with("windows"), 20.0, self.own) {
+            let choice = self.list.choice;
+            self.select(h, true, Some(ui.ctx()));
+            self.list.choice = choice;
+        }
 
         // Left: the target and its settings; right: the details.
         let body = Rect::from_min_max(pos2(inner.min.x, bar.max.y + 12.0), inner.max);
@@ -239,81 +335,6 @@ impl InspectWin {
                     tu::text_area(ui, &sx, b, id.with(("detail", i)), &d.value.replace("\r\n", "\n"), true, "");
                 }
             });
-        }
-        if self.list_open {
-            self.list_popup(ui, &sx, combo, id);
-        }
-    }
-
-    fn combo(&mut self, ui: &mut Ui, sx: &Sx, r: Rect, id: Id) {
-        let resp = ui.interact(r, id.with("list"), Sense::click());
-        let p = ui.painter();
-        p.rect_filled(r, CornerRadius::same(4), if resp.hovered() { sx.control_hover } else { sx.control });
-        p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
-        let chosen = self.list_choice.and_then(|i| self.list.get(i));
-        match chosen {
-            Some((l, t)) => self.list_row(p, sx, Rect::from_min_max(pos2(r.min.x + 8.0, r.min.y), pos2(r.max.x - 28.0, r.max.y)), l, t.as_ref(), sx.text),
-            None => {
-                p.text(pos2(r.min.x + 12.0, r.center().y), Align2::LEFT_CENTER, "Select window", tu::font(), sx.text_secondary.gamma_multiply(0.6));
-            }
-        }
-        crate::icons::modern(p, "chevron-down", Rect::from_min_size(pos2(r.max.x - 24.0, r.min.y), vec2(12.0, r.height())), 12.0, sx.text);
-        if resp.clicked() {
-            // DropDownOpened: the list is read again.
-            self.list_open = !self.list_open;
-            if self.list_open {
-                self.reload_list(ui.ctx());
-            }
-        }
-    }
-
-    fn list_row(&self, p: &egui::Painter, sx: &Sx, r: Rect, l: &Listed, t: Option<&TextureHandle>, ink: Color32) {
-        let icon = Rect::from_min_size(pos2(r.min.x, r.center().y - 10.0), vec2(20.0, 20.0));
-        match t {
-            Some(t) => {
-                p.image(t.id(), icon, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-            }
-            None => crate::icons::modern(p, "window", icon, 13.0, sx.text_secondary),
-        }
-        let tx = icon.max.x + 8.0;
-        p.text(pos2(tx, r.center().y), Align2::LEFT_CENTER, crate::mainwin::truncate(p, &list_name(l), tu::font(), r.max.x - tx), tu::font(), ink);
-    }
-
-    fn list_popup(&mut self, ui: &mut Ui, sx: &Sx, anchor: Rect, id: Id) {
-        let ctx = ui.ctx().clone();
-        let rows = self.list.len().max(1);
-        let h = (rows as f32 * 36.0 + 8.0).min(420.0);
-        let at = pos2(anchor.min.x, anchor.max.y + 4.0);
-        let mut chosen = None;
-        let area = egui::Area::new(id.with("list-popup")).order(egui::Order::Foreground).fixed_pos(at).fade_in(false).constrain(true).show(&ctx, |ui| {
-            let r = Rect::from_min_size(at, vec2(anchor.width(), h));
-            let p = ui.painter().clone();
-            p.rect_filled(r, CornerRadius::same(4), sx.bg_menu);
-            p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
-            let inner = r.shrink(4.0);
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
-            child.set_clip_rect(inner);
-            egui::ScrollArea::vertical().id_salt(id.with("list-scroll")).auto_shrink([false, false]).show(&mut child, |ui| {
-                for (i, (l, t)) in self.list.iter().enumerate() {
-                    let (row, resp) = ui.allocate_exact_size(vec2(inner.width(), 36.0), Sense::click());
-                    if resp.hovered() {
-                        ui.painter().rect_filled(row, CornerRadius::same(4), sx.control_hover);
-                    }
-                    self.list_row(ui.painter(), sx, row.shrink2(vec2(10.0, 0.0)), l, t.as_ref(), sx.text);
-                    if resp.clicked() {
-                        chosen = Some(i);
-                    }
-                }
-            });
-        });
-        if let Some(i) = chosen {
-            self.list_open = false;
-            if let Some(h) = self.list.get(i).map(|(l, _)| l.hwnd) {
-                self.select(h, true, Some(&ctx));
-                self.list_choice = Some(i);
-            }
-        } else if ctx.input(|i| i.key_pressed(egui::Key::Escape) || (i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p) && !anchor.contains(p)))) {
-            self.list_open = false;
         }
     }
 

@@ -16,6 +16,7 @@ pub enum Tool {
     MonitorTest,
     NetworkMonitor,
     InspectWindow,
+    BorderlessWindow,
 }
 
 impl Tool {
@@ -33,6 +34,7 @@ impl Tool {
             Tool::MonitorTest => "LawyerX - Monitor Test",
             Tool::NetworkMonitor => "LawyerX - Network Monitor",
             Tool::InspectWindow => "LawyerX - Inspect Window",
+            Tool::BorderlessWindow => "LawyerX - Borderless Window",
         }
     }
 
@@ -45,6 +47,7 @@ impl Tool {
             Tool::MonitorTest => (1200.0, 760.0),
             Tool::NetworkMonitor => (1080.0, 760.0),
             Tool::InspectWindow => (940.0, 650.0),
+            Tool::BorderlessWindow => (580.0, crate::borderless::height(0.0)),
         }
     }
 
@@ -57,6 +60,7 @@ impl Tool {
             Tool::MonitorTest => (100.0, 100.0),
             Tool::NetworkMonitor => (840.0, 620.0),
             Tool::InspectWindow => (800.0, 540.0),
+            Tool::BorderlessWindow => (580.0, crate::borderless::height(0.0)),
         }
     }
 }
@@ -127,6 +131,7 @@ pub struct Tools {
     clipview: crate::clipview::ClipViewWin,
     monitortest: crate::monitortest::MonitorTestWin,
     netmon: crate::netmon::NetMonWin,
+    borderless: crate::borderless::BorderlessWin,
 }
 
 impl Tools {
@@ -139,6 +144,7 @@ impl Tools {
             Tool::MonitorTest => self.monitortest.show(ui, dark, &mut out),
             Tool::NetworkMonitor => self.netmon.show(ui, dark, &mut out),
             Tool::InspectWindow => self.inspect.show(ui, dark, &mut out),
+            Tool::BorderlessWindow => self.borderless.show(ui, s, dark, &mut out),
         }
         requests.append(&mut out.requests);
     }
@@ -152,6 +158,7 @@ impl Tools {
             Tool::MonitorTest => self.monitortest = Default::default(),
             Tool::NetworkMonitor => self.netmon = Default::default(),
             Tool::InspectWindow => self.inspect = Default::default(),
+            Tool::BorderlessWindow => self.borderless = Default::default(),
         }
     }
 

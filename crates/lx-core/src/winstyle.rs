@@ -82,6 +82,25 @@ pub fn flags_text(v: u32) -> String {
     found.iter().map(|&i| NAMES[i].0).collect::<Vec<_>>().join(", ")
 }
 
+/// BorderlessWindowManager.MakeWindowBorderless: the styles without a caption, maximize box,
+/// system menu or sizing frame, and without client, dialog or static edges.
+pub fn borderless(style: u32, ex_style: u32) -> (u32, u32) {
+    const WS_CAPTION: u32 = 0x00C0_0000;
+    const WS_MAXIMIZEBOX: u32 = 0x0001_0000;
+    const WS_SYSMENU: u32 = 0x0008_0000;
+    const WS_THICKFRAME: u32 = 0x0004_0000;
+    const WS_EX_CLIENTEDGE: u32 = 0x200;
+    const WS_EX_DLGMODALFRAME: u32 = 0x1;
+    const WS_EX_STATICEDGE: u32 = 0x0002_0000;
+    (style & !(WS_CAPTION | WS_MAXIMIZEBOX | WS_SYSMENU | WS_THICKFRAME), ex_style & !(WS_EX_CLIENTEDGE | WS_EX_DLGMODALFRAME | WS_EX_STATICEDGE))
+}
+
+/// NativeMethods.SearchWindow's second step: a main window title containing `search`, ignoring
+/// case (the first step is an exact match).
+pub fn title_matches(title: &str, search: &str) -> bool {
+    title.to_lowercase().contains(&search.to_lowercase())
+}
+
 /// As the Inspect window shows them: one name per line.
 pub fn lines(v: u32) -> String {
     flags_text(v).replace(", ", "\r\n")
@@ -109,5 +128,15 @@ mod tests {
         assert_eq!(flags_text(0x200008), "WS_EX_TOPMOST, WS_VSCROLL");
         assert_eq!(flags_text(2), "2");
         assert_eq!(lines(0x108), "WS_EX_TOPMOST\r\nWS_EX_WINDOWEDGE");
+    }
+
+    #[test]
+    fn borderless_drops_the_frame_and_keeps_the_rest() {
+        // A normal window: visible, clip siblings, overlapped window; window edge.
+        let (s, e) = borderless(0x14CF_0000, 0x0000_0300);
+        assert_eq!(flags_text(s), "WS_MINIMIZEBOX, WS_CLIPSIBLINGS, WS_VISIBLE");
+        assert_eq!(flags_text(e), "WS_EX_WINDOWEDGE");
+        assert!(title_matches("Minecraft 1.21 - Singleplayer", "minecraft"));
+        assert!(!title_matches("Notepad", "pad2"));
     }
 }

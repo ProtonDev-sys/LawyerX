@@ -256,6 +256,79 @@ pub fn set_opacity(h: isize, alpha: u8) {
     }
 }
 
+/// NativeMethods.SearchWindow: the top-level window titled exactly `title`, else the first
+/// process main window (visible, unowned) whose title contains it, ignoring case.
+pub fn search_window(title: &str) -> isize {
+    let wide = super::wide(title);
+    let exact = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) }.map(|h| h.0 as isize).unwrap_or(0);
+    if exact != 0 {
+        return exact;
+    }
+    struct Ctx<'a> {
+        search: &'a str,
+        found: isize,
+    }
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
+        let ctx = &mut *(l.0 as *mut Ctx);
+        let unowned = GetWindow(h, GW_OWNER).map_or(true, |o| o.0.is_null());
+        if IsWindowVisible(h).as_bool() && unowned && lx_core::winstyle::title_matches(&text_of(h), ctx.search) && !text_of(h).is_empty() {
+            ctx.found = h.0 as isize;
+            return false.into();
+        }
+        true.into()
+    }
+    let mut ctx = Ctx { search: title, found: 0 };
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut ctx as *mut _ as isize));
+    }
+    ctx.found
+}
+
+/// The windows made borderless, with what to restore: their rectangle and styles.
+static BORDERLESS: Mutex<Vec<(isize, RECT, u32, u32)>> = Mutex::new(Vec::new());
+
+/// BorderlessWindowManager.ToggleBorderlessWindow: a window made borderless is restored to its
+/// border, styles and size; any other loses its frame and fills its monitor (or the monitor's
+/// working area, to keep the taskbar visible).
+pub fn toggle_borderless(h: isize, work_area: bool) {
+    let w = hwnd(h);
+    let flags = SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_NOZORDER;
+    unsafe {
+        if IsIconic(w).as_bool() {
+            let _ = ShowWindow(w, SW_RESTORE);
+        }
+        let saved = {
+            let mut list = BORDERLESS.lock().unwrap();
+            list.iter().position(|e| e.0 == h).map(|i| list.remove(i))
+        };
+        match saved {
+            Some((_, r, style, ex)) => {
+                SetWindowLongW(w, GWL_STYLE, style as i32);
+                SetWindowLongW(w, GWL_EXSTYLE, ex as i32);
+                let _ = SetWindowPos(w, Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, flags);
+            }
+            None => {
+                let mut r = RECT::default();
+                let _ = GetWindowRect(w, &mut r);
+                let style = GetWindowLongW(w, GWL_STYLE) as u32;
+                let ex = GetWindowLongW(w, GWL_EXSTYLE) as u32;
+                BORDERLESS.lock().unwrap().push((h, r, style, ex));
+                let (ns, nex) = lx_core::winstyle::borderless(style, ex);
+                SetWindowLongW(w, GWL_STYLE, ns as i32);
+                SetWindowLongW(w, GWL_EXSTYLE, nex as i32);
+                let mon = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let b = if GetMonitorInfoW(mon, &mut mi).as_bool() { if work_area { mi.rcWork } else { mi.rcMonitor } } else { RECT::default() };
+                let mut f = flags;
+                if b.right <= b.left || b.bottom <= b.top {
+                    f |= SWP_NOMOVE | SWP_NOSIZE;
+                }
+                let _ = SetWindowPos(w, Some(HWND_TOP), b.left, b.top, b.right - b.left, b.bottom - b.top, f);
+            }
+        }
+    }
+}
+
 /// How a pick on the overlay ended.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Picked {

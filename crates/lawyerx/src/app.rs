@@ -2041,6 +2041,12 @@ impl App {
                 wins::shell_open(&dir);
             }
             Cmd::DebugLog => self.open_dialog(el, Dialog::DebugLog),
+            Cmd::ActiveWindowBorderless => {
+                if let Some(w) = wins::foreground_window() {
+                    let keep_taskbar = crate::borderless::options(self.settings.task_doc()).exclude_taskbar;
+                    lx_platform::os::inspect::toggle_borderless(w.id as isize, keep_taskbar);
+                }
+            }
             Cmd::IndexFolder => {
                 // As ShareX's UploadManager.IndexFolder: a folder, its index, uploaded.
                 if self.settings.upload_destination().is_none() {

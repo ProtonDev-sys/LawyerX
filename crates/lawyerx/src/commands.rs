@@ -91,6 +91,8 @@ pub enum Cmd {
     DebugLog,
     /// Pick a folder, index it and upload the index (ShareX's UploadManager.IndexFolder).
     IndexFolder,
+    /// Make the active window borderless, or give its border back (MakeActiveWindowBorderless).
+    ActiveWindowBorderless,
     ToggleHotkeys,
     OpenMain,
     /// Task settings for this hotkey row.
@@ -266,7 +268,7 @@ impl Builder {
                 Self::soon("remote-storage-browser", "Remote storage browser..."),
             ]),
             ("System", vec![
-                Self::soon("borderless-window", "Borderless window..."),
+                self.item("borderless-window", "Borderless window...", Cmd::Dialog(Dialog::Tool(Tool::BorderlessWindow))),
                 self.item("clipboard-viewer", "Clipboard viewer...", Cmd::Dialog(Dialog::Tool(Tool::ClipboardViewer))),
                 self.item("inspect-window", "Inspect window...", Cmd::Dialog(Dialog::Tool(Tool::InspectWindow))),
                 self.item("monitor-test", "Monitor test...", Cmd::Dialog(Dialog::Tool(Tool::MonitorTest))),

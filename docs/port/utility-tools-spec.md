@@ -450,3 +450,43 @@ The subtitle is "{process}  |  {class}" (or whichever exists). The title is "Unt
 - The overlay is a layered Win32 window per monitor (the dim and the panel as one image, the panel drawn by egui), so
   the desktop shows through as in ShareX.
 - Tests never change a real window: the topmost and opacity setters are not called by any test.
+
+## 8. Borderless window
+
+Files: `BorderlessWindow/BorderlessWindowWindow.axaml` (`BWW.axaml`), `.axaml.cs`, `BorderlessWindowViewModel.cs`
+(`BWVM`), `BorderlessWindowManager.cs` (`BWM`), `BorderlessWindowSettings.cs`, `BorderlessWindowInfo.cs`. Opened by
+`TaskHelpers.OpenBorderlessWindow` (`ShareX/TaskHelpers.cs:1356-1366`) for the `BorderlessWindow` hotkey task and
+Tools > Borderless window...; the `ActiveWindowBorderless` task toggles the foreground window directly
+(`TaskHelpers.cs:1368-1387`) with the task's "Keep taskbar visible".
+
+### 8.1 Window
+
+- Title "ShareX - Borderless Window"; width 580 (min 520), height to its content, not resizable, centred.
+- Margin 16, rows spacing 12:
+  - `tool-panel`: "Window" (`section-heading`, margin bottom 10); "Window list" (`row-label`, column 100, spacing 10)
+    with a combo of windows (16 px icons, "{title}  —  {process}", placeholder "Select window"; read again when it
+    opens); "Window title" with a 44 high text box (placeholder "Enter a window title manually"), margin top 10;
+    the error under it (margin 110,8,0,0, Normal, #EF4444, wrapping).
+  - `tool-panel`, rows spacing 10: "Options"; toggle rows (min height 32, text Normal at the left, switch at the
+    right): Remember window title, Close after toggling, Keep taskbar visible.
+  - Grid `*,Auto` spacing 12: "Toggle again to restore the original border and window size." (Normal,
+    `Text.Secondary`) and "Toggle borderless" (icon `resize`), enabled when the title is not blank.
+
+### 8.2 Behaviour
+
+- Settings (`ToolsSettings.BorderlessWindowSettings`): RememberWindowTitle (true), WindowTitle (""), AutoCloseWindow,
+  ExcludeTaskbarArea. The title box starts with the remembered title when remembering. Toggles save at once.
+- Choosing a list entry puts its title in the box; typing clears the error.
+- Toggle (`BWVM:116-150`): find the window (`NativeMethods.SearchWindow`: `FindWindow` with the exact title, else the
+  first process whose main window title contains it, ignoring case); none: "Unable to find a window with the
+  specified title."; else toggle it, remember the title (or clear it), sound, and close if asked.
+- `BWM`: a window toggled before gets its rectangle (GetWindowRect) and styles back; otherwise (restored from
+  minimized first) it loses WS_CAPTION, WS_MAXIMIZEBOX, WS_SYSMENU, WS_THICKFRAME and WS_EX_CLIENTEDGE,
+  WS_EX_DLGMODALFRAME, WS_EX_STATICEDGE, and is placed over its monitor (or the monitor's working area), with
+  SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_NOZORDER.
+
+### 8.3 LawyerX
+
+- The search's second step looks at visible, unowned top-level windows in z-order, which is what .NET's
+  `Process.MainWindowHandle` resolves to in practice.
+- Tests check the style change (`lx_core::winstyle::borderless`) and never touch a real window.

@@ -1104,3 +1104,20 @@ fn shots_inspect_window() {
         std::fs::write(std::path::Path::new(&dir).join("inspect-picker.png"), lx_core::encode::png_bytes(&out, lx_core::encode::PngEffort::Fast).unwrap()).unwrap();
     }
 }
+
+/// ShareX's Borderless window: a remembered title, and the not-found error.
+#[test]
+#[ignore]
+fn shots_borderless_window() {
+    let mut s = settings();
+    for (name, error, dark) in [("borderless.png", "", true), ("borderless-error.png", "Unable to find a window with the specified title.", false)] {
+        let mut w = crate::borderless::BorderlessWin::sample("Minecraft 1.21.4", error);
+        let h = crate::borderless::height(if error.is_empty() { 0.0 } else { 17.0 });
+        let Some(mut rig) = Rig::new(580.0, h, dark) else { return };
+        let mut out = crate::tools::Out::default();
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| w.show(ui, &mut s, dark, &mut out));
+        }
+        rig.save(name);
+    }
+}
