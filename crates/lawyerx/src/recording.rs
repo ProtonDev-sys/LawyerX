@@ -564,6 +564,9 @@ impl App {
                 let copied = self.settings.task().copy_image && os::clipboard::set_files(std::slice::from_ref(&rec.path));
                 let upload = self.settings.upload_destination().filter(|_| self.settings.task().upload).cloned();
                 self.pending_upload = upload.is_some();
+                if upload.is_some() {
+                    self.uploads_in_flight.borrow_mut().insert(self.capture_seq);
+                }
                 if let Some(services) = &self.services {
                     services.send(Job::AddFile {
                         seq: self.capture_seq,

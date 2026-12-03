@@ -158,7 +158,8 @@ impl AfterWin {
         let goal = initial(&flags, &goals);
         let checked = extras().into_iter().filter(|e| flags.iter().any(|f| f == e)).collect();
         let upload_checked = AFTER_UPLOAD.iter().copied().filter(|f| *f != "CopyURLToClipboard" && upload_flags.iter().any(|x| x == f)).collect();
-        let destination = current.and_then(|c| destinations.iter().position(|d| d == c));
+        // The current uploader, else the first one (Copy URL never goes nowhere).
+        let destination = current.and_then(|c| destinations.iter().position(|d| d == c)).or((!destinations.is_empty()).then_some(0));
         let size = bitmap.as_ref().map(|b| (b.width(), b.height())).unwrap_or((0, 0));
         Self { result: None, goals, goal, recording, checked, upload_checked, copy_url_saved: upload_flags.iter().any(|f| f == "CopyURLToClipboard"), destinations, destination, name, focus_name: true, size, tex: None, bitmap }
     }
@@ -325,7 +326,9 @@ impl AfterWin {
         p.rect_filled(cancel, CornerRadius::same(4), if xr.hovered() { sx.control_hover } else { sx.control });
         p.rect_stroke(cancel, CornerRadius::same(4), Stroke::new(1.0, sx.control_border), StrokeKind::Inside);
         p.text(cancel.center(), Align2::CENTER_CENTER, "Cancel", theme::semibold(13.0), sx.text);
-        let (enter, escape) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+        // Keys belong to an open dropdown first.
+        let popup = ui.ctx().any_popup_open();
+        let (enter, escape) = ui.input(|i| (i.key_pressed(Key::Enter) && !popup, i.key_pressed(Key::Escape) && !popup));
         if kr.clicked() || (enter && self.result.is_none()) {
             self.finish();
         }

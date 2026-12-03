@@ -32,6 +32,8 @@ pub struct AutoCaptureWin {
     fullscreen: bool,
     /// The custom region while Fullscreen is chosen.
     remembered: Option<String>,
+    /// A change not yet written to disk (saved once the pointer is up).
+    dirty: bool,
 }
 
 /// `X: {0}, Y: {1}, Width: {2}, Height: {3}`, or `No region selected`.
@@ -180,6 +182,10 @@ impl AutoCaptureWin {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
         if changed {
+            self.dirty = true;
+        }
+        if self.dirty && !ui.input(|i| i.pointer.any_down()) {
+            self.dirty = false;
             self.requests.push(AutoRequest::Save);
         }
     }

@@ -5,13 +5,12 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 
 ## Summary
 
-- Windows: 5 of 89 ported, 10 more exist in the old look
-- Hotkey tasks: 41 of 85
-- After capture tasks: 14 of 23
+- Windows: 16 of 89 ported, 4 more exist in the old look
+- Hotkey tasks: 44 of 85
+- After capture tasks: 16 of 23
 - After upload tasks: 2 of 6
-- Upload destinations: 2 of 71
 
-## Windows (5 of 89 ported)
+## Windows (16 of 89 ported)
 
 | Window | ShareX project | LawyerX |
 |---|---|---|
@@ -25,8 +24,8 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 | PrintWindow | ShareX.HelpersLib | Missing |
 | DownloaderWindow | ShareX.HelpersLib | Missing |
 | UpdateMessageWindow | ShareX.HelpersLib | Missing |
-| HistoryWindow | ShareX.HistoryLib | Old |
-| ImageHistoryWindow | ShareX.HistoryLib | Old |
+| HistoryWindow | ShareX.HistoryLib | Ported |
+| ImageHistoryWindow | ShareX.HistoryLib | Ported |
 | StatsWindow | ShareX.HistoryLib | Missing |
 | EditorWindow | ShareX.ImageEditor | Old |
 | ImageEffectPackagerWindow | ShareX.ImageEffectsLib | Missing |
@@ -34,7 +33,7 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 | ImageEffectsWindow | ShareX.ImageEffectsLib | Missing |
 | FFmpegOptionsWindow | ShareX.ScreenCaptureLib | Missing |
 | RegionCaptureWindow | ShareX.ScreenCaptureLib | Old |
-| ScreenRecordWindow | ShareX.ScreenCaptureLib | Missing |
+| ScreenRecordWindow | ShareX.ScreenCaptureLib | Ported |
 | ScrollingCaptureRegionWindow | ShareX.ScreenCaptureLib | Missing |
 | ScrollingCaptureWindow | ShareX.ScreenCaptureLib | Old |
 | AnalyzeImageOptionsWindow | ShareX.Tools | Missing |
@@ -78,26 +77,26 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 | ResponseWindow | ShareX.UploadersLib | Missing |
 | TextUploadWindow | ShareX.UploadersLib | Missing |
 | YouTubeVideoOptionsWindow | ShareX.UploadersLib | Missing |
-| AboutWindow | ShareX | Old |
-| ActionsToolbarEditorWindow | ShareX | Missing |
-| ActionsToolbarWindow | ShareX | Missing |
-| AfterCaptureWindow | ShareX | Missing |
+| AboutWindow | ShareX | Ported |
+| ActionsToolbarEditorWindow | ShareX | Ported |
+| ActionsToolbarWindow | ShareX | Ported |
+| AfterCaptureWindow | ShareX | Ported |
 | AfterUploadWindow | ShareX | Missing |
 | ApplicationSettingsWindow | ShareX | Ported |
-| AutoCaptureWindow | ShareX | Missing |
+| AutoCaptureWindow | ShareX | Ported |
 | BeforeUploadWindow | ShareX | Missing |
 | ClipboardUploadWindow | ShareX | Missing |
 | CustomUploaderSettingsWindow | ShareX | Old |
-| DebugLogWindow | ShareX | Old |
+| DebugLogWindow | ShareX | Ported |
 | DisplayDiagnosticsWindow | ShareX | Missing |
 | DragDropUploadWindow | ShareX | Missing |
 | FileExistWindow | ShareX | Missing |
 | HotkeySettingsWindow | ShareX | Ported |
 | IconPackPromptWindow | ShareX | Missing |
 | MainWindow | ShareX | Ported |
-| NotificationWindow | ShareX | Old |
+| NotificationWindow | ShareX | Ported |
 | QuickTaskMenuEditorWindow | ShareX | Missing |
-| ScreenRecorderBarWindow | ShareX | Old |
+| ScreenRecorderBarWindow | ShareX | Ported |
 | ShortenURLWindow | ShareX | Missing |
 | StartScreenWindow | ShareX | Missing |
 | TaskSettingsWindow | ShareX | Ported |
@@ -105,7 +104,7 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 | MultiUploadConfirmationWindow | ShareX | Missing |
 | URLUploadWindow | ShareX | Missing |
 
-## Hotkey tasks (41 of 85)
+## Hotkey tasks (44 of 85)
 
 - [x] FileUpload
 - [ ] FolderUpload
@@ -118,7 +117,7 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 - [ ] StopUploads
 - [x] PrintScreen
 - [x] ActiveWindow
-- [ ] CustomWindow
+- [x] CustomWindow
 - [x] ActiveMonitor
 - [x] RectangleRegion
 - [x] RectangleTransparent
@@ -188,15 +187,15 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 - [x] OpenScreenshotsFolder
 - [x] OpenHistory
 - [x] OpenImageHistory
-- [ ] ToggleActionsToolbar
-- [ ] ToggleTrayMenu
+- [x] ToggleActionsToolbar
+- [x] ToggleTrayMenu
 - [x] ExitShareX
 - [ ] AnimatedGifTrimmer
 
-## After capture tasks (14 of 23)
+## After capture tasks (16 of 23)
 
 - [ ] ShowQuickTaskMenu
-- [ ] ShowAfterCaptureWindow
+- [x] ShowAfterCaptureWindow
 - [x] BeautifyImage
 - [ ] AddImageEffects
 - [x] AnnotateImage
@@ -205,7 +204,7 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 - [x] PinToScreen
 - [ ] SendImageToPrinter
 - [x] SaveImageToFile
-- [ ] SaveImageToFileWithDialog
+- [x] SaveImageToFileWithDialog
 - [x] SaveThumbnailImageToFile
 - [x] PerformActions
 - [x] CopyFileToClipboard
@@ -228,77 +227,7 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 - [x] OpenURL
 - [ ] ShowQRCode
 
-## Upload destinations (2 of 71)
+## Upload destinations (out of scope)
 
-- [ ] AmazonS3
-- [ ] AzureStorage
-- [ ] BackblazeB2
-- [ ] BingVisualSearch
-- [ ] BITLY
-- [ ] Box
-- [ ] Chevereto
-- [x] CustomImageUploader
-- [x] CustomTextUploader
-- [ ] Delicious
-- [ ] Dropbox
-- [ ] Email
-- [ ] Facebook
-- [ ] FirebaseDynamicLinks
-- [ ] Flickr
-- [ ] FTP
-- [ ] Gist
-- [ ] GoogleCloudStorage
-- [ ] GoogleDrive
-- [ ] GoogleImageSearch
-- [ ] Hastebin
-- [ ] ImageShack
-- [ ] ImgFish
-- [ ] Imgur
-- [ ] Immich
-- [ ] ISGD
-- [ ] Kutt
-- [ ] Lambda
-- [ ] LinkedIn
-- [ ] Lithiio
-- [ ] Localhostr
-- [ ] MediaFire
-- [ ] Mega
-- [ ] OneDrive
-- [ ] OneTimeSecret
-- [ ] OwnCloud
-- [ ] Paste_ee
-- [ ] Paste2
-- [ ] Pastebin
-- [ ] Pastie
-- [ ] Photobucket
-- [ ] Pinterest
-- [ ] Plik
-- [ ] Polr
-- [ ] Pomf
-- [ ] PrivateBin
-- [ ] Pushbullet
-- [ ] Puush
-- [ ] QRnet
-- [ ] Reddit
-- [ ] Seafile
-- [ ] SendSpace
-- [ ] SharedFolder
-- [ ] Slexy
-- [ ] Streamable
-- [ ] StumbleUpon
-- [ ] Sul
-- [ ] TINYURL
-- [ ] Transfersh
-- [ ] Tumblr
-- [ ] TURL
-- [ ] TwoGP
-- [ ] Uguu
-- [ ] Upaste
-- [ ] VGD
-- [ ] Vgyme
-- [ ] VK
-- [ ] VURL
-- [ ] YOURLS
-- [ ] YouTube
-- [ ] ZeroWidthShortener
+ShareX's built-in upload services are not ported, by decision. LawyerX uploads through custom uploaders (CustomImageUploader, CustomTextUploader, CustomFileUploader), which work. The other 69 services are not counted toward the goal.
 

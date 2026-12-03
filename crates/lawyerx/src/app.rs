@@ -275,7 +275,9 @@ pub struct App {
     pending_after: Vec<u64>,
     /// The After capture window's choice for the capture delivered next: its hotkey row,
     /// settings, steps and file name.
-    after_override: Option<(Option<usize>, crate::tasksettings::TaskView, crate::settings::Tasks, String)>,
+    after_override: Option<(Option<usize>, crate::tasksettings::TaskView, crate::settings::Tasks, String, bool)>,
+    /// Captures whose upload is still running ("Wait until tasks complete").
+    uploads_in_flight: std::cell::RefCell<std::collections::HashSet<u64>>,
     /// The hotkey row a recording runs for (its settings are the ones the bar edits).
     record_row: Option<usize>,
     /// The setup bar was just confirmed: the next start records at once.
@@ -542,6 +544,7 @@ impl App {
             after_seq: 0,
             pending_after: Vec::new(),
             after_override: None,
+            uploads_in_flight: Default::default(),
             record_row: None,
             setup_passed: false,
             pending_setup_action: None,
@@ -1342,9 +1345,12 @@ impl App {
             return;
         };
         // "Wait until tasks complete": an upload still running puts the capture off a second.
-        if wait && self.pending_upload {
-            self.auto_next = Some(Instant::now() + Duration::from_secs(1));
-            self.auto_run = Some((delay, wait, None));
+        if wait && !self.uploads_in_flight.borrow().is_empty() {
+            let now = Instant::now();
+            self.auto_next = Some(now + Duration::from_secs(1));
+            // Shows 0.0 s at 100 % while it waits.
+            self.auto_run = Some((delay, wait, now.checked_sub(delay)));
+            self.redraw_dialogs();
             return;
         }
         let now = Instant::now();
@@ -1735,6 +1741,7 @@ impl App {
             Outcome::Color(_) | Outcome::Text(_) => {}
             Outcome::Cancelled => {
                 self.active_workflow = None;
+                self.pick_for_auto = false;
                 // A recording's row settings must not reach the next one.
                 self.record_view = None;
                 self.record_row = None;
@@ -1810,11 +1817,8 @@ impl App {
     }
 
     fn deliver(&mut self, capture: Capture, since: Instant) {
-        self.capture_seq += 1;
-        let seq = self.capture_seq;
-        self.last_capture = Some(capture.clone());
-        self.last_capture_at = Some(Instant::now());
-        self.last_capture_rect = Some(capture.rect);
+        // Only this capture is a window capture.
+        let window_capture = std::mem::take(&mut self.window_capture);
         // A workflow's own steps, or the defaults from After capture.
         let after = self.after_override.take();
         let row = match &after {
@@ -1830,23 +1834,28 @@ impl App {
         };
         // ShareX's After capture window comes first (UploadManager.RunImageTask); never for
         // auto capture.
+        // (Before this counts as the latest capture: it may yet be cancelled.)
         if after.is_none() && self.forced_tasks.is_none() && view.after_capture_window {
-            self.ask_after_capture(capture, since, row, workflow.as_ref());
+            self.ask_after_capture(capture, since, row, workflow.as_ref(), window_capture);
             return;
         }
-        let (tasks, name) = match after {
-            Some((_, _, tasks, name)) => (tasks, Some(name).filter(|n| !n.is_empty())),
-            None => (self.forced_tasks.take().unwrap_or_else(|| crate::settings::Tasks::of(&view, self.settings.upload_to.as_deref())), None),
+        self.capture_seq += 1;
+        let seq = self.capture_seq;
+        self.last_capture = Some(capture.clone());
+        self.last_capture_at = Some(Instant::now());
+        self.last_capture_rect = Some(capture.rect);
+        let (tasks, name, window_capture) = match after {
+            Some((_, _, tasks, name, window)) => (tasks, Some(name).filter(|n| !n.is_empty()), window),
+            None => (self.forced_tasks.take().unwrap_or_else(|| crate::settings::Tasks::of(&view, self.settings.upload_to.as_deref())), None, window_capture),
         };
         let mut format = self.settings.format_of(&view);
-        // The name typed in the After capture window.
-        if let Some(n) = name {
-            format.pattern = n;
-            self.window_capture = false;
-        }
         // ShareX names window captures with their own pattern ("%pn_%ra{10}").
-        if std::mem::take(&mut self.window_capture) && !view.name_pattern_window.trim().is_empty() {
+        if window_capture && !view.name_pattern_window.trim().is_empty() {
             format.pattern = view.name_pattern_window.clone();
+        }
+        // The name typed in the After capture window, taken as it is ('%' is not a pattern).
+        if let Some(n) = name {
+            format.pattern = n.replace('%', "%%");
         }
         // A capture with a window title goes in the window sub folder, when one is set
         // (TaskHelpers.GetScreenshotsFolder).
@@ -1896,6 +1905,9 @@ impl App {
         // With a save dialog or actions, the file steps wait for the file those leave.
         if tasks.save_as || tasks.save && !tasks.actions.is_empty() {
             self.actions_pending.insert(seq);
+        }
+        if upload.is_some() {
+            self.uploads_in_flight.borrow_mut().insert(seq);
         }
         if let Some(services) = &self.services {
             services.send(Job::Add {
@@ -1986,6 +1998,9 @@ impl App {
         // Row numbers changed: what was saved for a row must not land in another.
         self.record_row = None;
         self.forget_setup_row();
+        for a in self.afters.values_mut() {
+            a.row = None;
+        }
     }
 
     /// The settings of the capture under way: its hotkey row's, or the defaults.
@@ -3670,7 +3685,6 @@ impl App {
                         A::Stop => self.stop_auto_capture(),
                         A::SelectRegion => {
                             self.pick_for_auto = true;
-                            self.custom_region_for = None;
                             self.pending_pick_region = true;
                             let _ = self.proxy.send_event(UserEvent::Wake);
                         }
@@ -3857,9 +3871,20 @@ impl App {
         }
     }
 
-    fn service(&self, job: Job) {        if let Some(s) = &self.services {
+    fn service(&self, job: Job) {
+        self.track_upload(&job);
+        if let Some(s) = &self.services {
             s.send(job);
         }
+    }
+
+    /// Notes a job that uploads, until its result comes back.
+    fn track_upload(&self, job: &Job) {
+        let seq = match job {
+            Job::Add { seq, upload: Some(_), .. } | Job::AddFile { seq, upload: Some(_), .. } | Job::UploadBytes { seq, .. } => *seq,
+            _ => return,
+        };
+        self.uploads_in_flight.borrow_mut().insert(seq);
     }
 
     /// Recomputes dark or light from settings (and the system, when following it) and
@@ -4012,6 +4037,7 @@ impl App {
                 self.redraw_dialogs();
             }
             Reply::Uploaded { seq, destination, result } => {
+                self.uploads_in_flight.borrow_mut().remove(&seq);
                 let ok = result.is_ok();
                 if let Some(p) = self.delete_after_upload.remove(&seq) {
                     if let Err(e) = std::fs::remove_file(&p) {
@@ -4605,7 +4631,6 @@ impl ApplicationHandler<UserEvent> for App {
             // Minimising the Auto capture window hides it to the tray when that is set.
             WindowEvent::Resized(_) if win.kind == WinKind::Dialog(Dialog::AutoCapture) && win.window.is_minimized() == Some(true) && self.settings.app_doc().bool("AutoCaptureMinimizeToTray") => {
                 win.window.set_visible(false);
-                win.window.set_minimized(false);
             }
             WindowEvent::Moved(_) if win.kind == WinKind::ActionsBar => {
                 self.clamp_actions_bar();
@@ -4853,22 +4878,25 @@ struct PendingAfter {
     row: Option<usize>,
     /// The task's settings (the hotkey's own, or the defaults), changed on Continue.
     doc: crate::tasksettings::TaskDoc,
+    /// A window capture (named with the window pattern).
+    window: bool,
 }
 
 impl App {
     /// Opens the After capture window for this capture (TaskHelpers.ShowAfterCaptureWindow).
-    fn ask_after_capture(&mut self, capture: Capture, since: Instant, row: Option<usize>, workflow: Option<&crate::settings::Workflow>) {
+    fn ask_after_capture(&mut self, capture: Capture, since: Instant, row: Option<usize>, workflow: Option<&crate::settings::Workflow>, window: bool) {
         let doc = workflow.filter(|w| w.custom()).map(|w| self.settings.row_doc(w)).unwrap_or_else(|| self.settings.task_doc().clone());
         let flags: Vec<String> = doc.flags("AfterCaptureJob").into_iter().map(String::from).collect();
         let upload: Vec<String> = doc.flags("AfterUploadJob").into_iter().map(String::from).collect();
         let destinations: Vec<String> = self.settings.destinations.iter().map(|d| d.name.clone()).collect();
         let view = crate::tasksettings::TaskView::of(&doc);
-        let full = pipeline::name_from_pattern(&self.settings.format_of(&view).pattern, chrono::Local::now(), &capture.app, &capture.title, "x");
+        let pattern = if window && !view.name_pattern_window.trim().is_empty() { view.name_pattern_window.clone() } else { self.settings.format_of(&view).pattern };
+        let full = pipeline::name_from_pattern(&pattern, chrono::Local::now(), &capture.app, &capture.title, "x");
         let name = full.strip_suffix(".x").unwrap_or(&full).to_string();
         let ui = crate::aftercapture::AfterWin::new(Some(capture.bitmap.clone()), false, flags, upload, destinations, self.settings.upload_to.as_deref(), name);
         self.after_seq += 1;
         let id = self.after_seq;
-        self.afters.insert(id, PendingAfter { ui, capture, since, row, doc });
+        self.afters.insert(id, PendingAfter { ui, capture, since, row, doc, window });
         self.pending_after.push(id);
         let _ = self.proxy.send_event(UserEvent::Wake);
     }
@@ -4884,7 +4912,7 @@ impl App {
                 let view = crate::tasksettings::TaskView::of(&a.doc);
                 let dest = destination.or_else(|| self.settings.upload_to.clone());
                 let tasks = crate::settings::Tasks::of(&view, dest.as_deref());
-                self.after_override = Some((a.row, view, tasks, name));
+                self.after_override = Some((a.row, view, tasks, name, a.window));
                 self.deliver(a.capture, a.since);
             }
             Some(crate::aftercapture::AfterResult::CopyImage) => {
