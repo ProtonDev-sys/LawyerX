@@ -3192,10 +3192,16 @@ impl App {
             self.dialogs.refresh();
         }
         self.dialogs.hotkey_errors = self.hotkey_errors.clone();
+        if let (Dialog::Tool(t), Some(gfx)) = (d, self.gfx.as_ref()) {
+            self.dialogs.tools.opening(t, &gfx.monitors(), &self.settings);
+        }
         let (w, h) = dialogs::size(d);
         if let Some(id) = self.open_app_window(el, WinKind::Dialog(d), dialogs::title(d), (w, h), dialogs::min_size(d)) {
-            if matches!(d, Dialog::Tool(t) if t.covers_monitor()) {
-                self.cover_monitor(id);
+            if let Some(c) = match d {
+                Dialog::Tool(t) => t.cover(),
+                _ => None,
+            } {
+                self.cover(id, c == crate::tools::Cover::Desktop);
             }
             self.show_new(id);
         }
@@ -3225,16 +3231,19 @@ impl App {
         self.dialogs.tools.inspect.start_pick(overlay, top_level);
     }
 
-    /// Makes a window borderless, topmost and out of the taskbar over its whole monitor.
-    fn cover_monitor(&self, id: WindowId) {
+    /// Makes a window borderless, topmost and out of the taskbar over its whole monitor, or over
+    /// every monitor.
+    fn cover(&self, id: WindowId, desktop: bool) {
         let Some(w) = self.wins.get(&id) else { return };
-        let Some(m) = w.monitor.clone() else { return };
+        let rect = if desktop { self.gfx.as_ref().and_then(|g| g.monitors().into_iter().map(|m| m.rect).reduce(|a, b| a.union(&b))) } else { w.monitor.as_ref().map(|m| m.rect) };
+        let Some(r) = rect else { return };
         use winit::platform::windows::WindowExtWindows;
         w.window.set_decorations(false);
         w.window.set_skip_taskbar(true);
         w.window.set_window_level(WindowLevel::AlwaysOnTop);
-        w.window.set_outer_position(PhysicalPosition::new(m.rect.x, m.rect.y));
-        let _ = w.window.request_inner_size(PhysicalSize::new(m.rect.w as u32, m.rect.h as u32));
+        w.window.set_min_inner_size(None::<PhysicalSize<u32>>);
+        w.window.set_outer_position(PhysicalPosition::new(r.x, r.y));
+        let _ = w.window.request_inner_size(PhysicalSize::new(r.w as u32, r.h as u32));
     }
 
     fn handle_requests(&mut self, requests: Vec<mainwin::Request>, from_main: bool) {

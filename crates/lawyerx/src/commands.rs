@@ -230,7 +230,7 @@ impl Builder {
                 self.item("measure", "Measure...", Cmd::Ruler),
                 Self::soon("mouse-highlighter", "Mouse highlighter..."),
                 self.item("pin", "Pin to screen...", Cmd::PinRegion),
-                Self::soon("ruler", "Ruler..."),
+                self.item("ruler", "Ruler...", Cmd::Dialog(Dialog::Tool(Tool::ClassicRuler))),
                 self.item("screen-color-picker", "Screen color picker...", Cmd::ScreenColorPicker),
             ]),
             ("Images", vec![

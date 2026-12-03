@@ -183,6 +183,7 @@ impl Job {
             Job::NetworkMonitor => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::NetworkMonitor)),
             Job::InspectWindow => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::InspectWindow)),
             Job::BorderlessWindow => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::BorderlessWindow)),
+            Job::ClassicRuler => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::ClassicRuler)),
             Job::ActiveWindowBorderless => Cmd::ActiveWindowBorderless,
             Job::ExitShareX => Cmd::Exit,
             _ => return None,

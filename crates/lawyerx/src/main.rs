@@ -13,6 +13,7 @@ mod app;
 mod appsettings;
 mod appwin;
 mod bind;
+mod classicruler;
 mod borderless;
 mod colors;
 mod clipview;

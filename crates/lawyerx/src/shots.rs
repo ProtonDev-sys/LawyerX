@@ -1121,3 +1121,19 @@ fn shots_borderless_window() {
         rig.save(name);
     }
 }
+
+/// ShareX's classic ruler over a made-up screen: a rectangle being measured, and hovering.
+#[test]
+#[ignore]
+fn shots_classic_ruler() {
+    use lx_core::{Point, Rect};
+    for (name, sel, pointer) in [("classic-ruler.png", Some(Rect::new(300, 160, 520, 300)), Point::new(980, 520)), ("classic-ruler-pointer.png", None, Point::new(400, 300))] {
+        let Some(mut rig) = Rig::new(1280.0, 720.0, true) else { return };
+        let mut w = crate::classicruler::ClassicRulerWin::sample(fake_window(1280, 720, [0x30, 0x90, 0xE0, 255]), sel, pointer);
+        let mut out = crate::tools::Out::default();
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| w.show(ui, true, &mut out));
+        }
+        rig.save(name);
+    }
+}

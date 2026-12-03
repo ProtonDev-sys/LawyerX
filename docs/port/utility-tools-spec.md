@@ -490,3 +490,56 @@ Tools > Borderless window...; the `ActiveWindowBorderless` task toggles the fore
 - The search's second step looks at visible, unowned top-level windows in z-order, which is what .NET's
   `Process.MainWindowHandle` resolves to in practice.
 - Tests check the style change (`lx_core::winstyle::borderless`) and never touch a real window.
+
+## 9. Classic ruler
+
+Files: `ClassicRuler/ClassicRulerWindow.axaml` (`CRW.axaml`), `.axaml.cs` (`CRW.cs`), `ClassicRulerOptions.cs`,
+`ShareX.Tools/Controls/ClassicRulerOverlayControl.cs` (`CROC`). Opened by `TaskHelpers.OpenClassicRuler`
+(`ShareX/TaskHelpers.cs:1971-2006`) for the `ClassicRuler` hotkey task and Tools > Ruler... (the `ruler` icon; the
+`measure` icon's "Measure..." is the newer RulerWindow, `OpenRuler`). Options come from the task's region capture
+options: ShowInfo, UseCustomInfoText, CustomInfoText, ShowMagnifier, UseSquareMagnifier, MagnifierSize,
+MagnifierPixelCount, BackgroundDimStrength, DimAllExceptSelection, ShowCenterCrosshair, ShowScreenCrosshair, and
+DetectWindows / DetectControls for the window outlines.
+
+### 9.1 Window
+
+- Title "ShareX - Ruler"; no decorations, not resizable, not in the taskbar, topmost, black background
+  (`CRW.axaml:6-11`). Before it shows it captures every monitor as one screenshot and covers the whole desktop;
+  content is laid out in physical pixels (`CRW.cs:66-95`). Windows (and controls) are listed on a worker, topmost
+  first, for outlining.
+- Keys are ignored for 500 ms after opening. Ctrl+C copies the measurement; Escape closes on its release; other keys
+  go to the control (`CRW.cs:153-180`).
+
+### 9.2 Interaction (`CROC`)
+
+- Left press: on a handle (15 DIP circles at the corners and edge middles) resizes, inside the rectangle moves,
+  elsewhere starts a new one (a click without dragging 4 px takes the hovered window's rectangle). While drawing,
+  Shift keeps it square (on screen), Ctrl moves it. Right press while drawing cancels the new rectangle; a right
+  click inside the rectangle removes it, elsewhere closes the ruler.
+- Keys: arrows move the pointer (no rectangle) or the rectangle; Ctrl resizes from the bottom right, Alt from the top
+  left; Shift moves 10 px; Delete removes the rectangle.
+- With no rectangle the topmost detected window under the pointer is outlined.
+
+### 9.3 Drawing (`CROC` `Render`)
+
+- The screenshot at 1:1; the dim (BackgroundDimStrength %, black) except over the rectangle (or the hovered window
+  unless DimAllExceptSelection).
+- The rectangle: a 1 px accent outline through its outer pixels with 5/5 dashes in the halo colour (black or white,
+  whichever contrasts with the accent) at alpha 230; ticks of 5 px every 10 px and 15 px every 100 px on every edge;
+  the centre crosshair (21 px, halo then accent offset by one) when ShowCenterCrosshair; white handles with a soft
+  shadow when not drawing.
+- The measurement card below the rectangle (8 DIP gap), else above it, kept on its monitor: "X: {x} | Y: {y} | Right:
+  {r} | Bottom: {b}", "Width: {w} px | Height: {h} px | Area: {a} px | Perimeter: {p} px", "Distance: {d:0.00} px |
+  Angle: {a:0.00}°" (corner to corner). Cards: `Background.Main`, 1 px `Border`, radius 5, padding 7,4, 12 SemiBold
+  `Text`.
+- At the pointer (18 DIP away, flipped to stay on its monitor): the magnifier (MagnifierSize 50-500 DIP,
+  MagnifierPixelCount 3-35 made odd; white outer ring, black inner ring, round unless square, accent bands at 75/255
+  through the centre row and column, a 75/255 black grid, the centre pixel outlined black then white) over the
+  pointer card ("X: {x} Y: {y}", or with custom info its codes, or "RGB / Hex / X Y" when the custom text is empty),
+  10 DIP apart. The screen crosshair (ant lines with a 5 px gap at the pointer) when ShowScreenCrosshair.
+
+### 9.4 LawyerX
+
+- The window is a tool dialog made borderless, topmost and out of the taskbar over every monitor; the screen is
+  captured with GDI before it opens. Windows are found with the region capture's window list (`snap_rects`).
+- The magnifier is drawn pixel by pixel on the CPU (as Avalonia draws it with its pixel grid), the rest with egui.

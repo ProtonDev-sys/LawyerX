@@ -17,12 +17,25 @@ pub enum Tool {
     NetworkMonitor,
     InspectWindow,
     BorderlessWindow,
+    ClassicRuler,
+}
+
+/// What a borderless, topmost tool window covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cover {
+    /// The monitor under the pointer (MonitorTestWindow).
+    Monitor,
+    /// Every monitor (ClassicRulerWindow).
+    Desktop,
 }
 
 impl Tool {
-    /// A borderless, topmost window over the monitor under the pointer (MonitorTestWindow).
-    pub fn covers_monitor(self) -> bool {
-        self == Tool::MonitorTest
+    pub fn cover(self) -> Option<Cover> {
+        match self {
+            Tool::MonitorTest => Some(Cover::Monitor),
+            Tool::ClassicRuler => Some(Cover::Desktop),
+            _ => None,
+        }
     }
 
     /// The window title (ShareX's, with LawyerX's name).
@@ -35,6 +48,7 @@ impl Tool {
             Tool::NetworkMonitor => "LawyerX - Network Monitor",
             Tool::InspectWindow => "LawyerX - Inspect Window",
             Tool::BorderlessWindow => "LawyerX - Borderless Window",
+            Tool::ClassicRuler => "LawyerX - Ruler",
         }
     }
 
@@ -48,6 +62,7 @@ impl Tool {
             Tool::NetworkMonitor => (1080.0, 760.0),
             Tool::InspectWindow => (940.0, 650.0),
             Tool::BorderlessWindow => (580.0, crate::borderless::height(0.0)),
+            Tool::ClassicRuler => (800.0, 600.0),
         }
     }
 
@@ -61,6 +76,7 @@ impl Tool {
             Tool::NetworkMonitor => (840.0, 620.0),
             Tool::InspectWindow => (800.0, 540.0),
             Tool::BorderlessWindow => (580.0, crate::borderless::height(0.0)),
+            Tool::ClassicRuler => (100.0, 100.0),
         }
     }
 }
@@ -132,6 +148,7 @@ pub struct Tools {
     monitortest: crate::monitortest::MonitorTestWin,
     netmon: crate::netmon::NetMonWin,
     borderless: crate::borderless::BorderlessWin,
+    ruler: crate::classicruler::ClassicRulerWin,
 }
 
 impl Tools {
@@ -145,6 +162,7 @@ impl Tools {
             Tool::NetworkMonitor => self.netmon.show(ui, dark, &mut out),
             Tool::InspectWindow => self.inspect.show(ui, dark, &mut out),
             Tool::BorderlessWindow => self.borderless.show(ui, s, dark, &mut out),
+            Tool::ClassicRuler => self.ruler.show(ui, dark, &mut out),
         }
         requests.append(&mut out.requests);
     }
@@ -159,6 +177,16 @@ impl Tools {
             Tool::NetworkMonitor => self.netmon = Default::default(),
             Tool::InspectWindow => self.inspect = Default::default(),
             Tool::BorderlessWindow => self.borderless = Default::default(),
+            Tool::ClassicRuler => self.ruler = Default::default(),
+        }
+    }
+
+    /// A tool window is about to open: what it needs from before it shows (the classic ruler's
+    /// frozen screen).
+    pub fn opening(&mut self, tool: Tool, monitors: &[lx_platform::MonitorInfo], s: &Settings) {
+        if tool == Tool::ClassicRuler {
+            self.ruler = Default::default();
+            self.ruler.prepare(monitors, crate::overlay::RegionOpts::of(s.task_doc()), None);
         }
     }
 
