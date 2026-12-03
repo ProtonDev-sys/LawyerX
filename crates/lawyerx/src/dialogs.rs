@@ -45,7 +45,7 @@ pub fn size(d: Dialog) -> (f32, f32) {
         Dialog::CustomUploaders => (680.0, 420.0),
         Dialog::History => (1300.0, 700.0),
         Dialog::ImageHistory => (1100.0, 720.0),
-        Dialog::About => (460.0, 340.0),
+        Dialog::About => (920.0, 540.0),
         Dialog::DebugLog => (850.0, 600.0),
         Dialog::ImportShareX => (640.0, 600.0),
     }
@@ -86,6 +86,7 @@ pub struct Dialogs {
     pub imagehistorywin: crate::historywin::HistoryWin,
     pub image_history_title: String,
     debuglog: crate::debuglog::DebugLogWin,
+    aboutwin: crate::about::AboutWin,
     selected_uploader: Option<usize>,
 }
 
@@ -157,6 +158,7 @@ impl Dialogs {
             history_title: String::new(),
             imagehistorywin: crate::historywin::HistoryWin::new_images(),
             debuglog: Default::default(),
+            aboutwin: Default::default(),
             image_history_title: String::new(),
             selected_uploader: None,
         }
@@ -200,6 +202,8 @@ impl Dialogs {
                 self.image_history_title.clear();
             }
             Dialog::DebugLog => self.debuglog = Default::default(),
+            // The clicker is never saved: a new game with every window.
+            Dialog::About => self.aboutwin = Default::default(),
             Dialog::History => {
                 // A new window each time, as ShareX.
                 self.historywin = crate::historywin::HistoryWin::new();
@@ -259,7 +263,15 @@ impl Dialogs {
                 self.imagehistorywin.show(ui, gpu, s, dark);
                 self.history_requests(true);
             }
-            Dialog::About => self.about(ui, full, &p),
+            Dialog::About => {
+                self.aboutwin.show(ui, dark);
+                for r in std::mem::take(&mut self.aboutwin.requests) {
+                    self.requests.push(match r {
+                        crate::about::AboutRequest::OpenUrl(u) => Request::OpenPath(u),
+                        crate::about::AboutRequest::Close => Request::CloseDialog(Dialog::About),
+                    });
+                }
+            }
             Dialog::DebugLog => {
                 self.debuglog.show(ui, dark);
                 for r in std::mem::take(&mut self.debuglog.requests) {
@@ -999,34 +1011,6 @@ impl Dialogs {
         }
         if changed {
             self.requests.push(Request::SaveSettings);
-        }
-    }
-
-    // ---- About ----
-
-    fn about(&mut self, ui: &mut egui::Ui, full: ERect, p: &Palette) {
-        let c = pos2(full.center().x, full.min.y + 60.0);
-        let tile = ERect::from_center_size(c, vec2(56.0, 56.0));
-        ui.painter().rect_filled(tile, CornerRadius::same(12), Color32::from_rgb(0x16, 0x18, 0x1B));
-        let u = |fx: f32, fy: f32| pos2(tile.min.x + fx * 56.0, tile.min.y + fy * 56.0);
-        ui.painter().rect_filled(ERect::from_min_max(u(0.24, 0.22), u(0.38, 0.76)), 0.0, Color32::from_rgb(0xF2, 0xC2, 0x30));
-        ui.painter().rect_filled(ERect::from_min_max(u(0.24, 0.62), u(0.70, 0.76)), 0.0, Color32::from_rgb(0xF2, 0xC2, 0x30));
-        ui.painter().rect_filled(ERect::from_min_max(u(0.52, 0.24), u(0.76, 0.32)), 0.0, Color32::from_rgb(0xEC, 0xED, 0xEE));
-        ui.painter().rect_filled(ERect::from_min_max(u(0.68, 0.24), u(0.76, 0.48)), 0.0, Color32::from_rgb(0xEC, 0xED, 0xEE));
-        ui.painter().text(pos2(c.x, tile.max.y + 22.0), Align2::CENTER_CENTER, format!("LawyerX {}", env!("CARGO_PKG_VERSION")), theme::semibold(18.0), p.text);
-        let lines = [
-            "Fast, local-first screen capture. MIT licence.",
-            "",
-            "Icons: ShareX icon set (CC BY 3.0), in the style of Fugue Icons",
-            "by Yusuke Kamiyamane. Interface modelled on ShareX.",
-            "Not affiliated with or endorsed by the ShareX project.",
-            "",
-            "Built with Rust, egui, windows-rs, resvg and SQLite.",
-        ];
-        let mut y = tile.max.y + 52.0;
-        for l in lines {
-            ui.painter().text(pos2(c.x, y), Align2::CENTER_CENTER, l, theme::ui(12.5), p.dim);
-            y += 18.0;
         }
     }
 }

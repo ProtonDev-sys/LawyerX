@@ -927,3 +927,23 @@ fn shots_debug_log_window() {
     }
     rig.save("debug-log-upload.png");
 }
+
+/// ShareX's About window, then its clicker game with the store open.
+#[test]
+#[ignore]
+fn shots_about_window() {
+    let Some(mut rig) = Rig::new(920.0, 540.0, true) else { return };
+    let mut w = crate::about::AboutWin::default();
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.show(ui, true));
+    }
+    rig.save("about.png");
+    w.click_for_test(140);
+    // A real press on the logo too, for the effects.
+    let at = pos2(150.0, 150.0);
+    let press = |down| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: down, modifiers: egui::Modifiers::NONE };
+    for events in [vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)], vec![], vec![]] {
+        rig.frame(events, |ui, _| w.show(ui, true));
+    }
+    rig.save("about-clicker.png");
+}

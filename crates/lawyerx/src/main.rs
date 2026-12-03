@@ -7,6 +7,7 @@
 #![allow(clippy::chunks_exact_to_as_chunks, clippy::too_many_arguments)]
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod about;
 mod actionedit;
 mod app;
 mod appsettings;
