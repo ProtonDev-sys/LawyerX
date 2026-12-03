@@ -381,11 +381,10 @@ impl App {
                         upload,
                     });
                 }
-                self.show_toast(el, capture, copied);
-                if let Some(t) = self.toast.as_mut() {
+                self.show_toast_with(el, capture, copied, |t| {
                     t.saved = Some(rec.path.clone());
                     t.video = Some((rec.path, rec.duration, rec.gif));
-                }
+                });
             }
             Err(message) => {
                 log::error!("recording failed: {message}");

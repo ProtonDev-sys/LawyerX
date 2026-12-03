@@ -1187,9 +1187,11 @@ impl App {
         if !self.ready || self.overlay.is_some() {
             return;
         }
-        self.auto_hide_toast();
         // ShareX's "Screenshot delay" applies to every screenshot, hotkeys included.
         let screenshot = matches!(action, Action::Region | Action::Fullscreen | Action::ActiveWindow | Action::LastRegion);
+        if screenshot || matches!(action, Action::Record | Action::RecordGif) {
+            self.auto_hide_toast();
+        }
         let delay = self.settings.task().delay_s;
         if screenshot && delay > 0.0 {
             self.pending_delayed = Some((Delayed::Capture(Cmd::Capture(action)), Instant::now() + Duration::from_secs_f32(delay)));
@@ -1739,7 +1741,7 @@ impl App {
         if !capture.title.is_empty() && !self.settings.app().sub_folder_window.trim().is_empty() {
             format.sub_folder = self.settings.app().sub_folder_window.clone();
         }
-        self.toast_config = Some(view.toast.clone());
+        self.toast_config = view.show_card.then(|| view.toast.clone());
         let mut capture = capture;
         if tasks.beautify {
             // The result must still fit in one texture (editor, pins); padding shrinks if needed.
@@ -2545,16 +2547,24 @@ impl App {
     }
 
     /// The toast for a finished capture, with that task's settings.
-    fn show_toast(&mut self, el: &ActiveEventLoop, capture: Capture, copied: bool) {
+    fn show_toast(&mut self, el: &ActiveEventLoop, capture: Capture, copied: bool) -> bool {
+        self.show_toast_with(el, capture, copied, |_| {})
+    }
+
+    /// Shows a capture's toast after `fill` sets its details; false when it did not show.
+    fn show_toast_with(&mut self, el: &ActiveEventLoop, capture: Capture, copied: bool, fill: impl FnOnce(&mut Toast)) -> bool {
         let config = self.toast_config.take().unwrap_or_else(|| self.default_toast_config());
         if config.off_on_fullscreen && wins::foreground_is_fullscreen() {
             self.pending_upload = false;
-            return;
+            return false;
         }
         let mut t = Toast::new(Some(capture), config, self.capture_seq);
         t.copied = copied;
         t.uploading = std::mem::take(&mut self.pending_upload);
+        fill(&mut t);
+        let seq = t.seq;
         self.present_toast(el, t);
+        self.toast.as_ref().is_some_and(|t| t.seq == seq)
     }
 
     /// A message card (no image).
@@ -2563,7 +2573,11 @@ impl App {
         if let Some(d) = duration {
             config.duration = d;
         }
-        let mut t = Toast::new(None, config, self.capture_seq);
+        // ShowNotificationTip sets no click actions; no capture reply may match it.
+        config.left = toast::ClickAction::CloseNotification;
+        config.right = toast::ClickAction::CloseNotification;
+        config.middle = toast::ClickAction::CloseNotification;
+        let mut t = Toast::new(None, config, u64::MAX);
         t.title = title.into();
         t.message = Some(message);
         self.present_toast(el, t);
@@ -2576,8 +2590,12 @@ impl App {
 
     /// A failed task (TaskManager.cs:239-243): its error for 5 seconds, unless full screen.
     fn show_error_toast(&mut self, el: &ActiveEventLoop, msg: String) {
+        // A toast still waiting on this upload or save must not stay held open.
+        if let Some(t) = self.toast.as_mut() {
+            t.uploading = false;
+        }
         let config = self.default_toast_config();
-        if config.off_on_fullscreen && wins::foreground_is_fullscreen() {
+        if !self.settings.task().show_card || (config.off_on_fullscreen && wins::foreground_is_fullscreen()) {
             return;
         }
         self.show_message_toast(el, "LawyerX - Error", msg, Some(5.0));
@@ -2589,12 +2607,11 @@ impl App {
             Ok(text) => {
                 let copied = os::clipboard::set_text(&text);
                 self.capture_seq += 1;
-                self.show_toast(el, capture, false);
-                if let Some(t) = self.toast.as_mut() {
-                    t.link = Some(text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("  ·  "));
+                let shown = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("  ·  ");
+                self.show_toast_with(el, capture, false, |t| {
+                    t.link = Some(shown);
                     t.link_copied = copied;
-                }
-                self.redraw_toast();
+                });
             }
             Err(e) => self.show_error_toast(el, e),
         }
@@ -2614,7 +2631,7 @@ impl App {
                 monitors.iter().find(|m| m.rect.contains(c)).cloned().or(primary)
             }
             toast::MonitorChoice::Primary => primary,
-            toast::MonitorChoice::Specific(name) => monitors.iter().find(|m| &m.id == name).cloned().or(primary),
+            toast::MonitorChoice::Specific(name) => monitors.iter().find(|m| m.id.eq_ignore_ascii_case(name)).cloned().or(primary),
         };
         let Some(m) = m else { return };
         let device = gfx.device_index_for_monitor(&m.id);
@@ -2755,7 +2772,6 @@ impl App {
                 // The fade starts over once the pointer is away (toast_tick).
                 if let Some(t) = self.toast.as_mut() {
                     t.fade_from = None;
-                    t.shown_at = t.shown_at.min(Instant::now());
                 }
             }
             toast::Action::Run(a) => {
@@ -2783,13 +2799,16 @@ impl App {
     /// NW.cs:725-743: what each toast action does.
     fn run_toast_job(&mut self, job: ToastJob) {
         use toast::ClickAction as C;
+        // The file when there is one (it may have changed since), else the image in memory.
         let image = || -> Option<Capture> {
-            job.capture.clone().or_else(|| {
-                let p = job.file.as_ref()?;
-                let b = os::image::load(p).ok()?;
-                let rect = Rect::new(0, 0, b.width() as i32, b.height() as i32);
-                Some(Capture { bitmap: Arc::new(b), rect, app: String::new(), title: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() })
-            })
+            match job.file.as_ref() {
+                Some(p) => {
+                    let b = os::image::load(p).ok()?;
+                    let rect = Rect::new(0, 0, b.width() as i32, b.height() as i32);
+                    Some(Capture { bitmap: Arc::new(b), rect, app: String::new(), title: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() })
+                }
+                None => job.capture.clone(),
+            }
         };
         match job.action {
             C::CloseNotification => {}
@@ -2908,6 +2927,10 @@ impl App {
             toast::Phase::Fading(a) => {
                 wins::set_window_alpha(hwnd, a);
                 self.toast_next = Some(now + Duration::from_millis(16));
+                if !was_fading {
+                    // Present once more with the layered style on.
+                    win.window.request_redraw();
+                }
             }
             toast::Phase::Close => {
                 self.hide_toast();
@@ -3793,6 +3816,9 @@ impl App {
                                 t.shown_at = Instant::now();
                                 t.fade_from = None;
                             }
+                            if let Some(w) = self.toast_window().and_then(|id| self.wins.get(&id)) {
+                                wins::set_window_alpha(hwnd_of(&w.window).0 as isize, 1.0);
+                            }
                             self.redraw_toast();
                         }
                         Err(_) => self.show_error_toast(el, format!("Upload to {destination} failed")),
@@ -4426,15 +4452,8 @@ impl ApplicationHandler<UserEvent> for App {
         if self.toast_next.is_some_and(|at| at <= now) {
             self.toast_tick();
         }
-        if let Some((_, _, at)) = &self.pending_record_at {
-            if *at <= now {
-                let _ = self.proxy.send_event(UserEvent::Wake);
-            } else {
-                next = Some(next.map_or(*at, |n: Instant| n.min(*at)));
-            }
-        }
-        if let Some(at) = self.toast_next {
-            next = Some(at);
+        if self.pending_record_at.as_ref().is_some_and(|(_, _, at)| *at <= now) {
+            let _ = self.proxy.send_event(UserEvent::Wake);
         }
         // Recording a shortcut gives up after 20 s without a key; wake for that.
         if let Some(t) = self.keyrec_since {
@@ -4517,6 +4536,11 @@ impl ApplicationHandler<UserEvent> for App {
                     next = Some(next.map_or(at, |n| n.min(at)));
                 }
             }
+        }
+        // The toast's timers and a delayed recording start (merged last, so nothing above
+        // replaces them).
+        for at in [self.toast_next, self.pending_record_at.as_ref().map(|(_, _, at)| *at).filter(|at| *at > now)].into_iter().flatten() {
+            next = Some(next.map_or(at, |n: Instant| n.min(at)));
         }
         el.set_control_flow(match next {
             Some(at) => ControlFlow::WaitUntil(at),

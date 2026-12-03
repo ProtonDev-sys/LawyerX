@@ -877,15 +877,18 @@ pub fn set_window_alpha(hwnd: isize, alpha: f32) {
 
 /// Moves a file to the Recycle Bin (never deletes it for good). False if it could not.
 pub fn recycle(path: &std::path::Path) -> bool {
-    use windows::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW};
-    // A double-NUL-terminated list of one path.
+    use windows::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW};
+    // The Recycle Bin needs a full path. A double-NUL-terminated list of one path.
+    let Ok(path) = std::path::absolute(path) else { return false };
     let mut from: Vec<u16> = path.as_os_str().encode_wide_lossy();
     from.push(0);
     from.push(0);
     let mut op = SHFILEOPSTRUCTW {
         wFunc: FO_DELETE,
         pFrom: windows::core::PCWSTR(from.as_ptr()),
-        fFlags: (FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0 | FOF_NOERRORUI.0 | FOF_SILENT.0) as u16,
+        // WANTNUKEWARNING: where the file cannot go to the Recycle Bin (a network share, a
+        // drive without one), Windows asks before deleting it for good.
+        fFlags: (FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0 | FOF_WANTNUKEWARNING.0 | FOF_NOERRORUI.0 | FOF_SILENT.0) as u16,
         ..Default::default()
     };
     // SAFETY: `from` outlives the call and is double-NUL terminated as SHFileOperation needs.
@@ -896,7 +899,7 @@ pub fn recycle(path: &std::path::Path) -> bool {
 pub fn ask_yes_no(title: &str, text: &str) -> bool {
     let t: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
     let m: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-    unsafe { MessageBoxW(None, windows::core::PCWSTR(m.as_ptr()), windows::core::PCWSTR(t.as_ptr()), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST) == IDYES }
+    unsafe { MessageBoxW(None, windows::core::PCWSTR(m.as_ptr()), windows::core::PCWSTR(t.as_ptr()), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES }
 }
 
 /// The foreground window covers its whole monitor (a game or video), and is not the desktop.
@@ -913,10 +916,10 @@ pub fn foreground_is_fullscreen() -> bool {
         if class == "WorkerW" || class == "Progman" {
             return false;
         }
-        let mut r = RECT::default();
-        if GetWindowRect(hwnd, &mut r).is_err() {
-            return false;
-        }
+        // The visible frame (DWM), not the window rect with its invisible resize borders, or
+        // a maximised window would count as full screen.
+        let Some(f) = frame_bounds(hwnd) else { return false };
+        let r = RECT { left: f.x, top: f.y, right: f.right(), bottom: f.bottom() };
         let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         if !GetMonitorInfoW(mon, &mut info).as_bool() {

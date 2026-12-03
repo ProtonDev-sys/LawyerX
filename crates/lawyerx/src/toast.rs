@@ -207,8 +207,8 @@ impl ToastConfig {
             None => ToastConfig::default().buttons,
         };
         Self {
-            duration: doc.num(&g("ToastWindowDuration")) as f32,
-            fade: doc.num(&g("ToastWindowFadeDuration")) as f32,
+            duration: doc.num(&g("ToastWindowDuration")).clamp(0.0, 3600.0) as f32,
+            fade: doc.num(&g("ToastWindowFadeDuration")).clamp(0.0, 3600.0) as f32,
             placement: Placement::parse(doc.str(&g("ToastWindowPlacement"))),
             monitor,
             size: size.unwrap_or((0.0, 0.0)),
@@ -345,7 +345,7 @@ pub fn can_run(action: ClickAction, file: Option<&str>, image: bool, url: Option
     let image_file = file.is_some_and(image_path);
     match action {
         CloseNotification => true,
-        AnnotateImage | CopyImageToClipboard | PinToScreen => image_file || image_in_memory || (image && has_file),
+        AnnotateImage | CopyImageToClipboard | PinToScreen => image_file || image_in_memory,
         Upload => has_file || image_in_memory,
         CopyFile | CopyFilePath | OpenFile | OpenFolder | DeleteFile => has_file,
         CopyUrl | OpenUrl => has_file || url.is_some_and(|u| !u.trim().is_empty()),
@@ -356,13 +356,29 @@ pub fn can_run(action: ClickAction, file: Option<&str>, image: bool, url: Option
 /// border; a text card is 240 to 520 wide and as tall as its text (measured when drawn).
 pub fn card_size(image: Option<(u32, u32)>, config: &ToastConfig, text_h: Option<f32>) -> (f32, f32) {
     match image {
-        Some((w, h)) => {
-            let (w, h) = (w.max(1) as f32, h.max(1) as f32);
-            let s = (config.size.0 / w).min(config.size.1 / h).min(1.0);
-            ((w * s).round().max(1.0) + 2.0, (h * s).round().max(1.0) + 2.0)
+        Some(px) => {
+            let (w, h) = image_size(px, config);
+            // The action bar takes part in the layout, so a small image's card grows to hold
+            // its buttons (they wrap to the card's width).
+            let n = config.buttons.len();
+            let bar_h = if n == 0 {
+                0.0
+            } else {
+                let slot = config.button_px() + 6.0;
+                let per_row = ((w - 12.0) / slot).floor().max(1.0) as usize;
+                n.div_ceil(per_row) as f32 * slot + 12.0
+            };
+            (w + 2.0, h.max(bar_h) + 2.0)
         }
         None => (config.size.0.clamp(240.0, 520.0), text_h.unwrap_or(16.0 + 42.0 + 16.0) + 2.0),
     }
+}
+
+/// The image fitted into the toast size, never enlarged, in whole points.
+pub fn image_size((w, h): (u32, u32), config: &ToastConfig) -> (f32, f32) {
+    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+    let s = (config.size.0 / w).min(config.size.1 / h).min(1.0);
+    ((w * s).round().max(1.0), (h * s).round().max(1.0))
 }
 
 /// NW.cs:332-390, in pixels on the work area. The card is the window here (no shadow
@@ -473,15 +489,15 @@ pub fn ui(ui: &mut egui::Ui, toast: &mut Toast, gpu: &mut Gpu) -> Option<Action>
             p.galley(pos2(text_x, y), g, Color32::WHITE);
         }
     } else if let Some(capture) = &toast.capture {
+        let (iw, ih) = image_size((capture.bitmap.width(), capture.bitmap.height()), &toast.config);
         if toast.tex.is_none() {
             // Twice the display size, so the image stays sharp on high-density screens.
-            let (w, h) = card_size(Some((capture.bitmap.width(), capture.bitmap.height())), &toast.config, None);
-            let thumb = capture.bitmap.thumbnail(((w - 2.0) * 2.0).max(1.0) as u32, ((h - 2.0) * 2.0).max(1.0) as u32);
+            let thumb = capture.bitmap.thumbnail((iw * 2.0) as u32, (ih * 2.0) as u32);
             toast.tex = gpu.upload(&thumb, false);
         }
         p.rect_filled(full, CornerRadius::same(4), Color32::BLACK);
         if let Some(tex) = toast.tex {
-            p.image(tex, inner, ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            p.image(tex, ERect::from_center_size(inner.center(), vec2(iw, ih)), ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
         // The caption along the top, on hover (only with a title or text).
         let text = toast.text();
@@ -509,6 +525,7 @@ pub fn ui(ui: &mut egui::Ui, toast: &mut Toast, gpu: &mut Gpu) -> Option<Action>
     // The action bar, on hover: one button per entry that can run.
     let mut action = None;
     let mut on_button = false;
+    let mut button_rects = Vec::new();
     let buttons: Vec<Button> = toast.config.buttons.iter().filter(|b| toast.can_run(b.action)).cloned().collect();
     if hovered && !buttons.is_empty() {
         let s = toast.config.button_px();
@@ -526,6 +543,7 @@ pub fn ui(ui: &mut egui::Ui, toast: &mut Toast, gpu: &mut Gpu) -> Option<Action>
             let x = bar.center().x - row_w / 2.0 + (i % per_row) as f32 * slot + 3.0;
             let y = bar.min.y + 6.0 + row as f32 * slot + 3.0;
             let r = ERect::from_min_size(pos2(x, y), vec2(s, s));
+            button_rects.push(r);
             let br = ui.interact(r, ui.scope_id().with(("toast-btn", i)), Sense::click());
             let tip = b.label.clone().unwrap_or_else(|| b.action.name().to_string());
             let hot = br.hovered();
@@ -552,7 +570,9 @@ pub fn ui(ui: &mut egui::Ui, toast: &mut Toast, gpu: &mut Gpu) -> Option<Action>
         // button picks the action.
         let (left, right, middle) = ui.input(|i| (i.pointer.button_clicked(egui::PointerButton::Primary), i.pointer.button_clicked(egui::PointerButton::Secondary), i.pointer.button_clicked(egui::PointerButton::Middle)));
         let over = resp.hovered();
-        let far = ui.input(|i| i.pointer.press_origin().zip(i.pointer.latest_pos()).is_some_and(|(a, b)| (a.x - b.x).abs() >= 20.0 || (a.y - b.y).abs() >= 20.0));
+        // A press on a button is the button's, never a file drag.
+        let far = ui.input(|i| i.pointer.press_origin().zip(i.pointer.latest_pos()).is_some_and(|(a, b)| !button_rects.iter().any(|r: &ERect| r.contains(a)) && ((a.x - b.x).abs() >= 20.0 || (a.y - b.y).abs() >= 20.0)));
+        let other = ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Extra1) || i.pointer.button_clicked(egui::PointerButton::Extra2));
         if !resp.dragged() {
             toast.drag_sent = false;
         }
@@ -565,6 +585,9 @@ pub fn ui(ui: &mut egui::Ui, toast: &mut Toast, gpu: &mut Gpu) -> Option<Action>
             action = Some(Action::Run(toast.config.right));
         } else if over && middle {
             action = Some(Action::Run(toast.config.middle));
+        } else if over && other {
+            // Any other button closes it.
+            action = Some(Action::Run(ClickAction::CloseNotification));
         }
     }
     if resp.hovered() {
@@ -587,8 +610,9 @@ mod tests {
         let c = ToastConfig::default();
         assert_eq!(card_size(Some((1920, 1080)), &c, None), (402.0, 227.0));
         assert_eq!(card_size(Some((600, 1200)), &c, None), (152.0, 302.0));
-        // Never enlarged.
-        assert_eq!(card_size(Some((50, 40)), &c, None), (52.0, 42.0));
+        // Never enlarged; a small image's card grows to hold its buttons.
+        assert_eq!(card_size(Some((50, 40)), &ToastConfig { buttons: Vec::new(), ..c.clone() }, None), (52.0, 42.0));
+        assert_eq!(card_size(Some((50, 40)), &c, None), (52.0, 4.0 * 46.0 + 12.0 + 2.0));
         assert_eq!(card_size(None, &ToastConfig { size: (100.0, 50.0), ..c.clone() }, Some(80.0)).0, 240.0);
         assert_eq!(card_size(None, &ToastConfig { size: (900.0, 50.0), ..c }, Some(80.0)), (520.0, 82.0));
     }
@@ -611,6 +635,8 @@ mod tests {
         assert!(can_run(Upload, Some(r"C:\a.mp4"), false, None));
         assert!(!can_run(PinToScreen, Some(r"C:\a.mp4"), false, None));
         assert!(can_run(DeleteFile, Some(r"C:\a.png"), true, None));
+        // A recording's still frame is not an image file.
+        assert!(!can_run(CopyImageToClipboard, Some(r"C:\a.mp4"), true, None));
         assert!(can_run(CloseNotification, None, false, None));
     }
 
