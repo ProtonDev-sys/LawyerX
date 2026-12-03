@@ -2133,6 +2133,31 @@ impl App {
                     w.window.request_redraw();
                 }
             }
+            pin::Action::Menu => {
+                let Some(hwnd) = self.wins.get(&id).map(|w| hwnd_of(&w.window).0 as isize) else { return };
+                use tray_icon::menu::ContextMenu;
+                let menu = Menu::new();
+                let items: [(&str, &'static str, &str); 7] = [
+                    ("copy", "clipboard-copy", "Copy image"),
+                    ("save", "save", "Save image"),
+                    ("edit", "image-editor", "Edit image..."),
+                    ("upload", "upload", "Upload image"),
+                    ("ocr", "text-recognition", "OCR"),
+                    ("original", "zoom", "Original size"),
+                    ("close", "caption-close", "Close"),
+                ];
+                for (n, (what, icon, label)) in items.iter().enumerate() {
+                    if n == 5 || n == 6 {
+                        let _ = menu.append(&PredefinedMenuItem::separator());
+                    }
+                    let image = self.tray_icon_image(icon);
+                    let _ = menu.append(&IconMenuItem::with_id(format!("pin:{pid}:{what}"), *label, true, image, None));
+                }
+                // Shows at the pointer; the choice arrives as a menu event.
+                unsafe {
+                    menu.show_context_menu_for_hwnd(hwnd, None);
+                }
+            }
             pin::Action::Copy => {
                 if let Some(pin) = self.pins.get(&pid) {
                     os::clipboard::set_image(pin.capture.bitmap.clone());
@@ -2146,6 +2171,42 @@ impl App {
                 }
             }
             pin::Action::Close => self.close_window(id),
+        }
+    }
+
+    /// A choice from a pin's right-click menu.
+    fn pin_menu(&mut self, el: &ActiveEventLoop, pid: u64, what: &str) {
+        let Some(id) = self.wins.iter().find(|(_, w)| w.kind == WinKind::Pin(pid)).map(|(id, _)| *id) else { return };
+        let Some(capture) = self.pins.get(&pid).map(|p| p.capture.clone()) else { return };
+        match what {
+            "copy" => self.pin_action(id, pid, pin::Action::Copy),
+            "edit" => self.pin_action(id, pid, pin::Action::Edit),
+            "close" => self.pin_action(id, pid, pin::Action::Close),
+            "original" => {
+                if let Some(p) = self.pins.get_mut(&pid) {
+                    p.zoom = 1.0;
+                }
+                self.pin_action(id, pid, pin::Action::Zoom);
+            }
+            "save" => {
+                self.capture_seq += 1;
+                self.service(Job::Add { seq: self.capture_seq, capture, save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.history, index_text: self.settings.index_text, upload: None, format: self.settings.save_format() });
+            }
+            "upload" => match self.settings.upload_destination().cloned() {
+                Some(dest) => {
+                    self.capture_seq += 1;
+                    self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir: self.settings.save_to_disk.then(|| self.settings.save_dir()), clipboard_generation: None, remember: self.settings.history, index_text: self.settings.index_text, upload: Some(dest), format: self.settings.save_format() });
+                    self.pending_upload = true;
+                    self.pending_toast = Some((capture, false));
+                    let _ = self.proxy.send_event(UserEvent::Wake);
+                }
+                None => self.open_dialog(el, Dialog::CustomUploaders),
+            },
+            "ocr" => {
+                self.pending_ocr = Some(capture.clone());
+                self.service(Job::Recognize { tag: COPY_TEXT_TAG, bitmap: capture.bitmap.clone() });
+            }
+            _ => {}
         }
     }
 
@@ -2941,6 +3002,12 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Hotkey(id) => {
                 if let Some(action) = self.hotkey_actions.get(&id).copied() {
                     self.run_action(el, action);
+                }
+            }
+            UserEvent::Menu(id) if id.starts_with("pin:") => {
+                let mut parts = id.splitn(3, ':').skip(1);
+                if let (Some(pid), Some(what)) = (parts.next().and_then(|p| p.parse::<u64>().ok()), parts.next()) {
+                    self.pin_menu(el, pid, what);
                 }
             }
             UserEvent::Menu(id) => {

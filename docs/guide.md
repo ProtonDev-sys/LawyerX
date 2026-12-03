@@ -118,7 +118,8 @@ ignored when lining the parts up.
 ## Pins
 
 A pin keeps a capture on top of everything, in the place it was taken. Drag it to move it,
-scroll to zoom, and press `Esc` or double-click to close it.
+scroll to zoom, and press `Esc` or double-click to close it. Right-click it for Copy, Save, Edit,
+Upload, OCR, Original size and Close.
 
 ## Workflows
 

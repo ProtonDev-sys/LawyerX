@@ -2,13 +2,13 @@
 //! for keeping a reference in view while you work.
 //!
 //! Drag anywhere to move it. Scroll to zoom. Escape or double-click closes it. A small
-//! strip of actions appears while the pointer is over it.
+//! strip of actions appears while the pointer is over it, and right-click opens ShareX's
+//! pin menu (a native menu, so it is never cut off by a small pin).
 
 use crate::editor::Gpu;
 use crate::pipeline::Capture;
 use crate::theme::{self, Palette};
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, Rect as ERect, Sense, Stroke, StrokeKind, TextureId};
-use lucide_icons::Icon;
+use egui::{pos2, vec2, Color32, CornerRadius, Rect as ERect, Sense, Stroke, StrokeKind, TextureId};
 
 pub struct Pin {
     pub capture: Capture,
@@ -26,6 +26,8 @@ pub enum Action {
     Copy,
     Edit,
     Close,
+    /// Right-click: show the pin's menu.
+    Menu,
 }
 
 impl Pin {
@@ -57,7 +59,7 @@ impl Pin {
 
         let mut action = None;
         if hovered && full.width() >= 120.0 && full.height() >= 44.0 {
-            let actions = [(Icon::Copy, "Copy", Action::Copy), (Icon::Pencil, "Edit", Action::Edit), (Icon::X, "Close   Esc", Action::Close)];
+            let actions = [("clipboard-copy", "Copy", Action::Copy), ("image-editor", "Edit", Action::Edit), ("caption-close", "Close   Esc", Action::Close)];
             let size = 24.0;
             let strip = ERect::from_min_size(pos2(full.max.x - 6.0 - actions.len() as f32 * size - 4.0, full.min.y + 6.0), vec2(actions.len() as f32 * size + 4.0, size + 4.0));
             ui.painter().rect_filled(strip, CornerRadius::same(7), Color32::from_rgba_unmultiplied(14, 15, 17, 235));
@@ -67,7 +69,7 @@ impl Pin {
                 if b.hovered() {
                     ui.painter().rect_filled(r, CornerRadius::same(5), Color32::from_white_alpha(28));
                 }
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, theme::icon(*icon), theme::ui(13.0), p.text);
+                crate::icons::paint(ui.painter(), icon, r, 16.0, false);
                 if b.clicked() {
                     action = Some(*a);
                 }
@@ -92,6 +94,9 @@ impl Pin {
         });
         if escape || resp.double_clicked() {
             return Some(Action::Close);
+        }
+        if resp.secondary_clicked() {
+            return Some(Action::Menu);
         }
         if hovered && scroll != 0.0 {
             let step = if scroll > 0.0 { 1.1 } else { 1.0 / 1.1 };

@@ -37,7 +37,8 @@ listed under "Numbers from the log" turn this session into measurements.
 11. In the editor, Image > Rotate 90° clockwise: the image and the annotations turn together.
     `Ctrl+Z`: back to before, with the annotations editable again.
 12. Press `PrtSc`, hover a window, and press `P`. The pin sits exactly where that window was.
-    Drag it to move it, and scroll to zoom. `Esc` closes it.
+    Drag it to move it, and scroll to zoom. Right-click it: ShareX's pin menu with icons; OCR shows
+    the text in the corner, Original size undoes the zoom. `Esc` closes it.
 
 ## Recording
 
