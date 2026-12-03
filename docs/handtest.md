@@ -1,0 +1,54 @@
+# Hand test (about 10 minutes)
+
+These are the parts no automated test here could reach, because they need a person at the mouse
+and keyboard. Do them when the machine is free. Quit ShareX first, so Print Screen comes to
+LawyerX. Run `target\release\lawyerx.exe` (or the packaged one).
+
+Note anything that is not as described, with the line number.
+
+## Capture
+
+1. Press `PrtSc` with the pointer on the left monitor. The overlay appears on all three at once,
+   and the left one has the keyboard: `Esc` closes it.
+2. Press `PrtSc`, drag from the left monitor across to the middle one, and release. Paste into
+   Paint: the image spans both monitors with no gap or shift at the seam.
+3. Press `PrtSc` and click a window without dragging. Exactly that window is copied, without its
+   shadow.
+4. Press `PrtSc`, hover a word, and nudge with the arrow keys. The magnifier moves one pixel per
+   press. Press `C`, then paste into a text field: a hex colour.
+5. Press `PrtSc`, start a drag, and press `Esc` once (the selection drops), then again (the
+   overlay closes).
+6. Press `Alt+PrtSc` and `Ctrl+PrtSc`. Paste each: the active window, then all screens.
+
+## Card, editor, pins
+
+7. After a capture, the card appears bottom-right and has not taken the keyboard: keep typing in
+   your app. It goes away on its own after about 5 s, but stays while the pointer is over it.
+8. Drag the card's thumbnail into a Discord message box, or into a folder. The image arrives as a
+   file.
+9. Click the card: the editor opens. Draw an arrow (`A`), a box (`R`) and text (`T`), blur
+   something (`B`), then press `Enter`. Paste into Paint: what you drew is there, sharp.
+10. In the editor, press `Ctrl+R` on a capture that shows an email address. It is outlined;
+    click it, and it is covered.
+11. Press `PrtSc`, hover a window, and press `P`. The pin sits exactly where that window was.
+    Drag it to move it, and scroll to zoom. `Esc` closes it.
+
+## Recording
+
+12. Press `Shift+PrtSc`, drag an area, and play some audio. The yellow frame and the time bar
+    appear. Press `Shift+PrtSc` again after 5 s. Paste into a chat: an MP4. Play it: it shows
+    the area, no frame or bar is visible, and if system audio is on in settings you hear the
+    sound.
+13. Do the same with `Ctrl+Shift+PrtSc`: a GIF.
+
+## Palette and main window
+
+14. Press `Alt+Shift+Space`. Type part of a word that was visible in an earlier capture. That
+    capture is listed; `Enter` copies it, and `Ctrl+E` opens it in the editor.
+15. Open LawyerX from the tray. Under Workflows, add "Grab text" and give it a shortcut. Press
+    the shortcut and select some text on screen; the text, not the image, is on the clipboard.
+
+## Benchmark
+
+16. With LawyerX and ShareX both quit, run `.\bench\compare.ps1 -Run` and leave the machine alone
+    for about four minutes. The report lands in `bench\results\`.
