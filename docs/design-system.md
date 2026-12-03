@@ -2,6 +2,21 @@
 
 Source of truth in code: `crates/lawyerx/src/theme.rs`.
 
+## Direction
+
+Two references, set by the project owner:
+
+- **ShareX for structure.** The things ShareX users know are where they expect them: a left menu
+  grouped as Capture, History, After capture, Shortcuts and Settings; history as thumbnails with
+  actions on each item; after-capture behaviour as a plain checklist of steps; one row per hotkey.
+- **Raycast for feel.** Search comes first and the keyboard reaches everything. Rows are compact,
+  with an icon tile on the left and key caps on the right. The highlighted row's primary action is
+  named in a footer next to its key, and Ctrl+K opens the list of its other actions. The command
+  palette (`lawyerx palette`, default Alt+Shift+Space) is the purest form of this: commands and
+  past captures in one list, with a preview and facts for the highlighted capture.
+
+ShareX is GPL. Its layout and behaviour are the reference; none of its code is used.
+
 ## Identity
 
 **Graphite and one yellow.** Surfaces are neutral graphite (dark) or warm paper (light). The only
@@ -82,3 +97,23 @@ appears and disappears in a single frame. Motion never delays input.
   pixels so the grid is exact.
 - Guides: 1 px white at 18% through the pointer, across every monitor.
 - Hint bar: key caps and labels, bottom centre of the monitor that has the pointer.
+
+## Command palette
+
+- 780 x 500 points, borderless, rounded, a little above the centre of the screen with the pointer.
+- Search field 56 high with 17-point text; the field always has the keyboard.
+- Rows 40 high: 24-point icon tile (accent when highlighted), title, then key caps or a dim type
+  label on the right. Section labels are 11.5 semibold, dim.
+- A highlighted capture opens a detail pane on the right: preview on top, then facts
+  (application, size, when, file, recognised text) as label and value rows.
+- Footer 40 high: product name left; primary action with its key, then Actions with Ctrl+K.
+- Escape clears the query first, closes second. Clicking elsewhere closes.
+
+## Editor
+
+- Top bar: tools left (one letter each), then text tools (copy text, find sensitive information),
+  history, save, and Copy as the single accent button.
+- Bottom bar: colour swatches and thickness left, a hint for the current tool in the middle,
+  image size and zoom right. The hint is the first thing dropped in a narrow window.
+- Suggestions (sensitive information) are outlined in accent with a 22% accent wash; one banner
+  offers Redact all or Dismiss; clicking a single suggestion redacts just that one.
