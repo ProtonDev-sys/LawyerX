@@ -334,6 +334,79 @@ impl Shape {
     }
 }
 
+impl Shape {
+    /// Moves every point of the shape through `f`.
+    pub fn map_points(&mut self, f: impl Fn(Pt) -> Pt) {
+        match self {
+            Shape::Arrow { from, to } | Shape::Line { from, to } => {
+                *from = f(*from);
+                *to = f(*to);
+            }
+            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } => {
+                *a = f(*a);
+                *b = f(*b);
+            }
+            Shape::Pen { points } => points.iter_mut().for_each(|p| *p = f(*p)),
+            Shape::Text { at, .. } | Shape::Step { at, .. } => *at = f(*at),
+        }
+    }
+}
+
+/// ShareX's Cut out (EIC:687-749): from the press and the pointer, the strip to remove:
+/// (vertical, start, length) in image pixels. A vertical strip removes columns. None while
+/// both moves are under 15, or when the strip is empty or the whole image.
+pub fn cut_out_strip(from: Pt, to: Pt, width: u32, height: u32) -> Option<(bool, i32, i32)> {
+    let (dx, dy) = ((to.x - from.x).abs(), (to.y - from.y).abs());
+    if dx < 15.0 && dy < 15.0 {
+        return None;
+    }
+    let vertical = dx >= dy;
+    let (a, b, size) = if vertical { (from.x, to.x, width as i32) } else { (from.y, to.y, height as i32) };
+    let lo = a.min(b).max(0.0);
+    let hi = a.max(b).min(size as f32);
+    let start = lo.round() as i32;
+    let end = hi.round() as i32;
+    let len = end - start;
+    (len > 0 && len < size).then_some((vertical, start, len))
+}
+
+/// Where a coordinate lands once a strip [start, start + len) is cut out: before it stays,
+/// inside it goes to its start, after it moves back by its length.
+pub fn cut_map(v: f32, start: i32, len: i32) -> f32 {
+    let (s, e) = (start as f32, (start + len) as f32);
+    if v < s {
+        v
+    } else if v < e {
+        s
+    } else {
+        v - len as f32
+    }
+}
+
+/// The image without the strip, the two parts joined.
+pub fn cut_strip(base: &Bitmap, vertical: bool, start: i32, len: i32) -> Bitmap {
+    let (w, h) = (base.width() as i32, base.height() as i32);
+    let (nw, nh) = if vertical { (w - len, h) } else { (w, h - len) };
+    let mut out = Bitmap::new(nw.max(1) as u32, nh.max(1) as u32);
+    let src = base.bgra();
+    let dst = out.bgra_mut();
+    for y in 0..nh {
+        let sy = if !vertical && y >= start { y + len } else { y };
+        if vertical {
+            let row = (sy * w * 4) as usize;
+            let orow = (y * nw * 4) as usize;
+            dst[orow..orow + (start * 4) as usize].copy_from_slice(&src[row..row + (start * 4) as usize]);
+            let rest = (nw - start) * 4;
+            dst[orow + (start * 4) as usize..orow + (start * 4 + rest) as usize].copy_from_slice(&src[row + ((start + len) * 4) as usize..row + ((start + len) * 4 + rest) as usize]);
+        } else {
+            let row = (sy * w * 4) as usize;
+            let orow = (y * nw * 4) as usize;
+            dst[orow..orow + (w * 4) as usize].copy_from_slice(&src[row..row + (w * 4) as usize]);
+        }
+    }
+    out
+}
+
 impl Item {
     /// Bounds of the drawn shape. `text_size` gives the laid-out size of a text item
     /// (only the UI can measure text); pass `None` for an estimate.
@@ -915,6 +988,25 @@ mod tests {
         c.set_pixel(3, 3, [7, 7, 7, 255]);
         let f = smart_erase(&c, Rect::new(0, 0, 4, 4), Pt::new(3.0, 3.0));
         assert_eq!(&f.bgra()[0..4], &[7, 7, 7, 255]);
+    }
+
+    #[test]
+    fn cut_out_as_sharex() {
+        // Mostly sideways: columns 10..40 of a 100 x 50 image.
+        assert_eq!(cut_out_strip(Pt::new(10.0, 20.0), Pt::new(40.0, 30.0), 100, 50), Some((true, 10, 30)));
+        // Mostly down: rows.
+        assert_eq!(cut_out_strip(Pt::new(10.0, 5.0), Pt::new(12.0, 30.0), 100, 50), Some((false, 5, 25)));
+        // Too small, or the whole image.
+        assert_eq!(cut_out_strip(Pt::new(10.0, 5.0), Pt::new(20.0, 15.0), 100, 50), None);
+        assert_eq!(cut_out_strip(Pt::new(0.0, 5.0), Pt::new(100.0, 6.0), 100, 50), None);
+        assert_eq!((cut_map(5.0, 10, 30), cut_map(20.0, 10, 30), cut_map(60.0, 10, 30)), (5.0, 10.0, 30.0));
+        let mut b = Bitmap::filled(6, 2, [0, 0, 0, 255]);
+        b.set_pixel(4, 0, [9, 9, 9, 255]);
+        let c = cut_strip(&b, true, 1, 2);
+        assert_eq!((c.width(), c.height()), (4, 2));
+        assert_eq!(c.pixel(2, 0), [9, 9, 9, 255]);
+        let r = cut_strip(&b, false, 0, 1);
+        assert_eq!((r.width(), r.height()), (6, 1));
     }
 }
 

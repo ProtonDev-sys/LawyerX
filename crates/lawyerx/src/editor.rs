@@ -63,6 +63,7 @@ pub enum Tool {
     Magnify,
     SmartEraser,
     Spotlight,
+    CutOut,
 }
 
 /// Height kept free at the top for the toolbar and its options row, and at the bottom for
@@ -189,6 +190,8 @@ enum Drag {
     Handle { id: u64, first: bool },
     Pan { last: Pos2 },
     Crop { from: Pt, to: Pt },
+    /// Cut out: the press, and the pointer (both clamped into the image).
+    CutOut { from: Pt, to: Pt },
 }
 
 struct EffectTex {
@@ -772,6 +775,40 @@ impl Editor {
         self.reset_view();
     }
 
+    /// Cut out (EC:747-794): the strip goes and the two parts join. Annotations inside it go,
+    /// those after it move back, those across it are squeezed. One undo step.
+    fn cut_out(&mut self, vertical: bool, start: i32, len: i32) {
+        let bitmap = annotate::cut_strip(&self.base, vertical, start, len);
+        let mut doc = Document::new(bitmap.width(), bitmap.height());
+        let map = |p: Pt| if vertical { Pt::new(annotate::cut_map(p.x, start, len), p.y) } else { Pt::new(p.x, annotate::cut_map(p.y, start, len)) };
+        let (s, e) = (start as f32, (start + len) as f32);
+        for item in self.doc.items() {
+            let (mn, mx) = item.bounds(None);
+            let (lo, hi) = if vertical { (mn.x, mx.x) } else { (mn.y, mx.y) };
+            if lo >= s && hi <= e {
+                continue;
+            }
+            let mut shape = item.shape.clone();
+            shape.map_points(map);
+            doc.add(shape, item.style);
+        }
+        if let Some(c) = self.doc.crop() {
+            let a = map(Pt::new(c.x as f32, c.y as f32));
+            let b = map(Pt::new(c.right() as f32, c.bottom() as f32));
+            let r = Rect::new(a.x as i32, a.y as i32, (b.x - a.x) as i32, (b.y - a.y) as i32);
+            doc.set_crop((r.w > 0 && r.h > 0).then_some(r));
+        }
+        let (w, h) = (bitmap.width(), bitmap.height());
+        let old_doc = std::mem::replace(&mut self.doc, doc);
+        let old_base = std::mem::replace(&mut self.base, Arc::new(bitmap));
+        self.before_transform.push((old_base, old_doc));
+        self.after_transform.clear();
+        self.selected = None;
+        self.reset_view();
+        self.notify(format!("Image cut out.
+Size: {w}x{h}"), "image-editor.cut-out");
+    }
+
     /// Undo, reaching back past rotations and flips.
     fn undo(&mut self) {
         if self.doc.can_undo() {
@@ -1120,6 +1157,18 @@ impl Editor {
             Some(Drag::Crop { from, to }) => annotate::pixel_rect(*from, *to, self.base.width(), self.base.height()),
             _ => self.doc.crop(),
         };
+        // Cut out: the strip to remove, or a small square until the direction is known.
+        if let Some(Drag::CutOut { from, to }) = &self.drag {
+            let (w, h) = (self.base.width() as f32, self.base.height() as f32);
+            let r = match annotate::cut_out_strip(*from, *to, self.base.width(), self.base.height()) {
+                Some((true, s, l)) => ERect::from_min_max(xf.p(Pt::new(s as f32, 0.0)), xf.p(Pt::new((s + l) as f32, h))),
+                Some((false, s, l)) => ERect::from_min_max(xf.p(Pt::new(0.0, s as f32)), xf.p(Pt::new(w, (s + l) as f32))),
+                None => ERect::from_center_size(xf.p(*from), vec2(30.0, 30.0) * xf.scale),
+            };
+            painter.rect_filled(r, 0.0, Color32::from_black_alpha(150));
+            let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+            painter.extend(egui::Shape::dashed_line(&pts, Stroke::new(1.0, Color32::WHITE), 5.0, 3.0));
+        }
         if let Some(c) = crop {
             let r = xf.rect(c);
             let dim = Color32::from_black_alpha(140);
@@ -1133,7 +1182,7 @@ impl Editor {
         // Hover and selection outline (a black and a white dashed line), then the handles.
         let measure = |item: &Item| text_size(&painter, item);
         let ctrl_held = ui.input(|i| i.modifiers.ctrl);
-        let hovered = if self.drag.is_some() || matches!(self.tool, Tool::Crop | Tool::Pen) || (ctrl_held && self.tool != Tool::Select) {
+        let hovered = if self.drag.is_some() || matches!(self.tool, Tool::Crop | Tool::CutOut | Tool::Pen) || (ctrl_held && self.tool != Tool::Select) {
             None
         } else {
             hover.map(|h| xf.inv(h)).and_then(|at| match self.tool {
@@ -1358,6 +1407,10 @@ impl Editor {
             Tool::Crop => {
                 self.drag = Some(Drag::Crop { from: at, to: at });
             }
+            Tool::CutOut => {
+                let at = Pt::new(at.x.clamp(0.0, self.base.width() as f32), at.y.clamp(0.0, self.base.height() as f32));
+                self.drag = Some(Drag::CutOut { from: at, to: at });
+            }
             tool => {
                 if click_only {
                     return;
@@ -1476,6 +1529,7 @@ impl Editor {
                 self.fit = false;
             }
             Some(Drag::Crop { to, .. }) => *to = at,
+            Some(Drag::CutOut { to, .. }) => *to = Pt::new(at.x.clamp(0.0, self.base.width() as f32), at.y.clamp(0.0, self.base.height() as f32)),
             None => {}
         }
     }
@@ -1504,6 +1558,11 @@ impl Editor {
                         self.doc.set_crop(Some(rect));
                         self.fit = true;
                     }
+                }
+            }
+            Some(Drag::CutOut { from, to }) => {
+                if let Some((vertical, start, len)) = annotate::cut_out_strip(from, to, self.base.width(), self.base.height()) {
+                    self.cut_out(vertical, start, len);
                 }
             }
             _ => {}
@@ -1677,6 +1736,23 @@ mod tests {
                 }
             }
         };
+    }
+
+    #[test]
+    fn cut_out_removes_the_strip_moves_annotations_and_undoes() {
+        let mut rig = rig!(white());
+        let (w, h) = (rig.editor.base.width(), rig.editor.base.height());
+        let after = rig.editor.doc.add(Shape::Rect { a: Pt::new(100.0, 20.0), b: Pt::new(150.0, 60.0) }, Style::default());
+        let inside = rig.editor.doc.add(Shape::Rect { a: Pt::new(20.0, 20.0), b: Pt::new(30.0, 30.0) }, Style::default());
+        let _ = (after, inside);
+        rig.editor.cut_out(true, 10, 40);
+        assert_eq!((rig.editor.base.width(), rig.editor.base.height()), (w - 40, h));
+        // The one inside the strip is gone; the other moved back by 40.
+        assert_eq!(rig.editor.doc.items().len(), 1);
+        assert_eq!(rig.editor.doc.items()[0].shape, Shape::Rect { a: Pt::new(60.0, 20.0), b: Pt::new(110.0, 60.0) });
+        rig.editor.undo();
+        assert_eq!(rig.editor.base.width(), w, "undo puts the strip back");
+        assert_eq!(rig.editor.doc.items().len(), 2);
     }
 
     #[test]

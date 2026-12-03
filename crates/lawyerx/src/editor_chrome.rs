@@ -78,7 +78,7 @@ pub(super) const ITEMS: &[ItemInfo] = &[
     info(Item::Magnify, "Magnify", "image-editor.magnify", &[Key::M], "M", false, Some(Tool::Magnify)),
     info(Item::Spotlight, "Spotlight", "image-editor.spotlight", &[Key::S], "S", false, Some(Tool::Spotlight)),
     info(Item::Crop, "Crop", "image-editor.crop", &[Key::C], "C", true, Some(Tool::Crop)),
-    info(Item::CutOut, "Cut Out", "image-editor.cut-out", &[Key::U], "U", false, None),
+    info(Item::CutOut, "Cut Out", "image-editor.cut-out", &[Key::U], "U", false, Some(Tool::CutOut)),
     info(Item::CanvasSize, "Canvas size", "expand", &[Key::X], "X", false, None),
     info(Item::Background, "Background", "wallpaper", &[], "", false, None),
     info(Item::ImageEffects, "Image Effects", "sparkles", &[], "", false, None),
@@ -212,7 +212,7 @@ fn options_of(tool: Tool) -> Vec<(Opt, bool)> {
         Tool::Blur | Tool::Pixelate => vec![(Strength, false)],
         Tool::Magnify => vec![(Strength, true), (BorderColor, true), (Thickness, true), (BorderStyle, true), (EllipseShape, true)],
         Tool::Spotlight => vec![(Strength, true), (SpotBlur, true), (EllipseShape, true)],
-        Tool::Select | Tool::Crop | Tool::Redact | Tool::SmartEraser => Vec::new(),
+        Tool::Select | Tool::Crop | Tool::Redact | Tool::SmartEraser | Tool::CutOut => Vec::new(),
     }
 }
 
