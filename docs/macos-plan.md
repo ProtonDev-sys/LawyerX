@@ -11,6 +11,9 @@ Status words used throughout:
   `cross-platform` branch says so. Not run.
 - **Unverified** means reasoning or memory. It needs a Mac before anyone relies on it.
 
+Any statement about macOS behaviour that carries no label is From docs at best. Nothing about
+macOS here is Checked except the build results in section 5.1.
+
 ## Summary
 
 1. LawyerX has about 8,000 lines of Windows code in `crates/lx-platform/src/win` on `main`, and
@@ -52,9 +55,11 @@ Status words used throughout:
   San Francisco and Menlo from `/System/Library/Fonts`.
 - `winit` 0.30, `egui-winit` 0.38, `global-hotkey` 0.10 (Carbon `RegisterEventHotKey` on macOS),
   `tray-icon` 0.27 and `muda` 0.22 (`NSStatusItem` and `NSMenu`), `dirs`, `resvg`, `rusqlite` and
-  `ureq` already support macOS. The lockfile already contains `objc2` 0.5 and 0.6 and the
-  `objc2-app-kit`, `objc2-foundation`, `objc2-core-graphics`, `objc2-io-surface` and
-  `objc2-metal` crates as transitive dependencies. Checked in `Cargo.lock`.
+  `ureq` already support macOS. `Cargo.lock` already contains `objc2` 0.5.3 and 0.6.5,
+  `objc2-app-kit` 0.2.2 and 0.3.2, `objc2-foundation` 0.2.2 and 0.3.2, `objc2-core-graphics`
+  0.3.2 and `objc2-io-surface` 0.3.2 as transitive dependencies (checked). Its `objc2-metal` is
+  0.2.2, which belongs to `objc2` 0.5, while wgpu-hal 30 takes `objc2` 0.6 Metal types, so the Mac
+  painter adds `objc2-metal` 0.3 and `objc2-core-video` 0.3.
 
 ## 1. Inventory of Windows-only code
 
@@ -82,31 +87,42 @@ the end of this section.
 
 ### 1.2 `wins.rs` function by function
 
-| Function | macOS way | Notes |
-|---|---|---|
-| `snap_rects`, `list_windows`, `window_info`, `foreground_window` | `CGWindowListCopyWindowInfo` with `kCGWindowListOptionOnScreenOnly`, layer 0 only, bounds in points. Front app from `NSWorkspace.frontmostApplication` | Window titles need Screen Recording permission since macOS 10.15. Bounds do not |
-| child-control snapping inside `snap_rects` | Accessibility API: `AXUIElementCopyElementAtPosition` under the cursor, then its parents' `AXPosition` and `AXSize` | Needs the Accessibility permission. Each AX call is a cross-process round trip, so do it lazily on hover with the existing timeout. Without permission, snap to windows only |
-| `cursor_pos`, `set_cursor_pos`, `clip_cursor` | `NSEvent.mouseLocation` flipped to top-left origin, `CGWarpMouseCursorPosition`. No API confines the pointer to a rectangle | `clip_cursor` becomes a no-op. The overlay clamps the selection instead |
-| `cursor_shot`, `draw_cursor`, `system_cursor_bitmap` | `NSCursor.currentSystemCursor` image and hot spot, drawn at the backing scale. ShareX's `ISystemGraphicsService` does the same | `res/cursors/*.cur` are Windows cursor files. On macOS use `NSCursor` built-ins such as `crosshairCursor`, `resizeUpDownCursor`, or load the PNGs into custom `NSCursor`s |
-| `prepare_overlay_window`, `make_floating`, `make_tool_window`, `show_no_activate`, `hide_window`, `set_window_alpha` | Through the `NSWindow` behind winit's `AppKitWindowHandle`: borderless, `level` above `NSMainMenuWindowLevel` so the menu bar is covered (ShareX uses 1000, the screen-saver level), `collectionBehavior` `canJoinAllSpaces`, `fullScreenAuxiliary`, `stationary`, `ignoresCycle`, no shadow, `animationBehavior` none, `orderFrontRegardless` to show without activating, `alphaValue` | Without `fullScreenAuxiliary` the overlay does not appear over a full-screen app in its own Space |
-| hide from capture in `make_floating` and `make_tool_window` | `NSWindow.sharingType = .none` for other apps' captures. For LawyerX's own captures, exclude its own app in the ScreenCaptureKit filter, which does not depend on `sharingType` | Unverified whether ScreenCaptureKit honours `.none` for third-party recorders on macOS 15 and later |
-| `toggle_topmost_foreground` | Not possible. macOS gives no API to change another app's window level | Show ShareX's "not allowed by macOS" message |
-| `bring_to_front`, `restore_if_minimized`, `search_window` | Own windows: `makeKeyAndOrderFront` and `NSApp.activate`. Other apps: `NSRunningApplication.activate`, which raises the whole app. Raising or un-minimizing one specific window of another app needs the Accessibility API (`kAXRaiseAction`, `kAXMinimizedAttribute`) | macOS activates apps, not windows |
-| `monitor_rect_at`, `work_area_at` | `NSScreen.frame` and `visibleFrame`, which excludes the menu bar and the Dock | Converted to desktop units, section 3.3 |
-| `scroll_wheel` | `CGEventCreateScrollWheelEvent` posted to the HID tap | Needs Accessibility. ShareX's `MacInputService` asks once per run |
-| `shell_open`, `reveal_in_folder`, `recycle`, `ask_yes_no`, `open_keyboard_settings` | `NSWorkspace.open`, `activateFileViewerSelectingURLs`, `NSFileManager.trashItemAtURL`, `NSAlert`, `x-apple.systempreferences:com.apple.Keyboard-Settings.extension` | All small |
-| `pick_file`, `pick_files`, `save_file`, `pick_folder` | `NSOpenPanel` and `NSSavePanel` as sheets on the owner window. Must run on the main thread | `rfd` (MIT) wraps these if hand-written panels take too long |
-| `autostart_enabled`, `set_autostart` | `SMAppService.mainApp` on macOS 13+. A LaunchAgent plist in `~/Library/LaunchAgents` is the fallback ShareX uses | `SMAppService` shows the item in System Settings > General > Login Items |
-| `explorer_menu_enabled`, `set_explorer_menu`, `refresh_explorer_menu`, `explorer_command` | Finder Quick Actions: Automator `.workflow` bundles in `~/Library/Services`, as ShareX's `FinderQuickAction.cs` writes them | Different place in the UI: right-click > Quick Actions. A Finder Sync or Share extension would need an app extension target and signing, so leave it for later |
-| `print_screen_taken_by_windows` | Becomes "macOS owns this shortcut": check the chosen keys against `com.apple.symbolichotkeys` | Macs have no Print Screen key |
-| `foreground_is_fullscreen` | Front app's frontmost layer-0 window covers its whole display in `CGWindowList` | Unverified for full-screen apps in their own Space |
-| `set_background_mode` | `pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND)` | |
-| `process_running` | `NSWorkspace.runningApplications` by executable name, or `proc_listpids` | |
-| `loaded_modules_in` | `_dyld_image_count` and `_dyld_get_image_name` | Debug log only |
+"Used by" lists the files in `crates/lawyerx/src` that call the function on `main`.
+
+| Function | What it does on Windows | Used by | macOS way | Notes |
+|---|---|---|---|---|
+| `snap_rects` | Top-level windows and their child controls in z-order, for snapping the selection, with a time limit | `app` | `CGWindowListCopyWindowInfo` with `kCGWindowListOptionOnScreenOnly`, layer 0 only, bounds in points. Child controls through the Accessibility API: `AXUIElementCopyElementAtPosition`, then `AXPosition` and `AXSize` up the parent chain | Window titles need Screen Recording since macOS 10.15; bounds do not. Controls need Accessibility, and each AX call is a cross-process round trip, so look them up lazily on hover with the existing time limit. Without the permission, snap to windows only |
+| `list_windows`, `window_info`, `foreground_window` | Window list, one window's rect, title, exe and pid, and the foreground window, for snapping and for labelling captures | `app`, `mainwin`, `recording`, bin `lx` | Same `CGWindowList` call; front app from `NSWorkspace.frontmostApplication`, then its frontmost layer-0 window | |
+| `cursor_pos`, `set_cursor_pos` | Read and move the pointer | `app` | `NSEvent.mouseLocation` flipped to a top-left origin; `CGWarpMouseCursorPosition` | |
+| `clip_cursor` | Keeps the pointer inside a rectangle | `app` | No API exists | No-op; the overlay clamps the selection instead |
+| `cursor_shot`, `draw_cursor` | Image and hot spot of the current pointer, drawn into a capture | `app` | `NSCursor.currentSystemCursor` image and hot spot, drawn at the backing scale. ShareX's `ISystemGraphicsService` does the same | Unverified that `currentSystemCursor` returns other apps' custom cursors |
+| `system_cursor_bitmap` | A Windows system cursor as a bitmap, for the editor's cursor tool | `editor` | `NSCursor` built-ins such as `arrowCursor`, `IBeamCursor`, `pointingHandCursor` | `res/cursors/*.cur` are Windows cursor files and need PNG copies or `NSCursor` built-ins |
+| `prepare_overlay_window` | Overlay window styles: topmost, no activation, no animations | `app`, `recording` | On the `NSWindow` behind winit's `AppKitWindowHandle`: borderless, `level` above `NSMainMenuWindowLevel` so the menu bar is covered (ShareX uses 1000, the screen-saver level), `collectionBehavior` `canJoinAllSpaces`, `fullScreenAuxiliary`, `stationary`, `ignoresCycle`, no shadow, `animationBehavior` none | Without `fullScreenAuxiliary` the overlay does not appear over a full-screen app in its own Space |
+| `make_floating`, `make_tool_window` | Floating tool and toast windows, optionally hidden from screen capture through display affinity | `app`, `recording` | Window level and `collectionBehavior` as above. Hidden from other apps' captures with `NSWindow.sharingType = .none`. For LawyerX's own captures, its app is excluded in the ScreenCaptureKit filter, which does not depend on `sharingType` | Unverified whether ScreenCaptureKit honours `.none` for third-party recorders on macOS 15 and later |
+| `show_no_activate`, `hide_window`, `set_window_alpha` | Show without taking focus, hide, fade | `app`, `recording` | `orderFrontRegardless`, `orderOut`, `alphaValue` | |
+| `toggle_topmost_foreground` | Always-on-top toggle for another app's window | `app` | Not possible: no API changes another app's window level | ShareX's port says the same |
+| `bring_to_front`, `restore_if_minimized`, `search_window` | Raise a window, un-minimize it, find one by title | `app` | Own windows: `makeKeyAndOrderFront` and `NSApp.activate`. Other apps: `NSRunningApplication.activate` raises the whole app. One specific window of another app needs the Accessibility API (`kAXRaiseAction`, `kAXMinimizedAttribute`) | macOS activates apps, not windows |
+| `monitor_rect_at`, `work_area_at` | Monitor and work area under a point | `app`, `recording`, `app/uploads` | `NSScreen.frame` and `visibleFrame`, which leaves out the menu bar and the Dock | In desktop units, section 3.3 |
+| `scroll_wheel` | Synthetic wheel notches for scrolling capture | `app` | `CGEventCreateScrollWheelEvent` posted to the HID tap | Needs Accessibility. ShareX's `MacInputService` asks once per run |
+| `shell_open`, `reveal_in_folder`, `recycle`, `ask_yes_no` | Open a file or URL, select it in Explorer, move it to the Recycle Bin, a yes/no box | `app`, `app/uploads` | `NSWorkspace.open`, `activateFileViewerSelectingURLs`, `NSFileManager.trashItemAtURL`, `NSAlert` | |
+| `open_keyboard_settings` | Opens the Print Screen setting in Windows Settings | not called on `main` | `x-apple.systempreferences:com.apple.Keyboard-Settings.extension` | |
+| `pick_file`, `pick_files`, `save_file`, `pick_folder` | Common file dialogs | `app`, `app/uploads`, `services`, `taskwin`, `toolwin` | `NSOpenPanel` and `NSSavePanel` as sheets on the owner window, main thread only | `rfd` (MIT) wraps these if hand-written panels take too long |
+| `autostart_enabled`, `set_autostart` | Start with Windows through the Run key | `app` | `SMAppService.mainApp` on macOS 13+; a LaunchAgent plist in `~/Library/LaunchAgents` is what ShareX's port uses | `SMAppService` shows the item in System Settings > General > Login Items |
+| `explorer_menu_enabled`, `set_explorer_menu`, `refresh_explorer_menu`, `explorer_command` | Explorer context menu entries under HKCU | `app` | Finder Quick Actions: Automator `.workflow` bundles in `~/Library/Services`, as ShareX's `FinderQuickAction.cs` writes them | Different place: right-click > Quick Actions. A Finder Sync or Share extension needs an app extension target, so leave it for later |
+| `print_screen_taken_by_windows` | Detects that Windows 11 gives Print Screen to Snipping Tool | `app` | Becomes a clash check against macOS's own shortcuts in `com.apple.symbolichotkeys` | Macs have no Print Screen key |
+| `foreground_is_fullscreen` | Is a full-screen app in front, so hotkeys can be paused | `app` | Front app's frontmost layer-0 window covers its whole display in `CGWindowList` | Unverified for full-screen apps in their own Space |
+| `set_background_mode` | Lowest CPU, I/O and memory priority for a worker thread | `services` | `pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND)` | |
+| `process_running` | Is an executable running | `app` | `NSWorkspace.runningApplications`, or `proc_listpids` for non-app processes | |
+| `loaded_modules_in` | Loaded EXE and DLLs from a folder, for the debug log's "loaded assemblies" | `debuglog` | `_dyld_image_count` and `_dyld_get_image_name` | |
 
 ### 1.3 Modules the sibling branches are adding
 
 From `git diff main...<branch> -- crates/lx-platform` on 2026-12-04.
+Their callers are the windows each branch ports: Display diagnostics and printing in
+common-dialogs, text image effects in image-effects, the background remover in pin-capture, the
+Hash checker, Clipboard viewer, Inspect and Borderless windows in utility-tools, and the video
+player, trimmer, converter and thumbnailer in video-tools. Checked by grepping each branch's added
+lines for `os::<module>::`.
 
 | Module, branch | What it does | macOS equivalent | Notes |
 |---|---|---|---|
@@ -159,9 +175,10 @@ git grep -n -E "windows::|std::os::windows|cfg\((not\()?windows|WindowExtWindows
 git grep -h -o -E "os::[a-z_]+::[A-Za-z_]+" -- crates/lawyerx | Sort-Object | Get-Unique
 ```
 
-The app also has its own `wins` module (`crates/lawyerx/src/uploadwins.rs` and friends define
-`wins::Win`, `wins::UploadWins`, `wins::UpCmd`). Those are not OS calls; only `os::wins::*` and
-`lx_platform::os::wins` are.
+A plain grep for `wins::` also matches `uploadwins::Win`, `uploadwins::UpCmd` and the `self.wins`
+field, which are app code, not OS calls. The OS ones arrive through `use lx_platform::os::{self,
+wins, ...}` in `app.rs`, `use lx_platform::os::wins` in `toolwin.rs` and
+`lx_platform::os::wins::SnapRect` in `overlay.rs` (checked).
 
 ## 2. The renderer
 
@@ -199,7 +216,7 @@ process, and macOS gains nothing from Windows sharing its renderer. The interfac
 painter is already shared; only the 564 lines of `gfx.rs` exist twice.
 
 To keep the app code unaware of which painter it has, Phase 1 splits `gfx.rs` into
-`gfx/d3d11.rs` and `gfx/metal.rs` (the egui-wgpu one), each exposing the same `Painter` and
+`gfx/d3d11.rs` and `gfx/wgpu.rs`, each exposing the same `Painter` and
 `Surface` methods. `register_texture(&ID3D11Texture2D)` becomes `register_frame(&os::Frame)`, so
 the frame's native type stays inside the backend. The editor's `Gpu` wrapper does not change.
 
@@ -244,6 +261,12 @@ public `os::` item with its full type:
 const _: fn(&str) -> bool = os::clipboard::set_text;
 const _: fn(&std::path::Path) -> Result<lx_core::Bitmap, String> = os::image::load;
 ```
+
+Free functions are named as function pointers. Functions that take `impl Fn` (`keyrec::start`,
+`video::decode`, `player::Player::open`) get a generic helper per function that calls them with a
+closure. Types and their methods are named the same way, for example
+`const _: fn(&os::Frame) -> u32 = os::Frame::width;`. Methods on `Recorder`, `Player` and
+`CaptureJob` all go in.
 
 It compiles for every target, so a signature that differs between `win/` and `mac/` fails
 `cargo check --target aarch64-apple-darwin` on this Windows PC, with the stand-in compiler from
@@ -328,13 +351,13 @@ Windows needs none of this. Its `S` is 1 and `pixels_per_unit` is 1.0 for every 
 | OCR reading order in `win/ocr.rs`, if it is not already in `lx-core::ocr` | `lx-core` |
 | CNG hashing in `win/tools.rs` | Pure Rust in `lx-core::hash` |
 | Window attribute and style code in `app.rs` | `os::window_attrs`, `os::wins::*` |
-| `gfx.rs` | `gfx/d3d11.rs` and `gfx/metal.rs` |
+| `gfx.rs` | `gfx/d3d11.rs` and `gfx/wgpu.rs` |
 | `MessageBoxW`, `GetDoubleClickTime`, `GetProcessMemoryInfo` | `os::` |
 
 ## 4. What "1:1 on macOS" means
 
-ShareX 22.5 runs only on Windows. Its Avalonia code builds for macOS, but the macOS port is the
-unreleased `upstream/cross-platform` branch. So "1:1 on macOS" means: the same windows, layout,
+ShareX 22.5 runs only on Windows. Its macOS port is the unreleased `upstream/cross-platform`
+branch. So "1:1 on macOS" means: the same windows, layout,
 names, icons, colours and behaviour as on Windows, and where macOS forces a difference, the
 difference ShareX's own macOS port chose. Where neither ShareX nor macOS has an answer, this
 section says what LawyerX does.
@@ -343,7 +366,7 @@ section says what LawyerX does.
 
 | Windows | macOS | Source |
 |---|---|---|
-| Tray icon with ShareX's menu | Menu bar icon (`NSStatusItem`) with the same menu. `tray-icon` already does this. Left click opens the menu; macOS has no double-click on status items, so ShareX's "tray double-click action" setting has nothing to bind to | `MacTrayService.cs` |
+| Tray icon with ShareX's menu | Menu bar icon (`NSStatusItem`) with the same menu. `tray-icon` already does this. Left click opens the menu, as is usual on macOS, so ShareX's tray click and double-click actions probably have nothing to bind to. Unverified whether `tray-icon` reports double clicks there | `MacTrayService.cs` |
 | Taskbar button while the main window is open | Dock icon. Clicking the Dock icon with no window open shows the main window. Dropping files on the Dock icon uploads them | ShareX test procedure, step 8 |
 | No app menu | App menu next to the Apple menu: About LawyerX, Settings... (Cmd+,), Hide (Cmd+H), Quit (Cmd+Q). An Edit menu with the standard items so Cmd+C and Cmd+V work in text fields | ShareX test procedure, step 8 |
 | Taskbar progress | Dock tile progress or badge | `DockProgressService.cs` |
@@ -428,13 +451,13 @@ was downloaded. Results, identical for both targets:
 | `lx-platform` | 0 errors, because `os` does not exist on macOS yet and the crate is empty there |
 | `capture-probe`, `latency` | 0 errors; their code is all behind `cfg(windows)` |
 | `lawyerx`, bin `lx` | Compiles, 2 unused-import warnings |
-| `lawyerx`, bin `lawyerx` | 164 errors: 114 in `gfx.rs`, 19 in `app.rs`, 14 in `main.rs`, 6 in `services.rs`, 2 each in `toolwin.rs`, `recording.rs` and `app/uploads.rs`, 1 each in `overlay.rs`, `mainwin.rs`, `editor.rs` and `debuglog.rs`. All are "cannot find" errors: `windows::` paths, D3D11 types and the missing `os` module |
+| `lawyerx`, bin `lawyerx` | 163 errors: 114 in `gfx.rs`, 19 in `app.rs`, 14 in `main.rs`, 6 in `services.rs`, 2 each in `toolwin.rs`, `recording.rs` and `app/uploads.rs`, 1 each in `overlay.rs`, `mainwin.rs`, `editor.rs` and `debuglog.rs`. 148 are "cannot find" errors (E0425, E0433, E0422, E0432): `windows::` paths, D3D11 types and the missing `os` module. 15 follow from those: 11 "no method" (E0599), 3 unsized types (E0277), 1 ambiguous number (E0689) |
 
 All of `lawyerx`'s dependencies checked for both Mac targets, including `winit`, `egui-winit`,
 `tray-icon`, `muda`, `global-hotkey`, `arboard` and the `objc2` crates.
 
-The 164 errors are a floor. rustc stops after name resolution, so type errors behind them only
-appear once the names resolve. Phase 1 will find more.
+The 163 errors are a floor. An expression whose type is unknown hides every error after it, so
+more appear as the names resolve. Phase 1 will find them.
 
 **What this PC cannot do.** Link a Mac binary: that needs Apple's linker and SDK, and fetching
 the SDK means downloading Apple software, which the rules here forbid and Apple's licence ties to
@@ -507,9 +530,12 @@ One session, after the nine port sessions have merged, because it touches `app.r
 `lx-platform` everywhere.
 
 - Neutral types from 3.1, `common/`, the contract file.
+- The coordinate model from 3.3 in the shared types: `MonitorInfo.pixels_per_unit`, the
+  `mac/geom.rs` function signatures, and `compose` taking a per-monitor scale. On Windows every
+  value stays 1.0, so nothing changes there.
 - `mac/` with every module and function from the contract as a stub that returns `None`, `false`
   or `NotSupported`. The app starts on a Mac and shows its windows, even though nothing captures.
-- Split `gfx.rs` into `gfx/d3d11.rs` and a `gfx/metal.rs` skeleton.
+- Split `gfx.rs` into `gfx/d3d11.rs` and a `gfx/wgpu.rs` skeleton.
 - Move the window attributes, `MessageBoxW`, `GetDoubleClickTime` and `GetProcessMemoryInfo`
   behind `os::`.
 - Switch shortcut checks from `ctrl` to `command` where ShareX means the command key.
@@ -526,9 +552,9 @@ Each session owns its own files under `lx-platform/src/mac/` and, where named, u
 
 | Session | Owns | Needs from others |
 |---|---|---|
-| A. Renderer | `gfx/metal.rs`, surfaces, offscreen export, the Metal overlay benchmark | nothing |
+| A. Renderer | `gfx/wgpu.rs`, surfaces, offscreen export, the Metal overlay benchmark | nothing |
 | B. Capture | `mac/capture.rs`, `mac/gfx.rs` (monitors, `Gfx`), `mac/geom.rs`, `mac/permissions.rs` | A's `register_frame` for the zero-copy path. B can deliver CPU bitmaps first |
-| C. Windows and overlay | `mac/wins.rs` window list, snapping, cursor, window levels and styles, work area, notch | B's `geom.rs` |
+| C. Windows, overlay and mixed scale | `mac/wins.rs` window list, snapping, cursor, window levels and styles, work area, notch; the app side of mixed-scale displays: overlay placement with logical sizes, magnifier and grid per display, `compose` resampling | Phase 1's `geom.rs` signatures |
 | D. Desktop services | `mac/clipboard.rs`, `mac/dragdrop.rs`, `mac/image.rs`, file panels, shell, `mac/print.rs`, `mac/fonts.rs` | nothing |
 | E. Shell integration | `mac/ipc.rs`, `mac/keyrec.rs`, `mac/keymap.rs`, hotkey defaults and clashes, autostart, Quick Actions, app menu and Dock in `crates/lawyerx` | nothing |
 | F. Recording and video | `mac/record.rs`, `mac/video.rs`, `mac/player.rs`, process groups | B's permission module |
@@ -536,7 +562,7 @@ Each session owns its own files under `lx-platform/src/mac/` and, where named, u
 | H. Packaging | `.app` bundle layout, `Info.plist`, `.icns` from `logo.rs`, universal binary with `lipo`, DMG, signing and notarization script, `tools/package-macos.sh` | nothing |
 
 A, D, E, G and H can start on day one of Phase 2. B starts at the same time and finishes after A.
-C follows B's coordinate module. F needs B's permission handling. Every Phase 2 session ends with
+C starts on day one too, against the coordinate model fixed in Phase 1. F needs B's permission handling. Every Phase 2 session ends with
 a CI run on both Mac runners. None of them can finish its hand checks without a Mac.
 
 ### Phase 3: on a Mac
@@ -560,6 +586,8 @@ hotkey task, after-capture task and after-upload task gets one of:
 - **Differs**: works, with a documented macOS difference from section 4.
 - **Not possible**: macOS forbids it, the reason is shown in the UI, and the row cites section 4.4.
 - **Missing**: not done yet.
+
+Rows not listed in the table below are expected to be Yes: they behave on macOS as on Windows.
 
 Full macOS support is: every row that is Ported or Yes on Windows is Yes, Differs or Not possible
 on macOS, and no row is Missing. The report counts them the way it counts Windows rows today.
@@ -644,3 +672,44 @@ Each item is tested on a Mac and ticked in `docs/handtest-macos.md`.
 - Crate sources in the local cargo registry: `wgpu-hal-30.0.2`, `egui-wgpu-0.38.0`.
 - Apple API names are from memory of Apple's documentation and from the `objc2-*` crates in the
   registry. Each needs checking against the current SDK by whoever writes the code.
+
+## Appendix: the stand-in C compiler
+
+This is the program used for section 5.1. Put it in a folder of its own, build it with
+`cargo build --release`, and point the Apple-target `CC`, `AR` and `CXX` variables at the result.
+
+`Cargo.toml`:
+
+```toml
+[package]
+name = "fakecc"
+version = "0.1.0"
+edition = "2021"
+[workspace]
+```
+
+`src/main.rs`:
+
+```rust
+// Stand-in C compiler and archiver for `cargo check` of Apple targets on Windows.
+// cargo check never links, so build scripts only need their output files to exist.
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(i) = args.iter().position(|a| a == "-o") {
+        if let Some(out) = args.get(i + 1) { let _ = std::fs::write(out, b""); }
+        return;
+    }
+    if let Some(o) = args.iter().find_map(|a| a.strip_prefix("-o")) { if !o.is_empty() { let _ = std::fs::write(o, b""); return; } }
+    if let Some(lib) = args.iter().find(|a| a.ends_with(".a")) {
+        if !std::path::Path::new(lib).exists() { let _ = std::fs::write(lib, b"!<arch>\n"); }
+    }
+}
+```
+
+The check, from the repository root, with `$fake` set to the built `fakecc.exe`:
+
+```powershell
+$env:CARGO_BUILD_JOBS = 3; foreach ($t in 'aarch64_apple_darwin','x86_64_apple_darwin') { foreach ($v in 'CC','AR','CXX') { Set-Item "env:${v}_$t" $fake } }; cargo check --workspace --target aarch64-apple-darwin; cargo check --workspace --target x86_64-apple-darwin
+```
+
+Never build or run a Mac binary this way. The objects it writes are empty.
