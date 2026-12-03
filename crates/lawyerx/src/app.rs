@@ -3258,8 +3258,12 @@ impl App {
                     self.redraw_dialogs();
                 }
                 R::RunImageTask(bitmap) => {
-                    let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
+                    // Not a capture: the default tasks, a pin centred on the cursor (far off
+                    // screen), and the last capture and any pending hotkey left as they were.
+                    let rect = Rect::new(-1_000_000, -1_000_000, bitmap.width() as i32, bitmap.height() as i32);
+                    let kept = (self.active_workflow.take(), self.forced_tasks.take(), self.last_capture.take(), self.last_capture_at.take(), self.last_capture_rect.take());
                     self.deliver(Capture { bitmap, rect, app: String::new(), title: String::new() }, Instant::now());
+                    (self.active_workflow, self.forced_tasks, self.last_capture, self.last_capture_at, self.last_capture_rect) = kept;
                 }
                 R::BrowseActionProgram => {
                     if let Some(p) = wins::pick_file(self.owner_hwnd(), "Choose program", "All files", "*.*") {

@@ -1151,3 +1151,70 @@ fn shots_image_watermark() {
     rig.save("image-watermark-image.png");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// ShareX's Icon converter: empty, then with an image loaded and 8 bits chosen.
+#[test]
+#[ignore]
+fn shots_icon_converter() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::IconConverter);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("icon-converter-empty.png");
+    let dir = tool_dir("icon");
+    dl.tools.picked(Tool::IconConverter, 0, vec![tool_image(&dir, "app-logo.png", 512, 512)]);
+    dl.tools.icon.depth = lx_core::imagetools::ico::BitDepth::Palette8;
+    dl.tools.icon.sizes[2] = false;
+    dl.tools.icon.status = r"Icon saved to C:\Users\me\Desktop\app-logo.ico".into();
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("icon-converter.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ShareX's Image comparer: empty, then two slightly different images with the slider, then
+/// the diff view.
+#[test]
+#[ignore]
+fn shots_image_comparer() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::ImageComparer);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-comparer-empty.png");
+    let dir = tool_dir("comparer");
+    let a = tool_image(&dir, "before.png", 800, 500);
+    let mut other = Bitmap::new(800, 500);
+    for y in 0..500 {
+        for x in 0..800 {
+            let v = if (300..420).contains(&x) && (180..260).contains(&y) { [255, 255, 255, 255] } else { [(x * 255 / 800) as u8, (y * 255 / 500) as u8, 0xC0, 255] };
+            other.set_pixel(x, y, v);
+        }
+    }
+    let b = dir.join("after.png");
+    std::fs::write(&b, lx_core::encode::png_bytes(&other, lx_core::encode::PngEffort::Fast).unwrap()).unwrap();
+    dl.tools.picked(Tool::ImageComparer, 0, vec![a]);
+    dl.tools.picked(Tool::ImageComparer, 1, vec![b]);
+    dl.tools.comparer.divider = Some(0.4);
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-comparer.png");
+    dl.tools.comparer.diff_view = true;
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-comparer-diff.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -5,8 +5,6 @@
 //! background worker, and the requests a tool window sends (file pickers, opening a folder).
 //!
 //! The eight windows are one `Dialog::Tool(Tool)` each; `Tools` holds them.
-// Parts of the kit wait for the windows still being ported.
-#![allow(dead_code)]
 
 use crate::editor::Gpu;
 use crate::icons;
@@ -118,6 +116,8 @@ pub struct Tools {
     pub converter: crate::imgconverter::ConverterWin,
     pub thumbnailer: crate::imgthumbnailer::ThumbnailerWin,
     pub watermark: crate::imgwatermark::WatermarkWin,
+    pub icon: crate::iconconverter::IconWin,
+    pub comparer: crate::imgcomparer::ComparerWin,
     pub splitter: crate::imgsplitter::SplitterWin,
 }
 
@@ -130,12 +130,12 @@ impl Tools {
             Tool::ImageThumbnailer => self.thumbnailer.show(ui, dark),
             Tool::ImageWatermark => self.watermark.show(ui, gpu, dark),
             Tool::ImageSplitter => self.splitter.show(ui, dark),
-            _ => Vec::new(),
+            Tool::IconConverter => self.icon.show(ui, gpu, dark),
+            Tool::ImageComparer => self.comparer.show(ui, gpu, dark),
         }
     }
 
     pub fn picked(&mut self, t: Tool, slot: u8, paths: Vec<PathBuf>) {
-        #[allow(clippy::single_match)]
         match t {
             Tool::ImageCombiner => self.combiner.picked(paths),
             Tool::ImageResizer => self.resizer.picked(slot, paths),
@@ -143,13 +143,13 @@ impl Tools {
             Tool::ImageThumbnailer => self.thumbnailer.picked(slot, paths),
             Tool::ImageWatermark => self.watermark.picked(slot, paths),
             Tool::ImageSplitter => self.splitter.picked(slot, paths),
-            _ => {}
+            Tool::IconConverter => self.icon.picked(slot, paths),
+            Tool::ImageComparer => self.comparer.picked(slot, paths),
         }
     }
 
     /// The window closed: the next one starts fresh (its textures went with its surface).
     pub fn closed(&mut self, t: Tool) {
-        #[allow(clippy::single_match)]
         match t {
             Tool::ImageCombiner => self.combiner = Default::default(),
             Tool::ImageResizer => self.resizer = Default::default(),
@@ -157,16 +157,21 @@ impl Tools {
             Tool::ImageThumbnailer => self.thumbnailer = Default::default(),
             Tool::ImageWatermark => self.watermark = Default::default(),
             Tool::ImageSplitter => self.splitter = Default::default(),
-            _ => {}
+            Tool::IconConverter => self.icon = Default::default(),
+            Tool::ImageComparer => self.comparer = Default::default(),
         }
     }
 }
 
 // ---- background work ----
 
+/// A finished job's version and result (`None` if it panicked).
+type Slot<T> = Arc<Mutex<Option<(u64, Option<T>)>>>;
+
 /// A job on its own thread; only the newest one's result is kept (ShareX's `_previewVersion`).
+/// A job that panics ends as no result, so nothing stays busy.
 pub struct Worker<T> {
-    slot: Arc<Mutex<Option<(u64, T)>>>,
+    slot: Slot<T>,
     /// The version wanted now; `u64::MAX` once the window is gone.
     latest: Arc<AtomicU64>,
     version: u64,
@@ -200,12 +205,12 @@ impl<T: Send + 'static> Worker<T> {
             if latest.load(Ordering::Relaxed) != version {
                 return;
             }
-            let out = job();
-            if latest.load(Ordering::Relaxed) != version {
-                return;
-            }
+            let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).ok();
             if let Ok(mut s) = slot.lock() {
-                *s = Some((version, out));
+                // Checked under the lock, so an older job never replaces a newer result.
+                if latest.load(Ordering::Relaxed) == version {
+                    *s = Some((version, out));
+                }
             }
             ctx.request_repaint();
         });
@@ -218,13 +223,13 @@ impl<T: Send + 'static> Worker<T> {
         self.busy = false;
     }
 
-    /// The newest job's result, once.
+    /// The newest job's result, once (`None` also when it failed: then it is no longer busy).
     pub fn take(&mut self) -> Option<T> {
         let mut s = self.slot.lock().ok()?;
         match s.take() {
             Some((v, out)) if v == self.version => {
                 self.busy = false;
-                Some(out)
+                out
             }
             _ => None,
         }
@@ -434,10 +439,12 @@ pub fn number(ui: &mut egui::Ui, sx: &Sx, r: Rect, id: Id, value: &mut i64, min:
             *value = (*value + dir).clamp(min, max);
         }
     }
-    if enabled && hovered && !focused {
-        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-        if scroll != 0.0 {
-            *value = (*value + scroll.signum() as i64).clamp(min, max);
+    // The wheel spins while the box has focus (Avalonia's ButtonSpinner), one step a notch.
+    if enabled && hovered && focused {
+        let steps: i64 = ui.input(|i| i.events.iter().map(|e| if let egui::Event::MouseWheel { delta, .. } = e { delta.y.signum() as i64 } else { 0 }).sum());
+        if steps != 0 {
+            *value = (*value + steps).clamp(min, max);
+            ui.data_mut(|d| d.insert_temp(id, value.to_string()));
         }
     }
     *value != before
@@ -458,6 +465,14 @@ pub fn combo(ui: &mut egui::Ui, sx: &Sx, r: Rect, id: Id, selected: usize, optio
     p.text(pos2(r.min.x + 12.0, r.center().y), Align2::LEFT_CENTER, crate::mainwin::truncate(p, shown, f.clone(), r.width() - 44.0), f, ink);
     icons::modern(p, "chevron-down", Rect::from_min_size(pos2(r.max.x - 12.0 - 12.0, r.min.y), vec2(12.0, r.height())), 12.0, ink);
     let pid = id.with("popup");
+    // A press on the box dismisses the open list; its click must not open it again.
+    let closed_id = id.with("closed-by-press");
+    if resp.clicked() && ui.data_mut(|d| d.remove_temp::<bool>(closed_id)).is_some() {
+        return None;
+    }
+    if !ui.input(|i| i.pointer.any_down()) && !resp.clicked() {
+        ui.data_mut(|d| d.remove::<bool>(closed_id));
+    }
     if resp.clicked() {
         let entries = options
             .iter()
@@ -482,6 +497,9 @@ pub fn combo(ui: &mut egui::Ui, sx: &Sx, r: Rect, id: Id, selected: usize, optio
         }
         menus::Outcome::Dismissed => {
             ui.data_mut(|d| d.remove::<Popup>(pid));
+            if ui.rect_contains_pointer(r) {
+                ui.data_mut(|d| d.insert_temp(closed_id, true));
+            }
             None
         }
     }
@@ -566,8 +584,10 @@ pub fn colour(ui: &mut egui::Ui, sx: &Sx, r: Rect, id: Id, rgb: &mut [u8; 3], en
     p.rect_filled(sw, CornerRadius::same(2), Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
     p.rect_stroke(sw, CornerRadius::same(2), Stroke::new(1.0, sx.border), StrokeKind::Inside);
     icons::modern(p, "chevron-down", Rect::from_min_size(pos2(r.max.x - 24.0, r.min.y), vec2(12.0, r.height())), 12.0, if enabled { sx.text } else { dim(sx.text) });
+    // Open, and the pass it was last drawn in: a swatch that was hidden closes its picker.
     let open_id = id.with("open");
-    let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+    let pass = ui.ctx().cumulative_pass_nr();
+    let mut open = ui.data(|d| d.get_temp::<(bool, u64)>(open_id)).is_some_and(|(o, at)| o && at + 1 >= pass);
     if resp.clicked() {
         open = !open;
     }
@@ -587,7 +607,7 @@ pub fn colour(ui: &mut egui::Ui, sx: &Sx, r: Rect, id: Id, rgb: &mut [u8; 3], en
             open = false;
         }
     }
-    ui.data_mut(|d| d.insert_temp(open_id, open));
+    ui.data_mut(|d| d.insert_temp(open_id, (open, pass)));
     changed
 }
 
@@ -1052,7 +1072,9 @@ pub fn scroll_column(ui: &mut egui::Ui, r: Rect, id: Id, height: f32, f: impl Fn
 
 /// The last image a preview decoded, so dragging a slider does not reread the file.
 #[derive(Clone, Default)]
-pub struct LastImage(Arc<Mutex<Option<(PathBuf, Arc<Bitmap>)>>>);
+pub struct LastImage(Arc<Mutex<Option<Decoded>>>);
+
+type Decoded = (PathBuf, Arc<Bitmap>);
 
 impl LastImage {
     pub fn get(&self, path: &std::path::Path) -> Option<Arc<Bitmap>> {

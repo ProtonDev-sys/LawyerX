@@ -246,7 +246,7 @@ fn from_pixmap(pm: &tiny_skia::Pixmap) -> Bitmap {
     let mut data = Vec::with_capacity(pm.data().len());
     for p in pm.data().chunks_exact(4) {
         let a = p[3] as u32;
-        let u = |c: u8| if a == 0 { 0 } else { ((c as u32 * 255 + a / 2) / a).min(255) as u8 };
+        let u = |c: u8| (c as u32 * 255 + a / 2).checked_div(a).map_or(0, |v| v.min(255) as u8);
         data.extend_from_slice(&[u(p[2]), u(p[1]), u(p[0]), p[3]]);
     }
     Bitmap::from_bgra(pm.width(), pm.height(), data).unwrap_or_else(|| Bitmap::new(0, 0))

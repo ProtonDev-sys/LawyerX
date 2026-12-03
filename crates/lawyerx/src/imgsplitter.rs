@@ -31,7 +31,8 @@ impl Default for SplitterWin {
     }
 }
 
-/// SplitImage (`ISVM:142-171`): the tiles saved as PNG in `folder`; the files written.
+/// SplitImage (`ISVM:142-171`): the tiles saved as PNG in `folder`; the files written, or none
+/// when one could not be saved (ShareX then opens nothing and only logs it).
 pub fn split_to_files(image: &Path, rows: u32, columns: u32, folder: &Path) -> Vec<PathBuf> {
     let Some(src) = tw::load(image) else { return Vec::new() };
     let name = image.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -41,13 +42,13 @@ pub fn split_to_files(image: &Path, rows: u32, columns: u32, folder: &Path) -> V
         let bytes = match lx_core::encode::png_bytes(tile, lx_core::encode::PngEffort::Fast) {
             Ok(b) => b,
             Err(e) => {
-                log::warn!("Image splitter: could not encode tile {}: {e}", i + 1);
-                break;
+                log::warn!("Image splitter: failed to split image: {e}");
+                return Vec::new();
             }
         };
         if let Err(e) = lx_core::imagetools::write_file(&path, &bytes) {
             log::warn!("Image splitter: failed to split image: {e}");
-            break;
+            return Vec::new();
         }
         out.push(path);
     }

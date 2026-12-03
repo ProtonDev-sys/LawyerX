@@ -64,16 +64,16 @@ pub fn combine_layout(sizes: &[(u32, u32)], horizontal: bool, align: Align, spac
 
 /// ShareX's CombineImages (`SIO:1773-1918`). Needs at least two images; `auto_fill` clears the
 /// canvas to the first image's bottom-right pixel.
-pub fn combine(images: &[Bitmap], horizontal: bool, align: Align, space: u32, wrap_after: u32, auto_fill: bool) -> Option<Bitmap> {
+pub fn combine<B: std::borrow::Borrow<Bitmap>>(images: &[B], horizontal: bool, align: Align, space: u32, wrap_after: u32, auto_fill: bool) -> Option<Bitmap> {
     if images.len() < 2 {
         return None;
     }
-    let sizes: Vec<(u32, u32)> = images.iter().map(|b| (b.width(), b.height())).collect();
+    let sizes: Vec<(u32, u32)> = images.iter().map(|b| (b.borrow().width(), b.borrow().height())).collect();
     let (at, (w, h)) = combine_layout(&sizes, horizontal, align, space, wrap_after);
     if w == 0 || h == 0 {
         return None;
     }
-    let first = &images[0];
+    let first = images[0].borrow();
     let mut out = if auto_fill && first.width() > 0 && first.height() > 0 {
         let p = first.pixel(first.width() - 1, first.height() - 1);
         Bitmap::filled(w, h, p)
@@ -81,7 +81,7 @@ pub fn combine(images: &[Bitmap], horizontal: bool, align: Align, space: u32, wr
         Bitmap::new(w, h)
     };
     for (b, (x, y)) in images.iter().zip(at) {
-        draw_at(&mut out, b, x, y);
+        draw_at(&mut out, b.borrow(), x, y);
     }
     Some(out)
 }

@@ -144,24 +144,45 @@ pub fn draw_image(dst: &mut Bitmap, src: &Bitmap, src_rect: [f64; 4], dst_rect: 
     }
     let tx = taps(x0, x1, sx, sw, dx, dw, src.width() as usize, sampling);
     let ty = taps(y0, y1, sy, sh, dy, dh, src.height() as usize, sampling);
-    let r0 = *ty.first.iter().min().unwrap();
-    let r1 = ty.first.iter().zip(&ty.count).map(|(f, c)| f + c).max().unwrap();
     let ow = x1 - x0;
+    // Bands of output rows, so only the source rows one band needs are held filtered at once.
+    let band = (BAND_FLOATS / (ow * 4 * (sh / dh).max(1.0).ceil() as usize).max(1)).clamp(16, 256);
+    let mut b0 = 0;
+    while b0 < y1 - y0 {
+        let b1 = (b0 + band).min(y1 - y0);
+        draw_band(dst, src, &tx, &ty, (x0, y0), (b0, b1), opacity);
+        b0 = b1;
+    }
+}
+
+/// About 64 MB of filtered rows per band.
+const BAND_FLOATS: usize = 16 << 20;
+
+/// Output rows `b0..b1` (counted from `y0`) of a draw: the horizontal pass over the source rows
+/// they need, then the vertical pass onto the destination.
+fn draw_band(dst: &mut Bitmap, src: &Bitmap, tx: &Taps, ty: &Taps, (x0, y0): (usize, usize), (b0, b1): (usize, usize), opacity: f32) {
+    let r0 = ty.first[b0..b1].iter().copied().min().unwrap_or(0);
+    let r1 = ty.first[b0..b1].iter().zip(&ty.count[b0..b1]).map(|(f, c)| f + c).max().unwrap_or(r0);
+    let ow = tx.first.len();
     let rows = r1 - r0;
+    if rows == 0 || ow == 0 {
+        return;
+    }
+    // Only the source columns the taps reach are converted.
+    let c0 = tx.first.iter().copied().min().unwrap_or(0);
+    let c1 = tx.first.iter().zip(&tx.count).map(|(f, c)| f + c).max().unwrap_or(c0);
     let mut tmp = vec![0f32; rows * ow * 4];
-    // Horizontal pass: every source row the vertical taps need, premultiplied.
     let n = threads_for(rows * ow * 6);
     let chunk = rows.div_ceil(n).max(1);
     let stride = src.stride();
     let data = src.bgra();
     std::thread::scope(|s| {
         for (ci, part) in tmp.chunks_mut(chunk * ow * 4).enumerate() {
-            let tx = &tx;
             s.spawn(move || {
-                let mut pre = vec![0f32; src.width() as usize * 4];
+                let mut pre = vec![0f32; (c1 - c0) * 4];
                 for (k, line) in part.chunks_exact_mut(ow * 4).enumerate() {
                     let y = r0 + ci * chunk + k;
-                    let row = &data[y * stride..y * stride + src.width() as usize * 4];
+                    let row = &data[y * stride + c0 * 4..y * stride + c1 * 4];
                     for (p, q) in row.chunks_exact(4).zip(pre.chunks_exact_mut(4)) {
                         let a = p[3] as f32 / 255.0;
                         q[0] = p[0] as f32 / 255.0 * a;
@@ -170,7 +191,7 @@ pub fn draw_image(dst: &mut Bitmap, src: &Bitmap, src_rect: [f64; 4], dst_rect: 
                         q[3] = a;
                     }
                     for (o, px) in line.chunks_exact_mut(4).enumerate() {
-                        let (f, c, off) = (tx.first[o], tx.count[o], tx.offset[o]);
+                        let (f, c, off) = (tx.first[o] - c0, tx.count[o], tx.offset[o]);
                         let mut acc = [0f32; 4];
                         for (j, wt) in tx.weights[off..off + c].iter().enumerate() {
                             let q = &pre[(f + j) * 4..(f + j) * 4 + 4];
@@ -185,18 +206,17 @@ pub fn draw_image(dst: &mut Bitmap, src: &Bitmap, src_rect: [f64; 4], dst_rect: 
             });
         }
     });
-    // Vertical pass, then onto the destination.
     let dstride = dst.stride();
-    let out_rows = y1 - y0;
+    let out_rows = b1 - b0;
     let n = threads_for(out_rows * ow * 6);
     let chunk = out_rows.div_ceil(n).max(1);
-    let dst_data = &mut dst.bgra_mut()[y0 * dstride..y1 * dstride];
+    let dst_data = &mut dst.bgra_mut()[(y0 + b0) * dstride..(y0 + b1) * dstride];
+    let tmp = &tmp;
     std::thread::scope(|s| {
         for (ci, part) in dst_data.chunks_mut(chunk * dstride).enumerate() {
-            let (tx, ty, tmp) = (&tx, &ty, &tmp);
             s.spawn(move || {
                 for (k, line) in part.chunks_exact_mut(dstride).enumerate() {
-                    let oy = ci * chunk + k;
+                    let oy = b0 + ci * chunk + k;
                     let (f, c, off) = (ty.first[oy] - r0, ty.count[oy], ty.offset[oy]);
                     let cov_y = ty.coverage[oy] * opacity;
                     for o in 0..ow {
@@ -338,6 +358,34 @@ mod tests {
         for p in out.bgra().chunks_exact(4) {
             assert!((p[0] as i32 - 128).abs() < 12, "{p:?}");
         }
+    }
+
+    #[test]
+    fn tall_draws_work_band_by_band() {
+        // Taller than one band, with a row pattern that would show seams.
+        let mut src = Bitmap::new(3, 700);
+        for y in 0..700 {
+            for x in 0..3 {
+                src.set_pixel(x, y, [(y % 256) as u8, 0, 0, 255]);
+            }
+        }
+        let out = scaled(&src, 3, 700, Sampling::Mitchell);
+        assert_eq!(out, src, "same size is a copy");
+        // Twice as tall with linear sampling: every row (across band edges too) is the mix of
+        // the two source rows around it.
+        let up = scaled(&src, 5, 1400, Sampling::Linear);
+        for y in 0..1400u32 {
+            let pos = ((y as f64 + 0.5) / 2.0 - 0.5).clamp(0.0, 699.0);
+            let (lo, hi) = (pos.floor() as u32, pos.ceil() as u32);
+            if lo / 256 != hi / 256 {
+                continue;
+            }
+            let want = (lo % 256) as f64 + (pos - lo as f64);
+            let got = up.pixel(2, y)[0] as f64;
+            assert!((got - want).abs() <= 1.0, "row {y}: {got} vs {want}");
+        }
+        assert_eq!(scaled(&Bitmap::filled(1, 1, [1, 2, 3, 255]), 1, 1, Sampling::Mitchell).pixel(0, 0), [1, 2, 3, 255]);
+        assert_eq!(scaled(&Bitmap::filled(1, 1, [1, 2, 3, 255]), 300, 2, Sampling::CatmullRom).pixel(299, 1), [1, 2, 3, 255]);
     }
 
     #[test]

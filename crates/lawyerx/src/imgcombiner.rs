@@ -67,27 +67,33 @@ impl Options {
     }
 }
 
-/// Decoded images by path, shared with the workers so options can change without rereading.
-type Cache = Arc<Mutex<HashMap<PathBuf, Option<Arc<Bitmap>>>>>;
+/// Decoded images by path and file time, shared with the workers so options can change
+/// without rereading. A file saved again is read again; failures are not kept.
+type Cache = Arc<Mutex<HashMap<PathBuf, (Option<std::time::SystemTime>, Arc<Bitmap>)>>>;
 
-fn load_all(cache: &Cache, files: &[PathBuf]) -> Vec<Bitmap> {
+fn load_all(cache: &Cache, files: &[PathBuf]) -> Vec<Arc<Bitmap>> {
     files
         .iter()
         .filter_map(|f| {
-            let hit = cache.lock().ok().and_then(|c| c.get(f).cloned());
-            let b = match hit {
-                Some(b) => b,
-                None => {
-                    let b = tw::load(f).map(Arc::new);
-                    if let Ok(mut c) = cache.lock() {
-                        c.insert(f.clone(), b.clone());
-                    }
-                    b
-                }
-            };
-            b.map(|b| (*b).clone())
+            let time = std::fs::metadata(f).and_then(|m| m.modified()).ok();
+            let hit = cache.lock().ok().and_then(|c| c.get(f).filter(|(t, _)| *t == time).map(|(_, b)| b.clone()));
+            if hit.is_some() {
+                return hit;
+            }
+            let b = Arc::new(tw::load(f)?);
+            if let Ok(mut c) = cache.lock() {
+                c.insert(f.clone(), (time, b.clone()));
+            }
+            Some(b)
         })
         .collect()
+}
+
+/// Forgets images no longer listed.
+fn prune(cache: &Cache, files: &[PathBuf]) {
+    if let Ok(mut c) = cache.lock() {
+        c.retain(|k, _| files.contains(k));
+    }
 }
 
 /// CombineImages over files (`SIO:1885-1918`): files that fail to load are skipped.
@@ -142,8 +148,9 @@ impl CombinerWin {
         if let Some(b) = self.combine_job.take().flatten() {
             self.requests.push(ToolRequest::RunImageTask(Arc::new(b)));
         }
-        if let Some(b) = self.preview_job.take() {
-            tw::replace_texture(gpu, &mut self.preview, b.as_ref());
+        // A preview that could not be made keeps the last one (`ICVM:284`).
+        if let Some(b) = self.preview_job.take().flatten() {
+            tw::replace_texture(gpu, &mut self.preview, Some(&b));
         }
         let inner = full.shrink(16.0);
         let body = Rect::from_min_max(inner.min, pos2(inner.max.x, inner.max.y - CONTROL_H - 12.0));
@@ -243,6 +250,7 @@ impl CombinerWin {
                 self.preview_job.cancel();
                 tw::replace_texture(gpu, &mut self.preview, None);
             } else {
+                prune(&self.cache, &self.list.items);
                 let (cache, files) = (self.cache.clone(), self.list.items.clone());
                 self.preview_job.start(ui.ctx(), std::time::Duration::ZERO, move || {
                     let b = combine_files(&cache, &files, n)?;
@@ -261,6 +269,9 @@ impl CombinerWin {
             if let Some(b) = self.preview_job.take() {
                 tw::replace_texture(gpu, &mut self.preview, b.as_ref());
                 return b.is_some();
+            }
+            if !self.preview_job.busy() {
+                return false;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }

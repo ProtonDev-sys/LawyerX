@@ -231,10 +231,10 @@ impl Builder {
             ]),
             ("Images", vec![
                 Self::soon("background-remover", "Background remover..."),
-                Self::soon("icon-converter", "Icon converter..."),
+                self.item("icon-converter", "Icon converter...", Cmd::Dialog(Dialog::Tool(Tool::IconConverter))),
                 Self::soon("image-beautifier", "Image beautifier..."),
                 self.item("combine", "Image combiner...", Cmd::Dialog(Dialog::Tool(Tool::ImageCombiner))),
-                Self::soon("image-comparer", "Image comparer..."),
+                self.item("image-comparer", "Image comparer...", Cmd::Dialog(Dialog::Tool(Tool::ImageComparer))),
                 self.item("image-converter", "Image converter...", Cmd::Dialog(Dialog::Tool(Tool::ImageConverter))),
                 self.item("image-editor", "Image editor...", Cmd::OpenImageEditor),
                 Self::soon("magic-wand", "Image effects..."),

@@ -182,6 +182,8 @@ impl Job {
             Job::ImageConverter => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageConverter)),
             Job::ImageThumbnailer => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageThumbnailer)),
             Job::ImageWatermark => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageWatermark)),
+            Job::ImageComparer => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageComparer)),
+            Job::IconConverter => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::IconConverter)),
             Job::ExitShareX => Cmd::Exit,
             _ => return None,
         })

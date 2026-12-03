@@ -398,7 +398,21 @@ in the common area; similarity = matching / (max width x max height) x 100.
   no hand cursor, tooltip "Not in LawyerX yet".
 - Images are decoded with Windows Imaging Component; EXIF orientation is not applied yet.
 - Colour pickers: swatch + popup picker.
-- The Image converter's preview decodes the PNG and GIF it would write; JPEG and BMP previews are the image flattened on
-  the background colour (JPEG artefacts are not shown).
+- The Image converter's preview decodes the PNG and GIF it would write; JPEG and BMP previews (and the Resizer's and
+  Watermark's JPEG previews) are the image flattened on the background colour: JPEG artefacts are not shown.
+- Scaling widens its filter when shrinking (each output pixel reads every source pixel under it); ShareX's plain
+  Mitchell and Catmull-Rom sampling aliases on large reductions.
+- The Image combiner's preview texture is at most 2048 px on its long side; ShareX encodes the full image to PNG.
+- Each change of the Image combiner's options is written to the settings file at once; ShareX keeps it in memory until
+  it saves its settings.
+- Closing the Image combiner while "Combine images" is still running drops that result; ShareX still runs the
+  after-capture tasks.
+- The combined image runs the default after-capture tasks, also when the window was opened by a hotkey with its own
+  task settings.
+- Remove, Up and Down act on the rows clicked. ShareX acts by path, so with the same file listed twice it removes or
+  moves the first copy.
+- Number boxes step once per wheel notch while they have focus.
+- Dropping files on a tool window uses winit's file drop events, new in LawyerX; it is not covered by the headless
+  tests.
 - GIF quantisers: LawyerX's own (exact palette when the image has 256 colours or fewer, else median-cut style
   quantisation); the five choices are kept.
