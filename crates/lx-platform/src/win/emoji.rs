@@ -53,7 +53,7 @@ pub fn render_glyph(glyph: &str, canvas: u32, font_size: f32) -> Option<Bitmap> 
             target.DrawTextLayout(windows_numerics::Vector2 { X: 0.0, Y: 0.0 }, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
             target.EndDraw(None, None).ok()?;
             let stride = canvas * 4;
-            let mut px = vec![0u8; (stride * canvas) as usize];
+            let mut px = vec![0u8; stride as usize * canvas as usize];
             bitmap.CopyPixels(std::ptr::null(), stride, &mut px).ok()?;
             Bitmap::from_bgra(canvas, canvas, px)
         }

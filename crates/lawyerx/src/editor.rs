@@ -132,6 +132,9 @@ pub(crate) fn emoji_bitmap(unicode: &str, size: u32, padding: u32) -> Option<Bit
     lx_core::emoji::square(&raw, size, padding)
 }
 
+/// The largest size an emoji picture is drawn at.
+const EMOJI_MAX: u32 = 1024;
+
 /// The emoji picker's state: the search text and the group shown.
 #[derive(Default)]
 pub(crate) struct EmojiPicker {
@@ -962,7 +965,9 @@ impl Editor {
     fn redraw_emoji(&mut self, id: u64) {
         let Some(Shape::Picture { a, b, key, kind: annotate::PictureKind::Emoji }) = self.doc.get(id).map(|i| i.shape.clone()) else { return };
         let Some(code) = self.emoji_codes.get(&key).cloned() else { return };
-        let size = (b.x - a.x).abs().max((b.y - a.y).abs()).ceil().max(1.0) as u32;
+        // Drawn at most 1024 square and stretched beyond that, so a big resize cannot stall
+        // the editor.
+        let size = ((b.x - a.x).abs().max((b.y - a.y).abs()).ceil().max(1.0) as u32).min(EMOJI_MAX);
         if self.doc.picture(key).is_some_and(|p| p.width() == size) {
             return;
         }
@@ -1142,7 +1147,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
             }
         }
         // The emoji picker's previews: a few per frame, so it opens at once.
-        for code in std::mem::take(&mut self.emoji_wanted).into_iter().take(24) {
+        for code in std::mem::take(&mut self.emoji_wanted).into_iter().take(12) {
             if let std::collections::hash_map::Entry::Vacant(slot) = self.emoji_previews.entry(code) {
                 let tex = emoji_bitmap(slot.key(), lx_core::emoji::PREVIEW_SIZE, lx_core::emoji::PREVIEW_PADDING).and_then(|b| gpu.upload(&b, false));
                 slot.insert(tex);
@@ -1438,6 +1443,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
                             self.doc.undo();
                         }
                         Drag::Move { id, .. } => self.snap_picture(id),
+                        Drag::Resize { id, .. } => self.redraw_emoji(id),
                         _ => {}
                     }
                 } else if !self.chrome.press_blocked {
@@ -1918,19 +1924,30 @@ Size: {w}x{h}"), "image-editor.cut-out");
                 if matches!(node, 4..=6) {
                     b = (b + dy).max(t + 1.0);
                 }
-                // An emoji stays square, at least 16 (2.14).
+                // An emoji stays square, at least 16, whole pixels (2.14; EditorSelectionController
+                // 815-860): a corner takes the larger side from the opposite corner; an edge
+                // takes its own axis and keeps the other centred.
                 if matches!(self.doc.get(id).map(|i| &i.shape), Some(Shape::Picture { kind: annotate::PictureKind::Emoji, .. })) {
-                    let side = (r - l).max(b - t).max(16.0);
-                    if matches!(node, 0 | 6 | 7) {
-                        l = r - side;
-                    } else {
-                        r = l + side;
+                    let hd: f32 = match node { 0 | 6 | 7 => -1.0, 2..=4 => 1.0, _ => 0.0 };
+                    let vd: f32 = match node { 0..=2 => -1.0, 4..=6 => 1.0, _ => 0.0 };
+                    let (cx, cy) = ((mn.x + mx.x) / 2.0, (mn.y + mx.y) / 2.0);
+                    let half = (mx.x - mn.x).max(mx.y - mn.y) / 2.0;
+                    let (ax, ay) = (cx - hd * half, cy - vd * half);
+                    let from_x = hd * (at.x - ax);
+                    let from_y = vd * (at.y - ay);
+                    let side = match (hd != 0.0, vd != 0.0) {
+                        (true, true) => from_x.max(from_y),
+                        (true, false) => from_x,
+                        _ => from_y,
                     }
-                    if matches!(node, 0..=2) {
-                        t = b - side;
-                    } else {
-                        b = t + side;
-                    }
+                    .max(16.0)
+                    .round();
+                    let ncx = if hd != 0.0 { ax + hd * side / 2.0 } else { cx };
+                    let ncy = if vd != 0.0 { ay + vd * side / 2.0 } else { cy };
+                    l = ncx - side / 2.0;
+                    r = l + side;
+                    t = ncy - side / 2.0;
+                    b = t + side;
                 }
                 self.doc.edit(id, |item| item.shape.set_ends(Pt::new(l, t), Pt::new(r, b)));
             }
@@ -2324,9 +2341,13 @@ mod tests {
         rig.frame(vec![]);
         rig.drag(screen(280.0, 230.0), screen(330.0, 250.0));
         let Shape::Picture { a, b, key: k2, .. } = rig.editor.doc.items()[0].shape else { panic!() };
-        assert_eq!((b.x - a.x, b.y - a.y), (210.0, 210.0));
+        assert_eq!((a, b), (Pt::new(120.0, 70.0), Pt::new(330.0, 280.0)));
         assert_ne!(k2, key);
         assert_eq!(rig.editor.doc.picture(k2).unwrap().width(), 210);
+        // The right edge handle shrinks it, keeping it centred up and down.
+        rig.drag(screen(330.0, 175.0), screen(230.0, 175.0));
+        let Shape::Picture { a, b, .. } = rig.editor.doc.items()[0].shape else { panic!() };
+        assert_eq!((a, b), (Pt::new(120.0, 120.0), Pt::new(230.0, 230.0)));
     }
 
     #[test]

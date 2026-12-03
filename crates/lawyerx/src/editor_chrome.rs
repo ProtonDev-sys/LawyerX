@@ -802,6 +802,8 @@ impl Editor {
         let mut chosen: Option<String> = None;
         let mut close = false;
         let mut wanted = Vec::new();
+        // Escape with the group list open closes only the list.
+        let popup_was_open = ui.ctx().any_popup_open();
         egui::Area::new(ui.scope_id().with("emoji-picker")).order(egui::Order::Foreground).fixed_pos(full.min).fade_in(false).constrain(false).show(ui.ctx(), |ui| {
             let p = ui.painter().clone();
             let scrim = ui.interact(full, ui.scope_id().with("scrim"), Sense::click());
@@ -881,7 +883,7 @@ impl Editor {
         });
         self.emoji_wanted = wanted;
         if ui.input(|i| i.key_pressed(Key::Escape)) {
-            close = true;
+            close |= !popup_was_open;
             self.chrome.esc_used = true;
         }
         if let Some(code) = chosen {
