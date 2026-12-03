@@ -48,7 +48,23 @@ fn ico(sizes: &[u32]) -> Vec<u8> {
     out
 }
 
+/// Generates a table of every icon in res/icons, embedded in the program.
+fn icons_table(out: &std::path::Path) {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("res/icons");
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".svg")).map(|n| n.trim_end_matches(".svg").to_string()).collect();
+    names.sort();
+    let mut src = String::from("/// (name, SVG source), sorted by name.\npub static ICONS: &[(&str, &[u8])] = &[\n");
+    for n in names {
+        let path = dir.join(format!("{n}.svg")).display().to_string().replace('\\', "/");
+        src.push_str(&format!("    ({:?}, include_bytes!({:?})),\n", n, path));
+    }
+    src.push_str("];\n");
+    std::fs::write(out.join("icons.rs"), src).unwrap();
+}
+
 fn main() {
+    icons_table(&std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()));
     println!("cargo:rerun-if-changed=src/logo.rs");
     println!("cargo:rerun-if-changed=res/lawyerx.manifest");
     println!("cargo:rerun-if-changed=build.rs");

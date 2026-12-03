@@ -10,6 +10,7 @@
 mod app;
 mod editor;
 mod gfx;
+mod icons;
 mod logger;
 mod logo;
 mod memprobe;
