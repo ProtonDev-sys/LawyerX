@@ -1074,3 +1074,67 @@ fn shots_after_capture_window() {
     rig.save("after-capture-url.png");
 }
 
+
+/// ShareX's MessageBox: an information note, the delete question with its check box, and a
+/// long error that scrolls.
+#[test]
+#[ignore]
+fn shots_message_box() {
+    use crate::msgbox::{Buttons, Icon, MsgBox};
+    let cases = [
+        ("message-box-info.png", MsgBox::new("Clipboard does not contain an image.", "LawyerX - Pin to screen", Buttons::Ok, Icon::Information), true),
+        ("message-box-delete.png", MsgBox::new("Do you really want to delete this file?", "LawyerX - File delete confirmation", Buttons::YesNo, Icon::None).with_check("Don't remind me again"), true),
+        ("message-box-error-light.png", MsgBox::new(format!("Rename file error:\r\n{}", "The process cannot access the file because it is being used by another process. (os error 32) ".repeat(3)), "LawyerX - Error", Buttons::RetryCancel, Icon::Error), false),
+        ("message-box-warning.png", MsgBox::new("Hotkey registration failed:\n\nCtrl + Print Screen\nAlt + Print Screen\n\nAnother program is using these keys.", "LawyerX - Hotkey registration failed", Buttons::YesNoCancel, Icon::Warning).default_button(1), true),
+    ];
+    for (name, mut m, dark) in cases {
+        let Some(mut probe) = Rig::new(480.0, 200.0, dark) else { return };
+        probe.frame(vec![], |_, _| {});
+        let h = m.height(&probe.ctx);
+        let Some(mut rig) = Rig::new(crate::msgbox::WIDTH, h, dark) else { return };
+        for _ in 0..2 {
+            rig.frame(vec![], |ui, _| m.ui(ui, dark));
+        }
+        rig.save(name);
+    }
+}
+
+/// ShareX's InputBox and OutputBox.
+#[test]
+#[ignore]
+fn shots_input_output_box() {
+    let (w, h) = crate::inputbox::SIZE;
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut b = crate::inputbox::InputBox::new("Subdomain", Some("images"), None, None);
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| b.ui(ui, true));
+    }
+    rig.save("input-box.png");
+    let (w, h) = crate::outputbox::SIZE;
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let text = (1..=60).map(|i| format!("{i:>3}  {{\"status\": 200, \"url\": \"https://i.example.com/{i:04}.png\", \"delete\": \"https://example.com/d/{i:04}\"}}")).collect::<Vec<_>>().join("\n");
+    let mut b = crate::outputbox::OutputBox::new(text, "Response", false);
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| b.ui(ui, true));
+    }
+    rig.save("output-box.png");
+}
+
+/// ShareX's ErrorWindow for an unexpected error (Continue, Quit) and for upload errors (OK).
+#[test]
+#[ignore]
+fn shots_error_window() {
+    let (w, h) = crate::errorwin::SIZE;
+    let log = std::env::temp_dir().join("lx-shots-error.log");
+    let _ = std::fs::write(&log, "x");
+    let trace = "thread 'main' panicked at crates/lawyerx/src/editor.rs:812:9:\nindex out of bounds: the len is 3 but the index is 7\nstack backtrace:\n   0: std::panicking::begin_panic_handler\n   1: core::panicking::panic_fmt\n   2: lawyerx::editor::Editor::apply\n   3: lawyerx::app::App::render\n\nLawyerX 0.1.0";
+    for (name, unhandled, dark) in [("error-window.png", true, true), ("error-window-upload-light.png", false, false)] {
+        let Some(mut rig) = Rig::new(w, h, dark) else { return };
+        let mut e = crate::errorwin::ErrorWin::new(if unhandled { "index out of bounds: the len is 3 but the index is 7" } else { "Upload errors" }, if unhandled { trace } else { "Custom uploader: 403 Forbidden\r\n{\"error\": \"bad key\"}" }, Some(log.to_string_lossy().into_owned()), None, unhandled);
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| e.ui(ui, dark));
+        }
+        rig.save(name);
+    }
+    let _ = std::fs::remove_file(&log);
+}

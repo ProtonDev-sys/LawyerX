@@ -1,0 +1,241 @@
+//! The common dialogs that carry their own data and can be open more than once: MessageBox,
+//! InputBox, OutputBox, ErrorWindow (and the image viewer, colour picker and print windows).
+//! Each open one is a window keyed by a number; the app draws it, and when it is answered the
+//! answer goes back with what the asker wanted done with it (`Then`).
+//!
+//! ShareX shows these modally and waits; LawyerX's event loop cannot wait, so the follow-up is
+//! data instead of code after the call. Spec: docs/port/common-dialogs-spec.md section 0.4.
+
+use crate::editor::Gpu;
+use crate::errorwin::{ErrorAction, ErrorWin};
+use crate::inputbox::InputBox;
+use crate::msgbox::{self, Buttons, Icon, MsgBox};
+use crate::outputbox::OutputBox;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+/// A dialog to show, as asked for by a window or the app.
+// Output and Error are for callers on other branches ({outputbox}, upload errors).
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ask {
+    Message { text: String, caption: String, buttons: Buttons, icon: Icon },
+    Input { title: String, text: String },
+    Output { title: String, text: String },
+    Error { title: String, message: String, unhandled: bool },
+}
+
+impl Ask {
+    /// An OK message box.
+    pub fn message(text: impl Into<String>, caption: impl Into<String>, icon: Icon) -> Self {
+        Ask::Message { text: text.into(), caption: caption.into(), buttons: Buttons::Ok, icon }
+    }
+}
+
+pub enum Kind {
+    Message(MsgBox),
+    Input(InputBox),
+    Output(OutputBox),
+    Error(ErrorWin),
+}
+
+/// What to do with the answer.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Then {
+    Nothing,
+    /// TaskHelpers.ConfirmFileDelete: Yes moves this file to the Recycle Bin; the check box is
+    /// "Don't remind me again".
+    DeleteFile(PathBuf),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answer {
+    /// A message box button, and whether its check box was ticked.
+    Button(msgbox::Answer, bool),
+    /// An input box: the text after OK, `None` after Cancel.
+    Text(Option<String>),
+    /// A window with nothing to answer was closed.
+    Closed,
+}
+
+/// What the dialogs ask of the app.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Out {
+    Answered(Then, Answer),
+    CopyText(String),
+    OpenPath(String),
+    Quit,
+}
+
+/// How a dialog's window is made.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spec {
+    pub title: String,
+    pub size: (f32, f32),
+    pub min: (f32, f32),
+    /// Largest size, where ShareX limits it (InputBox's 1000 x 120).
+    pub max: Option<(f32, f32)>,
+    pub resizable: bool,
+    pub topmost: bool,
+    /// Shown in the taskbar (ShareX's MessageBox has ShowInTaskbar="False").
+    pub taskbar: bool,
+}
+
+pub struct Entry {
+    pub kind: Kind,
+    pub then: Then,
+}
+
+#[derive(Default)]
+pub struct Boxes {
+    next: u64,
+    pub open: HashMap<u64, Entry>,
+    /// Waiting for a window.
+    pub to_open: Vec<u64>,
+    pub out: Vec<Out>,
+}
+
+impl Boxes {
+    /// Queues a dialog; the app makes its window on its next turn. Returns its number.
+    pub fn show(&mut self, kind: Kind, then: Then) -> u64 {
+        self.next += 1;
+        self.open.insert(self.next, Entry { kind, then });
+        self.to_open.push(self.next);
+        self.next
+    }
+
+    pub fn ask(&mut self, ask: Ask, then: Then) -> u64 {
+        let kind = match ask {
+            Ask::Message { text, caption, buttons, icon } => Kind::Message(MsgBox::new(text, caption, buttons, icon)),
+            Ask::Input { title, text } => Kind::Input(InputBox::new(title, Some(&text), None, None)),
+            Ask::Output { title, text } => Kind::Output(OutputBox::new(text, title, false)),
+            Ask::Error { title, message, unhandled } => Kind::Error(ErrorWin::new(title, message, crate::logger::file().map(|f| f.to_string_lossy().into_owned()), None, unhandled)),
+        };
+        self.show(kind, then)
+    }
+
+    /// The window to make. A message box starts at its smallest height and is fitted to its text
+    /// after its first frame, before it shows.
+    pub fn spec(&self, id: u64) -> Option<Spec> {
+        let e = self.open.get(&id)?;
+        let s = |title: String, size, min, max, resizable, topmost, taskbar| Spec { title, size, min, max, resizable, topmost, taskbar };
+        Some(match &e.kind {
+            Kind::Message(m) => {
+                let h = 90.0 + msgbox::FOOTER_H;
+                s(m.caption.clone(), (msgbox::WIDTH, h), (msgbox::WIDTH, h), None, false, false, false)
+            }
+            Kind::Input(b) => {
+                let (w, h) = crate::inputbox::SIZE;
+                s(b.window_title(), (w, h), (crate::inputbox::MIN_W, h), Some((crate::inputbox::MAX_W, h)), true, true, false)
+            }
+            Kind::Output(b) => s(b.window_title(), crate::outputbox::SIZE, crate::outputbox::MIN, None, true, false, true),
+            Kind::Error(_) => s("LawyerX - Error".into(), crate::errorwin::SIZE, crate::errorwin::MIN, None, true, true, true),
+        })
+    }
+
+    /// The height this dialog wants now (MessageBox sizes to its content).
+    pub fn fit_height(&self, id: u64, ctx: &egui::Context) -> Option<f32> {
+        match &self.open.get(&id)?.kind {
+            Kind::Message(m) => Some(m.height(ctx)),
+            _ => None,
+        }
+    }
+
+    pub fn ui(&mut self, id: u64, ui: &mut egui::Ui, _gpu: &mut Gpu, dark: bool) {
+        let Some(e) = self.open.get_mut(&id) else { return };
+        match &mut e.kind {
+            Kind::Message(m) => m.ui(ui, dark),
+            Kind::Input(b) => b.ui(ui, dark),
+            Kind::Output(b) => {
+                b.ui(ui, dark);
+                if let Some(t) = b.copy.take() {
+                    self.out.push(Out::CopyText(t));
+                }
+            }
+            Kind::Error(w) => {
+                w.ui(ui, dark);
+                for a in w.actions.drain(..) {
+                    self.out.push(match a {
+                        ErrorAction::OpenPath(p) => Out::OpenPath(p),
+                        ErrorAction::Quit => Out::Quit,
+                    });
+                }
+            }
+        }
+    }
+
+    /// The dialog was answered and its window should close.
+    pub fn finished(&self, id: u64) -> bool {
+        self.open.get(&id).is_some_and(|e| match &e.kind {
+            Kind::Message(m) => m.result.is_some(),
+            Kind::Input(b) => b.result.is_some(),
+            Kind::Output(b) => b.closed,
+            Kind::Error(w) => w.closed,
+        })
+    }
+
+    /// The window's close button (or Alt+F4) was pressed: true if it may close.
+    pub fn close_requested(&mut self, id: u64) -> bool {
+        match self.open.get_mut(&id).map(|e| &mut e.kind) {
+            Some(Kind::Message(m)) => m.try_close(),
+            _ => true,
+        }
+    }
+
+    /// The window is gone: the dialog answers (with its close result if it had none yet).
+    pub fn closed(&mut self, id: u64) {
+        self.to_open.retain(|i| *i != id);
+        let Some(e) = self.open.remove(&id) else { return };
+        let answer = match e.kind {
+            Kind::Message(mut m) => {
+                m.try_close();
+                match m.result {
+                    Some(a) => Answer::Button(a, m.checked()),
+                    None => Answer::Closed,
+                }
+            }
+            Kind::Input(b) => Answer::Text(b.result.flatten()),
+            Kind::Output(_) | Kind::Error(_) => Answer::Closed,
+        };
+        self.out.push(Out::Answered(e.then, answer));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_carry_their_follow_up() {
+        let mut b = Boxes::default();
+        let path = PathBuf::from(r"C:\x\a.png");
+        let mut m = MsgBox::new("Delete?", "LawyerX - File delete confirmation", Buttons::YesNo, Icon::None).with_check("Don't remind me again");
+        m.check.as_mut().unwrap().1 = true;
+        m.result = Some(msgbox::Answer::Yes);
+        let id = b.show(Kind::Message(m), Then::DeleteFile(path.clone()));
+        assert_eq!(b.to_open, vec![id]);
+        assert!(b.finished(id));
+        b.closed(id);
+        assert_eq!(b.out, vec![Out::Answered(Then::DeleteFile(path), Answer::Button(msgbox::Answer::Yes, true))]);
+        assert!(b.open.is_empty() && b.to_open.is_empty());
+    }
+
+    #[test]
+    fn yes_no_cannot_be_closed_from_the_title_bar() {
+        let mut b = Boxes::default();
+        let id = b.ask(Ask::Message { text: "x".into(), caption: "y".into(), buttons: Buttons::YesNo, icon: Icon::Question }, Then::Nothing);
+        assert!(!b.close_requested(id));
+        let id2 = b.ask(Ask::message("x", "y", Icon::Information), Then::Nothing);
+        assert!(b.close_requested(id2));
+        b.closed(id2);
+        assert_eq!(b.out, vec![Out::Answered(Then::Nothing, Answer::Button(msgbox::Answer::Ok, false))]);
+    }
+
+    #[test]
+    fn closing_an_input_box_gives_no_text() {
+        let mut b = Boxes::default();
+        let id = b.ask(Ask::Input { title: "Name".into(), text: "a".into() }, Then::Nothing);
+        b.closed(id);
+        assert_eq!(b.out, vec![Out::Answered(Then::Nothing, Answer::Text(None))]);
+    }
+}

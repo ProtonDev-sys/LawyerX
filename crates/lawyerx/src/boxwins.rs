@@ -1,0 +1,111 @@
+//! The app's side of the common dialogs (crate::boxes): making their windows, sizing a message
+//! box to its text, closing them when answered, and doing what the answers ask.
+
+use super::*;
+use crate::boxes::{Answer, Out, Then};
+
+impl App {
+    /// Makes windows for the dialogs queued since the last turn.
+    pub(super) fn open_boxes(&mut self, el: &ActiveEventLoop) {
+        for bid in std::mem::take(&mut self.boxes.to_open) {
+            let Some(spec) = self.boxes.spec(bid) else { continue };
+            let Some(id) = self.open_app_window(el, WinKind::Box(bid), &spec.title, spec.size, spec.min) else {
+                // No window: answer as if closed, so nothing waits forever.
+                self.boxes.closed(bid);
+                continue;
+            };
+            if let Some(w) = self.wins.get(&id) {
+                use winit::platform::windows::WindowExtWindows;
+                w.window.set_resizable(spec.resizable);
+                if let (Some((mw, mh)), Some(m)) = (spec.max, w.monitor.as_ref()) {
+                    w.window.set_max_inner_size(Some(PhysicalSize::new((mw * m.scale) as u32, (mh * m.scale) as u32)));
+                }
+                if spec.topmost {
+                    w.window.set_window_level(WindowLevel::AlwaysOnTop);
+                }
+                w.window.set_skip_taskbar(!spec.taskbar);
+                if !spec.resizable {
+                    w.window.set_enabled_buttons(winit::window::WindowButtons::CLOSE);
+                }
+            }
+            self.show_new(id);
+        }
+        self.box_outputs();
+    }
+
+    /// After a dialog's frame: close it if answered, keep a message box as tall as its text.
+    pub(super) fn box_after_frame(&mut self, id: WindowId, bid: u64) {
+        if self.boxes.finished(bid) {
+            self.close_window(id);
+        } else if let Some(win) = self.wins.get(&id) {
+            if let (Some(h), Some(m)) = (self.boxes.fit_height(bid, &win.egui), win.monitor.as_ref()) {
+                let want = (h * m.scale).round() as u32;
+                let size = win.window.inner_size();
+                if size.height.abs_diff(want) > 1 {
+                    let _ = win.window.request_inner_size(PhysicalSize::new(size.width, want));
+                }
+            }
+        }
+        self.box_outputs();
+    }
+
+    /// Does what the dialogs asked for.
+    pub(super) fn box_outputs(&mut self) {
+        for out in std::mem::take(&mut self.boxes.out) {
+            match out {
+                Out::CopyText(t) => {
+                    os::clipboard::set_text(&t);
+                }
+                Out::OpenPath(p) => wins::shell_open(std::path::Path::new(&p)),
+                Out::Quit => self.pending_cmds.push(Cmd::Exit),
+                Out::Answered(then, answer) => self.box_answered(then, answer),
+            }
+        }
+    }
+
+    fn box_answered(&mut self, then: Then, answer: Answer) {
+        match (then, answer) {
+            (Then::DeleteFile(f), Answer::Button(crate::msgbox::Answer::Yes, dont_remind)) => {
+                // TaskHelpers.cs:719-735: "Don't remind me again" turns the question off.
+                if dont_remind {
+                    self.settings.app_mut().set("ShowFileDeleteConfirmation", false);
+                    self.settings_changed();
+                }
+                recycle(f);
+            }
+            _ => {}
+        }
+    }
+
+    /// ShareX's ErrorWindow for the crash the last run ended with (errorwin::save_crash), with
+    /// that run's log.
+    pub(super) fn show_last_crash(&mut self) {
+        let Some(dir) = crate::logger::file().and_then(|f| f.parent().map(std::path::Path::to_path_buf)) else { return };
+        if let Some((title, details)) = crate::errorwin::take_crash(&dir) {
+            let log = dir.join("lawyerx.previous.log").to_string_lossy().into_owned();
+            let w = crate::errorwin::ErrorWin::new(title, details, Some(log), None, true);
+            self.boxes.show(crate::boxes::Kind::Error(w), Then::Nothing);
+        }
+    }
+
+    /// TaskHelpers.ConfirmFileDelete, then the Recycle Bin.
+    pub(super) fn delete_file_asking(&mut self, f: std::path::PathBuf) {
+        if self.settings.app_doc().bool("ShowFileDeleteConfirmation") {
+            let m = crate::msgbox::MsgBox::new("Do you really want to delete this file?", "LawyerX - File delete confirmation", crate::msgbox::Buttons::YesNo, crate::msgbox::Icon::None).with_check("Don't remind me again");
+            self.boxes.show(crate::boxes::Kind::Message(m), Then::DeleteFile(f));
+        } else {
+            recycle(f);
+        }
+    }
+}
+
+fn recycle(f: std::path::PathBuf) {
+    // Off the event loop: the shell can take a moment.
+    std::thread::spawn(move || {
+        if wins::recycle(&f) {
+            log::info!("moved to the Recycle Bin: {}", f.display());
+        } else {
+            log::warn!("could not move to the Recycle Bin: {}", f.display());
+        }
+    });
+}

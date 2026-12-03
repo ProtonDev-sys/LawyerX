@@ -199,6 +199,8 @@ enum WinKind {
     Palette,
     /// A settings or history window.
     Dialog(Dialog),
+    /// A common dialog (message box, input box, ...); the number keys into `App::boxes`.
+    Box(u64),
 }
 
 struct Win {
@@ -264,6 +266,8 @@ pub struct App {
     rec_setup: Option<recording::SetupBar>,
     /// Captures waiting in their After capture window.
     afters: HashMap<u64, PendingAfter>,
+    /// Open common dialogs (crate::boxes).
+    boxes: crate::boxes::Boxes,
     after_seq: u64,
     /// After capture windows to open on the next turn.
     pending_after: Vec<u64>,
@@ -382,6 +386,8 @@ pub struct App {
 
 #[path = "recording.rs"]
 mod recording;
+#[path = "boxwins.rs"]
+mod boxwins;
 
 /// The tallest scrolling capture: the largest texture side Direct3D 11 guarantees.
 const MAX_STITCHED: u32 = 16_384;
@@ -530,6 +536,7 @@ impl App {
             toast_next: None,
             rec_setup: None,
             afters: HashMap::new(),
+            boxes: Default::default(),
             after_seq: 0,
             pending_after: Vec::new(),
             after_override: None,
@@ -656,7 +663,9 @@ impl App {
             ms(t_other - t_fonts),
             ms(t_waited - t_other),
             ms(t.elapsed() - t_waited),
-        );    }
+        );
+        self.show_last_crash();
+    }
 
     /// Every hotkey: one per row of the hotkey list.
     fn all_actions(&self) -> Vec<Action> {
@@ -2083,7 +2092,7 @@ impl App {
     /// Captures the task settings' pre-configured region (CaptureCustomRegion).
     /// CaptureCustomWindow: the window with the set title (exact, else one whose title holds
     /// it), restored and brought forward, then captured.
-    fn capture_custom_window(&mut self, el: &ActiveEventLoop) {
+    fn capture_custom_window(&mut self, _el: &ActiveEventLoop) {
         let title = self.capture_view().custom_window;
         if title.is_empty() {
             self.active_workflow = None;
@@ -2092,7 +2101,8 @@ impl App {
         match wins::search_window(&title) {
             None => {
                 self.active_workflow = None;
-                self.show_notice(el, "Unable to find a window with specified window title.".into());
+                // CaptureCustomWindow.cs:47: a message box.
+                self.boxes.ask(crate::boxes::Ask::message("Unable to find a window with specified window title.", "LawyerX", crate::msgbox::Icon::Information), crate::boxes::Then::Nothing);
             }
             Some(id) => {
                 let restored = wins::restore_if_minimized(id);
@@ -2226,7 +2236,10 @@ impl App {
                     let rect = Rect::new(i32::MIN / 2, i32::MIN / 2, bitmap.width() as i32, bitmap.height() as i32);
                     self.open_pin(el, Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: "Clipboard".into() });
                 }
-                None => self.show_notice(el, "Clipboard does not contain an image.".into()),
+                // TaskHelpers.cs:2299.
+                None => {
+                    self.boxes.ask(crate::boxes::Ask::message("Clipboard does not contain an image.", "LawyerX - Pin to screen", crate::msgbox::Icon::Information), crate::boxes::Then::Nothing);
+                }
             },
             Cmd::PinCloseAll => {
                 let pins: Vec<(WindowId, u64)> = self.wins.iter().filter_map(|(id, w)| if let WinKind::Pin(pid) = w.kind { Some((*id, pid)) } else { None }).collect();
@@ -2614,6 +2627,15 @@ impl App {
                     }
                 })
             }
+            WinKind::Box(bid) => {
+                let painter = &self.painters[win.device];
+                let surface = &mut win.surface;
+                let (boxes, dark, bid) = (&mut self.boxes, self.dark, *bid);
+                win.egui.run_ui(raw, |ui| {
+                    let mut gpu = Gpu { painter, surface: &mut *surface };
+                    boxes.ui(bid, ui, &mut gpu, dark);
+                })
+            }
             WinKind::Editor(eid) => {
                 let painter = &self.painters[win.device];
                 let surface = &mut win.surface;
@@ -2697,6 +2719,10 @@ impl App {
         }
         if let (WinKind::Pin(pid), Some(action)) = (&kind, pin_action) {
             self.pin_action(id, *pid, action);
+        }
+        if let WinKind::Box(bid) = kind {
+            self.box_after_frame(id, bid);
+            return;
         }
         if kind == WinKind::Main {
             let requests = self.main.as_mut().map(|m| std::mem::take(&mut m.requests)).unwrap_or_default();
@@ -3054,19 +3080,9 @@ impl App {
                 _ => {}
             },
             C::DeleteFile => {
-                // TaskHelpers.ConfirmFileDelete, then the Recycle Bin. The question is asked off
-                // the event loop so the app keeps drawing meanwhile.
+                // TaskHelpers.ConfirmFileDelete (a message box), then the Recycle Bin.
                 if let Some(f) = job.file.clone() {
-                    let ask = self.settings.app_doc().bool("ShowFileDeleteConfirmation");
-                    std::thread::spawn(move || {
-                        if !ask || wins::ask_yes_no("LawyerX - Delete file", &format!("Do you really want to delete this file?\n\n{}", f.display())) {
-                            if wins::recycle(&f) {
-                                log::info!("moved to the Recycle Bin: {}", f.display());
-                            } else {
-                                log::warn!("could not move to the Recycle Bin: {}", f.display());
-                            }
-                        }
-                    });
+                    self.delete_file_asking(f);
                 }
             }
         }
@@ -3690,6 +3706,9 @@ impl App {
                     if let Some(id) = self.dialog_window(d) {
                         self.close_window(id);
                     }
+                }
+                R::Show(ask) => {
+                    self.boxes.ask(ask, crate::boxes::Then::Nothing);
                 }
                 R::SetAutostart(on) => {
                     if !wins::set_autostart(on) {
@@ -4375,6 +4394,9 @@ impl App {
             if let WinKind::Pin(pid) = win.kind {
                 self.pins.remove(&pid);
             }
+            if let WinKind::Box(bid) = win.kind {
+                self.boxes.closed(bid);
+            }
             // Release the swap chain before its window goes away.
             let Win { surface, window, .. } = win;
             drop(surface);
@@ -4559,6 +4581,16 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
             WindowEvent::CloseRequested if matches!(win.kind, WinKind::RecBar | WinKind::RecFrame) => return,
+            // A Yes/No message box has no close answer: it stays (MessageBox.axaml.cs:404-419).
+            WindowEvent::CloseRequested if matches!(win.kind, WinKind::Box(_)) => {
+                if let WinKind::Box(bid) = win.kind {
+                    if self.boxes.close_requested(bid) {
+                        self.close_window(id);
+                        self.box_outputs();
+                    }
+                }
+                return;
+            }
             WindowEvent::CloseRequested if win.kind == WinKind::RecSetup => {
                 self.pending_setup_action = Some(crate::recsetup::SetupAction::Cancel);
                 let _ = self.proxy.send_event(UserEvent::Wake);
@@ -4658,6 +4690,7 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.sync_hotkey_recording();
+        self.open_boxes(el);
         // Any image promised to the clipboard (captures, the editor, history) becomes real
         // data once the event that copied it has been handled.
         os::clipboard::settle();

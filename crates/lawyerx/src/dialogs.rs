@@ -369,10 +369,8 @@ impl Dialogs {
                     };
                     match failed {
                         None => self.requests.push(Request::SetPath(id, new.to_string_lossy().into_owned())),
-                        Some(why) => {
-                            let win = if images { &mut self.imagehistorywin } else { &mut self.historywin };
-                            win.show_message("Rename file", &why);
-                        }
+                        // FileHelpers.cs:676: a message box.
+                        Some(why) => self.requests.push(Request::Show(crate::boxes::Ask::message(format!("Rename file error:\r\n{why}"), "LawyerX - Error", crate::msgbox::Icon::Error))),
                     }
                 }
                 H::SaveSettings => self.requests.push(Request::SaveSettings),

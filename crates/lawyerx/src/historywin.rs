@@ -73,8 +73,6 @@ enum Modal {
     Stats(String),
     Settings { remember_search: bool, remember_window: bool },
     ImageSettings(images::ImageSettings),
-    /// A note with a Close button (a failed rename).
-    Message(String, String),
     Prompt { kind: PromptKind, ids: Vec<i64>, text: String, focus: bool },
 }
 
@@ -277,10 +275,6 @@ impl HistoryWin {
 
     pub fn set_preview(&mut self, id: i64, bitmap: Option<lx_core::Bitmap>) {
         self.pending_preview = Some((id, bitmap));
-    }
-
-    pub fn show_message(&mut self, title: &str, text: &str) {
-        self.modal = Some(Modal::Message(title.to_string(), text.to_string()));
     }
 
     /// An item's file, for renaming.
@@ -1146,7 +1140,6 @@ impl HistoryWin {
                 Modal::Stats(_) => (640.0, 540.0),
                 Modal::Settings { .. } => (440.0, 190.0),
                 Modal::ImageSettings(_) => (480.0, 520.0),
-                Modal::Message(..) => (440.0, 170.0),
                 Modal::Prompt { kind, .. } => (480.0, if matches!(kind, PromptKind::EditTag | PromptKind::Rename | PromptKind::OpenFile) { 210.0 } else { 160.0 }),
             };
             let panel = ERect::from_center_size(full.center(), vec2(w.min(full.width() - 20.0), h.min(full.height() - 20.0)));
@@ -1190,13 +1183,6 @@ impl HistoryWin {
                         d.set("HistorySettings.RememberWindowState", remember_window);
                         d.set("HistorySettings.SearchText", if remember_search { self.search.clone() } else { String::new() });
                         self.requests.push(HistRequest::SaveSettings);
-                        close = true;
-                    }
-                }
-                Modal::Message(title, text) => {
-                    heading(&mut c, &title);
-                    c.label(egui::RichText::new(text).font(theme::ui(13.0)).color(sx.text));
-                    if footer(&mut c, &["Close"]).is_some() {
                         close = true;
                     }
                 }
