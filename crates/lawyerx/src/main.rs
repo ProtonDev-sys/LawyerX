@@ -35,6 +35,7 @@ mod overlay;
 mod palette;
 mod pin;
 mod pipeline;
+mod quicktask;
 mod recbar;
 mod recsetup;
 mod services;
@@ -43,6 +44,7 @@ mod settingsui;
 mod tasksettings;
 mod taskwin;
 mod sharex;
+mod startscreen;
 mod sx;
 #[cfg(test)]
 mod shots;

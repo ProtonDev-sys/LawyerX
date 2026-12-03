@@ -191,6 +191,8 @@ enum WinKind {
     RecSetup,
     /// ShareX's After capture window for one capture; the number keys into `App::afters`.
     AfterCapture(u64),
+    /// ShareX's quick task menu.
+    QuickTask,
     /// ShareX's Actions toolbar.
     ActionsBar,
     /// One edge of the frame around the recorded area.
@@ -278,6 +280,8 @@ pub struct App {
     after_override: Option<(Option<usize>, crate::tasksettings::TaskView, crate::settings::Tasks, String, bool)>,
     /// Captures whose upload is still running ("Wait until tasks complete").
     uploads_in_flight: std::cell::RefCell<std::collections::HashSet<u64>>,
+    /// The quick task menu and the start screen (apptools.rs).
+    tools: apptools::Tools,
     /// The hotkey row a recording runs for (its settings are the ones the bar edits).
     record_row: Option<usize>,
     /// The setup bar was just confirmed: the next start records at once.
@@ -390,6 +394,8 @@ pub struct App {
 
 #[path = "recording.rs"]
 mod recording;
+#[path = "apptools.rs"]
+mod apptools;
 
 /// The tallest scrolling capture: the largest texture side Direct3D 11 guarantees.
 const MAX_STITCHED: u32 = 16_384;
@@ -544,6 +550,7 @@ impl App {
             after_seq: 0,
             pending_after: Vec::new(),
             after_override: None,
+            tools: Default::default(),
             uploads_in_flight: Default::default(),
             record_row: None,
             setup_passed: false,
@@ -662,7 +669,7 @@ impl App {
             if let Err(e) = self.settings.save() {
                 log::error!("could not save settings: {e}");
             }
-            self.open_main(el);
+            self.first_run(el);
         }
         log::info!(
             "ready in {:.1} ms since process start (devices and renderer {:.1} on their own thread; meanwhile fonts {:.1}, history and hotkeys {:.1}; then waited {:.1} for the device, tray {:.1})",
@@ -1821,22 +1828,36 @@ impl App {
         let window_capture = std::mem::take(&mut self.window_capture);
         // A workflow's own steps, or the defaults from After capture.
         let after = self.after_override.take();
-        let row = match &after {
-            Some(a) => a.0,
-            None => self.active_workflow,
+        // The quick task menu's answer, when the capture comes back from it.
+        let quick = if after.is_none() { self.tools.quick_override.take() } else { None };
+        let window_capture = quick.as_ref().map_or(window_capture, |q| q.2);
+        let row = match (&after, &quick) {
+            (Some(a), _) => a.0,
+            (None, Some(q)) => q.0,
+            _ => self.active_workflow,
         };
         self.active_workflow = None;
         let workflow = row.and_then(|i| self.settings.workflows.get(i).cloned());
         // The hotkey's own settings (with what it takes from the defaults), or the defaults.
-        let view = match &after {
-            Some(a) => a.1.clone(),
-            None => self.settings.view_for(workflow.as_ref()),
+        let view = match (&after, &quick) {
+            (Some(a), _) => a.1.clone(),
+            (None, Some(q)) => crate::tasksettings::TaskView::of(&q.1),
+            _ => self.settings.view_for(workflow.as_ref()),
         };
-        // ShareX's After capture window comes first (UploadManager.RunImageTask); never for
-        // auto capture.
+        // ShareX's quick task menu, then its After capture window, come first
+        // (UploadManager.RunImageTask); never for auto capture.
         // (Before this counts as the latest capture: it may yet be cancelled.)
+        if after.is_none() && quick.is_none() && self.forced_tasks.is_none() && view.quick_task_menu {
+            let doc = self.task_doc_for(workflow.as_ref());
+            self.ask_quick_task(capture, since, row, doc, window_capture);
+            return;
+        }
         if after.is_none() && self.forced_tasks.is_none() && view.after_capture_window {
-            self.ask_after_capture(capture, since, row, workflow.as_ref(), window_capture);
+            let doc = match quick {
+                Some((_, doc, _)) => doc,
+                None => self.task_doc_for(workflow.as_ref()),
+            };
+            self.ask_after_capture(capture, since, row, doc, window_capture);
             return;
         }
         self.capture_seq += 1;
@@ -2628,6 +2649,16 @@ impl App {
                     }
                 })
             }
+            WinKind::QuickTask => {
+                let dark = self.dark;
+                let mut state = self.tools.quick.as_mut();
+                win.egui.run_ui(raw, |ui| {
+                    if let Some(q) = state.as_deref_mut() {
+                        q.size = Some(q.menu.size(ui.ctx()));
+                        q.menu.ui(ui, dark);
+                    }
+                })
+            }
             WinKind::ActionsBar => {
                 let items = crate::actionsbar::items(self.settings.app_doc());
                 let locked = self.settings.app_doc().bool("ActionsToolbarLockPosition");
@@ -2723,6 +2754,9 @@ impl App {
         }
         if let Some(action) = recbar_action {
             self.recbar_action(action);
+        }
+        if kind == WinKind::QuickTask {
+            self.quick_task_frame(id);
         }
         if let WinKind::AfterCapture(aid) = kind {
             if self.afters.get(&aid).is_some_and(|a| a.ui.result.is_some()) {
@@ -3734,6 +3768,21 @@ impl App {
                     self.pending_cmds.push(Cmd::EditTask(i));
                     let _ = self.proxy.send_event(UserEvent::Wake);
                 }
+                R::DeleteFiles(files) => {
+                    // TaskHelpers.ConfirmFileDelete, then FileHelpers.DeleteFile to the Recycle Bin.
+                    let ask = self.settings.app_doc().bool("ShowFileDeleteConfirmation");
+                    if !ask || wins::ask_yes_no("LawyerX - File delete confirmation", "Do you really want to delete this file?") {
+                        for (_, f) in &files {
+                            if !wins::recycle(std::path::Path::new(f)) {
+                                log::warn!("could not delete {f}");
+                            }
+                        }
+                        if let Some(m) = self.main.as_mut() {
+                            m.hide(files.iter().map(|(id, _)| *id));
+                        }
+                        self.redraw_main();
+                    }
+                }
                 R::CloseDialog(d) => {
                     if let Some(id) = self.dialog_window(d) {
                         self.close_window(id);
@@ -4432,6 +4481,7 @@ impl App {
                 // Closed with the title bar: cancelled.
                 self.afters.remove(&aid);
             }
+            self.tool_window_closed(id, &win.kind);
             if let WinKind::Pin(pid) = win.kind {
                 self.pins.remove(&pid);
             }
@@ -4528,6 +4578,7 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some((capture, copied)) = self.pending_toast.take() {
                     self.show_toast(el, capture, copied);
                 }
+                self.tools_wake(el);
                 for job in std::mem::take(&mut self.pending_jobs) {
                     self.run_job(el, job);
                 }
@@ -4884,8 +4935,7 @@ struct PendingAfter {
 
 impl App {
     /// Opens the After capture window for this capture (TaskHelpers.ShowAfterCaptureWindow).
-    fn ask_after_capture(&mut self, capture: Capture, since: Instant, row: Option<usize>, workflow: Option<&crate::settings::Workflow>, window: bool) {
-        let doc = workflow.filter(|w| w.custom()).map(|w| self.settings.row_doc(w)).unwrap_or_else(|| self.settings.task_doc().clone());
+    fn ask_after_capture(&mut self, capture: Capture, since: Instant, row: Option<usize>, doc: crate::tasksettings::TaskDoc, window: bool) {
         let flags: Vec<String> = doc.flags("AfterCaptureJob").into_iter().map(String::from).collect();
         let upload: Vec<String> = doc.flags("AfterUploadJob").into_iter().map(String::from).collect();
         let destinations: Vec<String> = self.settings.destinations.iter().map(|d| d.name.clone()).collect();

@@ -25,6 +25,10 @@ pub enum Dialog {
     ActionsToolbarEditor,
     /// Bring hotkeys, settings, uploaders and history over from ShareX.
     ImportShareX,
+    /// ShareX's quick task menu editor.
+    QuickTaskEditor,
+    /// ShareX's first-run start screen.
+    StartScreen,
 }
 
 /// A flag in "After capture tasks" or "After upload tasks" (ShareX's flag name), or Capture >

@@ -75,6 +75,8 @@ pub enum Request {
     WorkflowsReplaced,
     /// Close this dialog window (Escape in Hotkey settings, as ShareX).
     CloseDialog(crate::commands::Dialog),
+    /// Send these captures' files to the Recycle Bin, after asking (Delete selected file...).
+    DeleteFiles(Vec<(i64, String)>),
 }
 
 /// What the main window's title bar and edges ask of its window.
@@ -297,6 +299,14 @@ fn logo_texture(ctx: &egui::Context, size_pt: f32) -> Option<egui::TextureHandle
     Some(t)
 }
 impl MainWin {
+    /// Takes these captures off the list (their files were deleted).
+    pub fn hide(&mut self, ids: impl IntoIterator<Item = i64>) {
+        for id in ids {
+            self.hidden.insert(id);
+            self.selected.remove(&id);
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             requests: Vec::new(),
@@ -799,67 +809,16 @@ impl MainWin {
 
     // ---- menus ----
 
-    /// ShareX's task right-click menu, for the selected captures.
+    /// ShareX's task right-click menu, for the selected captures (MainWindow.BuildTaskContextMenu).
+    /// As in ShareX, items that do not apply to the selection are left out; those LawyerX cannot
+    /// do yet are greyed. The items that list ShareX's built-in services (Delete item remotely,
+    /// Shorten / Share selected URL) are not there.
     fn open_task_menu(&mut self, ui: &egui::Ui, id: i64) {
         let Some(e) = self.entries.iter().find(|e| e.id == id).cloned() else { return };
         let at = ui.input(|i| i.pointer.interact_pos()).unwrap_or(pos2(0.0, 0.0));
-        let mut b = TaskMenu::default();
-        let act = |a: TaskAction, b: &mut TaskMenu| -> u32 {
-            b.0.push(a);
-            (b.0.len() - 1) as u32
-        };
-        let path = e.path.clone().unwrap_or_default();
-        let has_file = e.path.is_some();
-        let mut open = Vec::new();
-        if let Some(url) = &e.url {
-            open.push(MenuEntry::plain("URL", act(TaskAction::OpenUrl(url.clone()), &mut b)));
-            open.push(MenuEntry::Sep);
-        }
-        open.push(MenuEntry::plain("File", act(TaskAction::OpenFile(path.clone()), &mut b)).enabled(has_file));
-        open.push(MenuEntry::plain("Folder", act(TaskAction::Reveal(path.clone()), &mut b)).enabled(has_file));
-        let mut copy = Vec::new();
-        if let Some(url) = &e.url {
-            copy.push(MenuEntry::plain("URL", act(TaskAction::CopyText(url.clone()), &mut b)));
-            copy.push(MenuEntry::plain("Markdown image", act(TaskAction::CopyText(format!("![]({url})")), &mut b)));
-            copy.push(MenuEntry::plain("HTML image", act(TaskAction::CopyText(format!("<img src=\"{url}\"/>")), &mut b)));
-            copy.push(MenuEntry::Sep);
-        }
-        copy.push(MenuEntry::plain("File", act(TaskAction::CopyFile, &mut b)).enabled(has_file));
-        copy.push(MenuEntry::plain("Image", act(TaskAction::CopyImage(e.id), &mut b)).enabled(has_file));
-        copy.push(MenuEntry::plain("Image dimensions", act(TaskAction::CopyText(format!("{} x {}", e.width, e.height)), &mut b)));
-        copy.push(MenuEntry::plain("Text", act(TaskAction::CopyText(e.text.clone()), &mut b)).enabled(!e.text.is_empty()));
-        copy.push(MenuEntry::Sep);
-        copy.push(MenuEntry::plain("File path", act(TaskAction::CopyText(path.clone()), &mut b)).enabled(has_file));
-        let name = file_name(&path);
-        let stem = std::path::Path::new(&name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        copy.push(MenuEntry::plain("File name", act(TaskAction::CopyText(stem), &mut b)).enabled(has_file));
-        copy.push(MenuEntry::plain("File name with extension", act(TaskAction::CopyText(name), &mut b)).enabled(has_file));
-        let folder = std::path::Path::new(&path).parent().map(|p| p.display().to_string()).unwrap_or_default();
-        copy.push(MenuEntry::plain("Folder", act(TaskAction::CopyText(folder), &mut b)).enabled(has_file));
-        let is_image = matches!(e.kind, lx_core::history::MediaKind::Image);
-        // Image combiner: with two or more images selected.
-        let combinable = self.entries.iter().filter(|x| self.selected.contains(&x.id) && x.path.is_some() && matches!(x.kind, lx_core::history::MediaKind::Image)).count() >= 2;
-        let combine = vec![
-            MenuEntry::item("arrow-down", "Vertically", act(TaskAction::Combine(true), &mut b)),
-            MenuEntry::item("arrow-right", "Horizontally", act(TaskAction::Combine(false), &mut b)),
-        ];
-        let mut entries = vec![
-            MenuEntry::sub("folder-open", "Open", open),
-            MenuEntry::sub("copy", "Copy", copy),
-            MenuEntry::Item { icon: Some("image-editor"), label: "Edit image...".into(), shortcut: String::new(), checked: None, enabled: is_image && has_file, action: act(TaskAction::Edit(e.id), &mut b) },
-            MenuEntry::Item { icon: Some("pin"), label: "Pin to screen".into(), shortcut: String::new(), checked: None, enabled: is_image && has_file, action: act(TaskAction::Pin(e.id), &mut b) },
-            MenuEntry::Item { icon: Some("text-recognition"), label: "OCR image...".into(), shortcut: String::new(), checked: None, enabled: !e.text.is_empty(), action: act(TaskAction::CopyText(e.text.clone()), &mut b) },
-            MenuEntry::Sep,
-            MenuEntry::item("remove", "Remove task from list", act(TaskAction::Hide, &mut b)),
-            MenuEntry::Item { icon: Some("trash"), label: "Delete from history".into(), shortcut: String::new(), checked: None, enabled: true, action: act(TaskAction::Delete, &mut b) },
-            MenuEntry::item("clear-list", "Clear task list", act(TaskAction::ClearList, &mut b)),
-            MenuEntry::Sep,
-            MenuEntry::plain(if self.view == View::Thumbnails { "Switch to list view" } else { "Switch to thumbnail view" }, act(TaskAction::SwitchView, &mut b)),
-        ];
-        if combinable {
-            entries.insert(5, MenuEntry::sub("image-comparer", "Combine images", combine));
-        }
-        self.menu = Some((Popup::new(Id::NULL.with("task-menu"), at, entries), MenuKind::Task(b.0)));
+        let sel: Vec<Entry> = self.entries.iter().filter(|x| x.id == e.id || self.selected.contains(&x.id)).cloned().collect();
+        let entries = task_menu_entries(&e, &sel, self.view == View::List, !self.entries.iter().all(|x| self.hidden.contains(&x.id)));
+        self.menu = Some((Popup::new(Id::NULL.with("task-menu"), at, entries.0), MenuKind::Task(entries.1.0)));
         self.open_item = None;
     }
 
@@ -1050,14 +1009,14 @@ impl MainWin {
             TaskAction::CopyImage(id) => self.requests.push(Request::Open(id, LoadPurpose::Copy)),
             TaskAction::Edit(id) => self.requests.push(Request::Open(id, LoadPurpose::Edit)),
             TaskAction::Pin(id) => self.requests.push(Request::Open(id, LoadPurpose::Pin)),
+            TaskAction::UploadFile(p) => self.requests.push(Request::UploadPath(p)),
+            TaskAction::CopyFileText(p) => match std::fs::read_to_string(&p) {
+                Ok(t) => self.requests.push(Request::CopyText(t)),
+                Err(e) => log::warn!("could not read {p}: {e}"),
+            },
+            TaskAction::DeleteFiles(files) => self.requests.push(Request::DeleteFiles(files)),
             TaskAction::Hide => {
                 self.hidden.extend(selected.iter().copied());
-                self.selected.clear();
-            }
-            TaskAction::Delete => {
-                for id in selected {
-                    self.requests.push(Request::Delete(id));
-                }
                 self.selected.clear();
             }
             TaskAction::ClearList => {
@@ -1093,6 +1052,12 @@ struct TaskMenu(Vec<TaskAction>);
 
 #[derive(Clone, Debug)]
 enum TaskAction {
+    /// Upload the file to the chosen destination.
+    UploadFile(String),
+    /// Copy a text file's contents.
+    CopyFileText(String),
+    /// Send the selected files to the Recycle Bin (asks first) and take them off the list.
+    DeleteFiles(Vec<(i64, String)>),
     OpenUrl(String),
     OpenFile(String),
     Reveal(String),
@@ -1102,9 +1067,227 @@ enum TaskAction {
     Edit(i64),
     Pin(i64),
     Hide,
-    Delete,
     ClearList,
     SwitchView,
     /// Image combiner: the selected images, vertically (true) or side by side.
     Combine(bool),
+}
+
+/// The extension of a path or URL, lower case, without the dot (query and fragment left out).
+fn extension(path: &str) -> String {
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let name = path.rsplit(['/', '\\']).next().unwrap_or("");
+    name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// FileHelpers.IsImageFile / IsVideoFile / IsTextFile, by extension.
+fn is_image(path: &str) -> bool {
+    matches!(extension(path).as_str(), "jpg" | "jpeg" | "png" | "gif" | "bmp" | "ico" | "tif" | "tiff" | "webp" | "avif" | "heic" | "jxl")
+}
+
+fn is_video(path: &str) -> bool {
+    matches!(extension(path).as_str(), "mp4" | "webm" | "mkv" | "avi" | "mov" | "flv" | "wmv" | "m4v" | "mpg" | "mpeg" | "3gp" | "vob" | "ogv")
+}
+
+fn is_text(path: &str) -> bool {
+    matches!(extension(path).as_str(), "txt" | "log" | "json" | "xml" | "html" | "htm" | "css" | "js" | "md" | "csv" | "ini" | "cfg" | "yaml" | "yml" | "cs" | "rs" | "py" | "nfo")
+}
+
+/// URLHelpers.IsFileURL: a URL whose path ends in a file name with an extension.
+fn is_file_url(url: &str) -> bool {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    rest.split_once('/').is_some_and(|(_, p)| !extension(p).is_empty())
+}
+
+/// ShareX's task right-click menu for `e` (the item clicked) and `sel` (every selected item, `e`
+/// among them), item for item (MW.cs:1898-2049). `list_view` names the view switch; `has_items`
+/// shows Clear. Returns the entries and the action each one runs.
+fn task_menu_entries(e: &Entry, sel: &[Entry], list_view: bool, has_items: bool) -> (Vec<MenuEntry>, TaskMenu) {
+    let mut b = TaskMenu::default();
+    let mut act = |a: TaskAction| -> u32 {
+        b.0.push(a);
+        (b.0.len() - 1) as u32
+    };
+    let item = |icon: &'static str, label: &str, keys: &str, action: Option<u32>| MenuEntry::Item { icon: Some(icon), label: label.into(), shortcut: keys.into(), checked: None, enabled: action.is_some(), action: action.unwrap_or(u32::MAX) };
+    let path = e.path.clone().unwrap_or_default();
+    // IsFilePathValid / IsFileExist; the image, video and text tests ShareX makes on them.
+    let path_valid = !path.is_empty() && !extension(&path).is_empty();
+    let exists = path_valid && std::path::Path::new(&path).is_file();
+    let image = exists && is_image(&path);
+    let any_image = sel.iter().any(|x| x.path.as_deref().is_some_and(|p| is_image(p) && std::path::Path::new(p).is_file()));
+    let images = sel.iter().filter(|x| x.path.as_deref().is_some_and(|p| is_image(p) && std::path::Path::new(p).is_file())).count();
+    let url = e.url.clone().filter(|u| !u.is_empty());
+    let urls: Vec<&str> = sel.iter().filter_map(|x| x.url.as_deref()).filter(|u| !u.is_empty()).collect();
+    let image_urls: Vec<&str> = urls.iter().copied().filter(|u| is_file_url(u) && is_image(u)).collect();
+    let paths: Vec<String> = sel.iter().filter_map(|x| x.path.clone()).filter(|p| !p.is_empty() && !extension(p).is_empty()).collect();
+    let join = |v: Vec<String>| v.join("\r\n");
+    let name_of = |p: &str| file_name(p);
+    let stem_of = |p: &str| std::path::Path::new(p).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let folder_of = |p: &str| std::path::Path::new(p).parent().map(|d| d.display().to_string()).unwrap_or_default();
+
+    // Open > (MW.cs:1983-2000).
+    let mut open = Vec::new();
+    if let Some(u) = &url {
+        open.push(item("link", "URL", "Enter", Some(act(TaskAction::OpenUrl(u.clone())))));
+    }
+    open.push(MenuEntry::Sep);
+    if exists {
+        open.push(item("file", "File", "Ctrl+Enter", Some(act(TaskAction::OpenFile(path.clone())))));
+        open.push(item("folder-open", "Folder", "Shift+Enter", Some(act(TaskAction::Reveal(path.clone())))));
+    }
+
+    // Copy > (MW.cs:2002-2049).
+    let mut copy = Vec::new();
+    if !urls.is_empty() {
+        copy.push(item("link", "URL", "Ctrl+C", Some(act(TaskAction::CopyText(join(urls.iter().map(|u| u.to_string()).collect()))))));
+    }
+    copy.push(MenuEntry::Sep);
+    if exists {
+        copy.push(item("file", "File", "Shift+C", Some(act(TaskAction::CopyFile))));
+    }
+    if image {
+        copy.push(item("image", "Image", "Alt+C", Some(act(TaskAction::CopyImage(e.id)))));
+        copy.push(item("ruler", "Image dimensions", "", Some(act(TaskAction::CopyText(format!("{} x {}", e.width, e.height))))));
+    }
+    if exists && is_text(&path) {
+        copy.push(item("file-text", "Text", "", Some(act(TaskAction::CopyFileText(path.clone())))));
+    }
+    copy.push(MenuEntry::Sep);
+    let fmt = |v: &[&str], f: &dyn Fn(&str) -> String| join(v.iter().map(|u| f(u)).collect());
+    if !urls.is_empty() {
+        copy.push(item("code", "HTML link", "", Some(act(TaskAction::CopyText(fmt(&urls, &|u| format!("<a href=\"{u}\">{u}</a>")))))));
+    }
+    if !image_urls.is_empty() {
+        copy.push(item("file-code", "HTML image", "", Some(act(TaskAction::CopyText(fmt(&image_urls, &|u| format!("<img src=\"{u}\">")))))));
+    }
+    if !urls.is_empty() {
+        copy.push(item("message", "Forum link", "", Some(act(TaskAction::CopyText(fmt(&urls, &|u| format!("[url]{u}[/url]")))))));
+    }
+    if !image_urls.is_empty() {
+        copy.push(item("messages", "Forum image", "", Some(act(TaskAction::CopyText(fmt(&image_urls, &|u| format!("[img]{u}[/img]")))))));
+    }
+    if !urls.is_empty() {
+        copy.push(item("link", "Markdown link", "", Some(act(TaskAction::CopyText(fmt(&urls, &|u| format!("[{u}]({u})")))))));
+    }
+    if !image_urls.is_empty() {
+        copy.push(item("image", "Markdown image", "", Some(act(TaskAction::CopyText(fmt(&image_urls, &|u| format!("![]({u})")))))));
+    }
+    copy.push(MenuEntry::Sep);
+    if !paths.is_empty() {
+        copy.push(item("file-path", "File path", "Ctrl+Shift+C", Some(act(TaskAction::CopyText(join(paths.clone()))))));
+        copy.push(item("file", "File name", "", Some(act(TaskAction::CopyText(join(paths.iter().map(|p| stem_of(p)).collect()))))));
+        copy.push(item("files", "File name with extension", "", Some(act(TaskAction::CopyText(join(paths.iter().map(|p| name_of(p)).collect()))))));
+        copy.push(item("folder", "Folder", "", Some(act(TaskAction::CopyText(join(paths.iter().map(|p| folder_of(p)).collect()))))));
+    }
+
+    let mut v = vec![MenuEntry::sub("external-link", "Open", open), MenuEntry::sub("copy", "Copy", copy)];
+    if exists {
+        v.push(item("file-upload", "Upload selected file", "Ctrl+U", Some(act(TaskAction::UploadFile(path.clone())))));
+    }
+    if url.as_deref().is_some_and(is_file_url) {
+        v.push(item("download", "Download selected URL", "Ctrl+D", None));
+    }
+    if image {
+        v.push(item("image-editor", "Edit image...", "Ctrl+E", Some(act(TaskAction::Edit(e.id)))));
+    }
+    if any_image {
+        v.push(item("layers", "Edit in Photo editor...", "", None));
+        v.push(item("pixel-editor", "Edit in Pixel editor...", "", None));
+        v.push(item("resize", "Resize image...", "", None));
+    }
+    if exists && is_video(&path) {
+        v.push(item("scissors", "Trim video...", "", None));
+    }
+    if exists && extension(&path) == "gif" {
+        v.push(item("scissors", "Trim animated GIF...", "", None));
+    }
+    if image {
+        v.push(item("image-beautifier", "Beautify image...", "", None));
+        v.push(item("magic-wand", "Add image effects...", "", None));
+        v.push(item("pin", "Pin to screen", "Ctrl+P", Some(act(TaskAction::Pin(e.id)))));
+    }
+    v.push(item("trash", "Delete selected item", "Delete", Some(act(TaskAction::Hide))));
+    if exists {
+        let files: Vec<(i64, String)> = sel.iter().filter_map(|x| x.path.clone().filter(|p| std::path::Path::new(p).is_file()).map(|p| (x.id, p))).collect();
+        v.push(item("file-delete", "Delete selected file...", "Shift+Delete", Some(act(TaskAction::DeleteFiles(files)))));
+    }
+    if image {
+        v.push(item("robot", "Analyze image...", "", None));
+    }
+    if let Some(u) = &url {
+        let enc: String = u.bytes().map(|c| if c.is_ascii_alphanumeric() || b"-_.~".contains(&c) { (c as char).to_string() } else { format!("%{c:02X}") }).collect();
+        v.push(item("search", "Search with Google Lens...", "", Some(act(TaskAction::OpenUrl(format!("https://lens.google.com/uploadbyurl?url={enc}"))))));
+        v.push(item("inspect-window", "Search with Bing Visual Search...", "", Some(act(TaskAction::OpenUrl(format!("https://www.bing.com/images/search?view=detailv2&iss=sbi&q=imgurl:{enc}"))))));
+        v.push(item("qr-code", "Show QR code...", "", None));
+    }
+    if image {
+        // LawyerX keeps the text it recognised in each capture: this copies it.
+        let ocr = (!e.text.is_empty()).then(|| act(TaskAction::CopyText(e.text.clone())));
+        v.push(item("text-recognition", "OCR image...", "", ocr));
+    }
+    if images > 1 {
+        v.push(MenuEntry::sub("combine", "Combine images...", vec![
+            item("columns", "Horizontally", "", Some(act(TaskAction::Combine(false)))),
+            item("rows", "Vertically", "", Some(act(TaskAction::Combine(true)))),
+        ]));
+    }
+    v.push(MenuEntry::Sep);
+    if has_items {
+        v.push(item("clear-list", if list_view { "Clear task list" } else { "Clear thumbnail view" }, "", Some(act(TaskAction::ClearList))));
+    }
+    v.push(if list_view { item("grid", "Switch to thumbnail view", "", Some(act(TaskAction::SwitchView))) } else { item("list-view", "Switch to list view", "", Some(act(TaskAction::SwitchView))) });
+    (v, b)
+}
+
+#[cfg(test)]
+mod task_menu_tests {
+    use super::*;
+
+    fn labels(entries: &[MenuEntry]) -> Vec<String> {
+        entries.iter().map(|e| match e {
+            MenuEntry::Item { label, enabled, .. } => if *enabled { label.clone() } else { format!("({label})") },
+            MenuEntry::Sub { label, .. } => format!("{label} >"),
+            MenuEntry::Sep => "-".into(),
+        }).collect()
+    }
+
+    fn entry(path: Option<String>, url: Option<&str>) -> Entry {
+        Entry { id: 1, created_ms: 0, kind: lx_core::history::MediaKind::Image, path, width: 640, height: 480, bytes: 0, app: String::new(), title: String::new(), text: String::new(), url: url.map(String::from), tags: vec![], pinned: false }
+    }
+
+    #[test]
+    fn a_missing_file_shows_only_what_applies() {
+        let e = entry(Some("C:\\nowhere\\x.png".into()), None);
+        let (v, _) = task_menu_entries(&e, std::slice::from_ref(&e), true, true);
+        assert_eq!(labels(&v), ["Open >", "Copy >", "Delete selected item", "-", "Clear task list", "Switch to thumbnail view"]);
+    }
+
+    #[test]
+    fn an_image_file_with_a_url_has_sharex_s_items_in_order() {
+        let dir = std::env::temp_dir().join(format!("lx-taskmenu-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("shot.png");
+        std::fs::write(&f, b"x").unwrap();
+        let e = entry(Some(f.display().to_string()), Some("https://i.example.com/a/shot.png"));
+        let (v, menu) = task_menu_entries(&e, std::slice::from_ref(&e), false, true);
+        assert_eq!(labels(&v), [
+            "Open >", "Copy >", "Upload selected file", "(Download selected URL)", "Edit image...", "(Edit in Photo editor...)", "(Edit in Pixel editor...)", "(Resize image...)",
+            "(Beautify image...)", "(Add image effects...)", "Pin to screen", "Delete selected item", "Delete selected file...", "(Analyze image...)",
+            "Search with Google Lens...", "Search with Bing Visual Search...", "(Show QR code...)", "(OCR image...)", "-", "Clear thumbnail view", "Switch to list view",
+        ]);
+        let MenuEntry::Sub { entries: copy, .. } = &v[1] else { panic!() };
+        assert_eq!(labels(copy), ["URL", "-", "File", "Image", "Image dimensions", "-", "HTML link", "HTML image", "Forum link", "Forum image", "Markdown link", "Markdown image", "-", "File path", "File name", "File name with extension", "Folder"]);
+        // Markdown link is ShareX's "[$url]($url)".
+        let MenuEntry::Item { action, .. } = &copy[10] else { panic!() };
+        assert!(matches!(&menu.0[*action as usize], TaskAction::CopyText(t) if t == "[https://i.example.com/a/shot.png](https://i.example.com/a/shot.png)"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn file_urls_and_kinds_are_read_from_extensions() {
+        assert!(is_file_url("https://i.imgur.com/abc.png?x=1"));
+        assert!(!is_file_url("https://example.com/"));
+        assert!(!is_file_url("https://example.com"));
+        assert!(is_image("C:\\a\\B.JPG") && is_video("x.webm") && is_text("notes.txt") && !is_image("x"));
+    }
 }
