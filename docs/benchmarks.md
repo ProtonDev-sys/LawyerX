@@ -173,8 +173,10 @@ palettised and LZW-compressed in parallel batches; the change detection stays in
 ### Beautify (headless)
 
 `cargo test -p lx-core --release beautify_speed -- --ignored --nocapture`: 2560x1440 to 2688x1568
-with shadow. First version 108.2 ms (float buffer, full-resolution blur); now 16.1 ms (shadow blurred
-at quarter resolution and sampled back, 8-bit output, interior rows copied, rows across cores).
+with shadow. First version 108.2 ms (float buffer, full-resolution blur); then 16.1 ms (shadow blurred
+at quarter resolution and sampled back, 8-bit output, interior rows copied, rows across cores); now
+9.6 ms median (background and shadow drawn only where they show: rows the image fully covers get them
+in the margins only). Output identical (`output_fingerprint`).
 
 ### Windows' first frames (`first_frames`, headless)
 

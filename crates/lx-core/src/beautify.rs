@@ -146,18 +146,30 @@ impl Shadow {
 fn draw_rows(src: &Bitmap, o: &Beautify, shadow: Option<&Shadow>, ow: u32, oh: u32, rows: std::ops::Range<u32>, dst: &mut [u8]) {
     let (w, h, p) = (src.width(), src.height(), o.padding);
     let span = (ow + oh).max(1) as f32;
+    let r = o.radius.min(w / 2).min(h / 2);
     for y in rows.clone() {
         let out = &mut dst[(y - rows.start) as usize * ow as usize * 4..(y - rows.start + 1) as usize * ow as usize * 4];
-        // Background with the shadow.
-        for x in 0..ow {
-            let t = (x + y) as f32 / span;
-            let k = shadow.map(|s| 1.0 - s.at(x as usize, y as usize) * 0.45).unwrap_or(1.0);
-            let px = &mut out[x as usize * 4..x as usize * 4 + 4];
-            for c in 0..3 {
-                let v = (o.from[c] as f32 * (1.0 - t) + o.to[c] as f32 * t) * k;
-                px[2 - c] = v.round().clamp(0.0, 255.0) as u8;
+        // Where the image covers the row completely (not a rounded-corner row), the
+        // background under it never shows: draw it only in the margins. That was most of
+        // the work (the image is most of the output).
+        let covered = y >= p + r && y < p + h - r && w > 0;
+        let background = |out: &mut [u8], xs: std::ops::Range<u32>| {
+            for x in xs {
+                let t = (x + y) as f32 / span;
+                let k = shadow.map(|s| 1.0 - s.at(x as usize, y as usize) * 0.45).unwrap_or(1.0);
+                let px = &mut out[x as usize * 4..x as usize * 4 + 4];
+                for c in 0..3 {
+                    let v = (o.from[c] as f32 * (1.0 - t) + o.to[c] as f32 * t) * k;
+                    px[2 - c] = v.round().clamp(0.0, 255.0) as u8;
+                }
+                px[3] = 255;
             }
-            px[3] = 255;
+        };
+        if covered {
+            background(out, 0..p);
+            background(out, p + w..ow);
+        } else {
+            background(out, 0..ow);
         }
         // The image row, if this row crosses it.
         if y < p || y >= p + h {
@@ -165,7 +177,6 @@ fn draw_rows(src: &Bitmap, o: &Beautify, shadow: Option<&Shadow>, ow: u32, oh: u
         }
         let iy = y - p;
         let row = src.row(iy);
-        let r = o.radius.min(w / 2).min(h / 2);
         let in_corner_rows = iy < r || iy >= h - r;
         let dst_img = &mut out[p as usize * 4..(p + w) as usize * 4];
         if !in_corner_rows {
@@ -242,10 +253,38 @@ mod tests {
     #[ignore]
     fn beautify_speed() {
         let src = Bitmap::filled(2560, 1440, [200, 200, 200, 255]);
-        let t = std::time::Instant::now();
+        let mut v: Vec<f64> = (0..15)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                std::hint::black_box(beautify(&src, &Beautify::default()));
+                t.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let out = beautify(&src, &Beautify::default());
-        println!("beautify 2560x1440 -> {}x{}: {:.1} ms", out.width(), out.height(), t.elapsed().as_secs_f64() * 1000.0);
+        println!("beautify 2560x1440 -> {}x{}: median {:.1} ms (min {:.1})", out.width(), out.height(), v[7], v[0]);
     }
+
+    /// FNV-1a of the output for a patterned image under several settings: any change to
+    /// what beautify draws changes this.
+    #[test]
+    fn output_fingerprint() {
+        let mut src = Bitmap::new(641, 377);
+        for y in 0..377 {
+            for x in 0..641 {
+                src.set_pixel(x, y, [(x * 3) as u8, (y * 5) as u8, (x ^ y) as u8, 255]);
+            }
+        }
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for o in [Beautify::default(), Beautify { padding: 30, radius: 0, shadow: 0, from: [1, 2, 3], to: [250, 200, 100] }, Beautify { padding: 50, radius: 40, shadow: 6, from: [9, 9, 9], to: [9, 9, 9] }] {
+            for b in beautify(&src, &o).bgra() {
+                hash = (hash ^ *b as u64).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        println!("beautify fingerprint {hash:016x}");
+        assert_eq!(hash, EXPECTED_FINGERPRINT);
+    }
+    const EXPECTED_FINGERPRINT: u64 = 0xbd78_5285_f5b4_5fae;
 
     #[test]
     fn padding_shrinks_to_stay_within_the_limit() {
