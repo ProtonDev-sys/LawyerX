@@ -131,7 +131,7 @@ impl IconWin {
         if tw::button(ui, &sx, br, ui.scope_id().with("ik-convert"), Some("file-download"), "Convert...", self.can_convert()).clicked() {
             self.status = "Creating icon...".into();
             let (src, sizes, depth) = (self.source.clone(), self.chosen_sizes(), self.depth);
-            self.job.start(ui.ctx(), std::time::Duration::ZERO, move || ico::convert(src.as_deref().ok_or("The source image is empty.")?, &sizes, depth));
+            self.job.start(ui.ctx(), std::time::Duration::ZERO, tw::guarded(move || ico::convert(src.as_deref().ok_or("The source image is empty.")?, &sizes, depth)));
         }
 
         // Options and preview (`IK.axaml:57-131`).
@@ -146,14 +146,14 @@ impl IconWin {
             let (row, col) = (i / 2, i % 2);
             let at = pos2(c.min.x + col as f32 * (col_w + 12.0), gy + row as f32 * (32.0 + 10.0) + 16.0);
             let mut on = self.sizes[i];
-            tw::check(ui, &sx, at, ui.scope_id().with(("ik-size", i)), &format!("{size} pixels"), &mut on, false, !self.busy());
+            tw::check(ui, &sx, at, ui.scope_id().with(("ik-size", i)), &format!("{size} pixels"), &mut on, false, true);
             self.sizes[i] = on;
         }
         let by = gy + 3.0 * 32.0 + 2.0 * 10.0 + 20.0;
         tw::heading(ui.painter(), Rect::from_min_size(pos2(c.min.x, by), vec2(c.width(), HEADING_H)), "Bit depth", &sx);
         let mut ry = by + HEADING_H + 8.0;
         for (depth, text) in [(BitDepth::Palette8, "8 bits (256 colors)"), (BitDepth::TrueColor32, "32 bits (16.7M colors)")] {
-            if tw::radio(ui, &sx, pos2(c.min.x, ry + 16.0), ui.scope_id().with(("ik-depth", text)), text, self.depth == depth, tw::font(false), !self.busy()).0 {
+            if tw::radio(ui, &sx, pos2(c.min.x, ry + 16.0), ui.scope_id().with(("ik-depth", text)), text, self.depth == depth, tw::font(false), true).0 {
                 self.depth = depth;
             }
             ry += 32.0 + 8.0;

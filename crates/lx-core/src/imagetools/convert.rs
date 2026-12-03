@@ -267,7 +267,8 @@ pub fn gif(img: &Bitmap, quality: GifQuality) -> Result<Vec<u8>, String> {
     let (palette, indices) = match quality {
         GifQuality::Grayscale => {
             let pal: Vec<u8> = (0..256u32).flat_map(|i| [i as u8; 3]).collect();
-            let idx = img.bgra().chunks_exact(4).map(|p| ((p[0] as u32 + p[1] as u32 + p[2] as u32 + 1) / 3) as u8).collect();
+            // SkiaGrayscaleQuantizer.QuantizePixel: the luminance, rounded.
+            let idx = img.bgra().chunks_exact(4).map(|p| (p[2] as f64 * 0.299 + p[1] as f64 * 0.587 + p[0] as f64 * 0.114 + 0.5) as u8).collect();
             (pal, idx)
         }
         q => {
@@ -419,7 +420,7 @@ mod tests {
         let g = preview(&Bitmap::filled(4, 4, [10, 20, 30, 255]), &Options { format: Format::Gif, ..Default::default() }).unwrap();
         assert_eq!(g.pixel(3, 3), [10, 20, 30, 255]);
         let grey = preview(&Bitmap::filled(2, 2, [0, 0, 255, 255]), &Options { format: Format::Gif, gif_quality: GifQuality::Grayscale, ..Default::default() }).unwrap();
-        assert_eq!(grey.pixel(0, 0), [85, 85, 85, 255]);
+        assert_eq!(grey.pixel(0, 0), [76, 76, 76, 255], "red: 0.299 x 255");
     }
 
     #[test]

@@ -225,10 +225,10 @@ impl WatermarkWin {
             let mark_path = (opts.kind == Kind::Image).then(|| PathBuf::from(&self.image_path));
             self.message.clear();
             let ext = out.extension();
-            self.run.start(ui.ctx(), std::time::Duration::ZERO, move || {
+            self.run.start(ui.ctx(), std::time::Duration::ZERO, tw::guarded(move || {
                 let mark = mark_path.as_deref().and_then(tw::load);
                 tw::batch(&files, &out, ext, |src| watermark_one(src, mark.as_ref(), &opts, &out))
-            });
+            }));
         }
         if std::mem::take(&mut self.dirty) {
             self.refresh(ui.ctx(), gpu);

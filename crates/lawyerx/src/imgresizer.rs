@@ -175,7 +175,7 @@ impl ResizerWin {
             let (files, out, (w, h), mode) = (self.list.items.clone(), self.out.clone(), (self.width as u32, self.height as u32), self.mode);
             self.message.clear();
             let ext = out.extension();
-            self.run.start(ui.ctx(), std::time::Duration::ZERO, move || tw::batch(&files, &out, ext, |src| out.encode(&layout::resize(src, w, h, mode))));
+            self.run.start(ui.ctx(), std::time::Duration::ZERO, tw::guarded(move || tw::batch(&files, &out, ext, |src| out.encode(&layout::resize(src, w, h, mode)))));
         }
 
         if std::mem::take(&mut self.dirty) {

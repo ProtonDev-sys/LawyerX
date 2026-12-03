@@ -414,5 +414,9 @@ in the common area; similarity = matching / (max width x max height) x 100.
 - Number boxes step once per wheel notch while they have focus.
 - Dropping files on a tool window uses winit's file drop events, new in LawyerX; it is not covered by the headless
   tests.
-- GIF quantisers: LawyerX's own (exact palette when the image has 256 colours or fewer, else median-cut style
-  quantisation); the five choices are kept.
+- The Icon converter's .ico structure (directory, headers, palette, masks) is ShareX's byte for byte; semi-transparent
+  pixel values can differ by a unit or two (ShareX reads them back from premultiplied pixels) and the 8-bit PNG entry's
+  deflate stream differs (same pixels).
+- GIF: the transparent colour is palette index 0 (ShareX puts it last). The quantisers are LawyerX's own: an exact
+  palette when the image has 256 colours or fewer, else NeuQuant, with Sierra Lite dithering for Adaptive; Grayscale is
+  ShareX's luminance ramp exactly. The five choices are kept.

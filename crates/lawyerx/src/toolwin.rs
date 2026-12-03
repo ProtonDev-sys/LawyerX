@@ -240,6 +240,17 @@ impl<T: Send + 'static> Worker<T> {
     }
 }
 
+/// A job whose panic becomes an error message, so the window can say it failed as ShareX
+/// shows the exception's message.
+pub fn guarded<T>(job: impl FnOnce() -> Result<T, String> + Send + 'static) -> impl FnOnce() -> Result<T, String> + Send + 'static {
+    move || {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).unwrap_or_else(|e| {
+            let why = e.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| e.downcast_ref::<String>().cloned()).unwrap_or_else(|| "unexpected error".into());
+            Err(why)
+        })
+    }
+}
+
 /// Reads an image file (Windows Imaging Component).
 pub fn load(path: &std::path::Path) -> Option<Bitmap> {
     lx_platform::os::image::load(path).map_err(|e| log::warn!("could not read {}: {e}", path.display())).ok()
@@ -1074,18 +1085,21 @@ pub fn scroll_column(ui: &mut egui::Ui, r: Rect, id: Id, height: f32, f: impl Fn
 #[derive(Clone, Default)]
 pub struct LastImage(Arc<Mutex<Option<Decoded>>>);
 
-type Decoded = (PathBuf, Arc<Bitmap>);
+/// The path, its file time when read, and the image.
+type Decoded = (PathBuf, Option<std::time::SystemTime>, Arc<Bitmap>);
 
 impl LastImage {
+    /// The image at `path`, read again when the file was saved since.
     pub fn get(&self, path: &std::path::Path) -> Option<Arc<Bitmap>> {
-        if let Some((p, b)) = self.0.lock().ok()?.as_ref() {
-            if p == path {
+        let time = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        if let Some((p, t, b)) = self.0.lock().ok()?.as_ref() {
+            if p == path && *t == time {
                 return Some(b.clone());
             }
         }
         let b = Arc::new(load(path)?);
         if let Ok(mut s) = self.0.lock() {
-            *s = Some((path.to_path_buf(), b.clone()));
+            *s = Some((path.to_path_buf(), time, b.clone()));
         }
         Some(b)
     }

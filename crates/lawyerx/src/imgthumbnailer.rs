@@ -149,7 +149,7 @@ impl ThumbnailerWin {
             let (files, (w, h), q) = (self.list.items.clone(), (self.width as u32, self.height as u32), self.quality.clamp(0, 100) as u8);
             let out = tw::Output { template: self.template.clone(), folder: self.folder.clone(), ..tw::Output::new("") };
             self.message = "Generating thumbnails...".into();
-            self.run.start(ui.ctx(), std::time::Duration::ZERO, move || tw::batch(&files, &out, "jpg", |src| thumbnail_jpeg(src, w, h, q)));
+            self.run.start(ui.ctx(), std::time::Duration::ZERO, tw::guarded(move || tw::batch(&files, &out, "jpg", |src| thumbnail_jpeg(src, w, h, q))));
         }
         std::mem::take(&mut self.requests)
     }

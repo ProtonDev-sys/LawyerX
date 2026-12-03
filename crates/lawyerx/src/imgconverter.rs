@@ -211,7 +211,7 @@ impl ConverterWin {
             let (files, opts) = (self.list.items.clone(), self.opts.clone());
             let out = tw::Output { template: self.template.clone(), folder: self.folder.clone(), ..tw::Output::new("") };
             self.message.clear();
-            self.run.start(ui.ctx(), std::time::Duration::ZERO, move || tw::batch(&files, &out, opts.format.extension(), |src| convert::encode(src, &opts)));
+            self.run.start(ui.ctx(), std::time::Duration::ZERO, tw::guarded(move || tw::batch(&files, &out, opts.format.extension(), |src| convert::encode(src, &opts))));
         }
         if std::mem::take(&mut self.dirty) {
             self.refresh(ui.ctx(), gpu);
@@ -232,7 +232,8 @@ impl ConverterWin {
             let src = source.get(&file)?;
             let (w, h) = fit_long_side(src.width(), src.height(), 1600);
             let small = if (w, h) == (src.width(), src.height()) { (*src).clone() } else { draw::scaled(&src, w, h, Sampling::CatmullRom) };
-            let shown = convert::preview(&small, &opts).unwrap_or(small);
+            // An image that cannot be encoded shows no preview (`CVVM:394-401`).
+            let shown = convert::preview(&small, &opts).ok()?;
             Some((shown, (src.width(), src.height())))
         });
     }

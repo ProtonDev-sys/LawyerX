@@ -29,12 +29,28 @@ pub struct ComparerWin {
     requests: Vec<ToolRequest>,
 }
 
+/// `v` (0 or more) in hundredths as .NET's "0.##" rounds it: to 15 significant digits first,
+/// then half away from zero in decimal.
+fn hundredths(v: f64) -> u128 {
+    let e = format!("{:.14e}", v.max(0.0));
+    let Some((mantissa, exp)) = e.split_once('e') else { return 0 };
+    let digits: u128 = mantissa.replace('.', "").parse().unwrap_or(0);
+    let shift = exp.parse::<i32>().unwrap_or(0) - 14 + 2;
+    if shift >= 0 {
+        digits * 10u128.pow(shift as u32)
+    } else {
+        let d = 10u128.pow((-shift) as u32);
+        (digits + d / 2) / d
+    }
+}
+
 /// "Similarity: {0:0.##}%" (`CPVM:217`).
 pub fn similarity_text(c: Option<&Comparison>) -> String {
     match c {
         None => "Similarity: -".into(),
         Some(c) => {
-            let s = format!("{:.2}", c.similarity());
+            let h = hundredths(c.similarity());
+            let s = format!("{}.{:02}", h / 100, h % 100);
             let s = s.trim_end_matches('0').trim_end_matches('.');
             format!("Similarity: {s}%")
         }
@@ -154,6 +170,7 @@ mod tests {
         assert_eq!(similarity_text(Some(&c(1, 2))), "Similarity: 50%");
         assert_eq!(similarity_text(Some(&c(1, 3))), "Similarity: 33.33%");
         assert_eq!(similarity_text(Some(&c(199, 200))), "Similarity: 99.5%");
+        assert_eq!(similarity_text(Some(&c(2469, 20000))), "Similarity: 12.35%", "12.345 rounds up as in .NET");
     }
 
     #[test]
