@@ -149,14 +149,26 @@ fn owner() -> Option<HWND> {
 }
 
 fn open(owner: HWND) -> bool {
-    // Another app may hold the clipboard for a moment (clipboard managers do); retry briefly.
-    for attempt in 0..8 {
+    // Another app may hold the clipboard for a moment. Often that app is Windows' clipboard
+    // history, waiting for *us* to render a format we promised earlier: its WM_RENDERFORMAT
+    // is a message sent to this thread. Sleeping here would keep it waiting on us while we
+    // wait on it, so between tries the thread answers incoming sent messages (and only
+    // those: PM_QS_SENDMESSAGE dispatches nothing posted).
+    let started = std::time::Instant::now();
+    loop {
         if unsafe { OpenClipboard(Some(owner)) }.is_ok() {
             return true;
         }
-        std::thread::sleep(std::time::Duration::from_millis(1 << attempt.min(4)));
+        if started.elapsed() > std::time::Duration::from_millis(250) {
+            log::warn!("clipboard: still held by another program after 250 ms");
+            return false;
+        }
+        unsafe {
+            let mut msg = MSG::default();
+            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    false
 }
 
 /// The image as a bottom-up CF_DIB in movable global memory, the way every Windows app
