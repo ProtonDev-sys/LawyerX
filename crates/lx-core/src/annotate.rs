@@ -359,13 +359,8 @@ impl Item {
         match &self.shape {
             Shape::Arrow { from, to } => seg_dist(p, *from, *to) <= half.max(self.style.width * 1.5 + tol),
             Shape::Line { from, to } => seg_dist(p, *from, *to) <= half,
-            Shape::Rect { a, b } => {
-                // An outline is grabbed by its edge, not its empty middle, so things
-                // underneath stay reachable.
-                let (mn, mx) = norm(*a, *b);
-                let corners = [mn, Pt::new(mx.x, mn.y), mx, Pt::new(mn.x, mx.y)];
-                (0..4).any(|i| seg_dist(p, corners[i], corners[(i + 1) % 4]) <= half)
-            }
+            // ShareX: inside the bounds counts, even with a transparent fill.
+            Shape::Rect { a, b } => inside(norm(*a, *b), 0.0),
             Shape::Ellipse { a, b } => {
                 let (mn, mx) = norm(*a, *b);
                 let (rx, ry) = ((mx.x - mn.x) / 2.0, (mx.y - mn.y) / 2.0);
@@ -546,6 +541,11 @@ impl Document {
         found(false).or_else(|| found(true))
     }
 
+    /// The topmost item for which `pred` holds that `p` hits.
+    pub fn hit_where(&self, p: Pt, tol: f32, text_size: &dyn Fn(&Item) -> Option<(f32, f32)>, pred: impl Fn(&Item) -> bool) -> Option<u64> {
+        self.state.items.iter().rev().find(|i| pred(i) && i.hit(p, tol, text_size(i))).map(|i| i.id)
+    }
+
     /// The number the next step marker should carry.
     pub fn next_step(&self) -> u32 {
         self.state.items.iter().filter_map(|i| if let Shape::Step { number, .. } = i.shape { Some(number) } else { None }).max().unwrap_or(0) + 1
@@ -710,10 +710,11 @@ mod tests {
     }
 
     #[test]
-    fn rect_outline_is_hit_on_edge_not_middle() {
+    fn a_rectangle_is_hit_anywhere_inside_as_in_sharex() {
         let item = Item { id: 1, shape: Shape::Rect { a: Pt::new(10.0, 10.0), b: Pt::new(110.0, 110.0) }, style: style() };
         assert!(item.hit(Pt::new(10.0, 60.0), 3.0, None));
-        assert!(!item.hit(Pt::new(60.0, 60.0), 3.0, None));
+        assert!(item.hit(Pt::new(60.0, 60.0), 3.0, None), "inside counts, even with no fill");
+        assert!(!item.hit(Pt::new(120.0, 60.0), 3.0, None));
     }
 
     #[test]

@@ -159,7 +159,11 @@ enum TextPurpose {
 }
 
 enum Drag {
-    Create(u64),
+    /// A new shape: where it started, the pointer at the last update, and the Ctrl state
+    /// (Ctrl pressed after the button went down moves the shape being drawn).
+    Create { id: u64, start: Pt, last: Pt, ctrl_was: bool, moving: bool },
+    /// One of a box shape's 8 resize nodes (0 = top-left, clockwise).
+    Resize { id: u64, node: u8, start: (Pt, Pt), press: Pt },
     Move { id: u64, last: Pt },
     Handle { id: u64, first: bool },
     Pan { last: Pos2 },
@@ -539,6 +543,52 @@ fn paint_shape(painter: &egui::Painter, item: &Item, xf: &Xf, effect: Option<(Te
             painter.rect_filled(ERect::from_two_pos(xf.p(*a), xf.p(*b)), 0.0, Color32::from_rgb(0x0B, 0x0B, 0x0C));
         }
     }
+}
+
+/// The resize handles a shape has (SelectionResizeNode): a line's two ends, or a box's 8.
+enum Handles {
+    None,
+    Ends(Pt, Pt),
+    Box(Pt, Pt),
+}
+
+fn handles(item: &Item) -> Handles {
+    match &item.shape {
+        Shape::Arrow { from, to } | Shape::Line { from, to } => Handles::Ends(*from, *to),
+        Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } => {
+            Handles::Box(Pt::new(a.x.min(b.x), a.y.min(b.y)), Pt::new(a.x.max(b.x), a.y.max(b.y)))
+        }
+        _ => Handles::None,
+    }
+}
+
+/// A box's 8 nodes, clockwise from the top-left.
+fn box_nodes(mn: Pt, mx: Pt) -> [Pt; 8] {
+    let (cx, cy) = ((mn.x + mx.x) / 2.0, (mn.y + mx.y) / 2.0);
+    [mn, Pt::new(cx, mn.y), Pt::new(mx.x, mn.y), Pt::new(mx.x, cy), mx, Pt::new(cx, mx.y), Pt::new(mn.x, mx.y), Pt::new(mn.x, cy)]
+}
+
+/// ShareX's hover and selection outline: a black and a white 1 px line, dashed 3, 3, the
+/// white one offset by 3; around boxes 2 px out, along lines and freehand strokes.
+fn outline(painter: &egui::Painter, item: &Item, xf: &Xf, text: Option<(f32, f32)>) {
+    let pts: Vec<Pos2> = match &item.shape {
+        Shape::Arrow { from, to } | Shape::Line { from, to } => vec![xf.p(*from), xf.p(*to)],
+        Shape::Pen { points } => points.iter().map(|p| xf.p(*p)).collect(),
+        Shape::Ellipse { a, b } => ellipse_points(ERect::from_two_pos(xf.p(*a), xf.p(*b)).expand(2.0 * xf.scale)),
+        _ => {
+            let (mn, mx) = item.bounds(text);
+            let r = ERect::from_min_max(xf.p(mn), xf.p(mx)).expand(2.0 * xf.scale);
+            vec![r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()]
+        }
+    };
+    let closed = !matches!(item.shape, Shape::Arrow { .. } | Shape::Line { .. } | Shape::Pen { .. });
+    let mut path = pts.clone();
+    if closed && !path.is_empty() {
+        path.push(path[0]);
+    }
+    painter.add(EShape::line(path.clone(), Stroke::new(1.0, Color32::BLACK)));
+    let dashes = EShape::dashed_line_with_offset(&path, Stroke::new(1.0, Color32::WHITE), &[3.0], &[3.0], 3.0);
+    painter.extend(dashes);
 }
 
 /// A text item's font: its size, bold or not.
@@ -921,18 +971,35 @@ impl Editor {
             painter.rect_stroke(r, 0.0, Stroke::new(1.0, theme::ACCENT), StrokeKind::Outside);
         }
 
-        // Selection outline and handles.
+        // Hover and selection outline (a black and a white dashed line), then the handles.
         let measure = |item: &Item| text_size(&painter, item);
+        let ctrl_held = ui.input(|i| i.modifiers.ctrl);
+        let hovered = if self.drag.is_some() || matches!(self.tool, Tool::Crop | Tool::Pen) || (ctrl_held && self.tool != Tool::Select) {
+            None
+        } else {
+            hover.map(|h| xf.inv(h)).and_then(|at| match self.tool {
+                Tool::Select => self.doc.hit(at, 10.0, &measure),
+                tool => self.doc.hit_where(at, 10.0, &measure, |i| chrome::tool_of(&i.shape) == tool),
+            })
+        };
+        for id in [hovered, self.selected].into_iter().flatten() {
+            if let Some(item) = self.doc.get(id) {
+                outline(&painter, item, &xf, measure(item));
+            }
+        }
         if let Some(item) = self.selected.and_then(|id| self.doc.get(id)) {
-            if let Some((a, b)) = item.shape.ends() {
-                for h in [a, b] {
-                    let c = xf.p(h);
-                    painter.rect_filled(ERect::from_center_size(c, vec2(9.0, 9.0)), CornerRadius::same(2), Color32::WHITE);
-                    painter.rect_stroke(ERect::from_center_size(c, vec2(9.0, 9.0)), CornerRadius::same(2), Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
-                }
-            } else {
-                let (mn, mx) = item.bounds(measure(item));
-                painter.rect_stroke(ERect::from_min_max(xf.p(mn), xf.p(mx)).expand(3.0), CornerRadius::same(3), Stroke::new(1.0, theme::ACCENT), StrokeKind::Outside);
+            let nodes: Vec<Pt> = match handles(item) {
+                Handles::Ends(a, b) => vec![a, b],
+                Handles::Box(mn, mx) => box_nodes(mn, mx).to_vec(),
+                Handles::None => Vec::new(),
+            };
+            // 15 x 15 image pixels: the nodes grow and shrink with the zoom.
+            let r = 7.5 * xf.scale;
+            for n in nodes {
+                let c = xf.p(n);
+                let shadow = egui::epaint::Shadow { offset: [0, 0], blur: 8, spread: 0, color: Color32::from_black_alpha(0x64) };
+                painter.add(shadow.as_shape(ERect::from_center_size(c, vec2(2.0 * r, 2.0 * r)), CornerRadius::same(255)));
+                painter.circle_filled(c, r, Color32::WHITE);
             }
         }
 
@@ -1009,7 +1076,9 @@ impl Editor {
 
         // ---- pointer ----
         let pos_img = hover.map(|h| xf.inv(h));
-        let tol = 5.0 / scale;
+        // ShareX's hit tolerance is 10 image pixels.
+        let tol = 10.0;
+        let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
         let panning = space || middle;
         if resp.drag_started() || (resp.clicked() && self.drag.is_none()) {
             // A drag is only recognised after the pointer has travelled a few pixels, so
@@ -1020,13 +1089,13 @@ impl Editor {
                 if panning {
                     self.drag = Some(Drag::Pan { last: start });
                 } else {
-                    self.begin(at, tol, &measure, resp.clicked());
+                    self.begin(at, tol, &measure, resp.clicked(), ctrl);
                 }
             }
         }
         if resp.dragged() {
             if let Some(cur) = resp.interact_pointer_pos() {
-                self.drag_to(xf.inv(cur), cur);
+                self.drag_to(xf.inv(cur), cur, ctrl, shift);
             }
         }
         if resp.drag_stopped() {
@@ -1046,40 +1115,57 @@ impl Editor {
         });
     }
 
-    fn begin(&mut self, at: Pt, tol: f32, measure: &dyn Fn(&Item) -> Option<(f32, f32)>, click_only: bool) {
+    fn begin(&mut self, at: Pt, tol: f32, measure: &dyn Fn(&Item) -> Option<(f32, f32)>, click_only: bool, ctrl: bool) {
         if self.text.is_some() {
             self.commit_text();
             return;
         }
-        match self.tool {
-            Tool::Select => {
-                // Grabbing an end handle of the selected item reshapes it.
-                if let Some(item) = self.selected.and_then(|id| self.doc.get(id)) {
-                    if let Some((a, b)) = item.shape.ends() {
-                        let id = item.id;
-                        if at.dist(a) <= tol * 1.6 {
+        // A press on a selection handle starts that handle's drag, with any tool.
+        if let Some(item) = self.selected.and_then(|id| self.doc.get(id)) {
+            let id = item.id;
+            let reach = 7.5 + 2.0 * tol / 10.0;
+            match handles(item) {
+                Handles::Ends(a, b) => {
+                    for (p, first) in [(a, true), (b, false)] {
+                        if at.dist(p) <= reach {
                             self.doc.checkpoint();
-                            self.drag = Some(Drag::Handle { id, first: true });
-                            return;
-                        }
-                        if at.dist(b) <= tol * 1.6 {
-                            self.doc.checkpoint();
-                            self.drag = Some(Drag::Handle { id, first: false });
+                            self.drag = Some(Drag::Handle { id, first });
                             return;
                         }
                     }
                 }
-                self.selected = self.doc.hit(at, tol, measure);
-                if let Some(id) = self.selected {
-                    if let Some(item) = self.doc.get(id) {
-                        self.style = item.style;
-                    }
-                    if !click_only {
+                Handles::Box(mn, mx) => {
+                    if let Some(node) = box_nodes(mn, mx).iter().position(|p| at.dist(*p) <= reach) {
                         self.doc.checkpoint();
-                        self.drag = Some(Drag::Move { id, last: at });
+                        self.drag = Some(Drag::Resize { id, node: node as u8, start: (mn, mx), press: at });
+                        return;
                     }
                 }
+                Handles::None => {}
             }
+        }
+        // Picking up: Select takes any shape; a drawing tool takes its own shapes (not with
+        // Ctrl held, which draws over them); Freehand and Crop never pick up.
+        let pick = match self.tool {
+            Tool::Select => self.doc.hit(at, tol, measure),
+            Tool::Pen | Tool::Crop | Tool::Text => None,
+            tool if !ctrl => self.doc.hit_where(at, tol, measure, |i| chrome::tool_of(&i.shape) == tool),
+            _ => None,
+        };
+        if let Some(id) = pick {
+            self.selected = Some(id);
+            if let Some(item) = self.doc.get(id) {
+                self.style = item.style;
+            }
+            if !click_only {
+                self.doc.checkpoint();
+                self.drag = Some(Drag::Move { id, last: at });
+            }
+            return;
+        }
+        self.selected = None;
+        match self.tool {
+            Tool::Select => {}
             Tool::Text => {
                 // Clicking existing text edits it; elsewhere starts a new one.
                 let existing = self.doc.hit(at, tol, measure).and_then(|id| self.doc.get(id)).and_then(|i| match &i.shape {
@@ -1095,10 +1181,14 @@ impl Editor {
                 });
             }
             Tool::Step => {
+                // Centred on the pointer; selected at once, no size check.
                 self.doc.checkpoint();
                 let number = self.doc.next_step();
                 let id = self.doc.add(Shape::Step { at, number }, self.style);
                 self.selected = Some(id);
+                if !click_only {
+                    self.drag = Some(Drag::Move { id, last: at });
+                }
             }
             Tool::Crop => {
                 self.drag = Some(Drag::Crop { from: at, to: at });
@@ -1121,15 +1211,32 @@ impl Editor {
                 };
                 self.doc.checkpoint();
                 let id = self.doc.add(shape, self.style);
-                self.drag = Some(Drag::Create(id));
+                self.drag = Some(Drag::Create { id, start: at, last: at, ctrl_was: ctrl, moving: false });
             }
         }
     }
 
-    fn drag_to(&mut self, at: Pt, screen: Pos2) {
+    fn drag_to(&mut self, at: Pt, screen: Pos2, ctrl: bool, shift: bool) {
         match &mut self.drag {
-            Some(Drag::Create(id)) => {
+            Some(Drag::Create { id, start, last, ctrl_was, moving }) => {
                 let id = *id;
+                // Ctrl moves the shape being drawn, once Ctrl went down after the press (or
+                // was let go and pressed again); letting go goes back to resizing.
+                if ctrl && (*moving || !*ctrl_was) {
+                    *moving = true;
+                    let (dx, dy) = (at.x - last.x, at.y - last.y);
+                    *start = Pt::new(start.x + dx, start.y + dy);
+                    *last = at;
+                    *ctrl_was = ctrl;
+                    self.doc.edit(id, |item| item.shape.translate(dx, dy));
+                    return;
+                }
+                if !ctrl {
+                    *moving = false;
+                }
+                *ctrl_was = ctrl;
+                *last = at;
+                let a = *start;
                 self.doc.edit(id, |item| match &mut item.shape {
                     Shape::Pen { points } => {
                         // Skip points closer than half a pixel: smaller strokes, same look.
@@ -1137,12 +1244,45 @@ impl Editor {
                             points.push(at);
                         }
                     }
+                    Shape::Arrow { .. } | Shape::Line { .. } if shift => {
+                        // Shift snaps the end to the nearest 45 degrees, keeping the length.
+                        let (dx, dy) = (at.x - a.x, at.y - a.y);
+                        let len = (dx * dx + dy * dy).sqrt();
+                        let angle = (dy.atan2(dx) / std::f32::consts::FRAC_PI_4).round() * std::f32::consts::FRAC_PI_4;
+                        item.shape.set_ends(a, Pt::new(a.x + len * angle.cos(), a.y + len * angle.sin()));
+                    }
+                    shape if shift && shape.ends().is_some() => {
+                        // Shift draws a square growing from the start towards the pointer.
+                        let (dx, dy) = (at.x - a.x, at.y - a.y);
+                        let side = dx.abs().max(dy.abs());
+                        shape.set_ends(a, Pt::new(a.x + side * if dx < 0.0 { -1.0 } else { 1.0 }, a.y + side * if dy < 0.0 { -1.0 } else { 1.0 }));
+                    }
                     shape => {
-                        if let Some((a, _)) = shape.ends() {
+                        if shape.ends().is_some() {
                             shape.set_ends(a, at);
                         }
                     }
                 });
+            }
+            Some(Drag::Resize { id, node, start, press }) => {
+                let (id, node, (mn, mx)) = (*id, *node, *start);
+                let (dx, dy) = (at.x - press.x, at.y - press.y);
+                let (mut l, mut t, mut r, mut b) = (mn.x, mn.y, mx.x, mx.y);
+                // Nodes: 0 top-left, 1 top, 2 top-right, 3 right, 4 bottom-right, 5 bottom,
+                // 6 bottom-left, 7 left. Edges follow the pointer; at least 1 px.
+                if matches!(node, 0 | 6 | 7) {
+                    l = (l + dx).min(r - 1.0);
+                }
+                if matches!(node, 2..=4) {
+                    r = (r + dx).max(l + 1.0);
+                }
+                if matches!(node, 0..=2) {
+                    t = (t + dy).min(b - 1.0);
+                }
+                if matches!(node, 4..=6) {
+                    b = (b + dy).max(t + 1.0);
+                }
+                self.doc.edit(id, |item| item.shape.set_ends(Pt::new(l, t), Pt::new(r, b)));
             }
             Some(Drag::Move { id, last }) => {
                 let (dx, dy) = (at.x - last.x, at.y - last.y);
@@ -1174,16 +1314,18 @@ impl Editor {
 
     fn end_drag(&mut self) {
         match self.drag.take() {
-            Some(Drag::Create(id)) => {
-                // A drag that went nowhere is a slip, not a shape.
-                let tiny = self.doc.get(id).map(|i| match &i.shape {
-                    Shape::Pen { points } => points.len() < 2,
-                    s => s.ends().map(|(a, b)| a.dist(b) < 3.0).unwrap_or(false),
-                });
-                if tiny == Some(true) {
+            Some(Drag::Create { id, .. }) => {
+                // ShareX throws a shape away when it is under 5 px both ways (a click is not a
+                // shape; a 2 x 300 line is). Freehand keeps even one point.
+                let (tiny, pen) = self.doc.get(id).map(|i| match &i.shape {
+                    Shape::Pen { .. } => (false, true),
+                    s => (s.ends().map(|(a, b)| (a.x - b.x).abs() < 5.0 && (a.y - b.y).abs() < 5.0).unwrap_or(false), false),
+                }).unwrap_or((false, false));
+                if tiny {
                     self.doc.remove(id);
                     self.doc.undo();
-                } else {
+                } else if !pen {
+                    // Selected after drawing (not freehand).
                     self.selected = Some(id);
                 }
             }
