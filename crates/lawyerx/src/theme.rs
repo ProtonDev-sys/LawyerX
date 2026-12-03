@@ -28,8 +28,6 @@ pub struct Palette {
     pub faint: Color32,
     /// Accent as a fill.
     pub accent: Color32,
-    /// Text and icons drawn on an accent fill.
-    pub on_accent: Color32,
     /// Accent as text or a thin line on the window background (darker in light mode
     /// so it keeps contrast).
     pub accent_ink: Color32,
@@ -57,7 +55,6 @@ impl Palette {
             dim: Color32::from_rgb(170, 172, 174),
             faint: Color32::from_rgb(120, 122, 124),
             accent: ACCENT,
-            on_accent: Color32::from_rgb(255, 255, 255),
             // ShareX's link colour.
             accent_ink: Color32::from_rgb(166, 212, 255),
             danger: Color32::from_rgb(232, 72, 72),
@@ -78,7 +75,6 @@ impl Palette {
             dim: Color32::from_rgb(105, 105, 105),
             faint: Color32::from_rgb(150, 150, 150),
             accent: Color32::from_rgb(0x2E, 0x7D, 0xD6),
-            on_accent: Color32::from_rgb(255, 255, 255),
             accent_ink: Color32::from_rgb(0x1F, 0x5F, 0xB0),
             danger: Color32::from_rgb(200, 40, 40),
         }

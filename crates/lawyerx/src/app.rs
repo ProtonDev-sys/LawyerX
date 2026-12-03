@@ -2238,16 +2238,7 @@ impl App {
             palette::Command::PinLast => self.pin_last(el),
             palette::Command::DelayedRegion(s) => self.pending_delayed = Some((Delayed::Region, Instant::now() + Duration::from_secs(s as u64))),
             palette::Command::Workflow(i) => self.start_workflow(el, i),
-            palette::Command::History => self.open_dialog(el, Dialog::History),
-            palette::Command::Settings => self.open_dialog(el, Dialog::ApplicationSettings),
-            palette::Command::Shortcuts => self.open_dialog(el, Dialog::HotkeySettings),
-            palette::Command::AfterCapture => self.open_dialog(el, Dialog::TaskSettings),
-            palette::Command::OpenFolder => {
-                let dir = self.settings.save_dir();
-                let _ = std::fs::create_dir_all(&dir);
-                wins::shell_open(&dir);
-            }
-            palette::Command::Quit => el.exit(),
+            palette::Command::Cmd(cmd) => self.run_cmd(el, cmd),
         }
     }
 

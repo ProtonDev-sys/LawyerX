@@ -7,13 +7,13 @@
 //! with that error" and "start a region capture" are the same gesture.
 
 use crate::app::Action;
+use crate::commands::{Cmd, Dialog};
 use crate::editor::Gpu;
 use crate::services::LoadPurpose;
 use crate::settings::Settings;
 use crate::theme::{self, Palette as Colors};
 use crate::widgets;
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, Key, Rect as ERect, Sense, Stroke, StrokeKind, TextureId};
-use lucide_icons::Icon;
 use lx_core::history::{Entry, Query};
 use lx_core::Bitmap;
 use std::collections::HashMap;
@@ -25,19 +25,15 @@ const FOOT_H: f32 = 40.0;
 const ROW_H: f32 = 40.0;
 const SECTION_H: f32 = 28.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     Capture(Action),
     EditLast,
     PinLast,
     DelayedRegion(u32),
     Workflow(usize),
-    History,
-    Settings,
-    Shortcuts,
-    AfterCapture,
-    OpenFolder,
-    Quit,
+    /// Anything the menus can do, run the same way.
+    Cmd(Cmd),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -54,31 +50,46 @@ pub enum Request {
 
 struct CommandInfo {
     command: Command,
-    icon: Icon,
+    /// A ShareX icon.
+    icon: &'static str,
     title: &'static str,
     /// Extra words the search should match.
     keywords: &'static str,
 }
 
+/// Every command, in ShareX's words and with its icons.
 const COMMANDS: &[CommandInfo] = &[
-    CommandInfo { command: Command::Capture(Action::Region), icon: Icon::SquareDashed, title: "Capture region", keywords: "screenshot area select snip" },
-    CommandInfo { command: Command::Capture(Action::ActiveWindow), icon: Icon::AppWindow, title: "Capture active window", keywords: "screenshot window" },
-    CommandInfo { command: Command::Capture(Action::Fullscreen), icon: Icon::Monitor, title: "Capture all screens", keywords: "screenshot fullscreen monitor display" },
-    CommandInfo { command: Command::DelayedRegion(3), icon: Icon::Timer, title: "Capture region in 3 seconds", keywords: "delay timer menu hover wait" },
-    CommandInfo { command: Command::DelayedRegion(10), icon: Icon::Timer, title: "Capture region in 10 seconds", keywords: "delay timer menu hover wait" },
-    CommandInfo { command: Command::Capture(Action::Record), icon: Icon::Video, title: "Record screen", keywords: "video mp4 screencast capture" },
-    CommandInfo { command: Command::Capture(Action::RecordGif), icon: Icon::Film, title: "Record GIF", keywords: "animation animated gif" },
-    CommandInfo { command: Command::Capture(Action::LastRegion), icon: Icon::Repeat, title: "Capture last region again", keywords: "repeat same area previous" },
-    CommandInfo { command: Command::EditLast, icon: Icon::Pencil, title: "Edit last capture", keywords: "annotate draw arrow blur redact" },
-    CommandInfo { command: Command::PinLast, icon: Icon::Pin, title: "Pin last capture to screen", keywords: "float reference always on top" },
-    CommandInfo { command: Command::History, icon: Icon::History, title: "Open history", keywords: "library captures browse" },
-    CommandInfo { command: Command::AfterCapture, icon: Icon::Workflow, title: "After capture tasks", keywords: "copy save clipboard workflow" },
-    CommandInfo { command: Command::Shortcuts, icon: Icon::Keyboard, title: "Shortcuts", keywords: "hotkeys keys bindings" },
-    CommandInfo { command: Command::Settings, icon: Icon::Settings, title: "Settings", keywords: "preferences options theme privacy" },
-    CommandInfo { command: Command::OpenFolder, icon: Icon::FolderOpen, title: "Open screenshots folder", keywords: "files explorer directory" },
-    CommandInfo { command: Command::Quit, icon: Icon::X, title: "Quit LawyerX", keywords: "exit close stop" },
+    CommandInfo { command: Command::Capture(Action::Region), icon: "region", title: "Capture region", keywords: "screenshot area select snip" },
+    CommandInfo { command: Command::Capture(Action::ActiveWindow), icon: "window", title: "Capture active window", keywords: "screenshot window" },
+    CommandInfo { command: Command::Capture(Action::Fullscreen), icon: "fullscreen", title: "Capture entire screen", keywords: "screenshot fullscreen all monitors display" },
+    CommandInfo { command: Command::Capture(Action::LastRegion), icon: "last-region", title: "Capture last region", keywords: "repeat same area previous again" },
+    CommandInfo { command: Command::DelayedRegion(3), icon: "timer", title: "Capture region in 3 seconds", keywords: "delay timer menu hover wait" },
+    CommandInfo { command: Command::DelayedRegion(10), icon: "timer", title: "Capture region in 10 seconds", keywords: "delay timer menu hover wait" },
+    CommandInfo { command: Command::Capture(Action::Record), icon: "screen-recording", title: "Screen recording", keywords: "video mp4 screencast record" },
+    CommandInfo { command: Command::Capture(Action::RecordGif), icon: "animated-gif-maker", title: "Screen recording (GIF)", keywords: "animation animated gif record" },
+    CommandInfo { command: Command::Cmd(Cmd::ScrollingCapture), icon: "scrolling-capture", title: "Scrolling capture", keywords: "long page web stitch scroll" },
+    CommandInfo { command: Command::Cmd(Cmd::ToggleAutoCapture), icon: "timer", title: "Auto capture (start or stop)", keywords: "repeat interval every minutes" },
+    CommandInfo { command: Command::EditLast, icon: "image-editor", title: "Edit last capture", keywords: "annotate draw arrow blur redact" },
+    CommandInfo { command: Command::PinLast, icon: "pin", title: "Pin last capture to screen", keywords: "float reference always on top" },
+    CommandInfo { command: Command::Cmd(Cmd::PinRegion), icon: "pin", title: "Pin region to screen", keywords: "float reference always on top" },
+    CommandInfo { command: Command::Cmd(Cmd::OcrRegion), icon: "text-recognition", title: "OCR", keywords: "text recognition copy read words" },
+    CommandInfo { command: Command::Cmd(Cmd::QrScan), icon: "qr-scan", title: "Scan QR code", keywords: "qr barcode read decode" },
+    CommandInfo { command: Command::Cmd(Cmd::QrFromClipboard), icon: "qr-code", title: "QR code from clipboard text", keywords: "qr make generate encode" },
+    CommandInfo { command: Command::Cmd(Cmd::ScreenColorPicker), icon: "screen-color-picker", title: "Screen color picker", keywords: "colour hex eyedropper pick" },
+    CommandInfo { command: Command::Cmd(Cmd::Ruler), icon: "ruler", title: "Ruler", keywords: "measure distance pixels size" },
+    CommandInfo { command: Command::Cmd(Cmd::UploadFile), icon: "file-upload", title: "Upload file", keywords: "share link host" },
+    CommandInfo { command: Command::Cmd(Cmd::UploadClipboard), icon: "upload-clipboard", title: "Upload from clipboard", keywords: "share link host paste" },
+    CommandInfo { command: Command::Cmd(Cmd::OpenImageEditor), icon: "image-editor", title: "Image editor", keywords: "open file annotate" },
+    CommandInfo { command: Command::Cmd(Cmd::Dialog(Dialog::History)), icon: "history", title: "History", keywords: "library captures browse list" },
+    CommandInfo { command: Command::Cmd(Cmd::Dialog(Dialog::ImageHistory)), icon: "image-history", title: "Image history", keywords: "library captures browse thumbnails" },
+    CommandInfo { command: Command::Cmd(Cmd::Dialog(Dialog::HotkeySettings)), icon: "keyboard", title: "Hotkey settings", keywords: "shortcuts keys bindings workflows" },
+    CommandInfo { command: Command::Cmd(Cmd::Dialog(Dialog::TaskSettings)), icon: "sliders", title: "Task settings", keywords: "after capture format jpeg naming beautify" },
+    CommandInfo { command: Command::Cmd(Cmd::Dialog(Dialog::ApplicationSettings)), icon: "settings", title: "Application settings", keywords: "preferences options theme startup explorer" },
+    CommandInfo { command: Command::Cmd(Cmd::Dialog(Dialog::CustomUploaders)), icon: "custom-uploader-settings", title: "Custom uploader settings", keywords: "sxcu destination upload" },
+    CommandInfo { command: Command::Cmd(Cmd::ScreenshotsFolder), icon: "screenshots-folder", title: "Screenshots folder", keywords: "files explorer directory open" },
+    CommandInfo { command: Command::Cmd(Cmd::OpenMain), icon: "camera", title: "Open main window", keywords: "show window" },
+    CommandInfo { command: Command::Cmd(Cmd::Exit), icon: "exit", title: "Exit", keywords: "quit close stop" },
 ];
-
 #[derive(Clone)]
 enum Row {
     Section(&'static str),
@@ -92,16 +103,16 @@ enum Row {
 struct ActionInfo {
     label: &'static str,
     keys: &'static str,
-    icon: Icon,
+    icon: &'static str,
 }
 
 const CAPTURE_ACTIONS: &[ActionInfo] = &[
-    ActionInfo { label: "Copy image", keys: "Enter", icon: Icon::Copy },
-    ActionInfo { label: "Edit", keys: "ctrl+KeyE", icon: Icon::Pencil },
-    ActionInfo { label: "Pin to screen", keys: "ctrl+KeyP", icon: Icon::Pin },
-    ActionInfo { label: "Copy text in image", keys: "ctrl+KeyT", icon: Icon::TextSelect },
-    ActionInfo { label: "Show in folder", keys: "ctrl+KeyO", icon: Icon::FolderOpen },
-    ActionInfo { label: "Remove from history", keys: "ctrl+Delete", icon: Icon::Trash2 },
+    ActionInfo { label: "Copy image", keys: "Enter", icon: "clipboard-copy" },
+    ActionInfo { label: "Edit", keys: "ctrl+KeyE", icon: "image-editor" },
+    ActionInfo { label: "Pin to screen", keys: "ctrl+KeyP", icon: "pin" },
+    ActionInfo { label: "Copy text in image", keys: "ctrl+KeyT", icon: "text-recognition" },
+    ActionInfo { label: "Show in folder", keys: "ctrl+KeyO", icon: "folder-open" },
+    ActionInfo { label: "Remove from history", keys: "ctrl+Delete", icon: "trash" },
 ];
 
 struct Thumb {
@@ -333,7 +344,7 @@ impl CommandPalette {
             } else if enter {
                 match &current {
                     Some(Row::Command(i)) => {
-                        self.requests.push(Request::Run(COMMANDS[*i].command));
+                        self.requests.push(Request::Run(COMMANDS[*i].command.clone()));
                         self.requests.push(Request::Close);
                     }
                     Some(Row::Workflow(i)) => {
@@ -347,7 +358,7 @@ impl CommandPalette {
 
         // ---- search ----
         let search = ERect::from_min_max(full.min, pos2(full.max.x, full.min.y + SEARCH_H));
-        ui.painter().text(pos2(search.min.x + 20.0, search.center().y), Align2::LEFT_CENTER, theme::icon(Icon::Search), theme::ui(18.0), p.faint);
+        crate::icons::paint(ui.painter(), "search", ERect::from_center_size(pos2(search.min.x + 28.0, search.center().y), vec2(20.0, 20.0)), 16.0, false);
         let field = ERect::from_min_max(pos2(search.min.x + 50.0, search.min.y), pos2(search.max.x - 16.0, search.max.y));
         let id = ui.scope_id().with("palette-search");
         let before = self.query.clone();
@@ -411,12 +422,11 @@ impl CommandPalette {
                             Row::Command(_) => {
                                 let c = &COMMANDS[*i];
                                 let tile = ERect::from_center_size(pos2(r.min.x + 23.0, r.center().y), vec2(24.0, 24.0));
-                                ui.painter().rect_filled(tile, CornerRadius::same(6), if selected { p.accent } else { p.bg2 });
-                                ui.painter().text(tile.center(), Align2::CENTER_CENTER, theme::icon(c.icon), theme::ui(14.0), if selected { p.on_accent } else { p.dim });
+                                crate::icons::paint(ui.painter(), c.icon, tile, 16.0, false);
                                 ui.painter().text(pos2(text_x, r.center().y), Align2::LEFT_CENTER, c.title, theme::ui(13.5), p.text);
-                                let keys = match c.command {
+                                let keys = match &c.command {
                                     Command::Capture(action) => action.hotkey(settings),
-                                    Command::Workflow(i) => Action::Workflow(i).hotkey(settings),
+                                    Command::Workflow(i) => Action::Workflow(*i).hotkey(settings),
                                     _ => "",
                                 };
                                 if !keys.is_empty() && widgets::keycaps_width(ui, keys) < r.width() - 260.0 {
@@ -427,8 +437,7 @@ impl CommandPalette {
                             }
                             Row::Workflow(_) => {
                                 let tile = ERect::from_center_size(pos2(r.min.x + 23.0, r.center().y), vec2(24.0, 24.0));
-                                ui.painter().rect_filled(tile, CornerRadius::same(6), if selected { p.accent } else { p.bg2 });
-                                ui.painter().text(tile.center(), Align2::CENTER_CENTER, theme::icon(Icon::Zap), theme::ui(14.0), if selected { p.on_accent } else { p.dim });
+                                crate::icons::paint(ui.painter(), "workflows", tile, 16.0, false);
                                 let name = self.workflows.get(*i).cloned().unwrap_or_default();
                                 ui.painter().text(pos2(text_x, r.center().y), Align2::LEFT_CENTER, name, theme::ui(13.5), p.text);
                                 let keys = Action::Workflow(*i).hotkey(settings);
@@ -486,7 +495,7 @@ impl CommandPalette {
             if run {
                 match selectable.get(index).map(|i| rows[*i].clone()) {
                     Some(Row::Command(i)) => {
-                        self.requests.push(Request::Run(COMMANDS[i].command));
+                        self.requests.push(Request::Run(COMMANDS[i].command.clone()));
                         self.requests.push(Request::Close);
                     }
                     Some(Row::Capture(i)) => {
@@ -580,7 +589,7 @@ impl CommandPalette {
                     ui.painter().rect_filled(r, CornerRadius::same(7), p.bg3);
                 }
                 let ink = if n == CAPTURE_ACTIONS.len() - 1 { p.danger } else { p.text };
-                ui.painter().text(pos2(r.min.x + 12.0, r.center().y), Align2::LEFT_CENTER, theme::icon(a.icon), theme::ui(14.0), if n == CAPTURE_ACTIONS.len() - 1 { p.danger } else { p.dim });
+                crate::icons::paint(ui.painter(), a.icon, ERect::from_center_size(pos2(r.min.x + 20.0, r.center().y), vec2(20.0, 20.0)), 16.0, false);
                 ui.painter().text(pos2(r.min.x + 36.0, r.center().y), Align2::LEFT_CENTER, a.label, theme::ui(13.0), ink);
                 widgets::keycaps(ui, &p, pos2(r.max.x - 8.0, r.center().y), a.keys);
                 if resp.clicked() {
@@ -698,12 +707,12 @@ mod tests {
     fn typing_filters_commands_and_searches_history() {
         let Some(mut rig) = Rig::new() else { return };
         rig.palette.requests.clear();
-        rig.typed("sett");
-        let searched = rig.palette.requests.iter().any(|r| matches!(r, Request::Search { query, .. } if query.text == "sett"));
+        rig.typed("applic");
+        let searched = rig.palette.requests.iter().any(|r| matches!(r, Request::Search { query, .. } if query.text == "applic"));
         assert!(searched, "typing must query history: {:?}", rig.palette.requests);
         rig.palette.requests.clear();
         rig.key(Key::Enter);
-        assert!(rig.palette.requests.contains(&Request::Run(Command::Settings)), "{:?}", rig.palette.requests);
+        assert!(rig.palette.requests.contains(&Request::Run(Command::Cmd(Cmd::Dialog(Dialog::ApplicationSettings)))), "{:?}", rig.palette.requests);
     }
 
     #[test]
