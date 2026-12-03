@@ -64,6 +64,8 @@ pub enum Job {
     SetText { id: i64, text: String },
     /// Read the text of an image for a window (`tag` says which one asked).
     Recognize { tag: u64, bitmap: Arc<Bitmap> },
+    /// Image combiner: these captures joined into one, answered as a Loaded(Edit).
+    Combine { ids: Vec<i64>, vertical: bool },
     /// Upload bytes that are not a capture (text from the clipboard).
     UploadBytes { seq: u64, name: String, mime: &'static str, bytes: Vec<u8>, dest: Destination },
 }
@@ -239,6 +241,24 @@ impl Services {
                             reply(Reply::Added { seq, id, path, error, ms: t.elapsed().as_secs_f64() * 1000.0 });
                             if id.is_some() {
                                 reply(Reply::Changed);
+                            }
+                        }
+                        Job::Combine { ids, vertical } => {
+                            let images: Result<Vec<Bitmap>, String> = ids
+                                .iter()
+                                .map(|id| {
+                                    let e = history.as_ref().and_then(|h| h.get(*id).ok().flatten()).ok_or("A capture is no longer in history")?;
+                                    load_file(Path::new(e.path.as_deref().ok_or("A capture was not saved to a file")?))
+                                })
+                                .collect();
+                            match images {
+                                Ok(images) => {
+                                    let combined = lx_core::bitmap::combine(&images, vertical, 0, [0, 0, 0, 0]);
+                                    let rect = lx_core::Rect::new(0, 0, combined.width() as i32, combined.height() as i32);
+                                    let capture = Capture { bitmap: Arc::new(combined), rect, app: String::new(), title: format!("{} images combined", images.len()) };
+                                    reply(Reply::Loaded { purpose: LoadPurpose::Edit, capture: Some(capture), error: None });
+                                }
+                                Err(error) => reply(Reply::Loaded { purpose: LoadPurpose::Edit, capture: None, error: Some(error) }),
                             }
                         }
                         Job::UploadBytes { seq, name, mime, bytes, dest } => {

@@ -33,6 +33,8 @@ pub enum Request {
     ClearHistory,
     OpenFolder,
     SetAutostart(bool),
+    /// Join these captures into one image (vertically if true) and open it in the editor.
+    Combine(Vec<i64>, bool),
     /// Choose the screenshots folder (false) or the recordings folder (true).
     PickFolder(bool),
     /// Add or remove Explorer's right-click entries.
@@ -599,7 +601,13 @@ impl MainWin {
         let folder = std::path::Path::new(&path).parent().map(|p| p.display().to_string()).unwrap_or_default();
         copy.push(MenuEntry::plain("Folder", act(TaskAction::CopyText(folder), &mut b)).enabled(has_file));
         let is_image = matches!(e.kind, lx_core::history::MediaKind::Image);
-        let entries = vec![
+        // Image combiner: with two or more images selected.
+        let combinable = self.entries.iter().filter(|x| self.selected.contains(&x.id) && x.path.is_some() && matches!(x.kind, lx_core::history::MediaKind::Image)).count() >= 2;
+        let combine = vec![
+            MenuEntry::item("arrow-down", "Vertically", act(TaskAction::Combine(true), &mut b)),
+            MenuEntry::item("arrow-right", "Horizontally", act(TaskAction::Combine(false), &mut b)),
+        ];
+        let mut entries = vec![
             MenuEntry::sub("folder-open", "Open", open),
             MenuEntry::sub("copy", "Copy", copy),
             MenuEntry::Item { icon: Some("image-editor"), label: "Edit image...".into(), shortcut: String::new(), checked: None, enabled: is_image && has_file, action: act(TaskAction::Edit(e.id), &mut b) },
@@ -612,6 +620,9 @@ impl MainWin {
             MenuEntry::Sep,
             MenuEntry::plain(if self.view == View::Thumbnails { "Switch to list view" } else { "Switch to thumbnail view" }, act(TaskAction::SwitchView, &mut b)),
         ];
+        if combinable {
+            entries.insert(5, MenuEntry::sub("image-comparer", "Combine images", combine));
+        }
         self.menu = Some((Popup::new(Id::NULL.with("task-menu"), at, entries), MenuKind::Task(b.0)));
         self.open_item = None;
     }
@@ -669,6 +680,11 @@ impl MainWin {
                 self.selected.clear();
             }
             TaskAction::SwitchView => self.view = if self.view == View::Thumbnails { View::List } else { View::Thumbnails },
+            TaskAction::Combine(vertical) => {
+                // In the order shown (newest first, as in the list).
+                let ids: Vec<i64> = self.entries.iter().filter(|e| self.selected.contains(&e.id)).map(|e| e.id).collect();
+                self.requests.push(Request::Combine(ids, vertical));
+            }
         }
     }
 }
@@ -695,4 +711,6 @@ enum TaskAction {
     Delete,
     ClearList,
     SwitchView,
+    /// Image combiner: the selected images, vertically (true) or side by side.
+    Combine(bool),
 }

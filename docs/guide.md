@@ -14,7 +14,8 @@ After capture tasks, After upload tasks, Destinations, the settings windows, and
 
 The main window has the same menu on the left and your captures on the right as thumbnails.
 Double-click one to open it, drag it into another app, or right-click it for Open, Copy, Edit,
-Pin, OCR and Delete. With no captures yet, it lists your hotkeys.
+Pin, OCR and Delete. Select two or more (Ctrl or Shift) and right-click > Combine images to join them
+vertically or side by side; the result opens in the editor. With no captures yet, it lists your hotkeys.
 
 ## Capturing
 

@@ -2533,6 +2533,7 @@ impl App {
                         log::warn!("could not change the start-with-Windows setting");
                     }
                 }
+                R::Combine(ids, vertical) => self.service(Job::Combine { ids, vertical }),
                 R::PickFolder(recordings) => {
                     let current = if recordings { self.settings.video_dir() } else { self.settings.save_dir() };
                     let title = if recordings { "Recordings folder" } else { "Screenshots folder" };

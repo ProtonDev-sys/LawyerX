@@ -376,3 +376,52 @@ mod transform_tests {
         assert_eq!(b.rotate_cw().rotate_cw(), b.rotate_180());
     }
 }
+
+/// Joins images one after another (top to bottom, or left to right), centred across the
+/// other direction, with `gap` pixels between them, on `background` (ShareX's Image combiner).
+pub fn combine(images: &[Bitmap], vertical: bool, gap: u32, background: [u8; 4]) -> Bitmap {
+    if images.is_empty() {
+        return Bitmap::new(0, 0);
+    }
+    let gaps = gap * (images.len() as u32 - 1);
+    let (w, h) = if vertical {
+        (images.iter().map(|b| b.width()).max().unwrap_or(0), images.iter().map(|b| b.height()).sum::<u32>() + gaps)
+    } else {
+        (images.iter().map(|b| b.width()).sum::<u32>() + gaps, images.iter().map(|b| b.height()).max().unwrap_or(0))
+    };
+    let mut out = Bitmap::filled(w, h, background);
+    let mut at = 0i32;
+    for b in images {
+        if vertical {
+            out.blit(b, ((w - b.width()) / 2) as i32, at);
+            at += (b.height() + gap) as i32;
+        } else {
+            out.blit(b, at, ((h - b.height()) / 2) as i32);
+            at += (b.width() + gap) as i32;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod combine_tests {
+    use super::*;
+
+    #[test]
+    fn images_are_stacked_and_centred_with_gaps() {
+        let a = Bitmap::filled(40, 10, [1, 1, 1, 255]);
+        let b = Bitmap::filled(20, 30, [2, 2, 2, 255]);
+        let bg = [9, 9, 9, 255];
+        let v = combine(&[a.clone(), b.clone()], true, 4, bg);
+        assert_eq!((v.width(), v.height()), (40, 44));
+        assert_eq!(v.pixel(0, 0), [1, 1, 1, 255]);
+        assert_eq!(v.pixel(0, 12), bg, "gap");
+        assert_eq!(v.pixel(10, 14), [2, 2, 2, 255], "second image, centred (x 10-29)");
+        assert_eq!(v.pixel(5, 20), bg, "beside the narrower image");
+        let hz = combine(&[a, b], false, 0, bg);
+        assert_eq!((hz.width(), hz.height()), (60, 30));
+        assert_eq!(hz.pixel(0, 10), [1, 1, 1, 255], "first image centred vertically (y 10-19)");
+        assert_eq!(hz.pixel(45, 0), [2, 2, 2, 255]);
+        assert_eq!(combine(&[], true, 4, bg).width(), 0);
+    }
+}
