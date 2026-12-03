@@ -199,10 +199,32 @@ pub(crate) fn build_dib(bitmap: &Bitmap) -> Option<HGLOBAL> {
             };
             std::ptr::copy_nonoverlapping(&bih as *const _ as *const u8, dst.as_mut_ptr(), header);
             let src = bitmap.bgra();
-            for y in 0..h {
-                let s = (h - 1 - y) * stride;
-                dst[header + y * stride..header + (y + 1) * stride].copy_from_slice(&src[s..s + stride]);
-            }
+            // Rows flipped bottom-up. It runs on the interface thread right after a
+            // capture, so a large image is copied by a few cores at once.
+            let flip = |first: usize, out: &mut [u8]| {
+                for (k, row) in out.chunks_exact_mut(stride.max(1)).enumerate() {
+                    let s = (h - 1 - (first + k)) * stride;
+                    row.copy_from_slice(&src[s..s + stride]);
+                }
+            };
+            let parts = if stride * h < 4 << 20 { 1 } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(4) };
+            let per = h.div_ceil(parts).max(1);
+            std::thread::scope(|s| {
+                let flip = &flip;
+                let mut rest = &mut dst[header..];
+                let mut first = 0;
+                while first < h {
+                    let n = per.min(h - first);
+                    let (mine, tail) = rest.split_at_mut(n * stride);
+                    rest = tail;
+                    if first + n == h {
+                        flip(first, mine);
+                    } else {
+                        s.spawn(move || flip(first, mine));
+                    }
+                    first += n;
+                }
+            });
         })
     }
 }
