@@ -335,10 +335,15 @@ pub struct App {
     pending_pin_at: Option<lx_core::Point>,
     /// The Pin to screen window is waiting on its "Select region..." capture.
     pin_start_region: bool,
-    /// The hotkey row whose Tools settings the next pin uses (ShareX's ToolsSettingsReference).
-    pin_row: Option<usize>,
+    /// The hotkey row (by name: rows move) whose task the next pin belongs to (ShareX's
+    /// ToolsSettingsReference); its own Tools settings are used when it has them.
+    pin_row: Option<String>,
     /// The same for the Pin to screen window that is open.
-    pin_start_row: Option<usize>,
+    pin_start_row: Option<String>,
+    /// When the Pin to screen window's region capture starts (200 ms after it hides).
+    pin_start_at: Option<Instant>,
+    /// When the Scrolling capture window's selection starts (250 ms after it minimises).
+    scroll_select_at: Option<Instant>,
     /// Pin to screen window choices, run where the event loop is at hand.
     pending_pin_start: Vec<crate::pinstart::StartRequest>,
     /// The Measure windows (the Ruler hotkey).
@@ -353,8 +358,9 @@ pub struct App {
     scroll_selecting: bool,
     /// Close the Scrolling capture window once the running capture has stopped.
     scroll_close_after: bool,
-    /// The hotkey row whose capture settings the Scrolling capture window uses, else the defaults.
-    scroll_row: Option<usize>,
+    /// The hotkey row (by name) the Scrolling capture window was opened for: its capture settings
+    /// when it has its own, and its after capture steps for Upload / Save.
+    scroll_row: Option<String>,
     /// Where the last scrolling capture came from (area, program, window title).
     scroll_source: Option<(Rect, String, String)>,
     /// Area of the last region screenshot, for "capture last region again".
@@ -608,6 +614,8 @@ impl App {
             pin_start_region: false,
             pin_row: None,
             pin_start_row: None,
+            pin_start_at: None,
+            scroll_select_at: None,
             pending_pin_start: Vec::new(),
             ruler: None,
             pending_ocr: None,
@@ -1441,11 +1449,16 @@ impl App {
     /// The Scrolling capture window's options: its hotkey row's capture settings, else the defaults.
     fn scroll_opts(&self) -> crate::scrollwin::ScrollOpts {
         let path = crate::scrollwin::PATH;
-        let v = match self.scroll_row.and_then(|i| self.settings.workflows.get(i)) {
-            Some(w) => w.task.get(path).cloned(),
+        let v = match self.scroll_options_row() {
+            Some(i) => self.settings.workflows[i].task.get(path).cloned(),
             None => self.settings.task_doc().get(path).cloned(),
         };
         crate::scrollwin::ScrollOpts::from_value(v.as_ref())
+    }
+
+    /// The row whose own capture settings hold the scrolling options, if it keeps its own.
+    fn scroll_options_row(&self) -> Option<usize> {
+        self.row_named(self.scroll_row.as_deref()).filter(|i| self.own_section(*i, "UseDefaultCaptureSettings"))
     }
 
     /// The ScrollingCapture hotkey (ScrollingCaptureWindowIntegration.StartStopAsync): opens the
@@ -1455,7 +1468,8 @@ impl App {
             self.active_workflow = None;
             return self.scroll_start_stop();
         }
-        self.scroll_row = self.active_workflow.take().filter(|i| self.settings.workflows.get(*i).is_some_and(|w| w.custom() && !w.task.bool("UseDefaultCaptureSettings")));
+        let row = self.active_workflow.take();
+        self.scroll_row = self.row_name(row);
         self.dialogs.scroll_opts = self.scroll_opts();
         self.open_dialog(el, Dialog::ScrollingCapture);
         self.scroll_select();
@@ -1482,7 +1496,8 @@ impl App {
         if let Some(w) = self.dialog_window(Dialog::ScrollingCapture).and_then(|id| self.wins.get(&id)) {
             w.window.set_minimized(true);
         }
-        self.pending_delayed = Some((Delayed::Capture(Cmd::ScrollingCapture), Instant::now() + Duration::from_millis(250)));
+        // Its own timer: a capture waiting out its delay is not replaced, nor replaces this.
+        self.scroll_select_at = Some(Instant::now() + Duration::from_millis(250));
     }
 
     /// The Scrolling capture window comes back (RestoreAndActivate).
@@ -1623,12 +1638,19 @@ impl App {
         }
     }
 
+    /// A side of the scrolling capture's region frame: dashed, in Lime (SCRW.axaml AccentBrush).
+    fn scroll_frame_info(&self, id: WindowId) -> Option<(Rect, lx_core::Point, egui::Color32)> {
+        let s = self.scrolling.as_ref()?;
+        let strip = s.frame.iter().find(|f| f.0 == id)?.1;
+        Some((strip, lx_core::Point::new(s.area.x - 1, s.area.y - 1), egui::Color32::from_rgb(0, 255, 0)))
+    }
+
     /// Upload / Save: the result through the task's after capture steps (UploadManager.RunImageTask).
     fn scroll_upload(&mut self) {
         let Some(bitmap) = self.dialogs.scrollwin.result() else { return };
         let (area, app, title) = self.scroll_source.clone().unwrap_or_default();
         let rect = Rect::new(area.x, area.y, bitmap.width() as i32, bitmap.height() as i32);
-        self.active_workflow = self.scroll_row;
+        self.active_workflow = self.row_named(self.scroll_row.as_deref());
         self.deliver(Capture { bitmap, rect, app, title }, Instant::now());
     }
 
@@ -1664,7 +1686,17 @@ impl App {
         self.sync_painters();
         // ShareX's region capture options: the capture's task settings; Pin to screen uses the
         // defaults (as ShareX's PinToScreenFromScreen does).
-        let opts = if purpose == Purpose::Pin { crate::overlay::RegionOpts::default() } else { self.capture_view().region };
+        let opts = match purpose {
+            Purpose::Pin => crate::overlay::RegionOpts::default(),
+            // ShareX's scrolling selection: window detection on, only the active monitor setting
+            // taken from the task's region options (SCM SelectWindowAsync).
+            Purpose::Scroll => {
+                let row = self.row_named(self.scroll_row.as_deref());
+                let active = self.settings.view_for(row.and_then(|i| self.settings.workflows.get(i))).region.active_monitor;
+                crate::overlay::RegionOpts { active_monitor: active, ..Default::default() }
+            }
+            _ => self.capture_view().region,
+        };
         let cursor_monitor = monitors.iter().position(|m| m.rect.contains(cursor)).unwrap_or(0);
         // Active monitor mode: only the monitor under the pointer gets an overlay.
         let only = (opts.active_monitor && purpose != Purpose::ColorPicker).then_some(cursor_monitor);
@@ -1877,6 +1909,9 @@ impl App {
             }
             Outcome::Color(_) | Outcome::Text(_) => {}
             Outcome::Cancelled => {
+                if ov.session.purpose == Purpose::Pin {
+                    self.pin_row = None;
+                }
                 if ov.session.purpose == Purpose::PickCustomRegion {
                     // A cancelled pick must not reach the next one.
                     self.custom_region_for = None;
@@ -1908,7 +1943,7 @@ impl App {
             match ov.session.purpose {
                 Purpose::Pin => {
                     if std::mem::take(&mut self.pin_start_region) {
-                        self.pin_row = self.pin_start_row;
+                        self.pin_row = self.pin_start_row.clone();
                         // The Pin to screen window's job is done.
                         if let Some(id) = self.dialog_window(Dialog::PinToScreen) {
                             self.close_window(id);
@@ -2093,7 +2128,7 @@ impl App {
             }
         }
         if tasks.pin {
-            self.pin_row = self.options_owner(row);
+            self.pin_row = self.row_name(row);
             self.pending_pin = Some(capture.clone());
         }
         if tasks.open_editor {
@@ -2129,13 +2164,23 @@ impl App {
                 self.active_workflow = None;
                 return;
             }
-            Some(crate::jobs::Run::Cmd(c)) => return self.run_cmd(el, c),
+            Some(crate::jobs::Run::Cmd(c)) => {
+                // Pin to screen from the clipboard, a file or its window: this row's pin options.
+                self.pin_row = Some(w.name.clone());
+                self.run_cmd(el, c);
+                self.pin_row = None;
+                return;
+            }
             None => {
                 log::info!("hotkey task {:?} is not in LawyerX yet", w.job);
                 return;
             }
         };
-        // The row's own screenshot delay, or the default one for screenshots.
+        // Scrolling capture has no screenshot delay (ShareX's OpenScrollingCapture runs at once).
+        if kind == crate::settings::CaptureKind::ScrollingCapture {
+            self.active_workflow = Some(i);
+            return self.scroll_hotkey(el);
+        }
         // The row's own screenshot delay, or the default one, for screenshots.
         let delay = if kind.is_capture() || w.custom() { self.settings.view_for(Some(&w)).delay_s } else { 0.0 };
         if delay > 0.0 {
@@ -2181,12 +2226,7 @@ impl App {
         match w.job.run(w.custom()) {
             Some(crate::jobs::Run::Action(a)) => self.run_action_now(el, a),
             Some(crate::jobs::Run::Capture(_)) => self.capture_for_workflow(el, i),
-            Some(crate::jobs::Run::Cmd(c)) => {
-                // Pin to screen from the clipboard, a file or its window: this row's pin options.
-                self.pin_row = self.options_owner(Some(i));
-                self.run_cmd(el, c);
-                self.pin_row = None;
-            }
+            Some(crate::jobs::Run::Cmd(c)) => self.run_cmd(el, c),
             None => {}
         }
     }
@@ -2233,7 +2273,7 @@ impl App {
                 self.open_ruler(el);
             }
             CaptureKind::PinRegion => {
-                self.pin_row = self.options_owner(Some(i));
+                self.pin_row = Some(w.name.clone());
                 self.active_workflow = None;
                 self.begin_region(el, Purpose::Pin);
             }
@@ -2688,7 +2728,7 @@ impl App {
         let mut atb_out: Option<(Option<crate::actionsbar::BarAction>, f32)> = None;
         let kind = win.kind.clone();
         let recbar_view = if kind == WinKind::RecBar { self.recbar_view() } else { None };
-        let frame_info = if kind == WinKind::RecFrame { self.record_frame_info(id) } else { None };
+        let frame_info = if kind == WinKind::RecFrame { self.scroll_frame_info(id).or_else(|| self.record_frame_info(id)) } else { None };
         let Some(win) = self.wins.get_mut(&id) else { return };
         let t_frame = Instant::now();
         let mut output = match &kind {
@@ -3484,8 +3524,26 @@ impl App {
 
     /// The hotkey row whose own Tools settings hold the pin options, else the defaults
     /// (ShareX's ToolsSettingsReference.PinToScreenOptions).
+    /// A hotkey row by name.
+    fn row_named(&self, name: Option<&str>) -> Option<usize> {
+        let name = name?;
+        self.settings.workflows.iter().position(|w| w.name == name)
+    }
+
+    /// The row's name, for keeping it across reorders.
+    fn row_name(&self, i: Option<usize>) -> Option<String> {
+        i.and_then(|i| self.settings.workflows.get(i)).map(|w| w.name.clone())
+    }
+
+    /// The row keeps this section of its own (TaskSettings.UseDefault... off; a missing flag
+    /// means the defaults, as the task settings read it).
+    fn own_section(&self, i: usize, flag: &str) -> bool {
+        self.settings.workflows.get(i).is_some_and(|w| w.custom() && w.task.get(flag).and_then(serde_json::Value::as_bool) == Some(false))
+    }
+
     fn pin_options(&mut self) -> (pin::PinOptions, Option<String>) {
-        let row = self.pin_row.take().filter(|i| *i < self.settings.workflows.len());
+        let name = self.pin_row.take();
+        let row = self.row_named(name.as_deref()).filter(|i| self.own_section(*i, "UseDefaultToolsSettings"));
         let v = match row {
             Some(i) => self.settings.workflows[i].task.get(pin::PATH).cloned(),
             None => self.settings.task_doc().get(pin::PATH).cloned(),
@@ -4035,7 +4093,8 @@ impl App {
                     w.window.set_visible(false);
                 }
                 self.pin_start_region = true;
-                self.pending_delayed = Some((Delayed::Capture(Cmd::PinRegion), Instant::now() + Duration::from_millis(200)));
+                // Its own timer: a capture waiting out its delay is not replaced.
+                self.pin_start_at = Some(Instant::now() + Duration::from_millis(200));
                 return;
             }
             S::Clipboard => {
@@ -4067,7 +4126,7 @@ impl App {
                 if let Some(id) = win {
                     self.close_window(id);
                 }
-                self.pin_row = self.pin_start_row;
+                self.pin_row = self.pin_start_row.clone();
                 self.open_pin(el, capture, None);
             }
             None => self.fit_pin_start(),
@@ -4197,7 +4256,7 @@ impl App {
                         S::OpenUrl(u) => wins::shell_open(std::path::Path::new(&u)),
                         S::SaveOptions(o) => {
                             let path = crate::scrollwin::PATH;
-                            match self.scroll_row.filter(|i| *i < self.settings.workflows.len()) {
+                            match self.scroll_options_row() {
                                 Some(i) => self.settings.workflows[i].task.set(path, o.to_value()),
                                 None => self.settings.task_mut().set(path, o.to_value()),
                             }
@@ -5073,6 +5132,14 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(msg) = self.pending_text_notice.take() {
                     self.show_notice(el, msg);
                 }
+                if self.scroll_select_at.is_some_and(|at| Instant::now() >= at) && self.overlay.is_none() {
+                    self.scroll_select_at = None;
+                    self.capture_now(el, Cmd::ScrollingCapture);
+                }
+                if self.pin_start_at.is_some_and(|at| Instant::now() >= at) && self.overlay.is_none() {
+                    self.pin_start_at = None;
+                    self.capture_now(el, Cmd::PinRegion);
+                }
                 if let Some((area, hwnd)) = self.pending_scroll.take() {
                     self.start_scrolling(el, area, hwnd);
                 }
@@ -5335,6 +5402,13 @@ impl ApplicationHandler<UserEvent> for App {
             // Otherwise an overlay is open; finish_overlay sends the wake when it closes.
         }
         if let Some(at) = self.auto_next {
+            if at <= now {
+                let _ = self.proxy.send_event(UserEvent::Wake);
+            } else {
+                next = Some(next.map_or(at, |n: Instant| n.min(at)));
+            }
+        }
+        for at in [self.scroll_select_at, self.pin_start_at].into_iter().flatten() {
             if at <= now {
                 let _ = self.proxy.send_event(UserEvent::Wake);
             } else {

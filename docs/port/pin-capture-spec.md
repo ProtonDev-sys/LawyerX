@@ -379,6 +379,9 @@ Upload / Save: the result goes through the task's after capture tasks (`UploadMa
 - A result stops at 16,384 px high (the largest texture Direct3D 11 guarantees, so it can still be shown and edited).
 - The old LawyerX scrolling capture (pointer moved to the area, adaptive wheel steps, stop by moving the mouse) is
   replaced by this.
+- Not yet like ShareX: no completion sound (LawyerX plays no sounds yet); stitching runs on the interface thread
+  (ShareX uses a worker); the region frame is drawn on the monitor holding the area's centre only; on first open
+  the window shows for a moment before it minimises.
 
 ---
 
