@@ -115,7 +115,8 @@ impl Font {
         let mut unit = FontUnit::Point;
         for u in FontUnit::ALL {
             let suffix = u.suffix();
-            if size_text.len() >= suffix.len() && size_text[size_text.len() - suffix.len()..].eq_ignore_ascii_case(suffix) {
+            let cut = size_text.len().wrapping_sub(suffix.len());
+            if size_text.len() >= suffix.len() && size_text.is_char_boundary(cut) && size_text[cut..].eq_ignore_ascii_case(suffix) {
                 unit = u;
                 size_text = size_text[..size_text.len() - suffix.len()].trim_end().to_string();
                 break;
@@ -167,6 +168,14 @@ impl EnumDef {
         self.items.iter().find(|i| i.2 == v).map(|i| i.0).unwrap_or("")
     }
 
+    /// Json.NET's text for a value: its name, or the number when it has none.
+    pub fn text_of(&self, v: u32) -> String {
+        match self.items.iter().find(|i| i.2 == v) {
+            Some(i) => i.0.to_string(),
+            None => v.to_string(),
+        }
+    }
+
     pub fn label_of(&self, v: u32) -> &'static str {
         self.items.iter().find(|i| i.2 == v).map(|i| i.1).unwrap_or("")
     }
@@ -181,6 +190,10 @@ impl EnumDef {
 pub fn flags_text(def: &EnumDef, v: u32) -> String {
     if v == 0 {
         return def.items.iter().find(|i| i.2 == 0).map(|i| i.0.to_string()).unwrap_or_else(|| "0".into());
+    }
+    let known = def.items.iter().fold(0, |a, i| a | i.2);
+    if v & !known != 0 {
+        return v.to_string();
     }
     let mut out: Vec<&str> = Vec::new();
     let mut items: Vec<_> = def.items.iter().filter(|i| i.2 != 0 && i.2.is_power_of_two()).collect();
@@ -879,8 +892,11 @@ pub struct Effect {
 impl Effect {
     /// A new effect with its defaults (ShareX's constructor). `pick` = 0..=2 for the random
     /// default gradients.
-    pub fn new(kind: Kind, pick: u32) -> Self {
-        Effect { kind: Some(kind), enabled: true, name: String::new(), vals: kind.fields().iter().map(|f| f.def.value(pick)).collect(), type_name: kind.type_name(), extra: Map::new() }
+    pub fn new(kind: Kind, seed: u32) -> Self {
+        // Each random default gradient draws its own RandomFast.Next(0, 2); seed 0 picks the
+        // first everywhere (tests).
+        let pick = |i: usize| if seed == 0 { 0 } else { (seed.wrapping_add(i as u32).wrapping_mul(0x9E37_79B9) >> 16) % 3 };
+        Effect { kind: Some(kind), enabled: true, name: String::new(), vals: kind.fields().iter().enumerate().map(|(i, f)| f.def.value(pick(i))).collect(), type_name: kind.type_name(), extra: Map::new() }
     }
 
     pub fn fields(&self) -> &'static [Field] {

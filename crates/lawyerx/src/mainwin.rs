@@ -73,6 +73,8 @@ pub enum Request {
     WorkflowsReplaced,
     /// Close this dialog window (Escape in Hotkey settings, as ShareX).
     CloseDialog(crate::commands::Dialog),
+    /// From the image effects windows (fxwin.rs).
+    Effects(crate::fxwin::FxRequest),
 }
 
 /// What the main window's title bar and edges ask of its window.

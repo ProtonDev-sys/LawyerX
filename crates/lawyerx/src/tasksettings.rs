@@ -222,12 +222,17 @@ pub const AFTER_UPLOAD_INFO: &[(&str, &str, &str)] = &[
 
 /// The after capture tasks LawyerX carries out; the others are listed greyed out.
 pub const AFTER_CAPTURE_DONE: &[&str] = &[
-    "ShowAfterCaptureWindow", "BeautifyImage", "AnnotateImage", "CopyImageToClipboard", "PinToScreen", "SaveImageToFile", "SaveImageToFileWithDialog", "SaveThumbnailImageToFile", "PerformActions", "CopyFileToClipboard", "CopyFilePathToClipboard", "CopyFolderPathToClipboard", "ShowInExplorer", "DoOCR", "UploadImageToHost", "DeleteFile",
+    "ShowAfterCaptureWindow", "BeautifyImage", "AddImageEffects", "AnnotateImage", "CopyImageToClipboard", "PinToScreen", "SaveImageToFile", "SaveImageToFileWithDialog", "SaveThumbnailImageToFile", "PerformActions", "CopyFileToClipboard", "CopyFilePathToClipboard", "CopyFolderPathToClipboard", "ShowInExplorer", "DoOCR", "UploadImageToHost", "DeleteFile",
 ];
 pub const AFTER_UPLOAD_DONE: &[&str] = &["CopyURLToClipboard", "OpenURL"];
 
 /// Every field `TaskView` reads. The settings window greys out the rest.
 pub const HONOURED: &[&str] = &[
+    "ImageSettings.ImageEffectPresets",
+    "ImageSettings.SelectedImageEffectPreset",
+    "ImageSettings.ShowImageEffectsWindowAfterCapture",
+    "ImageSettings.ImageEffectOnlyRegionCapture",
+    "ImageSettings.UseRandomImageEffect",
     "AfterCaptureJob",
     "AfterUploadJob",
     "GeneralSettings.ShowToastNotificationAfterTaskCompleted",
@@ -306,6 +311,11 @@ pub struct TaskView {
     pub copy_path: bool,
     pub show_in_folder: bool,
     pub beautify: bool,
+    /// "Add image effects", and its image settings (TaskHelpers.ApplyImageEffects).
+    pub image_effects: bool,
+    pub effects_window: bool,
+    pub effects_region_only: bool,
+    pub effects_random: bool,
     pub copy_folder: bool,
     pub delete_file: bool,
     pub save_thumbnail: bool,
@@ -375,6 +385,10 @@ impl TaskView {
             copy_path: has("CopyFilePathToClipboard"),
             show_in_folder: has("ShowInExplorer"),
             beautify: has("BeautifyImage"),
+            image_effects: has("AddImageEffects"),
+            effects_window: doc.bool("ImageSettings.ShowImageEffectsWindowAfterCapture"),
+            effects_region_only: doc.bool("ImageSettings.ImageEffectOnlyRegionCapture"),
+            effects_random: doc.bool("ImageSettings.UseRandomImageEffect"),
             copy_folder: has("CopyFolderPathToClipboard"),
             delete_file: has("DeleteFile"),
             save_thumbnail: has("SaveThumbnailImageToFile"),

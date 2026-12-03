@@ -57,7 +57,7 @@ pub fn name_from_pattern(pattern: &str, now: chrono::DateTime<chrono::Local>, ap
 
 /// A pattern's tokens filled in and the characters Windows does not allow in names replaced;
 /// empty when it expands to nothing.
-fn expand_pattern(pattern: &str, now: chrono::DateTime<chrono::Local>, app: &str, title: &str) -> String {
+pub(crate) fn expand_pattern(pattern: &str, now: chrono::DateTime<chrono::Local>, app: &str, title: &str) -> String {
     let process = app.rsplit(['\\', '/']).next().unwrap_or(app);
     let process = process.strip_suffix(".exe").or_else(|| process.strip_suffix(".EXE")).unwrap_or(process);
     let random = (now.timestamp_subsec_nanos() ^ std::process::id().wrapping_mul(2_654_435_761)) % 10_000;

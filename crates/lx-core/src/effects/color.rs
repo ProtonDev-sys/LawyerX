@@ -80,7 +80,8 @@ pub fn mask(opacity: f32, c: &Color) -> Matrix {
 
 pub fn hue(angle: f32) -> Matrix {
     let a = angle * (std::f64::consts::PI / 180.0) as f32;
-    let (c, s) = (a.cos(), a.sin());
+    // Math.Cos and Math.Sin in doubles, cast to float.
+    let (c, s) = ((a as f64).cos() as f32, (a as f64).sin() as f32);
     [
         [(RW + c * (1.0 - RW)) + s * -RW, (RW + c * -RW) + s * 0.143, (RW + c * -RW) + s * -(1.0 - RW), 0.0],
         [(GW + c * -GW) + s * -GW, (GW + c * (1.0 - GW)) + s * 0.14, (GW + c * -GW) + s * GW, 0.0],
@@ -113,10 +114,11 @@ pub fn apply_matrix(b: &mut Bitmap, m: &Matrix) {
 
 /// SkiaColorMatrixManager.ChangeGamma: a table on R, G, B; `value` clamped to 0.1..5.
 pub fn gamma(mut b: Bitmap, value: f32) -> Bitmap {
-    let v = value.clamp(0.1, 5.0) as f64;
+    // `1 / value` is a float division; Math.Pow works in doubles.
+    let inv = (1.0f32 / value.clamp(0.1, 5.0)) as f64;
     let mut t = [0u8; 256];
     for (x, o) in t.iter_mut().enumerate() {
-        *o = (255.0 * (x as f64 / 255.0).powf(1.0 / v)).round_ties_even().clamp(0.0, 255.0) as u8;
+        *o = (255.0 * (x as f64 / 255.0).powf(inv)).round_ties_even().clamp(0.0, 255.0) as u8;
     }
     let row = b.stride();
     par_rows(b.bgra_mut(), row, |_, band| {

@@ -87,9 +87,11 @@ pub mod command {
     pub const EDIT_FILE: u32 = 13;
     pub const UPLOAD_FILE: u32 = 14;
     pub const PIN_FILE: u32 = 15;
+    /// ShareX's `-ImageEffect "<file>.sxie"`: import an image effect package.
+    pub const IMAGE_EFFECT: u32 = 16;
 
     pub fn takes_path(code: u32) -> bool {
-        matches!(code, EDIT_FILE | UPLOAD_FILE | PIN_FILE)
+        matches!(code, EDIT_FILE | UPLOAD_FILE | PIN_FILE | IMAGE_EFFECT)
     }
 
     pub fn parse(arg: &str) -> Option<u32> {
@@ -109,6 +111,7 @@ pub mod command {
             "edit-file" | "edit-image" | "e" => EDIT_FILE,
             "upload-file" | "upload" | "u" => UPLOAD_FILE,
             "pin-file" | "p" => PIN_FILE,
+            "image-effect" | "imageeffect" | "ImageEffect" => IMAGE_EFFECT,
             _ => return None,
         })
     }
@@ -287,6 +290,8 @@ pub struct App {
     services: Option<Services>,
     main: Option<MainWin>,
     dialogs: Dialogs,
+    /// ShareX's image effects: the after capture step's state (fxapp.rs).
+    fx: fxapp::FxState,
     /// Commands behind the tray menu's items, by the number in their id.
     tray_cmds: Vec<Cmd>,
     tray_icons: HashMap<&'static str, tray_icon::menu::Icon>,
@@ -382,6 +387,8 @@ pub struct App {
 
 #[path = "recording.rs"]
 mod recording;
+#[path = "fxapp.rs"]
+mod fxapp;
 
 /// The tallest scrolling capture: the largest texture side Direct3D 11 guarantees.
 const MAX_STITCHED: u32 = 16_384;
@@ -544,6 +551,7 @@ impl App {
             services: None,
             main: None,
             dialogs: Dialogs::new(),
+            fx: Default::default(),
             tray_cmds: Vec::new(),
             tray_icons: HashMap::new(),
             pending_cmds: Vec::new(),
@@ -1235,6 +1243,7 @@ impl App {
             Action::LastRegion => match self.last_region {
                 Some(r) => {
                     self.direct_mask = self.last_regions.clone();
+                    self.fx.region = true;
                     self.capture_direct(Some(r))
                 }
                 // Nothing to repeat yet: ask for an area instead.
@@ -1749,6 +1758,7 @@ impl App {
                 Purpose::Screenshot => {
                     self.last_region = Some(c.rect);
                     self.last_regions = completed;
+                    self.fx.region = true;
                     self.deliver(c, t)
                 }
                 Purpose::ColorPicker | Purpose::Ruler | Purpose::Transparent | Purpose::PickCustomRegion => {}
@@ -1853,6 +1863,8 @@ impl App {
                 self.last_capture = Some(capture.clone());
             }
         }
+        // Add image effects (after Beautify, as ShareX); it may wait for the effects window.
+        let Some(capture) = self.fx_after_capture(capture, row, &view, &tasks, &format.pattern, since) else { return };
         let mut generation = None;
         if tasks.copy_image {
             let t_clip = Instant::now();
@@ -2005,6 +2017,7 @@ impl App {
             CaptureKind::LastRegion => match self.last_region {
                 Some(r) => {
                     self.direct_mask = self.last_regions.clone();
+                    self.fx.region = true;
                     self.capture_direct(Some(r))
                 }
                 None => self.begin_region(el, Purpose::Screenshot),
@@ -2199,6 +2212,7 @@ impl App {
                 wins::shell_open(&dir);
             }
             Cmd::DebugLog => self.open_dialog(el, Dialog::DebugLog),
+            Cmd::Effects(c) => self.effects_cmd(el, c),
             Cmd::ToggleHotkeys => {
                 let off = self.settings.app().hotkeys_enabled;
                 self.settings.app_mut().set("DisableHotkeys", off);
@@ -2401,6 +2415,12 @@ impl App {
             self.show_notice(el, format!("File not found: {}", path.display()));
             return;
         }
+        if code == command::IMAGE_EFFECT {
+            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sxie")) {
+                self.effects_cmd(el, crate::fxwin::FxCmd::Import(path));
+            }
+            return;
+        }
         if code == command::UPLOAD_FILE {
             // Another program can send this command; only images and videos are uploaded this way.
             if !matches!(crate::services::mime_for(&path), m if m.starts_with("image/") || m.starts_with("video/")) {
@@ -2523,6 +2543,12 @@ impl App {
                     let mut gpu = Gpu { painter, surface: &mut *surface };
                     dialogs.ui(d, ui, &mut gpu, settings, dark);
                 });
+                // The image effects window shows its last result's size and time.
+                if let Dialog::Effects(x) = d {
+                    if let Some(title) = self.dialogs.fx.title_change(x) {
+                        win.window.set_title(&title);
+                    }
+                }
                 // ShareX's "History (N items)" title follows the filter.
                 if d == Dialog::History {
                     let title = self.dialogs.historywin.title();
@@ -3686,6 +3712,7 @@ impl App {
                     self.pending_cmds.push(Cmd::EditTask(i));
                     let _ = self.proxy.send_event(UserEvent::Wake);
                 }
+                R::Effects(r) => self.effects_request(r),
                 R::CloseDialog(d) => {
                     if let Some(id) = self.dialog_window(d) {
                         self.close_window(id);
@@ -4359,6 +4386,9 @@ impl App {
             }
             if let WinKind::Dialog(d) = win.kind {
                 self.dialogs.closed(d);
+                if matches!(d, Dialog::Effects(_)) {
+                    self.effects_closed();
+                }
                 // Closing the Auto capture window stops the run and its count.
                 if d == Dialog::AutoCapture {
                     self.stop_auto_capture();

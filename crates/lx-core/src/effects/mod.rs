@@ -114,6 +114,13 @@ impl Effect {
         if bmp.width() == 0 || bmp.height() == 0 {
             return Some(bmp);
         }
+        // Values that would make an image too large to hold leave the image as it is.
+        if let Some((w, h)) = self.output_bound(bmp.width() as i64, bmp.height() as i64) {
+            if w > MAX_SIDE || h > MAX_SIDE || w * h > MAX_PIXELS {
+                log::warn!("{}: a {w}x{h} result is too large; left the image as it was", kind.label());
+                return Some(bmp);
+            }
+        }
         let out = match kind {
             Alpha | BlackWhite | Brightness | ColorMatrix | Colorize | Contrast | Grayscale | Hue | Inverse | Polaroid | Saturation | Sepia => {
                 let mut b = bmp;
@@ -168,9 +175,58 @@ impl Effect {
             Text => text::draw_text_ex(bmp, self, cx),
             TextWatermark => text::draw_text(bmp, self, cx),
         };
-        (out.width() > 0 && out.height() > 0).then_some(out)
+        if out.width() == 0 || out.height() == 0 {
+            return None;
+        }
+        let mut out = out;
+        raster::premul_round_trip(&mut out);
+        Some(out)
+    }
+
+    /// The largest size the effect could make from a `w` x `h` image (growing effects only).
+    fn output_bound(&self, w: i64, h: i64) -> Option<(i64, i64)> {
+        use Kind::*;
+        let n = |name: &str| self.num(name).abs().min(1e12) as i64;
+        let offset = |k: Kind| if matches!(k, Glow | Shadow) { self.pair("Offset") } else { (0, 0) };
+        let kind = self.kind?;
+        let (px, py) = (offset(kind).0.unsigned_abs() as i64, offset(kind).1.unsigned_abs() as i64);
+        Some(match kind {
+            Canvas => {
+                let m = self.margins("Margin").map(|v| v.unsigned_abs() as i64);
+                if self.enumv("MarginMode") == 1 {
+                    (w + (m[0] + m[2]) * w / 100 + 1, h + (m[1] + m[3]) * h / 100 + 1)
+                } else {
+                    (w + m[0] + m[2], h + m[1] + m[3])
+                }
+            }
+            Border => (w + 2 * n("Size"), h + 2 * n("Size")),
+            Glow | Shadow => (w + 2 * n("Size") + px, h + 2 * n("Size") + py),
+            Reflection => (w + n("SkewSize"), 2 * h + n("Offset")),
+            Skew => (w + n("Horizontally"), h + n("Vertically")),
+            Rotate => (w + h, w + h),
+            AutoCrop => (w + 2 * n("Padding"), h + 2 * n("Padding")),
+            Resize | Scale | ForceProportions => {
+                let (tw, th) = match kind {
+                    Resize => (n("Width"), n("Height")),
+                    Scale => ((self.num("WidthPercentage").abs() / 100.0 * w as f64) as i64, (self.num("HeightPercentage").abs() / 100.0 * h as f64) as i64),
+                    _ => {
+                        let r = n("ProportionalWidth").max(1) as f64 / n("ProportionalHeight").max(1) as f64;
+                        ((h as f64 * r) as i64, (w as f64 / r) as i64)
+                    }
+                };
+                // A 0 keeps the aspect ratio from the other side.
+                let tw = if tw == 0 { th * w / h.max(1) } else { tw };
+                let th = if th == 0 { tw * h / w.max(1) } else { th };
+                (tw.max(w), th.max(h))
+            }
+            _ => return None,
+        })
     }
 }
+
+/// The largest image an effect may make: 65535 on a side, 268 million pixels (1 GB).
+pub const MAX_SIDE: i64 = 65_535;
+pub const MAX_PIXELS: i64 = 1 << 28;
 
 impl Preset {
     /// ImageEffectPreset.ApplyEffects: each enabled effect in turn on a copy; None when an
@@ -182,6 +238,7 @@ impl Preset {
     /// As `apply`, stopping between effects when `cancel` says so (returns None then).
     pub fn apply_cancellable(&self, bmp: &Bitmap, cx: &Ctx, cancel: &dyn Fn() -> bool) -> Option<Bitmap> {
         let mut out = bmp.clone();
+        raster::premul_round_trip(&mut out);
         for e in self.effects.iter().filter(|e| e.enabled) {
             if cancel() {
                 return None;

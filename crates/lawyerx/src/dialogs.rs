@@ -34,6 +34,7 @@ pub fn title(d: Dialog) -> &'static str {
         Dialog::DebugLog => "LawyerX - Debug log",
         Dialog::AutoCapture => "LawyerX - Auto capture",
         Dialog::ImportShareX => "LawyerX - Import from ShareX",
+        Dialog::Effects(x) => crate::fxwin::Fx::title(x),
     }
 }
 
@@ -46,6 +47,7 @@ pub fn min_size(d: Dialog) -> (f32, f32) {
         // Not resizable in ShareX.
         Dialog::AutoCapture => (460.0, 430.0),
         Dialog::ImageHistory => (720.0, 500.0),
+        Dialog::Effects(x) => x.min_size(),
         _ => {
             let (w, h) = size(d);
             (w * 0.75, h * 0.75)
@@ -65,6 +67,7 @@ pub fn size(d: Dialog) -> (f32, f32) {
         Dialog::DebugLog => (850.0, 600.0),
         Dialog::AutoCapture => (460.0, 430.0),
         Dialog::ImportShareX => (640.0, 600.0),
+        Dialog::Effects(x) => x.size(),
     }
 }
 
@@ -110,6 +113,8 @@ pub struct Dialogs {
     pub auto_total: u64,
     pub desktop: lx_core::Rect,
     selected_uploader: Option<usize>,
+    /// ShareX's image effects windows.
+    pub fx: crate::fxwin::Fx,
 }
 
 /// Search serials for History are offset so replies can be routed.
@@ -187,6 +192,7 @@ impl Dialogs {
             desktop: lx_core::Rect::default(),
             image_history_title: String::new(),
             selected_uploader: None,
+            fx: Default::default(),
         }
     }
 
@@ -237,6 +243,7 @@ impl Dialogs {
                 self.history_title.clear();
             }
             Dialog::CustomUploaders => self.notice = None,
+            Dialog::Effects(x) => self.fx.closed(x),
             Dialog::ImportShareX => {
                 self.sharex = None;
                 self.sharex_loaded = false;
@@ -278,6 +285,7 @@ impl Dialogs {
                         crate::taskwin::TaskRequest::PickScreenshotsFolder => {}
                         crate::taskwin::TaskRequest::SelectRegion => self.requests.push(Request::SelectCustomRegion(self.taskwin.row)),
                         crate::taskwin::TaskRequest::BrowseProgram => self.requests.push(Request::BrowseActionProgram),
+                        crate::taskwin::TaskRequest::ImageEffects => self.requests.push(Request::Cmd(crate::commands::Cmd::Effects(crate::fxwin::FxCmd::Presets(self.taskwin.row)))),
                     }
                 }
             }
@@ -319,6 +327,17 @@ impl Dialogs {
                 }
             }
             Dialog::ImportShareX => self.import_sharex(ui, full, s, &p),
+            Dialog::Effects(x) => {
+                self.fx.ui(x, ui, gpu, dark);
+                for r in std::mem::take(&mut self.fx.requests) {
+                    use crate::fxwin::FxRequest as F;
+                    self.requests.push(match r {
+                        F::Open(d) => Request::Cmd(crate::commands::Cmd::Dialog(Dialog::Effects(d))),
+                        F::Close(d) => Request::CloseDialog(Dialog::Effects(d)),
+                        r => Request::Effects(r),
+                    });
+                }
+            }
         }
     }
 

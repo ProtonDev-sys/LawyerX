@@ -184,7 +184,7 @@ fn gamma_replace_selective_depth() {
     let r = run(&fx(Kind::ReplaceColor, &[("SourceColor", Val::Color(Color::argb(255, 10, 20, 30))), ("TargetColor", Val::Color(Color::argb(255, 1, 2, 3)))]), solid(1, 1, [30, 20, 10, 255]));
     assert_eq!(r.pixel(0, 0), [3, 2, 1, 255]);
     let near = run(&fx(Kind::ReplaceColor, &[("SourceColor", Val::Color(Color::argb(255, 10, 20, 30))), ("Threshold", Val::Num(3.0))]), solid(1, 1, [31, 21, 11, 0]));
-    assert_eq!(near.pixel(0, 0), [255, 255, 255, 0], "within 3: Transparent (white, alpha 0)");
+    assert_eq!(near.pixel(0, 0), [0, 0, 0, 0], "within 3: Transparent, stored premultiplied as transparent black");
     let s = run(&fx(Kind::SelectiveColor, &[("PaletteSize", Val::Num(2.0))]), solid(1, 1, [200, 200, 200, 255]));
     assert_eq!(s.pixel(0, 0), [255, 255, 255, 255]);
     let d = run(&fx(Kind::ColorDepth, &[("BitsPerChannel", Val::Num(1.0))]), solid(1, 1, [127, 128, 200, 9]));
@@ -266,7 +266,7 @@ fn sizes_of_shadow_glow_reflection() {
     let b = solid(20, 10, [0, 0, 255, 255]);
     let sh = run(&fx(Kind::Shadow, &[("Offset", Val::Pair(3, -2))]), b.clone());
     assert_eq!((sh.width(), sh.height()), (20 + 20 + 3, 10 + 20 + 2));
-    assert_eq!(sh.pixel(10 + 0, 10 + 2), [0, 0, 255, 255], "the image at (max(size, −ox + size), max(size, −oy + size))");
+    assert_eq!(sh.pixel(10, 12), [0, 0, 255, 255], "the image at (max(size, −ox + size), max(size, −oy + size))");
     let gl = run(&Effect::new(Kind::Glow, 0), b.clone());
     assert_eq!((gl.width(), gl.height()), (60, 50));
     let rf = run(&Effect::new(Kind::Reflection, 0), b.clone());
@@ -415,6 +415,24 @@ fn image_and_particles_use_the_host() {
     assert_eq!(im.pixel(0, 0), [0, 0, 0, 255]);
     let pt = fx(Kind::Particles, &[("ImageFolder", Val::Text("f".into())), ("ImageCount", Val::Num(5.0))]).apply(b.clone(), &cx).unwrap();
     assert!(pt.bgra().chunks_exact(4).any(|p| p[1] == 255));
+}
+
+#[test]
+fn transparent_pixels_are_transparent_black_after_an_effect() {
+    // Inverse turns transparent black into transparent white, which Skia stores as 0.
+    let mut b = solid(4, 1, [0, 0, 0, 0]);
+    b.set_pixel(0, 0, [10, 20, 30, 255]);
+    let out = run(&Effect::new(Kind::Inverse, 0), b);
+    assert_eq!(out.pixel(1, 0), [0, 0, 0, 0]);
+    // Translucent colours keep what premultiplied storage keeps.
+    let t = run(&Effect::new(Kind::Brightness, 0), solid(1, 1, [101, 7, 255, 3]));
+    assert_eq!(t.pixel(0, 0), [85, 0, 255, 3]);
+    // Huge values leave the image alone instead of exhausting memory.
+    let big = run(&fx(Kind::Border, &[("Size", Val::Num(1e9))]), solid(5, 5, [1, 1, 1, 255]));
+    assert_eq!((big.width(), big.height()), (5, 5));
+    let px = run(&fx(Kind::Pixelate, &[("Size", Val::Num(600_000_000.0)), ("BorderSize", Val::Num(1.0))]), gradient_img(8, 8));
+    assert_eq!(px.width(), 8);
+    assert!(Font::parse("Arial, 12€").is_none(), "no panic on odd text");
 }
 
 // ---- presets ----

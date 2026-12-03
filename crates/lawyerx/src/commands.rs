@@ -23,6 +23,8 @@ pub enum Dialog {
     AutoCapture,
     /// Bring hotkeys, settings, uploaders and history over from ShareX.
     ImportShareX,
+    /// ShareX's image effects windows (fxwin.rs).
+    Effects(crate::fxwin::FxDialog),
 }
 
 /// A flag in "After capture tasks" or "After upload tasks" (ShareX's flag name), or Capture >
@@ -97,6 +99,8 @@ pub enum Cmd {
     Exit,
     /// Open the tray icon's menu (ShareX's Toggle tray menu).
     ShowTrayMenu,
+    /// ShareX's image effects (fxapp.rs).
+    Effects(crate::fxwin::FxCmd),
 }
 
 /// Builds menus: entries refer to commands by index into `cmds`.
@@ -240,7 +244,7 @@ impl Builder {
                 Self::soon("image-comparer", "Image comparer..."),
                 Self::soon("image-converter", "Image converter..."),
                 self.item("image-editor", "Image editor...", Cmd::OpenImageEditor),
-                Self::soon("magic-wand", "Image effects..."),
+                self.item("magic-wand", "Image effects...", Cmd::Effects(crate::fxwin::FxCmd::Tool)),
                 Self::soon("resize", "Image resizer..."),
                 Self::soon("split", "Image splitter..."),
                 Self::soon("image-thumbnailer", "Image thumbnailer..."),
@@ -304,7 +308,32 @@ impl Builder {
                     Entry::Item { icon: Some(icon), label: (*label).into(), shortcut: String::new(), checked: Some(on), enabled: false, action: u32::MAX }
                 }
             })
-            .collect()
+            .collect::<Vec<Entry>>()
+            .into_iter()
+            .fold(Vec::new(), |mut out, e| {
+                let effects = matches!(&e, Entry::Item { label, .. } if label == "Add image effects");
+                out.push(e);
+                if effects {
+                    out.push(self.effect_presets(s));
+                }
+                out
+            })
+    }
+
+    /// The presets of "Add image effects" (MainMenuBuilder.BuildImageEffectPresetMenu), as a
+    /// submenu after it: LawyerX's menus cannot hang a submenu off a check item.
+    fn effect_presets(&mut self, s: &Settings) -> Entry {
+        let doc = s.task_doc();
+        let presets = lx_core::effects::json::presets_from(doc.get("ImageSettings.ImageEffectPresets"));
+        let sel = doc.num("ImageSettings.SelectedImageEffectPreset").max(0.0) as usize;
+        let mut items: Vec<Entry> = presets.iter().enumerate().map(|(i, p)| {
+            let id = self.id(Cmd::Effects(crate::fxwin::FxCmd::Select(i)));
+            Entry::check(p.menu_name(), i == sel, id)
+        }).collect();
+        if items.is_empty() {
+            items.push(Entry::plain("No image effect presets", u32::MAX).enabled(false));
+        }
+        Entry::sub("magic-wand", "Image effect preset", items)
     }
 
     /// After upload tasks (AfterUploadTasks).

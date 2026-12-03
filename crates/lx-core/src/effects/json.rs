@@ -22,8 +22,9 @@ fn pair_text(a: i32, b: i32) -> String {
     format!("{a}, {b}")
 }
 
+/// "a, b, ..." as integers; empty when any part is not a number (the TypeConverter throws).
 fn parse_ints(s: &str) -> Vec<i32> {
-    s.split(',').filter_map(|p| p.trim().parse::<f64>().ok()).map(|v| v as i32).collect()
+    s.split(',').map(|p| p.trim().parse::<i32>().ok()).collect::<Option<Vec<_>>>().unwrap_or_default()
 }
 
 fn color_value(c: &Color) -> Value {
@@ -80,7 +81,7 @@ pub fn value_json(f: &Field, v: &Val) -> Value {
         (_, Val::Font(fo)) => Value::String(fo.text()),
         (_, Val::Text(t)) => Value::String(t.clone()),
         (Ty::Flags(def), Val::Enum(e)) => Value::String(flags_text(def, *e)),
-        (Ty::Enum(def), Val::Enum(e)) => Value::String(def.name_of(*e).to_string()),
+        (Ty::Enum(def), Val::Enum(e)) => Value::String(def.text_of(*e)),
         (_, Val::Enum(e)) => Value::from(*e),
         (_, Val::Gradient(g)) => gradient_value(g),
     }
@@ -88,6 +89,14 @@ pub fn value_json(f: &Field, v: &Val) -> Value {
 
 /// One property read from JSON, or None when it does not fit (the default stays).
 pub fn read_value(f: &Field, v: &Value) -> Option<Val> {
+    if v.is_null() {
+        // A null gradient is no gradient (drawn as the plain colour); a null text is empty.
+        return match f.ty {
+            Ty::Gradient => Some(Val::Gradient(Gradient { mode: 1, stops: Vec::new() })),
+            Ty::Text => Some(Val::Text(String::new())),
+            _ => None,
+        };
+    }
     Some(match f.ty {
         Ty::Bool => Val::Bool(v.as_bool()?),
         Ty::Int | Ty::Float | Ty::Double | Ty::Byte => Val::Num(match v {

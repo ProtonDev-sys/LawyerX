@@ -82,6 +82,69 @@ pub fn from_pixmap(pm: &ts::Pixmap) -> Bitmap {
     Bitmap::from_bgra(w, h, data).unwrap()
 }
 
+/// ShareX's bitmaps are Skia's, premultiplied: whatever an effect leaves is stored
+/// premultiplied (round(c·a/255)) and read back straight (round(m·255/a)). So a fully
+/// transparent pixel is transparent black, and translucent colours lose their low bits.
+pub fn premul_round_trip(b: &mut Bitmap) {
+    let row = b.stride();
+    par_rows(b.bgra_mut(), row, |_, band| {
+        for p in band.chunks_exact_mut(4) {
+            let a = p[3] as u32;
+            if a == 255 {
+                continue;
+            }
+            if a == 0 {
+                p.copy_from_slice(&[0, 0, 0, 0]);
+                continue;
+            }
+            for c in &mut p[..3] {
+                let m = (*c as u32 * a * 2 + 255) / 510;
+                *c = ((m * 255 * 2 + a) / (2 * a)).min(255) as u8;
+            }
+        }
+    });
+}
+
+/// Skia's cubic (Mitchell) sampling at the image's own size and a whole-pixel position still
+/// blends each pixel with its neighbours by 1/18, 16/18, 1/18 (tiny-skia draws such a draw
+/// unfiltered, so this is done here). Premultiplied, edges clamped.
+pub fn mitchell_identity(src: &ts::Pixmap) -> ts::Pixmap {
+    let (w, h) = (src.width() as usize, src.height() as usize);
+    let s = src.data();
+    let pass = |inp: &[u8], horizontal: bool| -> Vec<u8> {
+        let mut out = vec![0u8; inp.len()];
+        par_rows(&mut out, w * 4, |first, band| {
+            for (dy, row) in band.chunks_exact_mut(w * 4).enumerate() {
+                let y = first + dy;
+                for x in 0..w {
+                    let at = |xx: usize, yy: usize| (yy * w + xx) * 4;
+                    let (a, b, c) = if horizontal {
+                        (at(x.saturating_sub(1), y), at(x, y), at((x + 1).min(w - 1), y))
+                    } else {
+                        (at(x, y.saturating_sub(1)), at(x, y), at(x, (y + 1).min(h - 1)))
+                    };
+                    for k in 0..4 {
+                        let v = (inp[a + k] as u32 + 16 * inp[b + k] as u32 + inp[c + k] as u32 + 9) / 18;
+                        row[x * 4 + k] = v.min(255) as u8;
+                    }
+                }
+            }
+        });
+        out
+    };
+    let once = pass(s, true);
+    let twice = pass(&once, false);
+    // Colour can't exceed alpha in premultiplied pixels.
+    let mut data = twice;
+    for p in data.chunks_exact_mut(4) {
+        let a = p[3];
+        for c in &mut p[..3] {
+            *c = (*c).min(a);
+        }
+    }
+    ts::Pixmap::from_vec(data, ts::IntSize::from_wh(w as u32, h as u32).unwrap()).unwrap()
+}
+
 /// One straight pixel over another (Skia SrcOver on premultiplied colour, rounded).
 #[inline]
 pub fn over_px(d: &mut [u8], s: &[u8]) {

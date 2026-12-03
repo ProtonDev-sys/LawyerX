@@ -177,6 +177,7 @@ impl Job {
             Job::OpenScreenshotsFolder => Cmd::ScreenshotsFolder,
             Job::OpenHistory => Cmd::Dialog(Dialog::History),
             Job::OpenImageHistory => Cmd::Dialog(Dialog::ImageHistory),
+            Job::ImageEffects => Cmd::Effects(crate::fxwin::FxCmd::Tool),
             Job::ExitShareX => Cmd::Exit,
             Job::ToggleTrayMenu => Cmd::ShowTrayMenu,
             _ => return None,

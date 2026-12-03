@@ -291,11 +291,16 @@ pub fn rounded_corners(b: &Bitmap, radius: i32) -> Bitmap {
     raster::from_pixmap(&out)
 }
 
-/// SkiaImageHelpers.AddSkew: the image's corners moved by the skew, unfiltered.
+/// Skew.Apply: nothing to do without a skew.
 pub fn skew(b: Bitmap, x: i32, y: i32) -> Bitmap {
     if x == 0 && y == 0 {
         return b;
     }
+    add_skew(b, x, y)
+}
+
+/// SkiaImageHelpers.AddSkew: the image's corners moved by the skew, unfiltered.
+pub fn add_skew(b: Bitmap, x: i32, y: i32) -> Bitmap {
     let (w, h) = (b.width() as f32, b.height() as f32);
     let (sx, sy) = (-(x.min(0)) as f32, -(y.min(0)) as f32);
     let (ex, ey) = (x.max(0) as f32, y.max(0) as f32);

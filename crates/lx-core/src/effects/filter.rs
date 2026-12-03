@@ -114,8 +114,6 @@ pub fn convolve(src: &Bitmap, k: &Kernel) -> Bitmap {
     let (w, h) = (src.width() as usize, src.height() as usize);
     let ox = (k.w - 1) / 2;
     let oy = (k.h - 1) / 2;
-    // Clamped source column of each kernel column, for every x.
-    let cols: Vec<Vec<usize>> = (0..k.w).map(|fx| (0..w).map(|x| (x as isize + fx as isize - ox as isize).clamp(0, w as isize - 1) as usize).collect()).collect();
     let s = src.bgra();
     let stride = w * 4;
     let off = k.offset as f64;
@@ -132,7 +130,8 @@ pub fn convolve(src: &Bitmap, k: &Kernel) -> Bitmap {
                 for (fy, &row) in rows.iter().enumerate() {
                     let kr = &k.k[fy * k.w..fy * k.w + k.w];
                     for (fx, &kv) in kr.iter().enumerate() {
-                        let p = row + cols[fx][x] * 4;
+                        let cx = (x as isize + fx as isize - ox as isize).clamp(0, w as isize - 1) as usize;
+                        let p = row + cx * 4;
                         r += kv * s[p + 2] as f64;
                         g += kv * s[p + 1] as f64;
                         b += kv * s[p] as f64;
@@ -157,7 +156,10 @@ pub fn gaussian_blur(src: &Bitmap, radius: i32) -> Bitmap {
     let r = radius.max(1) as usize;
     let kh = Kernel::gaussian_row(r * 2 + 1, r as f64 / 3.0);
     let kv = kh.transposed();
-    convolve(&convolve(src, &kh), &kv)
+    // The horizontal pass is stored (premultiplied) before the vertical one reads it.
+    let mut first = convolve(src, &kh);
+    raster::premul_round_trip(&mut first);
+    convolve(&first, &kv)
 }
 
 /// One horizontal box pass from `src` into `dst` (BoxBlurHorizontal): the window sums skip
@@ -381,6 +383,9 @@ pub fn shadow(b: &Bitmap, opacity: f32, size: i32, darkness: f32, c: &Color, off
 fn distance2(b: &Bitmap) -> Vec<f64> {
     const INF: f64 = 1e20;
     let (w, h) = (b.width() as usize, b.height() as usize);
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
     let src = b.bgra();
     // Columns: distance to the nearest opaque pixel above or below, by sweeps over rows.
     let mut g = vec![INF; w * h];
@@ -562,7 +567,9 @@ pub fn pixelate(mut b: Bitmap, size: i32, border: i32, bc: &Color) -> Bitmap {
     });
     if border > 0 && bc.a > 0 {
         // A size x size tile with a stroked square (DrawRectangleProper), repeated from (0, 0).
-        let mut tile = ts::Pixmap::new(size as u32, size as u32).unwrap();
+        // Only the part that can show is made (a tile larger than the image).
+        let tile_n = size.min(w.max(b.height() as usize) + border as usize + 1);
+        let mut tile = ts::Pixmap::new(tile_n as u32, tile_n as u32).unwrap();
         let bw = border as f32;
         let inset = bw / 2.0;
         if let Some(r) = ts::Rect::from_xywh(inset, inset, (size as f32 - bw).max(0.0), (size as f32 - bw).max(0.0)) {
@@ -575,9 +582,14 @@ pub fn pixelate(mut b: Bitmap, size: i32, border: i32, bc: &Color) -> Bitmap {
         par_rows(b.bgra_mut(), stride, |first, band| {
             for (dy, row) in band.chunks_exact_mut(stride).enumerate() {
                 let ty = (first + dy) % size;
+                if ty >= tile_n {
+                    continue;
+                }
                 for (x, p) in row.chunks_exact_mut(4).enumerate() {
                     let tx = x % size;
-                    raster::over_px(p, &tb[(ty * size + tx) * 4..(ty * size + tx) * 4 + 4]);
+                    if tx < tile_n {
+                        raster::over_px(p, &tb[(ty * tile_n + tx) * 4..(ty * tile_n + tx) * 4 + 4]);
+                    }
                 }
             }
         });
@@ -608,7 +620,8 @@ pub fn reflection(b: &Bitmap, percentage: i32, max_a: i32, min_a: i32, offset: i
         }
     }
     if skew {
-        r = super::geom::skew(r, skew_size, 0);
+        // Even a skew of 0 goes through AddSkew (its (w-1)/w map drops the last column).
+        r = super::geom::add_skew(r, skew_size, 0);
     }
     let total = hh as i64 + r.height() as i64 + offset as i64;
     if total < 1 {

@@ -204,6 +204,9 @@ pub fn image(b: Bitmap, e: &Effect, cx: &Ctx) -> Bitmap {
             _ => ts::FilterQuality::Bicubic,
         };
         let t = ts::Transform::from_translate(rect.0 as f32, rect.1 as f32).pre_scale(rect.2 as f32 / wm.width() as f32, rect.3 as f32 / wm.height() as f32);
+        // At its own size Skia's cubic still blends neighbours; tiny-skia would copy.
+        let same = rect.2 == wm.width() as i32 && rect.3 == wm.height() as i32;
+        let wmp = if same && q == ts::FilterQuality::Bicubic { raster::mitchell_identity(&wmp) } else { wmp };
         pm.draw_pixmap(0, 0, wmp.as_ref(), &ts::PixmapPaint { opacity: alpha, blend_mode: blend, quality: q }, t, None);
     }
     raster::from_pixmap(&pm)

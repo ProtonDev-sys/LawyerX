@@ -110,6 +110,7 @@ fn u32_at(b: &[u8], i: usize) -> Option<u32> {
 /// One entry of a zip's central directory.
 struct Central {
     name: String,
+    crc: u32,
     method: u16,
     packed: u64,
     size: u64,
@@ -129,6 +130,7 @@ fn central_directory(zip: &[u8]) -> Result<Vec<Central>, String> {
         }
         let flags = u16_at(zip, at + 8).ok_or_else(bad)?;
         let method = u16_at(zip, at + 10).ok_or_else(bad)?;
+        let crc = u32_at(zip, at + 16).ok_or_else(bad)?;
         let packed = u32_at(zip, at + 20).ok_or_else(bad)? as u64;
         let size = u32_at(zip, at + 24).ok_or_else(bad)? as u64;
         let nlen = u16_at(zip, at + 28).ok_or_else(bad)? as usize;
@@ -137,7 +139,7 @@ fn central_directory(zip: &[u8]) -> Result<Vec<Central>, String> {
         let offset = u32_at(zip, at + 42).ok_or_else(bad)? as u64;
         let raw = zip.get(at + 46..at + 46 + nlen).ok_or_else(bad)?;
         let name = if flags & 0x0800 != 0 { String::from_utf8_lossy(raw).into_owned() } else { raw.iter().map(|&c| c as char).collect() };
-        out.push(Central { name, method, packed, size, offset });
+        out.push(Central { name, crc, method, packed, size, offset });
         at += 46 + nlen + xlen + clen;
     }
     Ok(out)
@@ -153,14 +155,15 @@ fn entry_data(zip: &[u8], c: &Central) -> Result<Vec<u8>, String> {
     let xlen = u16_at(zip, at + 28).ok_or_else(bad)? as usize;
     let start = at + 30 + nlen + xlen;
     let body = zip.get(start..start + c.packed as usize).ok_or_else(bad)?;
-    match c.method {
-        0 => Ok(body.to_vec()),
-        8 => {
-            let data = miniz_oxide::inflate::decompress_to_vec_with_limit(body, c.size as usize).map_err(|_| bad())?;
-            Ok(data)
-        }
-        _ => Err(format!("{} uses a compression method LawyerX cannot read.", c.name)),
+    let data = match c.method {
+        0 => body.to_vec(),
+        8 => miniz_oxide::inflate::decompress_to_vec_with_limit(body, c.size as usize).map_err(|_| bad())?,
+        _ => return Err(format!("{} uses a compression method LawyerX cannot read.", c.name)),
+    };
+    if crc(&data) != c.crc {
+        return Err(bad());
     }
+    Ok(data)
 }
 
 /// Every file in a zip (directories skipped).
