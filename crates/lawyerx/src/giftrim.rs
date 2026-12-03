@@ -223,11 +223,12 @@ pub struct GifTrimmerWin {
     start_text: Option<String>,
     end_text: Option<String>,
     pending_save: Option<PathBuf>,
+    pending_open: Option<PathBuf>,
 }
 
 impl Default for GifTrimmerWin {
     fn default() -> Self {
-        Self { requests: Vec::new(), input: String::new(), output: String::new(), doc: None, loading: None, renderer: None, version: 0, shown: 0, preview: None, thumbs: Vec::new(), pos: 0, start: 0, end: 0, crop: (0, 0, 0, 0), scale: 1.0, reencode: false, playing: false, next_at: 0.0, export: None, progress: 0.0, status: String::new(), error: None, drag: Drag::default(), crop_drag: None, start_text: None, end_text: None, pending_save: None }
+        Self { requests: Vec::new(), input: String::new(), output: String::new(), doc: None, loading: None, renderer: None, version: 0, shown: 0, preview: None, thumbs: Vec::new(), pos: 0, start: 0, end: 0, crop: (0, 0, 0, 0), scale: 1.0, reencode: false, playing: false, next_at: 0.0, export: None, progress: 0.0, status: String::new(), error: None, drag: Drag::default(), crop_drag: None, start_text: None, end_text: None, pending_save: None, pending_open: None }
     }
 }
 
@@ -275,8 +276,7 @@ impl GifTrimmerWin {
     }
 
     fn pending_open(&mut self, p: PathBuf) {
-        self.input = p.to_string_lossy().into_owned();
-        self.version = u64::MAX; // marks "load on next frame"
+        self.pending_open = Some(p);
     }
 
     /// LoadInputAsync (GTVM:272-335).
@@ -589,8 +589,7 @@ impl GifTrimmerWin {
         let sx = Sx::of(dark);
         let ctx = ui.ctx().clone();
         let now = ui.input(|i| i.time);
-        if self.version == u64::MAX {
-            let p = PathBuf::from(&self.input);
+        if let Some(p) = self.pending_open.take() {
             self.load(p, &ctx);
         }
         if let Some(p) = self.pending_save.take() {

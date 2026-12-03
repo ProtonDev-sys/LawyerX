@@ -33,7 +33,7 @@ pub fn title(d: Dialog) -> &'static str {
         Dialog::About => "LawyerX - About",
         Dialog::DebugLog => "LawyerX - Debug log",
         Dialog::ImportShareX => "LawyerX - Import from ShareX",
-        d => crate::videotools::title(d),
+        d @ (Dialog::VideoConverter | Dialog::VideoThumbnailer | Dialog::FFmpegOptions | Dialog::GifMaker | Dialog::GifTrimmer | Dialog::VideoPlayer | Dialog::VideoTrimmer) => crate::videotools::title(d),
     }
 }
 
@@ -49,7 +49,7 @@ pub fn size(d: Dialog) -> (f32, f32) {
         Dialog::About => (920.0, 540.0),
         Dialog::DebugLog => (850.0, 600.0),
         Dialog::ImportShareX => (640.0, 600.0),
-        d => crate::videotools::size(d),
+        d @ (Dialog::VideoConverter | Dialog::VideoThumbnailer | Dialog::FFmpegOptions | Dialog::GifMaker | Dialog::GifTrimmer | Dialog::VideoPlayer | Dialog::VideoTrimmer) => crate::videotools::size(d),
     }
 }
 
@@ -295,7 +295,7 @@ impl Dialogs {
                 }
             }
             Dialog::ImportShareX => self.import_sharex(ui, full, s, &p),
-            d => self.video.ui(d, ui, s, dark, &mut self.requests),
+            d @ (Dialog::VideoConverter | Dialog::VideoThumbnailer | Dialog::FFmpegOptions | Dialog::GifMaker | Dialog::GifTrimmer | Dialog::VideoPlayer | Dialog::VideoTrimmer) => self.video.ui(d, ui, s, dark, &mut self.requests),
         }
     }
 

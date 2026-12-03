@@ -621,6 +621,11 @@ impl VideoConverterWin {
     }
 
     #[cfg(test)]
+    pub fn input_for_test(&self) -> String {
+        self.c.input.clone()
+    }
+
+    #[cfg(test)]
     pub fn set_for_test(&mut self, c: Choice, status: &str, result: Option<OutputInfo>) {
         self.loaded = true;
         self.c = c;

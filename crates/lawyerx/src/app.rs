@@ -3168,7 +3168,8 @@ impl App {
         }
         self.dialogs.hotkey_errors = self.hotkey_errors.clone();
         let (w, h) = dialogs::size(d);
-        if let Some(id) = self.open_app_window(el, WinKind::Dialog(d), dialogs::title(d), (w, h), (w * 0.75, h * 0.75)) {
+        let min = crate::videotools::min_size(d).unwrap_or((w * 0.75, h * 0.75));
+        if let Some(id) = self.open_app_window(el, WinKind::Dialog(d), dialogs::title(d), (w, h), min) {
             self.show_new(id);
         }
     }

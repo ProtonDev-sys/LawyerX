@@ -38,6 +38,18 @@ pub fn size(d: Dialog) -> (f32, f32) {
     }
 }
 
+/// ShareX's minimum window sizes (MinWidth / MinHeight of each window).
+pub fn min_size(d: Dialog) -> Option<(f32, f32)> {
+    Some(match d {
+        Dialog::VideoConverter => (700.0, 550.0),
+        Dialog::VideoThumbnailer => (760.0, 580.0),
+        Dialog::FFmpegOptions | Dialog::GifTrimmer | Dialog::VideoTrimmer => (760.0, 620.0),
+        Dialog::GifMaker => (900.0, 560.0),
+        Dialog::VideoPlayer => (540.0, 320.0),
+        _ => return None,
+    })
+}
+
 #[derive(Default)]
 pub struct Tools {
     pub converter: crate::videoconv::VideoConverterWin,
@@ -135,5 +147,71 @@ impl Tools {
             Dialog::VideoPlayer => self.player.window_change(),
             _ => (None, None),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::Dialog;
+
+    const ALL: [Dialog; 7] = [Dialog::VideoConverter, Dialog::VideoThumbnailer, Dialog::FFmpegOptions, Dialog::GifMaker, Dialog::GifTrimmer, Dialog::VideoPlayer, Dialog::VideoTrimmer];
+
+    /// Every tool window draws through the shared dialog code, headless, with ShareX's titles and sizes.
+    #[test]
+    fn every_window_draws_through_the_dialogs() {
+        let ctx = egui::Context::default();
+        let mut s = Settings::default();
+        let mut dialogs = crate::dialogs::Dialogs::new();
+        dialogs.video.options.no_device_scan = true;
+        for d in ALL {
+            assert!(owns(d));
+            assert!(crate::dialogs::title(d).starts_with("LawyerX - "));
+            let (w, h) = crate::dialogs::size(d);
+            let (mw, mh) = min_size(d).unwrap();
+            assert!(mw <= w && mh <= h, "{d:?}");
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h))), ..Default::default() }, |ui| {
+                    dialogs.video.ui(d, ui, &mut s, true, &mut dialogs.requests);
+                });
+                out.textures_delta.clear();
+            }
+            dialogs.closed(d);
+        }
+        assert!(!owns(Dialog::About));
+        assert_eq!(min_size(Dialog::About), None);
+    }
+
+    /// A dropped file, as egui-winit makes one from winit's DroppedFile.
+    #[derive(Debug)]
+    struct Dropped(std::path::PathBuf);
+
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// A file dropped on the converter becomes its input (DragDrop in ShareX).
+    #[test]
+    fn a_dropped_file_is_taken() {
+        let dir = std::env::temp_dir().join(format!("lx-vt-drop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("dropped.mp4");
+        std::fs::write(&f, b"x").unwrap();
+        let ctx = egui::Context::default();
+        let mut s = Settings::default();
+        let mut t = Tools::default();
+        let mut out = Vec::new();
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(850.0, 550.0))), dropped_files: vec![std::sync::Arc::new(Dropped(f.clone()))], ..Default::default() };
+        let mut o = ctx.run_ui(input, |ui| t.ui(Dialog::VideoConverter, ui, &mut s, true, &mut out));
+        o.textures_delta.clear();
+        assert_eq!(t.converter.input_for_test(), f.to_string_lossy());
+        // A pick answer goes to the window that asked.
+        t.picked(Dialog::VideoConverter, "folder", vec![dir.clone()]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
