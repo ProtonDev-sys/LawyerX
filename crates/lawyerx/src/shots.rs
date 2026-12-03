@@ -436,3 +436,22 @@ fn shots_light_dialogs() {
         rig.save(&format!("light-{d:?}.png").to_lowercase());
     }
 }
+
+#[test]
+#[ignore]
+fn shots_history_menu() {
+    let d = Dialog::History;
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    dl.set_results(dialogs::HISTORY_SERIAL + 1, entries(), 7);
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    let at = pos2(300.0, 102.0);
+    let right = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
+    for events in [vec![egui::Event::PointerMoved(at)], vec![right(true)], vec![right(false)], vec![]].into_iter().chain(hover(pos2(330.0, 140.0))) {
+        rig.frame(events, |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("history-menu.png");
+}

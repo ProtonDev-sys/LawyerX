@@ -80,6 +80,20 @@ pub struct Dialogs {
     thumbs: HashMap<i64, Thumb>,
     pending_thumbs: Vec<(i64, Option<Bitmap>)>,
     selected_uploader: Option<usize>,
+    /// The right-click menu of a History or Image history item, while open.
+    history_menu: Option<(crate::menus::Popup, Vec<HistAct>)>,
+}
+
+/// What an item of the history menu does.
+#[derive(Clone)]
+enum HistAct {
+    Open(String),
+    Reveal(String),
+    CopyImage(i64),
+    CopyText(String),
+    Edit(i64),
+    Pin(i64),
+    Delete(i64),
 }
 
 /// Search serials for History are offset so replies can be routed.
@@ -190,6 +204,7 @@ impl Dialogs {
             thumbs: HashMap::new(),
             pending_thumbs: Vec::new(),
             selected_uploader: None,
+            history_menu: None,
         }
     }
 
@@ -842,6 +857,69 @@ impl Dialogs {
         } else {
             self.history_list(&mut child, area, &entries, p);
         }
+        self.show_history_menu(ui.ctx(), p.dark);
+    }
+
+    /// ShareX's menu for a history item, at the pointer.
+    fn open_history_menu(&mut self, ui: &egui::Ui, e: &Entry) {
+        use crate::menus::Entry as M;
+        let mut acts = Vec::new();
+        let add = |acts: &mut Vec<HistAct>, a: HistAct| {
+            acts.push(a);
+            (acts.len() - 1) as u32
+        };
+        let mut open = Vec::new();
+        let mut copy = Vec::new();
+        if let Some(path) = &e.path {
+            open.push(M::item("file-image", "File", add(&mut acts, HistAct::Open(path.clone()))));
+            open.push(M::item("folder-open", "Folder", add(&mut acts, HistAct::Reveal(path.clone()))));
+            copy.push(M::item("clipboard-image", "Image", add(&mut acts, HistAct::CopyImage(e.id))));
+            copy.push(M::item("clipboard-list", "File path", add(&mut acts, HistAct::CopyText(path.clone()))));
+        }
+        if let Some(url) = &e.url {
+            open.push(M::item("external-link", "URL", add(&mut acts, HistAct::Open(url.clone()))));
+            copy.push(M::item("clipboard-link", "URL", add(&mut acts, HistAct::CopyText(url.clone()))));
+        }
+        if !e.text.is_empty() {
+            copy.push(M::item("text-recognition", "Text", add(&mut acts, HistAct::CopyText(e.text.clone()))));
+        }
+        let mut entries = Vec::new();
+        if !open.is_empty() {
+            entries.push(M::sub("folder-open", "Open", open));
+        }
+        if !copy.is_empty() {
+            entries.push(M::sub("copy", "Copy", copy));
+        }
+        if e.path.is_some() {
+            entries.push(M::item("image-editor", "Edit image...", add(&mut acts, HistAct::Edit(e.id))));
+            entries.push(M::item("pin", "Pin to screen", add(&mut acts, HistAct::Pin(e.id))));
+        }
+        entries.push(M::Sep);
+        entries.push(M::item("trash", "Delete from history", add(&mut acts, HistAct::Delete(e.id))));
+        let at = ui.ctx().pointer_latest_pos().unwrap_or(ui.max_rect().center());
+        self.history_menu = Some((crate::menus::Popup::new(Id::NULL.with(("history-menu", e.id)), at, entries), acts));
+    }
+
+    fn show_history_menu(&mut self, ctx: &egui::Context, dark: bool) {
+        let Some((menu, acts)) = self.history_menu.as_mut() else { return };
+        match crate::menus::show(ctx, menu, dark) {
+            crate::menus::Outcome::Open => {}
+            crate::menus::Outcome::Dismissed => self.history_menu = None,
+            crate::menus::Outcome::Chose(a) => {
+                let act = acts.get(a as usize).cloned();
+                self.history_menu = None;
+                self.requests.push(match act {
+                    Some(HistAct::Open(p)) => Request::OpenPath(p),
+                    Some(HistAct::Reveal(p)) => Request::Reveal(p),
+                    Some(HistAct::CopyImage(id)) => Request::Open(id, LoadPurpose::Copy),
+                    Some(HistAct::CopyText(t)) => Request::CopyText(t),
+                    Some(HistAct::Edit(id)) => Request::Open(id, LoadPurpose::Edit),
+                    Some(HistAct::Pin(id)) => Request::Open(id, LoadPurpose::Pin),
+                    Some(HistAct::Delete(id)) => Request::Delete(id),
+                    None => return,
+                });
+            }
+        }
     }
 
     fn history_list(&mut self, ui: &mut egui::Ui, area: ERect, entries: &[Entry], p: &Palette) {
@@ -874,36 +952,9 @@ impl Dialogs {
                         self.requests.push(Request::OpenPath(path.clone()));
                     }
                 }
-                resp.context_menu(|ui| {
-                    if ui.button("Open file").clicked() {
-                        if let Some(path) = &e.path {
-                            self.requests.push(Request::OpenPath(path.clone()));
-                        }
-                        ui.close();
-                    }
-                    if ui.button("Show in folder").clicked() {
-                        if let Some(path) = &e.path {
-                            self.requests.push(Request::Reveal(path.clone()));
-                        }
-                        ui.close();
-                    }
-                    if ui.button("Copy image").clicked() {
-                        self.requests.push(Request::Open(e.id, LoadPurpose::Copy));
-                        ui.close();
-                    }
-                    if ui.button("Edit image...").clicked() {
-                        self.requests.push(Request::Open(e.id, LoadPurpose::Edit));
-                        ui.close();
-                    }
-                    if !e.text.is_empty() && ui.button("Copy text").clicked() {
-                        self.requests.push(Request::CopyText(e.text.clone()));
-                        ui.close();
-                    }
-                    if ui.button("Delete from history").clicked() {
-                        self.requests.push(Request::Delete(e.id));
-                        ui.close();
-                    }
-                });
+                if resp.secondary_clicked() {
+                    self.open_history_menu(ui, e);
+                }
             }
         });
     }
@@ -939,6 +990,9 @@ impl Dialogs {
                 }
                 if r.double_clicked() {
                     self.requests.push(Request::Open(e.id, LoadPurpose::Edit));
+                }
+                if r.secondary_clicked() {
+                    self.open_history_menu(ui, e);
                 }
                 let tip = format!("{}\n{} · {}×{}", e.title, relative_time(e.created_ms), e.width, e.height);
                 r.on_hover_text(tip);
