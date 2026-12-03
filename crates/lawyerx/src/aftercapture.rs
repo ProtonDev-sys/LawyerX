@@ -149,6 +149,8 @@ pub struct AfterWin {
     pub size: (u32, u32),
     pub tex: Option<TextureId>,
     pub bitmap: Option<std::sync::Arc<lx_core::Bitmap>>,
+    /// The preview was clicked: show the image in the image viewer (ACW.cs:296-301).
+    pub show_image: bool,
 }
 
 impl AfterWin {
@@ -160,7 +162,7 @@ impl AfterWin {
         let upload_checked = AFTER_UPLOAD.iter().copied().filter(|f| *f != "CopyURLToClipboard" && upload_flags.iter().any(|x| x == f)).collect();
         let destination = current.and_then(|c| destinations.iter().position(|d| d == c));
         let size = bitmap.as_ref().map(|b| (b.width(), b.height())).unwrap_or((0, 0));
-        Self { result: None, goals, goal, recording, checked, upload_checked, copy_url_saved: upload_flags.iter().any(|f| f == "CopyURLToClipboard"), destinations, destination, name, focus_name: true, size, tex: None, bitmap }
+        Self { result: None, goals, goal, recording, checked, upload_checked, copy_url_saved: upload_flags.iter().any(|f| f == "CopyURLToClipboard"), destinations, destination, name, focus_name: true, size, tex: None, bitmap, show_image: false }
     }
 
     fn finish(&mut self) {
@@ -338,6 +340,9 @@ impl AfterWin {
         crate::editor::checkerboard_rect(&p.with_clip_rect(right.shrink(1.0)), right.shrink(1.0), sx.dark);
         p.rect_stroke(right, CornerRadius::same(6), Stroke::new(1.0, sx.border), StrokeKind::Inside);
         let pr = ui.interact(right, ui.scope_id().with("ac-preview"), Sense::click());
+        if pr.clicked() && self.bitmap.is_some() {
+            self.show_image = true;
+        }
         if pr.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }

@@ -2140,6 +2140,7 @@ impl App {
                 self.settings_changed();
             }
             Cmd::CustomWindow => self.capture_custom_window(el),
+            Cmd::Common(c) => self.box_cmd(c),
             Cmd::ShowTrayMenu => {
                 if let Some(t) = &self._tray {
                     t.show_menu();
@@ -2709,6 +2710,11 @@ impl App {
             self.recbar_action(action);
         }
         if let WinKind::AfterCapture(aid) = kind {
+            if let Some(b) = self.afters.get_mut(&aid).and_then(|a| if std::mem::take(&mut a.ui.show_image) { a.ui.bitmap.clone() } else { None }) {
+                if let Some(v) = crate::imageviewer::ImageViewer::bitmap(b, None) {
+                    self.boxes.show(crate::boxes::Kind::Viewer(v), crate::boxes::Then::Nothing);
+                }
+            }
             if self.afters.get(&aid).is_some_and(|a| a.ui.result.is_some()) {
                 self.after_capture_done(id, aid);
                 return;
@@ -4600,6 +4606,17 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Resized(_) if win.kind == WinKind::Dialog(Dialog::AutoCapture) && win.window.is_minimized() == Some(true) && self.settings.app_doc().bool("AutoCaptureMinimizeToTray") => {
                 win.window.set_visible(false);
                 win.window.set_minimized(false);
+            }
+            // The image viewer closes when it loses the focus (ImageViewerWindow.axaml.cs:190).
+            WindowEvent::Focused(false) if matches!(win.kind, WinKind::Box(_)) => {
+                if let WinKind::Box(bid) = win.kind {
+                    self.boxes.focus_lost(bid);
+                    if self.boxes.finished(bid) {
+                        self.close_window(id);
+                        self.box_outputs();
+                        return;
+                    }
+                }
             }
             WindowEvent::Focused(false) if win.kind == WinKind::RecSetup => {
                 // Losing focus closes the open settings panel.

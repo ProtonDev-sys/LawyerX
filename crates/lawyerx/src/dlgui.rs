@@ -180,3 +180,26 @@ pub fn frame(ctx: &egui::Context, input: egui::RawInput, f: impl FnMut(&mut egui
     out.textures_delta.clear();
 }
 
+
+/// ShareX's checkered brushes (ShareXTheme.axaml:81-120): `checker.0` with `checker.1` squares
+/// at the tile's top-left and bottom-right; `cell` is half a tile (15 for Checkered, 4 for
+/// Checkered.Small). Only the visible cells are drawn.
+pub fn checker(p: &egui::Painter, rect: Rect, sx: &Sx, cell: f32) {
+    let visible = rect.intersect(p.clip_rect());
+    if !visible.is_positive() {
+        return;
+    }
+    p.rect_filled(visible, 0.0, sx.checker.0);
+    let mut mesh = egui::Mesh::default();
+    let (x0, y0) = (((visible.min.x - rect.min.x) / cell).floor() as i32, ((visible.min.y - rect.min.y) / cell).floor() as i32);
+    let (x1, y1) = (((visible.max.x - rect.min.x) / cell).ceil() as i32, ((visible.max.y - rect.min.y) / cell).ceil() as i32);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if (x + y).rem_euclid(2) == 0 {
+                let r = Rect::from_min_size(pos2(rect.min.x + x as f32 * cell, rect.min.y + y as f32 * cell), vec2(cell, cell)).intersect(visible);
+                mesh.add_colored_rect(r, sx.checker.1);
+            }
+        }
+    }
+    p.add(egui::Shape::mesh(mesh));
+}

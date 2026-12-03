@@ -97,6 +97,8 @@ pub enum Cmd {
     Exit,
     /// Open the tray icon's menu (ShareX's Toggle tray menu).
     ShowTrayMenu,
+    /// A common dialog from a menu or hotkey (image viewer, colour picker, ...).
+    Common(crate::boxes::Common),
 }
 
 /// Builds menus: entries refer to commands by index into `cmds`.
@@ -246,7 +248,7 @@ impl Builder {
                 Self::soon("image-thumbnailer", "Image thumbnailer..."),
                 Self::soon("layers", "Photo editor..."),
                 Self::soon("pixel-editor", "Pixel editor..."),
-                Self::soon("eye", "Image viewer..."),
+                self.item("eye", "Image viewer...", Cmd::Common(crate::boxes::Common::ImageViewer)),
                 Self::soon("stamp", "Image watermark..."),
             ]),
             ("Video", vec![

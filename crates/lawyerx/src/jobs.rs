@@ -179,6 +179,7 @@ impl Job {
             Job::OpenImageHistory => Cmd::Dialog(Dialog::ImageHistory),
             Job::ExitShareX => Cmd::Exit,
             Job::ToggleTrayMenu => Cmd::ShowTrayMenu,
+            Job::ImageViewer => Cmd::Common(crate::boxes::Common::ImageViewer),
             _ => return None,
         })
     }

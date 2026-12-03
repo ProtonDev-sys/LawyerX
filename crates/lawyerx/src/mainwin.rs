@@ -749,6 +749,14 @@ impl MainWin {
         let size = state.size;
         let s = (frame.width() / size.x).min(frame.height() / size.y).min(1.0);
         ui.painter().image(tex, ERect::from_center_size(frame.center(), size * s), ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        // MainWindow.axaml.cs:585-601: a click shows the task list's images in the image viewer.
+        if ui.interact(frame, Id::NULL.with("preview-click"), Sense::click()).clicked() {
+            if let Some(path) = e.path.clone() {
+                let images: Vec<std::path::PathBuf> = entries.iter().filter_map(|x| x.path.as_deref()).map(std::path::PathBuf::from).filter(|p| p.is_file() && crate::imageviewer::is_image_file(p)).collect();
+                let at = images.iter().position(|p| p.as_os_str() == std::ffi::OsStr::new(&path)).unwrap_or(0);
+                self.requests.push(Request::Show(crate::boxes::Ask::ViewImages(images, at)));
+            }
+        }
     }
 
     /// With nothing captured yet: the "hotkeys" panel (MainWindow.axaml: hotkey-panel).

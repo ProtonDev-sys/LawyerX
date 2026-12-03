@@ -27,6 +27,7 @@ mod gfx;
 mod historywin;
 mod hotkeys;
 mod icons;
+mod imageviewer;
 mod inputbox;
 mod jobs;
 mod logger;

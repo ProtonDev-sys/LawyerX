@@ -27,10 +27,28 @@ impl App {
                 if !spec.resizable {
                     w.window.set_enabled_buttons(winit::window::WindowButtons::CLOSE);
                 }
+                if spec.fullscreen {
+                    // ImageViewerWindow.axaml: WindowState="FullScreen", no decorations, on the
+                    // active screen (the one under the pointer).
+                    w.window.set_decorations(false);
+                    w.window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(w.window.current_monitor())));
+                }
             }
             self.show_new(id);
         }
         self.box_outputs();
+    }
+
+    /// A common dialog from a menu or hotkey.
+    pub(super) fn box_cmd(&mut self, c: crate::boxes::Common) {
+        match c {
+            // ImageViewerWindow.axaml.cs:66-87: choose an image first; nothing chosen, no window.
+            crate::boxes::Common::ImageViewer => {
+                if let Some(path) = wins::pick_file(self.owner_hwnd(), "Open image", "Images", "*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.ico;*.webp") {
+                    self.boxes.ask(crate::boxes::Ask::ViewImage(path), Then::Nothing);
+                }
+            }
+        }
     }
 
     /// After a dialog's frame: close it if answered, keep a message box as tall as its text.

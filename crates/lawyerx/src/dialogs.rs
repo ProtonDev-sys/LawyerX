@@ -374,6 +374,7 @@ impl Dialogs {
                     }
                 }
                 H::SaveSettings => self.requests.push(Request::SaveSettings),
+                H::ShowImages(files, at) => self.requests.push(Request::Show(crate::boxes::Ask::ViewImages(files.into_iter().map(std::path::PathBuf::from).collect(), at))),
             }
         }
     }

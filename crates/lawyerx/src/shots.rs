@@ -1138,3 +1138,33 @@ fn shots_error_window() {
     }
     let _ = std::fs::remove_file(&log);
 }
+
+/// ShareX's image viewer: the second of three images in a folder (both arrows), then an image
+/// handed over in memory, zoomed in, in the light theme.
+#[test]
+#[ignore]
+fn shots_image_viewer() {
+    use crate::imageviewer::ImageViewer;
+    let dir = std::env::temp_dir().join("lx-shots-viewer");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (i, accent) in [[0x30, 0x8C, 0xF2, 255], [0xE5, 0x53, 0x35, 255], [0x2F, 0xB3, 0x6A, 255]].into_iter().enumerate() {
+        let png = lx_core::encode::png_bytes(&fake_window(1600, 900, accent), lx_core::encode::PngEffort::Fast).unwrap();
+        std::fs::write(dir.join(format!("LawyerX_2026-12-0{}_10-00-00.png", i + 1)), png).unwrap();
+    }
+    let Some(mut rig) = Rig::new(1280.0, 720.0, true) else { return };
+    let mut v = ImageViewer::file(&dir.join("LawyerX_2026-12-02_10-00-00.png")).unwrap();
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, gpu| v.ui(ui, gpu, true));
+    }
+    rig.save("image-viewer.png");
+    let Some(mut rig) = Rig::new(1280.0, 720.0, false) else { return };
+    let mut v = ImageViewer::bitmap(std::sync::Arc::new(fake_window(640, 360, [0x9B, 0x5D, 0xE5, 255])), Some("QR code".into())).unwrap();
+    let at = pos2(500.0, 300.0);
+    let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, 3.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: egui::Modifiers::CTRL };
+    for events in [vec![egui::Event::PointerMoved(at)], vec![egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::CTRL }, wheel], vec![]] {
+        rig.frame(events, |ui, gpu| v.ui(ui, gpu, false));
+    }
+    rig.save("image-viewer-zoom-light.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}

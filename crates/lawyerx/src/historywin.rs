@@ -37,6 +37,8 @@ pub enum HistRequest {
     Thumbnail(i64),
     /// Escape with no dialog open: close the window.
     Close,
+    /// The image viewer on these files, starting at the index.
+    ShowImages(Vec<String>, usize),
 }
 
 /// ShareX's list columns (HistoryColumn), in display order.
@@ -391,6 +393,31 @@ impl HistoryWin {
             self.anchor = None;
         }
         self.last_text = text;
+    }
+
+    /// HW.cs:1097-1115, IHW.cs:982-1000: the selected image in the image viewer, with up to
+    /// 100 items either side of it to step through.
+    pub(super) fn show_selected_image(&mut self) {
+        let is_image = |p: &str| std::path::Path::new(p).is_file() && crate::imageviewer::is_image_file(std::path::Path::new(p));
+        let Some(e) = self.first_selected() else { return };
+        let id = e.id;
+        if !e.path.as_deref().is_some_and(is_image) {
+            return;
+        }
+        let at = self.filtered.iter().position(|&i| self.all[i].id == id).unwrap_or(0);
+        let start = at.saturating_sub(100);
+        let end = (start + 201).min(self.filtered.len());
+        let mut files = Vec::new();
+        let mut selected = 0;
+        for &i in &self.filtered[start..end] {
+            let e = &self.all[i];
+            let Some(p) = e.path.as_deref().filter(|p| is_image(p)) else { continue };
+            if e.id == id {
+                selected = files.len();
+            }
+            files.push(p.to_string());
+        }
+        self.requests.push(HistRequest::ShowImages(files, selected));
     }
 
     fn first_selected(&self) -> Option<&Entry> {
@@ -761,7 +788,7 @@ impl HistoryWin {
                 crate::icons::modern(&p, "pointer-click", ERect::from_center_size(pv.center() - vec2(0.0, 16.0), vec2(40.0, 40.0)), 40.0, sx.text_secondary);
                 p.text(pv.center() + vec2(0.0, 22.0), Align2::CENTER_CENTER, "Select an item to preview", theme::ui(13.0), sx.text_secondary);
             }
-            Some((id, tex, (w, h))) => {
+            Some((_id, tex, (w, h))) => {
                 crate::editor::checkerboard_rect(&p.with_clip_rect(pv), pv, sx.dark);
                 p.rect_stroke(pv, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
                 let resp = ui.interact(pv, ui.scope_id().with("hist-preview"), Sense::click());
@@ -772,11 +799,9 @@ impl HistoryWin {
                         if resp.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
+                        // HW.cs:1093-1096: the image viewer.
                         if resp.clicked() {
-                            let id = *id;
-                            if let Some(path) = self.all.iter().find(|e| e.id == id).and_then(|e| e.path.clone()) {
-                                self.requests.push(HistRequest::OpenPath(path));
-                            }
+                            self.show_selected_image();
                         }
                     }
                     None => {
@@ -816,7 +841,8 @@ impl HistoryWin {
         let mut entries = Vec::new();
         if images {
             if let Some(f) = &image_file {
-                entries.push(M::Item { icon: Some("image"), label: "Open image".into(), shortcut: "Enter".into(), checked: None, enabled: true, action: add(Act::Open(f.clone())) });
+                let _ = f;
+                entries.push(M::Item { icon: Some("image"), label: "Open image".into(), shortcut: "Enter".into(), checked: None, enabled: true, action: add(Act::Preview) });
             }
         }
         let mut open = Vec::new();
@@ -1005,11 +1031,7 @@ impl HistoryWin {
             Act::Edit(id) => self.requests.push(HistRequest::Edit(id)),
             Act::Pin(id) => self.requests.push(HistRequest::Pin(id)),
             Act::Upload(p) => self.requests.push(HistRequest::Upload(p)),
-            Act::Preview => {
-                if let Some(p) = self.first_selected().and_then(|e| e.path.clone()) {
-                    self.requests.push(HistRequest::OpenPath(p));
-                }
-            }
+            Act::Preview => self.show_selected_image(),
             Act::Favorite => {
                 // Each selected item flips on its own.
                 let mut changed = Vec::new();

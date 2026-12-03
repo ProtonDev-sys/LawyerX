@@ -149,3 +149,43 @@ details = exception + app title, log file, GitHub issues link) and a task's "Sho
 
 LawyerX: `crates/lawyerx/src/errorwin.rs`. LawyerX has no public issue tracker, so the bug report button stays
 hidden (as ShareX does without a link).
+
+## 5. ImageViewer (`IVW`, `IVVM`)
+
+Window (`IVW.axaml:1-19`): title "ShareX - Image viewer", `WindowState="FullScreen"`, no decorations, not
+resizable, topmost, placed on the active screen (`IVW.cs:66-69`).
+
+Layout (`IVW.axaml:21-66`), one grid over the whole window on `Background.Main`:
+- A Border filling it with `ShareX.Brush.Checkered` (30 px tiles: #272727 with #2E2E2E squares top-left and
+  bottom-right; light #FFFFFF / #EBEBEB), clipping. The Image inside: centred, `Stretch="Uniform"`,
+  `StretchDirection="DownOnly"` (never enlarged), with a MatrixTransform about its top-left.
+- Status pill: `tool-panel`, padding 10,7, margin 16, centred at the top, visible with an image; Normal weight.
+- Previous / next buttons: 72 x 96, margin 20, vertically centred at the left / right edge, not focusable, a 38 px
+  `ChevronLeft` / `ChevronRight`; visible when stepping that way is possible.
+
+Behaviour:
+- Sources (`IVVM.cs:84-166`): a file (its folder's image files, `jpg jpeg png gif bmp ico webp`, found
+  case-insensitively; only the file if it is not among them), a list (missing and non-image files left out, the
+  selected index kept or clamped), or encoded bytes with a display name. A failed load leaves the window empty.
+- Status (`IVVM.cs:233-255`): parts joined by "  |  ": "i / n" when there is more than one image, the file name
+  (cut to 125 characters + "..." past 128), "W × H".
+- Stepping (`IVVM.cs:168-190`): clamped at the ends (`SupportWrap` is off). A new image resets the zoom.
+- Mouse (`IVW.cs:100-158`): left or right button release closes; middle resets the zoom; wheel with Ctrl zooms by
+  1.2^notches (0.1 to 10) keeping the point under the pointer; wheel up / down steps back / forward.
+- Keys (`IVW.cs:160-188`): Left / Right step; Escape, Enter, Space close.
+- Losing the focus closes it once an image is shown (`IVW.cs:190-196`).
+- With no file (`ShowImage()`), the window first asks for an image ("Open image"); nothing chosen, it closes.
+- Animated GIFs play (`IVVM.cs:208-221`).
+
+Used for (ShareX -> LawyerX):
+- History "Show image preview" and preview click, Image history "Open image" / Enter on an image
+  (`HW.cs:1097-1115`, `IHW.cs:958-1000`): the selected image with up to 100 items either side.
+- Main window image preview click (`MainWindow.axaml.cs:585-601`): the task list's images.
+- After capture window preview click (`AfterCaptureWindow.axaml.cs:296-301`).
+- Tools > "Image viewer..." and the Image viewer hotkey task (`TaskHelpers.cs:1769-1772`).
+- Not yet in LawyerX, wired at merge or later: Before/After upload and Clipboard upload previews, the image tools'
+  previews, QR code, image effects, and the main window's `ThumbnailClickAction` ("Default" / "Open image viewer").
+
+LawyerX: `crates/lawyerx/src/imageviewer.rs`. Differences: images are drawn one image pixel per screen pixel
+(ShareX draws them at 96 dpi, so they are enlarged and blurred above 100 % scaling); the file is chosen before the
+window opens; GIFs show their first frame.

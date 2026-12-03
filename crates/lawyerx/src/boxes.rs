@@ -8,6 +8,7 @@
 
 use crate::editor::Gpu;
 use crate::errorwin::{ErrorAction, ErrorWin};
+use crate::imageviewer::ImageViewer;
 use crate::inputbox::InputBox;
 use crate::msgbox::{self, Buttons, Icon, MsgBox};
 use crate::outputbox::OutputBox;
@@ -23,6 +24,10 @@ pub enum Ask {
     Input { title: String, text: String },
     Output { title: String, text: String },
     Error { title: String, message: String, unhandled: bool },
+    /// The image viewer on this file, stepping through its folder.
+    ViewImage(PathBuf),
+    /// The image viewer on this list, starting at the index.
+    ViewImages(Vec<PathBuf>, usize),
 }
 
 impl Ask {
@@ -37,6 +42,14 @@ pub enum Kind {
     Input(InputBox),
     Output(OutputBox),
     Error(ErrorWin),
+    Viewer(ImageViewer),
+}
+
+/// A common dialog a menu entry or hotkey task opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Common {
+    /// TaskHelpers.OpenImageViewer: choose an image, then view it with its folder.
+    ImageViewer,
 }
 
 /// What to do with the answer.
@@ -79,6 +92,8 @@ pub struct Spec {
     pub topmost: bool,
     /// Shown in the taskbar (ShareX's MessageBox has ShowInTaskbar="False").
     pub taskbar: bool,
+    /// Borderless over the whole active screen (the image viewer).
+    pub fullscreen: bool,
 }
 
 pub struct Entry {
@@ -104,21 +119,25 @@ impl Boxes {
         self.next
     }
 
-    pub fn ask(&mut self, ask: Ask, then: Then) -> u64 {
+    /// Queues the dialog asked for; `None` when there is nothing to show (an image viewer
+    /// for files that are not images).
+    pub fn ask(&mut self, ask: Ask, then: Then) -> Option<u64> {
         let kind = match ask {
             Ask::Message { text, caption, buttons, icon } => Kind::Message(MsgBox::new(text, caption, buttons, icon)),
             Ask::Input { title, text } => Kind::Input(InputBox::new(title, Some(&text), None, None)),
             Ask::Output { title, text } => Kind::Output(OutputBox::new(text, title, false)),
             Ask::Error { title, message, unhandled } => Kind::Error(ErrorWin::new(title, message, crate::logger::file().map(|f| f.to_string_lossy().into_owned()), None, unhandled)),
+            Ask::ViewImage(p) => Kind::Viewer(ImageViewer::file(&p)?),
+            Ask::ViewImages(list, at) => Kind::Viewer(ImageViewer::files(&list, at)?),
         };
-        self.show(kind, then)
+        Some(self.show(kind, then))
     }
 
     /// The window to make. A message box starts at its smallest height and is fitted to its text
     /// after its first frame, before it shows.
     pub fn spec(&self, id: u64) -> Option<Spec> {
         let e = self.open.get(&id)?;
-        let s = |title: String, size, min, max, resizable, topmost, taskbar| Spec { title, size, min, max, resizable, topmost, taskbar };
+        let s = |title: String, size, min, max, resizable, topmost, taskbar| Spec { title, size, min, max, resizable, topmost, taskbar, fullscreen: false };
         Some(match &e.kind {
             Kind::Message(m) => {
                 let h = 90.0 + msgbox::FOOTER_H;
@@ -130,6 +149,7 @@ impl Boxes {
             }
             Kind::Output(b) => s(b.window_title(), crate::outputbox::SIZE, crate::outputbox::MIN, None, true, false, true),
             Kind::Error(_) => s("LawyerX - Error".into(), crate::errorwin::SIZE, crate::errorwin::MIN, None, true, true, true),
+            Kind::Viewer(_) => Spec { fullscreen: true, ..s("LawyerX - Image viewer".into(), (1200.0, 760.0), (200.0, 200.0), None, false, true, true) },
         })
     }
 
@@ -141,7 +161,7 @@ impl Boxes {
         }
     }
 
-    pub fn ui(&mut self, id: u64, ui: &mut egui::Ui, _gpu: &mut Gpu, dark: bool) {
+    pub fn ui(&mut self, id: u64, ui: &mut egui::Ui, gpu: &mut Gpu, dark: bool) {
         let Some(e) = self.open.get_mut(&id) else { return };
         match &mut e.kind {
             Kind::Message(m) => m.ui(ui, dark),
@@ -161,6 +181,14 @@ impl Boxes {
                     });
                 }
             }
+            Kind::Viewer(v) => v.ui(ui, gpu, dark),
+        }
+    }
+
+    /// The window lost the focus (the image viewer closes).
+    pub fn focus_lost(&mut self, id: u64) {
+        if let Some(Kind::Viewer(v)) = self.open.get_mut(&id).map(|e| &mut e.kind) {
+            v.focus_lost();
         }
     }
 
@@ -171,6 +199,7 @@ impl Boxes {
             Kind::Input(b) => b.result.is_some(),
             Kind::Output(b) => b.closed,
             Kind::Error(w) => w.closed,
+            Kind::Viewer(v) => v.closed,
         })
     }
 
@@ -195,7 +224,7 @@ impl Boxes {
                 }
             }
             Kind::Input(b) => Answer::Text(b.result.flatten()),
-            Kind::Output(_) | Kind::Error(_) => Answer::Closed,
+            Kind::Output(_) | Kind::Error(_) | Kind::Viewer(_) => Answer::Closed,
         };
         self.out.push(Out::Answered(e.then, answer));
     }
@@ -223,9 +252,9 @@ mod tests {
     #[test]
     fn yes_no_cannot_be_closed_from_the_title_bar() {
         let mut b = Boxes::default();
-        let id = b.ask(Ask::Message { text: "x".into(), caption: "y".into(), buttons: Buttons::YesNo, icon: Icon::Question }, Then::Nothing);
+        let id = b.ask(Ask::Message { text: "x".into(), caption: "y".into(), buttons: Buttons::YesNo, icon: Icon::Question }, Then::Nothing).unwrap();
         assert!(!b.close_requested(id));
-        let id2 = b.ask(Ask::message("x", "y", Icon::Information), Then::Nothing);
+        let id2 = b.ask(Ask::message("x", "y", Icon::Information), Then::Nothing).unwrap();
         assert!(b.close_requested(id2));
         b.closed(id2);
         assert_eq!(b.out, vec![Out::Answered(Then::Nothing, Answer::Button(msgbox::Answer::Ok, false))]);
@@ -234,7 +263,7 @@ mod tests {
     #[test]
     fn closing_an_input_box_gives_no_text() {
         let mut b = Boxes::default();
-        let id = b.ask(Ask::Input { title: "Name".into(), text: "a".into() }, Then::Nothing);
+        let id = b.ask(Ask::Input { title: "Name".into(), text: "a".into() }, Then::Nothing).unwrap();
         b.closed(id);
         assert_eq!(b.out, vec![Out::Answered(Then::Nothing, Answer::Text(None))]);
     }
