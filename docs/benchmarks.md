@@ -175,6 +175,23 @@ palettised and LZW-compressed in parallel batches; the change detection stays in
 with shadow. First version 108.2 ms (float buffer, full-resolution blur); now 16.1 ms (shadow blurred
 at quarter resolution and sampled back, 8-bit output, interior rows copied, rows across cores).
 
+### Windows' first frames (`first_frames`, headless)
+
+`cargo test -p lawyerx --release first_frames -- --ignored --nocapture`: a fresh interface context
+drawn offscreen (glyphs and icons rasterised), then the next frame. 2026-12-03.
+
+| Window | First frame | Next |
+|---|---|---|
+| Main window | 6.9-7.6 ms | 0.19 ms |
+| Hotkey settings / Task settings / History | 4.6 / 3.9 / 3.2 ms | 0.1-0.3 ms |
+| Editor | 5.8-6.8 ms | 0.94 ms |
+| Card after a 2560x1440 capture | 7.5 ms, now 3.1 ms | 0.04 ms |
+
+The card's first frame makes an 800x450 thumbnail of the capture on the interface thread. That box
+filter now works out its columns once and splits rows across cores (`thumbnail_speed`: 5.87 -> 1.47
+ms), with identical pixels (`thumbnail_matches_the_per_pixel_box_filter`); history thumbnails use
+it too.
+
 ### JPEG encoding (`jpeg_speed`, headless)
 
 `cargo test -p lx-core --release jpeg_speed -- --ignored --nocapture`: a 2560x1440 screen-like

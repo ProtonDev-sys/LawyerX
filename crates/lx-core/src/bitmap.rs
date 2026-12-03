@@ -315,29 +315,59 @@ impl Bitmap {
         if tw == self.width && th == self.height {
             return self.clone();
         }
-        let mut out = Bitmap::new(tw, th);
-        for ty in 0..th {
-            let y0 = (ty as u64 * self.height as u64 / th as u64) as u32;
-            let y1 = (((ty + 1) as u64 * self.height as u64 / th as u64) as u32).max(y0 + 1).min(self.height);
-            for tx in 0..tw {
-                let x0 = (tx as u64 * self.width as u64 / tw as u64) as u32;
-                let x1 = (((tx + 1) as u64 * self.width as u64 / tw as u64) as u32).max(x0 + 1).min(self.width);
-                let mut acc = [0u32; 4];
+        // Each output pixel is the average of its source box. The boxes' columns are worked
+        // out once, rows are summed into one accumulator per output column, and large
+        // images are split across cores by output rows (it runs on the interface thread for
+        // the card shown after every capture).
+        let span = |i: u32, n_in: u32, n_out: u32| {
+            let a = (i as u64 * n_in as u64 / n_out as u64) as usize;
+            let b = (((i + 1) as u64 * n_in as u64 / n_out as u64) as usize).max(a + 1).min(n_in as usize);
+            (a, b)
+        };
+        let xs: Vec<(usize, usize)> = (0..tw).map(|tx| span(tx, self.width, tw)).collect();
+        let stride = self.stride();
+        let rows = |first: usize, out: &mut [u8]| {
+            let mut acc = vec![[0u32; 4]; tw as usize];
+            for (k, line) in out.chunks_exact_mut(tw as usize * 4).enumerate() {
+                let (y0, y1) = span((first + k) as u32, self.height, th);
+                acc.fill([0; 4]);
                 for y in y0..y1 {
-                    let row = self.row(y);
-                    for x in x0..x1 {
-                        let i = x as usize * 4;
-                        acc[0] += row[i] as u32;
-                        acc[1] += row[i + 1] as u32;
-                        acc[2] += row[i + 2] as u32;
-                        acc[3] += row[i + 3] as u32;
+                    let row = &self.data[y * stride..(y + 1) * stride];
+                    for (a, &(x0, x1)) in acc.iter_mut().zip(&xs) {
+                        for p in row[x0 * 4..x1 * 4].chunks_exact(4) {
+                            a[0] += p[0] as u32;
+                            a[1] += p[1] as u32;
+                            a[2] += p[2] as u32;
+                            a[3] += p[3] as u32;
+                        }
                     }
                 }
-                let n = (y1 - y0) * (x1 - x0);
-                out.set_pixel(tx, ty, [(acc[0] / n) as u8, (acc[1] / n) as u8, (acc[2] / n) as u8, (acc[3] / n) as u8]);
+                for ((o, a), &(x0, x1)) in line.chunks_exact_mut(4).zip(&acc).zip(&xs) {
+                    let n = ((y1 - y0) * (x1 - x0)) as u32;
+                    o.copy_from_slice(&[(a[0] / n) as u8, (a[1] / n) as u8, (a[2] / n) as u8, (a[3] / n) as u8]);
+                }
             }
-        }
-        out
+        };
+        let mut data = vec![0u8; tw as usize * th as usize * 4];
+        let parts = if (self.width as u64 * self.height as u64) < 1_000_000 { 1 } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8) };
+        let per = (th as usize).div_ceil(parts).max(1);
+        std::thread::scope(|s| {
+            let rows = &rows;
+            let mut rest = data.as_mut_slice();
+            let mut first = 0;
+            while first < th as usize {
+                let n = per.min(th as usize - first);
+                let (mine, tail) = rest.split_at_mut(n * tw as usize * 4);
+                rest = tail;
+                if first + n == th as usize {
+                    rows(first, mine);
+                } else {
+                    s.spawn(move || rows(first, mine));
+                }
+                first += n;
+            }
+        });
+        Bitmap { width: tw, height: th, data }
     }
 }
 
@@ -397,6 +427,69 @@ mod tests {
         assert_eq!((t.width(), t.height()), (50, 25));
         let same = b.thumbnail(400, 400);
         assert_eq!((same.width(), same.height()), (200, 100));
+    }
+
+    /// The per-pixel box filter `thumbnail` replaced, to check the faster one against.
+    fn thumbnail_reference(b: &Bitmap, max_w: u32, max_h: u32) -> Bitmap {
+        let scale = (max_w as f64 / b.width as f64).min(max_h as f64 / b.height as f64).min(1.0);
+        let tw = ((b.width as f64 * scale).round() as u32).max(1);
+        let th = ((b.height as f64 * scale).round() as u32).max(1);
+        let mut out = Bitmap::new(tw, th);
+        for ty in 0..th {
+            let y0 = (ty as u64 * b.height as u64 / th as u64) as u32;
+            let y1 = (((ty + 1) as u64 * b.height as u64 / th as u64) as u32).max(y0 + 1).min(b.height);
+            for tx in 0..tw {
+                let x0 = (tx as u64 * b.width as u64 / tw as u64) as u32;
+                let x1 = (((tx + 1) as u64 * b.width as u64 / tw as u64) as u32).max(x0 + 1).min(b.width);
+                let mut acc = [0u32; 4];
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let p = b.pixel(x, y);
+                        for c in 0..4 {
+                            acc[c] += p[c] as u32;
+                        }
+                    }
+                }
+                let n = (y1 - y0) * (x1 - x0);
+                out.set_pixel(tx, ty, [(acc[0] / n) as u8, (acc[1] / n) as u8, (acc[2] / n) as u8, (acc[3] / n) as u8]);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn thumbnail_matches_the_per_pixel_box_filter() {
+        // Large (split across threads), odd ratios, very tall, and tiny targets.
+        for (w, h, mw, mh) in [(2560u32, 1440u32, 800u32, 600u32), (1283, 777, 333, 222), (900, 16_384, 300, 300), (37, 23, 5, 5), (640, 480, 1, 1)] {
+            let mut b = Bitmap::new(w, h);
+            let mut seed = w * 31 + h;
+            for p in b.data.chunks_exact_mut(4) {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                p.copy_from_slice(&seed.to_le_bytes());
+            }
+            assert!(b.thumbnail(mw, mh) == thumbnail_reference(&b, mw, mh), "{w}x{h} into {mw}x{mh}");
+        }
+    }
+
+    /// `cargo test -p lx-core --release thumbnail_speed -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn thumbnail_speed() {
+        let b = gradient(2560, 1440);
+        let time = |f: &dyn Fn() -> Bitmap| {
+            let mut v: Vec<f64> = (0..15)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    std::hint::black_box(f());
+                    t.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v[7]
+        };
+        let old = time(&|| thumbnail_reference(&b, 800, 600));
+        let new = time(&|| b.thumbnail(800, 600));
+        println!("thumbnail 2560x1440 to 800x450: per pixel {old:.2} ms, now {new:.2} ms");
     }
 }
 

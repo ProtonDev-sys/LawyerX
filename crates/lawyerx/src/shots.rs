@@ -371,6 +371,25 @@ fn first_frames() {
         rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
         println!("editor: first frame {first:.1} ms, next {:.2} ms", ms_(t));
     }
+    {
+        // The card shown after every capture: its first frame includes uploading the image.
+        use crate::pipeline::Capture;
+        use crate::toast::{self, Toast};
+        let capture = Capture { bitmap: std::sync::Arc::new(fake_window(2560, 1440, [0x30, 0x8C, 0xF2, 255])), rect: Rect::new(0, 0, 2560, 1440), app: String::new(), title: String::new() };
+        let (w, h) = toast::size(&capture);
+        let Some(mut rig) = Rig::new(w, h, true) else { return };
+        let mut card = Toast { capture, tex: None, copied: true, saved: None, error: None, deadline: std::time::Instant::now(), hovered: false, uploading: false, link: None, link_copied: false, seq: 1, video: None };
+        let t = std::time::Instant::now();
+        rig.frame(vec![], |ui, gpu| {
+            toast::ui(ui, &mut card, gpu, true);
+        });
+        let first = ms_(t);
+        let t = std::time::Instant::now();
+        rig.frame(vec![], |ui, gpu| {
+            toast::ui(ui, &mut card, gpu, true);
+        });
+        println!("toast (2560x1440 capture): first frame {first:.1} ms, next {:.2} ms", ms_(t));
+    }
 }
 
 /// Drawing one overlay frame at 2560x1440 (frozen screen, dim, magnifier, labels), warm.
