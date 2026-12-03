@@ -1371,3 +1371,321 @@ fn shots_file_exist() {
     frames(&mut rig, 3, |ui| up.show(crate::uploadwins::Win::FileExist, ui, &mut s, true));
     rig.save("file-exist.png");
 }
+
+/// A test image file in a fresh folder: a colourful gradient, `w` x `h`.
+fn tool_image(dir: &std::path::Path, name: &str, w: u32, h: u32) -> std::path::PathBuf {
+    let mut b = Bitmap::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            b.set_pixel(x, y, [(x * 255 / w) as u8, (y * 255 / h) as u8, 0xC0, 255]);
+        }
+    }
+    let path = dir.join(name);
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(&path, lx_core::encode::png_bytes(&b, lx_core::encode::PngEffort::Fast).unwrap()).unwrap();
+    path
+}
+
+fn tool_dir(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("lawyerx-shots-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+/// ShareX's Image splitter, empty and then with an image and a 3 x 2 grid.
+#[test]
+#[ignore]
+fn shots_image_splitter() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::ImageSplitter);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-splitter-empty.png");
+    let dir = tool_dir("splitter");
+    let img = tool_image(&dir, "screenshot.png", 300, 200);
+    dl.tools.picked(Tool::ImageSplitter, 0, vec![img]);
+    dl.tools.splitter.columns = 3;
+    dl.tools.splitter.rows = 2;
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-splitter.png");
+    assert!(dl.requests.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ShareX's Image combiner: empty, then three images side by side, centred, with a gap.
+#[test]
+#[ignore]
+fn shots_image_combiner() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::ImageCombiner);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-combiner-empty.png");
+    let dir = tool_dir("combiner");
+    let files = vec![tool_image(&dir, "first.png", 320, 200), tool_image(&dir, "second.png", 200, 260), tool_image(&dir, "third.png", 260, 160)];
+    dl.tools.picked(Tool::ImageCombiner, 0, files);
+    dl.tools.combiner.options = Some(crate::imgcombiner::Options { horizontal: true, align: lx_core::imagetools::layout::Align::Center, space: 12, wrap_after: 0, auto_fill: false });
+    dl.tools.combiner.list.selected = vec![1];
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    let (painter, surface) = (&rig.painter, &mut rig.surface);
+    let mut gpu = Gpu { painter, surface };
+    assert!(dl.tools.combiner.wait_preview(&mut gpu));
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-combiner.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ShareX's Image resizer with two images, JPEG output and the preview.
+#[test]
+#[ignore]
+fn shots_image_resizer() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::ImageResizer);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-resizer-empty.png");
+    let dir = tool_dir("resizer");
+    let files = vec![tool_image(&dir, "holiday.png", 900, 600), tool_image(&dir, "receipt.png", 300, 800)];
+    dl.tools.picked(Tool::ImageResizer, 0, files);
+    dl.tools.resizer.out.jpeg = true;
+    dl.tools.resizer.width = 800;
+    dl.tools.resizer.height = 800;
+    dl.tools.resizer.message = "Access to the path is denied.".into();
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    let (painter, surface) = (&rig.painter, &mut rig.surface);
+    let mut gpu = Gpu { painter, surface };
+    assert!(dl.tools.resizer.wait_preview(&mut gpu));
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-resizer.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ShareX's Image converter: PNG options, then GIF with the grey palette, then the format list
+/// with WebP greyed out.
+#[test]
+#[ignore]
+fn shots_image_converter() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::ImageConverter);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    let dir = tool_dir("converter");
+    dl.tools.picked(Tool::ImageConverter, 0, vec![tool_image(&dir, "diagram.png", 640, 400), tool_image(&dir, "logo.png", 256, 256)]);
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    let (painter, surface) = (&rig.painter, &mut rig.surface);
+    assert!(dl.tools.converter.wait_preview(&mut Gpu { painter, surface }));
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-converter.png");
+    dl.tools.converter.opts.format = lx_core::imagetools::convert::Format::Gif;
+    dl.tools.converter.opts.gif_quality = lx_core::imagetools::convert::GifQuality::Grayscale;
+    dl.tools.converter.refresh_soon();
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    let (painter, surface) = (&rig.painter, &mut rig.surface);
+    assert!(dl.tools.converter.wait_preview(&mut Gpu { painter, surface }));
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-converter-gif.png");
+    // Open the format list.
+    for events in click(pos2(388.0 + 120.0 + 100.0, 16.0 + 17.0 + 20.0 + 10.0 + 20.0)).into_iter().chain([vec![]]) {
+        rig.frame(events, |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-converter-formats.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+
+/// ShareX's Image thumbnailer with three images, one selected, and a finished run's message.
+#[test]
+#[ignore]
+fn shots_image_thumbnailer() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::ImageThumbnailer);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    let dir = tool_dir("thumbnailer");
+    dl.tools.picked(Tool::ImageThumbnailer, 0, vec![tool_image(&dir, "a.png", 64, 64), tool_image(&dir, "b.png", 64, 64), tool_image(&dir, "c.png", 64, 64)]);
+    dl.tools.thumbnailer.list.selected = vec![2];
+    dl.tools.thumbnailer.message = crate::imgthumbnailer::generated(3);
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-thumbnailer.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ShareX's Image watermark: the default text watermark rotated, then an image watermark.
+#[test]
+#[ignore]
+fn shots_image_watermark() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::ImageWatermark);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    let dir = tool_dir("watermark");
+    dl.tools.picked(Tool::ImageWatermark, 0, vec![tool_image(&dir, "beach.png", 1200, 800)]);
+    dl.tools.watermark.opts.rotation = -20.0;
+    dl.tools.watermark.opts.opacity = 90;
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    let (painter, surface) = (&rig.painter, &mut rig.surface);
+    assert!(dl.tools.watermark.wait_preview(&mut Gpu { painter, surface }));
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-watermark.png");
+    let logo = tool_image(&dir, "logo.png", 200, 120);
+    dl.tools.watermark.opts.kind = lx_core::imagetools::watermark::Kind::Image;
+    dl.tools.watermark.opts.position = lx_core::imagetools::watermark::Position::TopLeft;
+    dl.tools.picked(Tool::ImageWatermark, 2, vec![logo]);
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    let (painter, surface) = (&rig.painter, &mut rig.surface);
+    assert!(dl.tools.watermark.wait_preview(&mut Gpu { painter, surface }));
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-watermark-image.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ShareX's Icon converter: empty, then with an image loaded and 8 bits chosen.
+#[test]
+#[ignore]
+fn shots_icon_converter() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::IconConverter);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("icon-converter-empty.png");
+    let dir = tool_dir("icon");
+    dl.tools.picked(Tool::IconConverter, 0, vec![tool_image(&dir, "app-logo.png", 512, 512)]);
+    dl.tools.icon.depth = lx_core::imagetools::ico::BitDepth::Palette8;
+    dl.tools.icon.sizes[2] = false;
+    dl.tools.icon.status = r"Icon saved to C:\Users\me\Desktop\app-logo.ico".into();
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("icon-converter.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ShareX's Image comparer: empty, then two slightly different images with the slider, then
+/// the diff view.
+#[test]
+#[ignore]
+fn shots_image_comparer() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::ImageComparer);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-comparer-empty.png");
+    let dir = tool_dir("comparer");
+    let a = tool_image(&dir, "before.png", 800, 500);
+    let mut other = Bitmap::new(800, 500);
+    for y in 0..500 {
+        for x in 0..800 {
+            let v = if (300..420).contains(&x) && (180..260).contains(&y) { [255, 255, 255, 255] } else { [(x * 255 / 800) as u8, (y * 255 / 500) as u8, 0xC0, 255] };
+            other.set_pixel(x, y, v);
+        }
+    }
+    let b = dir.join("after.png");
+    std::fs::write(&b, lx_core::encode::png_bytes(&other, lx_core::encode::PngEffort::Fast).unwrap()).unwrap();
+    dl.tools.picked(Tool::ImageComparer, 0, vec![a]);
+    dl.tools.picked(Tool::ImageComparer, 1, vec![b]);
+    dl.tools.comparer.divider = Some(0.4);
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-comparer.png");
+    dl.tools.comparer.diff_view = true;
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-comparer-diff.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The converter's JPEG options with the background colour picker open.
+#[test]
+#[ignore]
+fn shots_image_converter_jpeg() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::ImageConverter);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    dl.tools.converter.opts.format = lx_core::imagetools::convert::Format::Jpeg;
+    for events in [vec![], vec![]].into_iter().chain(click(pos2(600.0, 250.0))).chain([vec![]]) {
+        rig.frame(events, |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-converter-jpeg.png");
+}
+
+/// Real clicks: Browse asks for a picker, and a click on a row selects only that row.
+#[test]
+fn tool_windows_answer_clicks() {
+    use crate::toolwin::{Pick, Tool};
+    let d = Dialog::Tool(Tool::ImageSplitter);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    for events in click(pos2(620.0, 49.0)) {
+        rig.frame(events, |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    assert!(dl.requests.iter().any(|r| matches!(r, crate::mainwin::Request::ToolPick { tool: Tool::ImageSplitter, slot: 0, pick: Pick::Images { many: false, .. } })), "{:?}", dl.requests.len());
+
+    let d = Dialog::Tool(Tool::ImageResizer);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut dl = Dialogs::new();
+    let dir = tool_dir("clicks");
+    dl.tools.picked(Tool::ImageResizer, 0, vec![tool_image(&dir, "a.png", 20, 20), tool_image(&dir, "b.png", 20, 20)]);
+    assert_eq!(dl.tools.resizer.list.selected, vec![0]);
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    for events in click(pos2(150.0, 78.0 + crate::toolwin::ROW_H * 1.5)) {
+        rig.frame(events, |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    assert_eq!(dl.tools.resizer.list.selected, vec![1]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

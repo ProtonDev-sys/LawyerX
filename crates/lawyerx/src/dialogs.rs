@@ -37,13 +37,14 @@ pub fn title(d: Dialog) -> &'static str {
         Dialog::ImportShareX => "LawyerX - Import from ShareX",
         // Set from the window's content when it opens (UploadWins::title).
         Dialog::Upload(_) => "LawyerX",
+        Dialog::Tool(t) => t.title(),
     }
 }
 
-/// Window size in points, close to ShareX's own.
 /// The smallest a dialog window can be made (ShareX's MinWidth and MinHeight where set).
 pub fn min_size(d: Dialog) -> (f32, f32) {
     match d {
+        Dialog::Tool(t) => t.min_size(),
         Dialog::About => (650.0, 500.0),
         Dialog::DebugLog => (600.0, 420.0),
         // Not resizable in ShareX.
@@ -57,6 +58,7 @@ pub fn min_size(d: Dialog) -> (f32, f32) {
     }
 }
 
+/// Window size in points, close to ShareX's own.
 pub fn size(d: Dialog) -> (f32, f32) {
     match d {
         Dialog::HotkeySettings => (680.0, 600.0),
@@ -71,6 +73,7 @@ pub fn size(d: Dialog) -> (f32, f32) {
         Dialog::ActionsToolbarEditor => (620.0, 570.0),
         Dialog::ImportShareX => (640.0, 600.0),
         Dialog::Upload(w) => crate::uploadwins::attrs(w).size,
+        Dialog::Tool(t) => t.size(),
     }
 }
 
@@ -118,6 +121,8 @@ pub struct Dialogs {
     pub desktop: lx_core::Rect,
     /// ShareX's upload windows.
     pub up: crate::uploadwins::UploadWins,
+    /// ShareX's image tools.
+    pub tools: crate::toolwin::Tools,
 }
 
 /// Search serials for History are offset so replies can be routed.
@@ -194,6 +199,7 @@ impl Dialogs {
             auto_running: None,
             auto_total: 0,
             desktop: lx_core::Rect::default(),
+            tools: Default::default(),
             image_history_title: String::new(),
             up: Default::default(),
         }
@@ -237,6 +243,7 @@ impl Dialogs {
                 self.image_history_title.clear();
             }
             Dialog::DebugLog => self.debuglog = Default::default(),
+            Dialog::Tool(t) => self.tools.closed(t),
             // The clicker is never saved: a new game with every window.
             Dialog::About => self.aboutwin = Default::default(),
             Dialog::AutoCapture => self.autocapture = Default::default(),
@@ -349,6 +356,17 @@ impl Dialogs {
             Dialog::Upload(w) => {
                 self.up.show(w, ui, s, dark);
                 self.requests.extend(self.up.requests.drain(..).map(Request::Upload));
+            }
+            Dialog::Tool(t) => {
+                for r in self.tools.show(t, ui, gpu, s, dark) {
+                    use crate::toolwin::ToolRequest as T;
+                    self.requests.push(match r {
+                        T::Pick { slot, pick } => Request::ToolPick { tool: t, slot, pick },
+                        T::Reveal(path) => Request::Reveal(path.to_string_lossy().into_owned()),
+                        T::RunImageTask(bitmap) => Request::RunImageTask(bitmap),
+                        T::SaveSettings => Request::SaveSettings,
+                    });
+                }
             }
         }
     }

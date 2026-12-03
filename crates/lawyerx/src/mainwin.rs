@@ -76,6 +76,10 @@ pub enum Request {
     CloseDialog(crate::commands::Dialog),
     /// What an upload window asks for (crate::uploadwins).
     Upload(crate::uploadwins::UpRequest),
+    /// A file or folder picker for an image tool; the answer goes back to `tool`.
+    ToolPick { tool: crate::toolwin::Tool, slot: u8, pick: crate::toolwin::Pick },
+    /// Run the after-capture tasks on an image (Image combiner's result).
+    RunImageTask(std::sync::Arc<lx_core::Bitmap>),
 }
 
 /// What the main window's title bar and edges ask of its window.

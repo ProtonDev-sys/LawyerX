@@ -3769,6 +3769,20 @@ impl App {
                     self.dialogs.appwin.integration.autostart = self.dialogs.autostart;
                 }
                 R::Combine(ids, vertical) => self.service(Job::Combine { ids, vertical }),
+                R::ToolPick { tool, slot, pick } => {
+                    let got = crate::toolwin::run_pick(self.owner_hwnd(), &pick);
+                    self.dialogs.tools.picked(tool, slot, got);
+                    self.redraw_dialogs();
+                }
+                R::RunImageTask(bitmap) => {
+                    // Not a capture: the default tasks, placed around the cursor (pin, card), and
+                    // the last capture and any pending hotkey left as they were.
+                    let (w, h, c) = (bitmap.width() as i32, bitmap.height() as i32, wins::cursor_pos());
+                    let rect = Rect::new(c.x - w / 2, c.y - h / 2, w, h);
+                    let kept = (self.active_workflow.take(), self.forced_tasks.take(), self.last_capture.take(), self.last_capture_at.take(), self.last_capture_rect.take());
+                    self.deliver(Capture { bitmap, rect, app: String::new(), title: String::new() }, Instant::now());
+                    (self.active_workflow, self.forced_tasks, self.last_capture, self.last_capture_at, self.last_capture_rect) = kept;
+                }
                 R::BrowseActionProgram => {
                     if let Some(p) = wins::pick_file(self.owner_hwnd(), "Choose program", "All files", "*.*") {
                         if let Some(e) = self.dialogs.taskwin.actions.edit.as_mut() {

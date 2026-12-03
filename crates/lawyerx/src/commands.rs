@@ -6,6 +6,7 @@
 use crate::app::Action;
 use crate::menus::Entry;
 use crate::settings::Settings;
+use crate::toolwin::Tool;
 use lx_platform::{MonitorInfo, WindowInfo};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,6 +28,8 @@ pub enum Dialog {
     ImportShareX,
     /// One of ShareX's upload windows (crate::uploadwins).
     Upload(crate::uploadwins::Win),
+    /// One of ShareX's image tools (Image combiner, splitter, ...).
+    Tool(crate::toolwin::Tool),
 }
 
 /// A flag in "After capture tasks" or "After upload tasks" (ShareX's flag name), or Capture >
@@ -242,20 +245,20 @@ impl Builder {
             ]),
             ("Images", vec![
                 Self::soon("background-remover", "Background remover..."),
-                Self::soon("icon-converter", "Icon converter..."),
+                self.item("icon-converter", "Icon converter...", Cmd::Dialog(Dialog::Tool(Tool::IconConverter))),
                 Self::soon("image-beautifier", "Image beautifier..."),
-                Self::soon("combine", "Image combiner..."),
-                Self::soon("image-comparer", "Image comparer..."),
-                Self::soon("image-converter", "Image converter..."),
+                self.item("combine", "Image combiner...", Cmd::Dialog(Dialog::Tool(Tool::ImageCombiner))),
+                self.item("image-comparer", "Image comparer...", Cmd::Dialog(Dialog::Tool(Tool::ImageComparer))),
+                self.item("image-converter", "Image converter...", Cmd::Dialog(Dialog::Tool(Tool::ImageConverter))),
                 self.item("image-editor", "Image editor...", Cmd::OpenImageEditor),
                 Self::soon("magic-wand", "Image effects..."),
-                Self::soon("resize", "Image resizer..."),
-                Self::soon("split", "Image splitter..."),
-                Self::soon("image-thumbnailer", "Image thumbnailer..."),
+                self.item("resize", "Image resizer...", Cmd::Dialog(Dialog::Tool(Tool::ImageResizer))),
+                self.item("split", "Image splitter...", Cmd::Dialog(Dialog::Tool(Tool::ImageSplitter))),
+                self.item("image-thumbnailer", "Image thumbnailer...", Cmd::Dialog(Dialog::Tool(Tool::ImageThumbnailer))),
                 Self::soon("layers", "Photo editor..."),
                 Self::soon("pixel-editor", "Pixel editor..."),
                 Self::soon("eye", "Image viewer..."),
-                Self::soon("stamp", "Image watermark..."),
+                self.item("stamp", "Image watermark...", Cmd::Dialog(Dialog::Tool(Tool::ImageWatermark))),
             ]),
             ("Video", vec![
                 Self::soon("animated-gif-maker", "Animated GIF maker..."),
