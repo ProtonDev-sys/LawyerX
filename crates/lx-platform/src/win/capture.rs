@@ -468,4 +468,88 @@ mod bench {
             println!("  size: {} KB -> {} KB", old_len / 1024, new_len / 1024);
         }
     }
+
+    /// Does nudging the compositor make a new duplication's first real frame arrive
+    /// sooner? Alternates plain captures with captures that move a 1x1, alpha-1/255
+    /// window on the target monitor right after starting. Invisible; no input.
+    /// `cargo test -p lx-platform --release first_frame -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn first_frame() {
+        use windows::core::w;
+        use windows::Win32::Foundation::{COLORREF, HWND};
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        let mut gfx = Gfx::new().expect("graphics device");
+        gfx.refresh_outputs().unwrap();
+        let primary = gfx.outputs().iter().find(|o| o.info.primary).map(|o| o.info.rect).unwrap();
+        let hwnd = unsafe {
+            let class = w!("LawyerXNudgeProbe");
+            unsafe extern "system" fn proc(h: HWND, m: u32, w: windows::Win32::Foundation::WPARAM, l: windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::LRESULT {
+                DefWindowProcW(h, m, w, l)
+            }
+            let wc = WNDCLASSW { lpfnWndProc: Some(proc), lpszClassName: class, ..Default::default() };
+            RegisterClassW(&wc);
+            let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+            let h = CreateWindowExW(ex, class, w!(""), WS_POPUP, primary.x, primary.y, 1, 1, None, None, None, None).unwrap();
+            SetLayeredWindowAttributes(h, COLORREF(0), 1, LWA_ALPHA).unwrap();
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            h
+        };
+        let nudge = |k: i32| unsafe {
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), primary.x + (k & 1), primary.y, 1, 1, SWP_NOACTIVATE | SWP_NOSIZE);
+        };
+        let (mut plain, mut nudged) = (Vec::new(), Vec::new());
+        for k in 0..40 {
+            let with = k % 2 == 1;
+            std::thread::sleep(Duration::from_millis(60));
+            let t = Instant::now();
+            let mut job = CaptureJob::start_for(&mut gfx, Some(Rect::new(primary.x, primary.y, 1, 1)));
+            if with {
+                nudge(k);
+            }
+            let mut got = false;
+            while job.pending() {
+                if job.poll(&gfx).into_iter().any(|(_, f)| f.source == Source::DesktopDuplication) {
+                    got = true;
+                }
+            }
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            if got {
+                if with { nudged.push(ms) } else { plain.push(ms) }
+            }
+        }
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        stats("first real frame, plain", plain);
+        stats("first real frame, compositor nudged", nudged);
+    }
+
+    /// Other work on the hotkey path before the overlay shows.
+    /// `cargo test -p lx-platform --release hotkey_path -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn hotkey_path() {
+        let mut gfx = Gfx::new().expect("graphics device");
+        let (mut outs, mut wins, mut fg, mut cursor) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..30 {
+            let t = Instant::now();
+            gfx.refresh_outputs().unwrap();
+            outs.push(t.elapsed().as_secs_f64() * 1000.0);
+            let t = Instant::now();
+            let n = super::super::wins::list_windows().len();
+            wins.push(t.elapsed().as_secs_f64() * 1000.0);
+            assert!(n > 0);
+            let t = Instant::now();
+            let _ = super::super::wins::foreground_window();
+            fg.push(t.elapsed().as_secs_f64() * 1000.0);
+            let t = Instant::now();
+            let _ = super::super::wins::cursor_pos();
+            cursor.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        stats("refresh_outputs (display enumeration)", outs);
+        stats("list_windows (snap targets)", wins);
+        stats("foreground_window", fg);
+        stats("cursor_pos", cursor);
+    }
 }

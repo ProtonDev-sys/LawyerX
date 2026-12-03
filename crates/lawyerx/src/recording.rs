@@ -323,7 +323,7 @@ fn to_gif(done: &os::record::Finished, settings: &crate::settings::RecordingSett
     let result = (|| -> Result<(u64, (u32, u32)), String> {
         let mut encoder = GifEncoder::new(file, done.width, done.height, options).map_err(|e| e.to_string())?;
         let mut error = None;
-        let frames = os::video::decode(&done.path, fps, done.width, done.height, |bitmap, _| match encoder.frame(&bitmap) {
+        let frames = os::video::decode(&done.path, fps, done.width, done.height, |bitmap, _| match encoder.frame(bitmap) {
             Ok(()) => true,
             Err(e) => {
                 error = Some(e.to_string());

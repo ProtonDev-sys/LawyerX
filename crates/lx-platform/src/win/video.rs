@@ -30,13 +30,34 @@ impl Drop for Session {
 }
 
 /// Reads the picture size and row layout the reader currently delivers.
-unsafe fn layout(reader: &IMFSourceReader) -> Result<(u32, u32, i32), String> {
+unsafe fn layout(reader: &IMFSourceReader, nv12: bool) -> Result<(u32, u32, i32), String> {
     let actual = reader.GetCurrentMediaType(FIRST_VIDEO_STREAM).map_err(e("output type"))?;
     let packed = actual.GetUINT64(&MF_MT_FRAME_SIZE).map_err(e("frame size"))?;
     let (w, h) = ((packed >> 32) as u32, (packed & 0xFFFF_FFFF) as u32);
     // A negative default stride means rows are stored bottom-up.
-    let stride = actual.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or(w as i32 * 4);
+    let stride = actual.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or(if nv12 { w as i32 } else { w as i32 * 4 });
     Ok((w, h, stride))
+}
+
+/// A decoded frame: kept as NV12 until something needs its pixels.
+struct Picture {
+    raw: Vec<u8>,
+    pitch: usize,
+    y_len: usize,
+    w: usize,
+    h: usize,
+    bmp: Option<Bitmap>,
+}
+
+impl Picture {
+    fn bitmap(&mut self, matrix: lx_core::yuv::Matrix) -> &Bitmap {
+        let (raw, pitch, y_len, w, h) = (&self.raw, self.pitch, self.y_len, self.w, self.h);
+        self.bmp.get_or_insert_with(|| {
+            let mut b = Bitmap::new(w as u32, h as u32);
+            lx_core::yuv::nv12_to_bgra(&raw[..y_len], &raw[y_len..], pitch, w, h, matrix, b.bgra_mut());
+            b
+        })
+    }
 }
 
 fn e(what: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -47,7 +68,7 @@ fn e(what: &'static str) -> impl Fn(windows::core::Error) -> String {
 /// time from the start. Return `false` from `frame` to stop early. `width` and `height`
 /// are the picture size the file was recorded at; the decoder may pad to a multiple of
 /// 16, and that padding is cut off here.
-pub fn decode(path: &Path, fps: u32, width: u32, height: u32, mut frame: impl FnMut(Bitmap, Duration) -> bool) -> Result<u64, String> {
+pub fn decode(path: &Path, fps: u32, width: u32, height: u32, mut frame: impl FnMut(&Bitmap, Duration) -> bool) -> Result<u64, String> {
     if fps == 0 || width == 0 || height == 0 {
         return Err("invalid frame size or rate".into());
     }
@@ -56,26 +77,41 @@ pub fn decode(path: &Path, fps: u32, width: u32, height: u32, mut frame: impl Fn
         MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(e("MFStartup"))?;
         let _session = Session { com };
 
-        let mut attrs = None;
-        MFCreateAttributes(&mut attrs, 2).map_err(e("MFCreateAttributes"))?;
-        let attrs = attrs.ok_or("no attributes")?;
-        // Let the reader convert to RGB itself: decoders output NV12.
-        attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1).map_err(e("video processing"))?;
-        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs).map_err(e("open video"))?;
-        let _ = reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false);
-        reader.SetStreamSelection(FIRST_VIDEO_STREAM, true).map_err(e("select video"))?;
+        // The decoder's own NV12, converted here (yuv.rs): Media Foundation's RGB conversion
+        // took 520 of 617 ms for a 5 s 720p clip. RGB32 through its video processor remains
+        // the fallback for files whose decoder cannot give NV12.
+        let open = |subtype: &windows::core::GUID, processing: bool| -> Result<IMFSourceReader, String> {
+            let mut attrs = None;
+            MFCreateAttributes(&mut attrs, 2).map_err(e("MFCreateAttributes"))?;
+            let attrs = attrs.ok_or("no attributes")?;
+            attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, processing as u32).map_err(e("video processing"))?;
+            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs).map_err(e("open video"))?;
+            let _ = reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false);
+            reader.SetStreamSelection(FIRST_VIDEO_STREAM, true).map_err(e("select video"))?;
+            let wanted = MFCreateMediaType().map_err(e("MFCreateMediaType"))?;
+            wanted.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(e("major type"))?;
+            wanted.SetGUID(&MF_MT_SUBTYPE, subtype).map_err(e("subtype"))?;
+            reader.SetCurrentMediaType(FIRST_VIDEO_STREAM, None, &wanted).map_err(e("ask for the output format"))?;
+            Ok(reader)
+        };
+        let (reader, nv12) = match open(&MFVideoFormat_NV12, false) {
+            Ok(r) => (r, true),
+            Err(_) => (open(&MFVideoFormat_RGB32, true)?, false),
+        };
+        let matrix = {
+            let t = reader.GetCurrentMediaType(FIRST_VIDEO_STREAM).map_err(e("output type"))?;
+            lx_core::yuv::Matrix {
+                bt709: t.GetUINT32(&MF_MT_YUV_MATRIX).map(|m| m != MFVideoTransferMatrix_BT601.0 as u32).unwrap_or(true),
+                limited: t.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE).map(|r| r != MFNominalRange_0_255.0 as u32).unwrap_or(true),
+            }
+        };
 
-        let wanted = MFCreateMediaType().map_err(e("MFCreateMediaType"))?;
-        wanted.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(e("major type"))?;
-        wanted.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32).map_err(e("subtype"))?;
-        reader.SetCurrentMediaType(FIRST_VIDEO_STREAM, None, &wanted).map_err(e("ask for RGB32"))?;
-
-        let (mut coded_w, mut coded_h, mut stride) = layout(&reader)?;
+        let (mut coded_w, mut coded_h, mut stride) = layout(&reader, nv12)?;
 
         let step = 10_000_000i64 / fps as i64; // 100 ns units
         let mut next_out = 0i64;
         let mut emitted = 0u64;
-        let mut last: Option<Bitmap> = None;
+        let mut last: Option<Picture> = None;
         loop {
             let mut flags = 0u32;
             let mut timestamp = 0i64;
@@ -88,7 +124,7 @@ pub fn decode(path: &Path, fps: u32, width: u32, height: u32, mut frame: impl Fn
             }
             // Decoders may switch to padded (16-aligned) output once they start.
             if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
-                (coded_w, coded_h, stride) = layout(&reader)?;
+                (coded_w, coded_h, stride) = layout(&reader, nv12)?;
             }
             let (w, h) = (width.min(coded_w), height.min(coded_h));
             let Some(sample) = sample else { continue };
@@ -97,34 +133,54 @@ pub fn decode(path: &Path, fps: u32, width: u32, height: u32, mut frame: impl Fn
             let mut len = 0u32;
             buffer.Lock(&mut ptr, None, Some(&mut len)).map_err(e("lock frame"))?;
             let pitch = stride.unsigned_abs() as usize;
-            let mut bmp = Bitmap::new(w, h);
-            // Bottom-up rows are read from the end of the coded picture, so all of it must be there.
-            let needed = pitch * if stride < 0 { coded_h as usize } else { h as usize };
-            if pitch >= w as usize * 4 && (len as usize) >= needed {
-                let row = w as usize * 4;
-                for y in 0..h as usize {
-                    let src_row = if stride < 0 { coded_h as usize - 1 - y } else { y };
-                    std::ptr::copy_nonoverlapping(ptr.add(src_row * pitch), bmp.bgra_mut().as_mut_ptr().add(y * row), row);
+            let mut cur = Picture { raw: Vec::new(), pitch, y_len: 0, w: w as usize, h: h as usize, bmp: None };
+            if nv12 {
+                // Keep the NV12 bytes (a plain copy); convert only if this frame is shown.
+                // Y plane of `coded_h` rows, then interleaved chroma at half height.
+                let (wu, hu) = (w as usize, h as usize);
+                let y_len = pitch * coded_h as usize;
+                let needed = y_len + pitch * (hu.div_ceil(2) - 1) + wu.div_ceil(2) * 2;
+                if pitch >= wu && (len as usize) >= needed {
+                    cur.raw = std::slice::from_raw_parts(ptr, needed).to_vec();
+                    cur.y_len = y_len;
+                } else {
+                    cur.bmp = Some(Bitmap::new(w, h));
                 }
+            } else {
+                let mut bmp = Bitmap::new(w, h);
+                // Bottom-up rows are read from the end of the coded picture, so all of it must be there.
+                let needed = pitch * if stride < 0 { coded_h as usize } else { h as usize };
+                if pitch >= w as usize * 4 && (len as usize) >= needed {
+                    let row = w as usize * 4;
+                    let dst = bmp.bgra_mut();
+                    for y in 0..h as usize {
+                        let src_row = if stride < 0 { coded_h as usize - 1 - y } else { y };
+                        // RGB32 leaves the fourth byte undefined: copy and make opaque in one pass.
+                        lx_core::bitmap::copy_opaque(&mut dst[y * row..(y + 1) * row], std::slice::from_raw_parts(ptr.add(src_row * pitch), row));
+                    }
+                }
+                cur.bmp = Some(bmp);
             }
             let _ = buffer.Unlock();
-            // RGB32 leaves the fourth byte undefined.
-            bmp.make_opaque();
 
-            // Resample to the requested rate: repeat or skip decoded frames as needed.
+            // Resample to the requested rate: repeat or skip decoded frames as needed. The
+            // frame is lent, never copied, and converted at most once.
             while next_out <= timestamp {
-                let out = if next_out + step <= timestamp { last.clone().unwrap_or_else(|| bmp.clone()) } else { bmp.clone() };
+                let out = match last.as_mut() {
+                    Some(prev) if next_out + step <= timestamp => prev.bitmap(matrix),
+                    _ => cur.bitmap(matrix),
+                };
                 if !frame(out, Duration::from_nanos(next_out as u64 * 100)) {
                     return Ok(emitted + 1);
                 }
                 emitted += 1;
                 next_out += step;
             }
-            last = Some(bmp);
+            last = Some(cur);
         }
         // Make sure the final picture is shown for its share of time.
-        if let Some(b) = last {
-            if emitted == 0 && frame(b, Duration::ZERO) {
+        if let Some(mut b) = last {
+            if emitted == 0 && frame(b.bitmap(matrix), Duration::ZERO) {
                 emitted = 1;
             }
         }
@@ -150,7 +206,7 @@ mod tests {
         let mut first = None;
         let n = decode(&path, 15, 640, 360, |b, _| {
             if first.is_none() {
-                first = Some(b);
+                first = Some(b.clone());
             }
             frames += 1;
             true
@@ -174,7 +230,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let clip = dir.join("clip.mp4");
         let made = std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=1000x562:rate=30", "-t", "1", "-pix_fmt", "yuv420p", "-c:v", "libx264"])
+            // Tagged BT.709, as LawyerX's recorder writes, so both decoders use the same matrix.
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=1000x562:rate=30", "-t", "1", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-c:v", "libx264"])
             .arg(&clip)
             .status();
         if !matches!(made, Ok(s) if s.success()) {
@@ -183,7 +240,7 @@ mod tests {
         }
         let mut first = None;
         let n = decode(&clip, 10, 1000, 562, |b, _| {
-            first.get_or_insert(b);
+            first.get_or_insert_with(|| b.clone());
             true
         })
         .unwrap();
@@ -194,7 +251,7 @@ mod tests {
         let raw = std::process::Command::new("ffmpeg")
             .args(["-v", "error", "-i"])
             .arg(&clip)
-            .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "bgra", "-"])
+            .args(["-frames:v", "1", "-vf", "scale=in_color_matrix=bt709:in_range=tv", "-f", "rawvideo", "-pix_fmt", "bgra", "-"])
             .output()
             .unwrap()
             .stdout;
@@ -214,7 +271,89 @@ mod tests {
             }
         }
         let mean = total as f64 / count as f64;
-        assert!(mean < 6.0, "mean difference {mean:.1} from ffmpeg's decode: rows are misaligned");
+        assert!(mean < 3.0, "mean difference {mean:.1} from ffmpeg's decode: rows misaligned or wrong colour matrix");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// GIF conversion as the app runs it: decode the MP4, encode the GIF. A 5 s 1280x720
+    /// clip of moving test content made by ffmpeg (no screen involved).
+    /// `cargo test -p lx-platform --release gif_conversion -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn gif_conversion() {
+        let dir = std::env::temp_dir().join(format!("lx-gif-bench-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("clip.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30", "-t", "5", "-pix_fmt", "yuv420p", "-c:v", "libx264"])
+            .arg(&clip)
+            .status();
+        if !matches!(made, Ok(s) if s.success()) {
+            eprintln!("skipped: ffmpeg not available");
+            return;
+        }
+        for _ in 0..2 {
+            let t = std::time::Instant::now();
+            let n = decode(&clip, 15, 1280, 720, |_, _| true).unwrap();
+            let decode_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let t = std::time::Instant::now();
+            let opts = lx_core::gifenc::GifOptions { fps: 15, max_width: Some(960), repeat: true };
+            let mut enc = lx_core::gifenc::GifEncoder::new(Vec::new(), 1280, 720, opts).unwrap();
+            decode(&clip, 15, 1280, 720, |b, _| enc.frame(b).is_ok()).unwrap();
+            let gif = enc.finish().unwrap();
+            println!("5 s 1280x720 clip at 15 fps: {n} frames; decode only {decode_ms:.0} ms; decode + GIF (960 wide) {:.0} ms, {} KB", t.elapsed().as_secs_f64() * 1000.0, gif.len() / 1024);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Where decoding time goes: the same clip read as native NV12 (no colour conversion
+    /// by Media Foundation) against RGB32 through its video processor.
+    #[test]
+    #[ignore]
+    fn decode_formats() {
+        let dir = std::env::temp_dir().join(format!("lx-decode-bench-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("clip.mp4");
+        let ok = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30", "-t", "5", "-pix_fmt", "yuv420p", "-c:v", "libx264"])
+            .arg(&clip)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ok {
+            return;
+        }
+        for (name, subtype, processing) in [("NV12, no processing", MFVideoFormat_NV12, false), ("RGB32 via video processor", MFVideoFormat_RGB32, true)] {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                MFStartup(MF_VERSION, MFSTARTUP_FULL).unwrap();
+                let mut attrs = None;
+                MFCreateAttributes(&mut attrs, 2).unwrap();
+                let attrs = attrs.unwrap();
+                attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, processing as u32).unwrap();
+                let reader = MFCreateSourceReaderFromURL(&HSTRING::from(clip.as_os_str()), &attrs).unwrap();
+                let wanted = MFCreateMediaType().unwrap();
+                wanted.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).unwrap();
+                wanted.SetGUID(&MF_MT_SUBTYPE, &subtype).unwrap();
+                reader.SetCurrentMediaType(FIRST_VIDEO_STREAM, None, &wanted).unwrap();
+                let t = std::time::Instant::now();
+                let mut n = 0;
+                loop {
+                    let mut flags = 0u32;
+                    let mut sample: Option<IMFSample> = None;
+                    reader.ReadSample(FIRST_VIDEO_STREAM, 0, None, Some(&mut flags), None, Some(&mut sample)).unwrap();
+                    if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                        break;
+                    }
+                    if sample.is_some() {
+                        n += 1;
+                    }
+                }
+                println!("{name}: {n} frames in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+                drop(reader);
+                let _ = MFShutdown();
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

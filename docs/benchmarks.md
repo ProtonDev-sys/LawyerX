@@ -119,6 +119,31 @@ anything, pessimistic).
 | One 2560x1440 monitor | 23.76 ms | 6.79 ms (3.5x) | same (2.4 MB) |
 | All three monitors, 7680x1440 | 63.69 ms | 13.25 ms (4.8x) | same (5.8 MB) |
 
+### GIF conversion (headless)
+
+Decoding the recording and encoding the GIF, as after Ctrl+Shift+PrtSc. 2026-12-03, other work
+running on the machine.
+
+| What | Before | After |
+|---|---|---|
+| 5 s 1280x720 test clip (ffmpeg `testsrc2`, constant motion), 15 fps, 960 wide: decode + GIF | 1229-1664 ms | 737-762 ms, byte-identical GIF |
+| Decoding alone, same clip | 844-924 ms | 326-385 ms |
+| GIF encoding, 60 frames 1280x720 mostly full-frame changes (`clip_speed_one_core_vs_all`) | 1592 ms on one core | 385 ms on all cores (4.1x), byte-identical |
+
+Where decode time went (`decode_formats`): reading the clip as the decoder's own NV12 took 93-117
+ms; Media Foundation's RGB32 conversion added 520-670 ms. LawyerX now converts NV12 itself (0.78
+ms per 720p frame across cores, `yuv_speed`), only for frames the GIF uses. GIF frames are
+palettised and LZW-compressed in parallel batches; the change detection stays in order.
+
+### Hotkey path, other work (`hotkey_path`, `first_frame`)
+
+| Step | Median |
+|---|---|
+| First real duplication frame after starting | 6.65 ms (one 165 Hz refresh) |
+| Same, with the compositor nudged by a 1x1 window move | 6.85 ms: no gain, idea dropped |
+| Display enumeration (cached) | 0.00 ms |
+| Listing windows for click-to-snap | 0.51 ms |
+
 ### Command-line capture (`lx capture`, nothing on screen)
 
 A new process each time, so creating the graphics device is included.

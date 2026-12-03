@@ -94,7 +94,24 @@ pub struct GifEncoder<W: Write> {
     frames_in: u64,
     /// Total delay written so far, in centiseconds.
     written_cs: u64,
+    /// Frames decided but not yet compressed. They are palettised and LZW-compressed in
+    /// parallel, a batch at a time, then written in order.
+    batch: Vec<Job>,
+    batch_bytes: usize,
+    /// Upper bound on worker threads (tests compare one against many).
+    max_threads: usize,
+    /// Time spent compressing batches, for benchmarks.
+    flush_time: std::time::Duration,
 }
+
+/// One frame to write: changed pixels to palettise and compress, or a delay-only frame.
+enum Job {
+    Image { px: Vec<u32>, same: Vec<bool>, x: u16, y: u16, w: u16, h: u16, delay: u16 },
+    Hold(u16),
+}
+
+/// Pixels held in a batch before it is compressed (bounds memory on large recordings).
+const BATCH_BYTES: usize = 48 << 20;
 
 impl<W: Write> GifEncoder<W> {
     pub fn new(out: W, width: u32, height: u32, options: GifOptions) -> Result<Self, GifError> {
@@ -130,6 +147,10 @@ impl<W: Write> GifEncoder<W> {
             pending: None,
             frames_in: 0,
             written_cs: 0,
+            batch: Vec::new(),
+            batch_bytes: 0,
+            max_threads: 16,
+            flush_time: std::time::Duration::ZERO,
         })
     }
 
@@ -169,6 +190,7 @@ impl<W: Write> GifEncoder<W> {
         };
         let delay = (self.clock_cs(self.frames_in) - self.written_cs).max(MIN_DELAY_CS);
         self.store(&last, delay)?;
+        self.flush_batch()?;
         Ok(self.enc.into_inner()?)
     }
 
@@ -195,21 +217,8 @@ impl<W: Write> GifEncoder<W> {
                     px.extend_from_slice(a);
                     same.extend(a.iter().zip(b).map(|(p, q)| self.stored_any && p == q));
                 }
-                let (palette, buffer, transparent) = index_pixels(&px, &same);
-                let frame = gif::Frame {
-                    delay: first_delay,
-                    dispose: gif::DisposalMethod::Keep,
-                    transparent,
-                    left: x as u16,
-                    top: y as u16,
-                    width: rw as u16,
-                    height: rh as u16,
-                    palette: Some(palette),
-                    buffer: buffer.into(),
-                    ..Default::default()
-                };
-                self.enc.write_frame(&frame)?;
-                for row in y..y + rh {
+                self.batch_bytes += px.len() * 5;
+                self.batch.push(Job::Image { px, same, x: x as u16, y: y as u16, w: rw as u16, h: rh as u16, delay: first_delay });                for row in y..y + rh {
                     self.canvas[row * w + x..row * w + x + rw]
                         .copy_from_slice(&img[row * w + x..row * w + x + rw]);
                 }
@@ -227,25 +236,78 @@ impl<W: Write> GifEncoder<W> {
         }
         self.stored_any = true;
         self.written_cs += delay_cs;
-        Ok(())
+        self.maybe_flush()
     }
 
     /// A 1x1 fully transparent frame: changes nothing, only carries a delay.
     fn write_hold(&mut self, delay: u16) -> Result<(), GifError> {
-        let frame = gif::Frame {
-            delay,
-            dispose: gif::DisposalMethod::Keep,
-            transparent: Some(0),
-            width: 1,
-            height: 1,
-            palette: Some(vec![0, 0, 0, 0, 0, 0]),
-            buffer: vec![0u8].into(),
-            ..Default::default()
-        };
-        self.enc.write_frame(&frame)?;
+        self.batch.push(Job::Hold(delay));
         Ok(())
     }
-}
+
+    /// Compresses the batch on every core and writes it in order, once it is big enough.
+    fn maybe_flush(&mut self) -> Result<(), GifError> {
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        // Several jobs per worker, so the slowest frame of a batch leaves few cores idle.
+        if self.batch_bytes >= BATCH_BYTES || self.batch.len() >= cores * 4 {
+            self.flush_batch()?;
+        }
+        Ok(())
+    }
+
+    fn flush_batch(&mut self) -> Result<(), GifError> {
+        let started = std::time::Instant::now();
+        let r = self.flush_batch_inner();
+        self.flush_time += started.elapsed();
+        r
+    }
+
+    fn flush_batch_inner(&mut self) -> Result<(), GifError> {
+        let jobs = std::mem::take(&mut self.batch);
+        self.batch_bytes = 0;
+        if jobs.is_empty() {
+            return Ok(());
+        }
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(self.max_threads);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let encode = |job: &Job| -> gif::Frame<'static> {
+            let mut frame = match job {
+                Job::Image { px, same, x, y, w, h, delay } => {
+                    let (palette, buffer, transparent) = index_pixels(px, same);
+                    gif::Frame { delay: *delay, dispose: gif::DisposalMethod::Keep, transparent, left: *x, top: *y, width: *w, height: *h, palette: Some(palette), buffer: buffer.into(), ..Default::default() }
+                }
+                Job::Hold(delay) => gif::Frame { delay: *delay, dispose: gif::DisposalMethod::Keep, transparent: Some(0), width: 1, height: 1, palette: Some(vec![0, 0, 0, 0, 0, 0]), buffer: vec![0u8].into(), ..Default::default() },
+            };
+            frame.make_lzw_pre_encoded();
+            frame
+        };
+        let workers = cores.min(jobs.len());
+        let mut frames: Vec<(usize, gif::Frame<'static>)> = if workers <= 1 {
+            jobs.iter().enumerate().map(|(i, j)| (i, encode(j))).collect()
+        } else {
+            std::thread::scope(|s| {
+                let handles: Vec<_> = (0..workers)
+                    .map(|_| {
+                        s.spawn(|| {
+                            let mut done = Vec::new();
+                            loop {
+                                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let Some(job) = jobs.get(i) else { break };
+                                done.push((i, encode(job)));
+                            }
+                            done
+                        })
+                    })
+                    .collect();
+                handles.into_iter().flat_map(|h| h.join().expect("GIF frame encoder panicked")).collect()
+            })
+        };
+        frames.sort_by_key(|(i, _)| *i);
+        for (_, f) in &frames {
+            self.enc.write_lzw_pre_encoded_frame(f)?;
+        }
+        Ok(())
+    }}
 
 fn scaled_size(w: u32, h: u32, max_w: Option<u32>) -> (u32, u32) {
     match max_w {
@@ -262,9 +324,9 @@ fn scaled_size(w: u32, h: u32, max_w: Option<u32>) -> (u32, u32) {
 fn downscale(b: &Bitmap, ow: u32, oh: u32) -> Vec<u32> {
     let (iw, ih) = (b.width() as usize, b.height() as usize);
     let src = b.bgra();
-    let pack = |p: &[u8]| (p[2] as u32) << 16 | (p[1] as u32) << 8 | p[0] as u32;
     if (ow as usize, oh as usize) == (iw, ih) {
-        return src.chunks_exact(4).map(pack).collect();
+        // A BGRA pixel read little-endian is 0xAARRGGBB: dropping alpha is the packing.
+        return src.chunks_exact(4).map(|p| u32::from_le_bytes([p[0], p[1], p[2], p[3]]) & 0x00FF_FFFF).collect();
     }
     let (ow, oh) = (ow as usize, oh as usize);
     let span = |i: usize, n_in: usize, n_out: usize| {
@@ -315,13 +377,34 @@ fn changed_rect(a: &[u32], b: &[u32], w: usize, h: usize) -> Option<(usize, usiz
     Some((left, top, right - left + 1, bottom - top + 1))
 }
 
+/// Hashes 24-bit colour keys with one multiply (Fibonacci hashing). The default hasher is
+/// built to resist hostile keys, which costs several times more and buys nothing here.
+#[derive(Default, Clone, Copy)]
+struct ColorHasher(u64);
+
+impl std::hash::Hasher for ColorHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+    }
+    fn write_u32(&mut self, v: u32) {
+        self.0 = (v as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+type ColorMap = HashMap<u32, u8, std::hash::BuildHasherDefault<ColorHasher>>;
+
 /// Builds a palette for `px` and maps it. Pixels with `same[i]` become the transparent index.
 /// Returns (RGB palette, indices, transparent index).
 fn index_pixels(px: &[u32], same: &[bool]) -> (Vec<u8>, Vec<u8>, Option<u8>) {
     let any_same = same.iter().any(|&s| s);
     // Exact palette when the changed pixels have at most 255 colours (one slot is kept for
     // transparency).
-    let mut exact: HashMap<u32, u8> = HashMap::new();
+    let mut exact = ColorMap::default();
     let mut fits = true;
     for (&p, &s) in px.iter().zip(same) {
         if s || exact.contains_key(&p) {
@@ -354,7 +437,7 @@ fn index_pixels(px: &[u32], same: &[bool]) -> (Vec<u8>, Vec<u8>, Option<u8>) {
         let nq = color_quant::NeuQuant::new(10, 255, &rgba);
         palette = nq.color_map_rgb();
         // Screen content repeats colours; caching the nearest-colour search is a large win.
-        let mut cache: HashMap<u32, u8> = HashMap::new();
+        let mut cache = ColorMap::default();
         map = Box::new(move |p| {
             *cache.entry(p).or_insert_with(|| {
                 nq.index_of(&[(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]) as u8
@@ -674,5 +757,46 @@ mod tests {
             n,
             out.len()
         );
+    }
+
+    /// A whole clip, one core against all: 60 frames of 1280x720 where most frames change
+    /// everywhere (a scroll, a photo moving), the case that made GIF conversion slow.
+    #[test]
+    fn clip_speed_one_core_vs_all() {
+        let bg = screen(1280, 720);
+        let frames: Vec<Bitmap> = (0..60u32)
+            .map(|i| {
+                let mut f = Bitmap::new(1280, 720);
+                f.blit(&bg, 0, -(i as i32 * 7));
+                for y in 200..420u32 {
+                    for x in (100 + i * 9)..(500 + i * 9) {
+                        f.set_pixel(x, y, [(x * 3 + y + i) as u8, (y * 5) as u8, (x ^ y) as u8, 255]);
+                    }
+                }
+                f
+            })
+            .collect();
+        let run = |threads: usize| {
+            let t = Instant::now();
+            let mut e = GifEncoder::new(Vec::new(), 1280, 720, opts(15)).unwrap();
+            e.max_threads = threads;
+            for f in &frames {
+                e.frame(f).unwrap();
+            }
+            let before_finish = e.flush_time;
+            let mut flush = before_finish;
+            let out = {
+                let started = Instant::now();
+                let o = e.finish().unwrap();
+                flush += started.elapsed();
+                o
+            };
+            println!("  threads {threads}: total {:.0} ms, of which compressing batches about {:.0} ms", t.elapsed().as_secs_f64() * 1000.0, flush.as_secs_f64() * 1000.0);
+            (t.elapsed().as_secs_f64() * 1000.0, out)
+        };
+        let (one, a) = run(1);
+        let (all, b) = run(16);
+        assert_eq!(a, b, "parallel output must be byte-identical");
+        println!("60-frame 1280x720 clip: one core {one:.0} ms, all cores {all:.0} ms ({:.1}x), {} KB", one / all, a.len() / 1024);
     }
 }
