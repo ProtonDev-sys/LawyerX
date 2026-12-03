@@ -86,6 +86,7 @@ const COMMANDS: &[CommandInfo] = &[
     CommandInfo { command: Command::Cmd(Cmd::Dialog(Dialog::TaskSettings)), icon: "sliders", title: "Task settings", keywords: "after capture format jpeg naming beautify" },
     CommandInfo { command: Command::Cmd(Cmd::Dialog(Dialog::ApplicationSettings)), icon: "settings", title: "Application settings", keywords: "preferences options theme startup explorer" },
     CommandInfo { command: Command::Cmd(Cmd::Dialog(Dialog::CustomUploaders)), icon: "custom-uploader-settings", title: "Custom uploader settings", keywords: "sxcu destination upload" },
+    CommandInfo { command: Command::Cmd(Cmd::Dialog(Dialog::ImportShareX)), icon: "download", title: "Import from ShareX", keywords: "sharex migrate move switch hotkeys settings history uploaders" },
     CommandInfo { command: Command::Cmd(Cmd::ScreenshotsFolder), icon: "screenshots-folder", title: "Screenshots folder", keywords: "files explorer directory open" },
     CommandInfo { command: Command::Cmd(Cmd::OpenMain), icon: "camera", title: "Open main window", keywords: "show window" },
     CommandInfo { command: Command::Cmd(Cmd::Exit), icon: "exit", title: "Exit", keywords: "quit close stop" },

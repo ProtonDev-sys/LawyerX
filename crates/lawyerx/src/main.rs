@@ -12,6 +12,7 @@ mod commands;
 mod dialogs;
 mod editor;
 mod gfx;
+mod hotkeys;
 mod icons;
 mod logger;
 mod logo;
@@ -25,6 +26,7 @@ mod pipeline;
 mod recbar;
 mod services;
 mod settings;
+mod sharex;
 #[cfg(test)]
 mod shots;
 mod theme;

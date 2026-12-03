@@ -7,6 +7,7 @@ pub mod gfx;
 pub mod image;
 pub mod install;
 pub mod ipc;
+pub mod keyrec;
 pub mod ocr;
 #[cfg(feature = "record")]
 pub mod record;

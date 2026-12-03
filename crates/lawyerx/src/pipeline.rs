@@ -28,14 +28,71 @@ pub const DEFAULT_PATTERN: &str = "LawyerX %y-%mo-%d %h.%mi.%s";
 
 /// Expands a ShareX-style file name pattern and adds the extension:
 /// `%y` year, `%yy` two-digit year, `%mo` month, `%d` day, `%h` hour, `%mi` minute,
-/// `%s` second, `%ms` millisecond, `%pn` process name, `%t` window title, `%rn` four random
-/// digits, `%%` a percent sign. Characters Windows does not allow in names are replaced, and
-/// the name is kept to 120 characters.
+/// `%s` second, `%ms` millisecond, `%pn` process name, `%t` window title, `%unix` seconds
+/// since 1970, `%guid` a random GUID, `%%` a percent sign; and, as in ShareX, random
+/// characters with an optional count: `%ra{10}` ten letters and digits, `%rx{8}` hex
+/// digits, `%rn{6}` digits (`%rn` alone gives four). Characters Windows does not allow in
+/// names are replaced, and the name is kept to 120 characters.
 pub fn name_from_pattern(pattern: &str, now: chrono::DateTime<chrono::Local>, app: &str, title: &str, ext: &str) -> String {
     let pattern = if pattern.trim().is_empty() { DEFAULT_PATTERN } else { pattern };
     let process = app.rsplit(['\\', '/']).next().unwrap_or(app);
     let process = process.strip_suffix(".exe").or_else(|| process.strip_suffix(".EXE")).unwrap_or(process);
     let random = (now.timestamp_subsec_nanos() ^ std::process::id().wrapping_mul(2_654_435_761)) % 10_000;
+    // Random characters for %ra, %rx, %rn{n} and %guid (xorshift; names, not secrets).
+    let mut seed = (now.timestamp_nanos_opt().unwrap_or(0) as u64) ^ ((std::process::id() as u64) << 32) ^ 0x9E37_79B9_7F4A_7C15;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let mut random_chars = |set: &[u8], n: usize| -> String { (0..n).map(|_| set[(next() % set.len() as u64) as usize] as char).collect() };
+    const ALNUM: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    const HEX: &[u8] = b"0123456789abcdef";
+    const DIGITS: &[u8] = b"0123456789";
+    // ShareX's random tokens with a count in braces first: %ra{10}.
+    let mut expanded = String::new();
+    let mut rest = pattern;
+    while let Some(i) = rest.find('%') {
+        expanded.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        let random_token = [("%ra", ALNUM), ("%rx", HEX), ("%rn", DIGITS)].into_iter().find(|(t, _)| tail.starts_with(t));
+        let counted = random_token.and_then(|(t, set)| {
+            let after = &tail[t.len()..];
+            let close = after.strip_prefix('{')?.find('}')?;
+            let n: usize = after[1..1 + close].trim().parse().ok()?;
+            Some((set, n.min(64), t.len() + close + 2))
+        });
+        match (random_token, counted) {
+            (_, Some((set, n, used))) => {
+                expanded.push_str(&random_chars(set, n));
+                rest = &tail[used..];
+            }
+            (Some(("%ra", set)), None) | (Some(("%rx", set)), None) => {
+                expanded.push_str(&random_chars(set, 1));
+                rest = &tail[3..];
+            }
+            _ if tail.starts_with("%guid") => {
+                let h = random_chars(HEX, 32);
+                expanded.push_str(&format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]));
+                rest = &tail[5..];
+            }
+            _ if tail.starts_with("%unix") => {
+                expanded.push_str(&now.timestamp().to_string());
+                rest = &tail[5..];
+            }
+            _ if tail.starts_with("%%") => {
+                expanded.push_str("%%");
+                rest = &tail[2..];
+            }
+            _ => {
+                expanded.push('%');
+                rest = &tail[1..];
+            }
+        }
+    }
+    expanded.push_str(rest);
+    let pattern = expanded.as_str();
     // Longest tokens first, so %ms is not read as %m + s, nor %yy as %y + y.
     let tokens: [(&str, String); 12] = [
         ("%%", "%".into()),
@@ -121,6 +178,16 @@ mod tests {
         assert_eq!(name_from_pattern("CONTRACT", t, "", "", "png"), "CONTRACT.png");
         let long = name_from_pattern(&"x".repeat(300), t, "", "", "png");
         assert_eq!(long.len(), 124);
+        // ShareX's random tokens, with and without a count.
+        let ra = name_from_pattern("%ra{10}", t, "", "", "png");
+        assert!(ra.len() == 14 && ra[..10].chars().all(|c| c.is_ascii_alphanumeric()), "{ra}");
+        let rx = name_from_pattern("x%rx{8}y", t, "", "", "png");
+        assert!(rx.starts_with('x') && rx[1..9].chars().all(|c| c.is_ascii_hexdigit()) && &rx[9..] == "y.png", "{rx}");
+        assert_eq!(name_from_pattern("%rn{6}", t, "", "", "png").len(), 10);
+        assert_eq!(name_from_pattern("%rn", t, "", "", "png").len(), 8, "%rn alone stays four digits");
+        assert_eq!(name_from_pattern("%unix", t, "", "", "png"), format!("{}.png", t.timestamp()));
+        assert_eq!(name_from_pattern("%guid", t, "", "", "png").len(), 36 + 4);
+        assert_eq!(name_from_pattern("50%% %ra{x}", t, "", "", "png").len(), "50% ".len() + 1 + "{x}".len() + 4, "a bad count leaves one random character and the text");
     }
 
     #[test]

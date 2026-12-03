@@ -28,19 +28,21 @@ pub fn title(d: Dialog) -> &'static str {
         Dialog::History => "LawyerX - History",
         Dialog::ImageHistory => "LawyerX - Image history",
         Dialog::About => "LawyerX - About",
+        Dialog::ImportShareX => "LawyerX - Import from ShareX",
     }
 }
 
 /// Window size in points, close to ShareX's own.
 pub fn size(d: Dialog) -> (f32, f32) {
     match d {
-        Dialog::HotkeySettings => (640.0, 480.0),
+        Dialog::HotkeySettings => (760.0, 500.0),
         Dialog::ApplicationSettings => (760.0, 440.0),
         Dialog::TaskSettings => (820.0, 520.0),
         Dialog::CustomUploaders => (680.0, 420.0),
         Dialog::History => (900.0, 560.0),
         Dialog::ImageHistory => (960.0, 620.0),
         Dialog::About => (460.0, 340.0),
+        Dialog::ImportShareX => (640.0, 600.0),
     }
 }
 
@@ -65,6 +67,17 @@ pub struct Dialogs {
     pub requests: Vec<Request>,
     pub hotkey_errors: HashMap<Action, String>,
     pub recording: Option<Action>,
+    /// Modifiers held while recording ("Ctrl + Shift"), shown on the button.
+    pub recording_held: String,
+    /// Why the last key pressed was not taken, or what "Find free keys" chose.
+    pub recording_note: Option<String>,
+    /// ShareX is running, so it likely holds keys LawyerX could not register.
+    pub sharex_running: bool,
+    /// The ShareX setup offered for import (read when that window opens).
+    sharex: Option<crate::sharex::Found>,
+    sharex_loaded: bool,
+    /// What the last import did (or is doing).
+    pub import_note: Option<String>,
     pub autostart: bool,
     /// Explorer's right-click entries are installed.
     pub explorer_menu: bool,
@@ -82,6 +95,15 @@ pub struct Dialogs {
     selected_uploader: Option<usize>,
     /// The right-click menu of a History or Image history item, while open.
     history_menu: Option<(crate::menus::Popup, Vec<HistAct>)>,
+}
+
+/// What an item of a hotkey's right-click menu does.
+#[derive(Clone, Copy)]
+enum HotkeyMenu {
+    Record,
+    FindFree,
+    Clear,
+    Default,
 }
 
 /// What an item of the history menu does.
@@ -190,6 +212,12 @@ impl Dialogs {
             requests: Vec::new(),
             hotkey_errors: HashMap::new(),
             recording: None,
+            recording_held: String::new(),
+            recording_note: None,
+            sharex_running: false,
+            sharex: None,
+            sharex_loaded: false,
+            import_note: None,
             autostart: false,
             explorer_menu: false,
             notice: None,
@@ -243,6 +271,11 @@ impl Dialogs {
             Dialog::History => self.history = Search { focus: true, ..Default::default() },
             Dialog::ApplicationSettings => self.confirm_clear = false,
             Dialog::CustomUploaders => self.notice = None,
+            Dialog::ImportShareX => {
+                self.sharex = None;
+                self.sharex_loaded = false;
+                self.import_note = None;
+            }
             _ => {}
         }
     }
@@ -268,15 +301,22 @@ impl Dialogs {
             Dialog::History => self.history(ui, full, &p, false),
             Dialog::ImageHistory => self.history(ui, full, &p, true),
             Dialog::About => self.about(ui, full, &p),
+            Dialog::ImportShareX => self.import_sharex(ui, full, s, &p),
         }
     }
 
     // ---- Hotkey settings ----
 
-    fn hotkey_button(ui: &mut egui::Ui, p: &Palette, rect: ERect, current: &str, recording: bool, error: Option<&String>, id: Id) -> bool {
+    /// The hotkey cell: status icon and keys, or the keys being held while recording.
+    /// Returns the cell's response (click to record, right-click for more) and whether its
+    /// "Fix" button was clicked.
+    #[allow(clippy::too_many_arguments)]
+    fn hotkey_button(ui: &mut egui::Ui, p: &Palette, rect: ERect, current: &str, recording: bool, held: &str, error: Option<&String>, id: Id) -> (egui::Response, bool) {
+        let fix_rect = ERect::from_min_max(pos2(rect.max.x - 44.0, rect.min.y + 3.0), pos2(rect.max.x - 4.0, rect.max.y - 3.0));
+        let show_fix = error.is_some() && !recording;
         let r = ui.interact(rect, id, Sense::click());
         ui.painter().rect_filled(rect, CornerRadius::same(2), if r.hovered() || recording { p.bg3 } else { p.bg2 });
-        ui.painter().rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.0, if recording { theme::ACCENT } else { p.line_strong }), StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.0, if recording { theme::ACCENT } else if error.is_some() { p.danger } else { p.line_strong }), StrokeKind::Inside);
         let status = if recording {
             "circle-dot"
         } else if current.is_empty() {
@@ -287,17 +327,31 @@ impl Dialogs {
             "circle-check"
         };
         icons::paint(ui.painter(), status, ERect::from_min_size(rect.min, vec2(26.0, rect.height())), 16.0, false);
-        let text = if recording { "Press a hotkey...".to_string() } else if current.is_empty() { "None".to_string() } else { widgets::pretty_keys(current).join(" + ") };
-        ui.painter().text(rect.center() + vec2(8.0, 0.0), Align2::CENTER_CENTER, text, theme::ui(13.0), if current.is_empty() && !recording { p.dim } else { p.text });
-        let tip = match (recording, error) {
-            (true, _) => "Press the keys; Esc cancels".to_string(),
-            (false, Some(e)) => format!("Registration failed: {e}"),
-            (false, None) if current.is_empty() => "Not configured".into(),
-            _ => "Registered".into(),
+        let text = if recording {
+            if held.is_empty() { "Press the new keys...".to_string() } else { format!("{held} + ...") }
+        } else if current.is_empty() {
+            "None".to_string()
+        } else {
+            widgets::pretty_keys(current).join(" + ")
         };
-        let clicked = r.clicked();
-        r.on_hover_text(tip);
-        clicked
+        let centre = if show_fix { pos2((rect.min.x + 26.0 + fix_rect.min.x) / 2.0, rect.center().y) } else { rect.center() + vec2(8.0, 0.0) };
+        ui.painter().text(centre, Align2::CENTER_CENTER, text, theme::ui(13.0), if current.is_empty() && !recording { p.dim } else { p.text });
+        let tip = match (recording, error) {
+            (true, _) => "Hold Ctrl, Alt, Shift or Win and press a key. Esc cancels, Backspace clears.".to_string(),
+            (false, Some(e)) => format!("{e}\n\nClick to choose other keys, or right-click for more."),
+            (false, None) if current.is_empty() => "No keys. Click to set some.".into(),
+            _ => "Working. Click to change, right-click for more.".into(),
+        };
+        let r = r.on_hover_text(tip);
+        let mut fix = false;
+        if show_fix {
+            let fr = ui.interact(fix_rect, id.with("fix"), Sense::click());
+            ui.painter().rect_filled(fix_rect, CornerRadius::same(2), if fr.hovered() { p.bg2 } else { p.bg1 });
+            ui.painter().rect_stroke(fix_rect, CornerRadius::same(2), Stroke::new(1.0, p.line_strong), StrokeKind::Inside);
+            ui.painter().text(fix_rect.center(), Align2::CENTER_CENTER, "Fix", theme::ui(12.0), p.text);
+            fix = fr.on_hover_text("Choose keys no other program has taken").clicked();
+        }
+        (r, fix)
     }
 
     fn hotkeys(&mut self, ui: &mut egui::Ui, full: ERect, s: &mut Settings, p: &Palette) {
@@ -372,6 +426,9 @@ impl Dialogs {
             changed = true;
             rebind = true;
         }
+        if button(&mut child, "Import from ShareX...").on_hover_text("Bring your ShareX hotkeys (and more) over").clicked() {
+            self.requests.push(Request::Cmd(crate::commands::Cmd::Dialog(Dialog::ImportShareX)));
+        }
         if self.confirm_reset {
             if child.button(RichText::new("Really reset?").color(p.danger)).clicked() {
                 s.hotkeys = Default::default();
@@ -385,8 +442,10 @@ impl Dialogs {
             self.confirm_reset = true;
         }
 
-        // Rows.
-        let list = ERect::from_min_max(pos2(full.min.x + 8.0, bar.max.y + 8.0), pos2(full.max.x - 8.0, full.max.y - if s.hotkeys_enabled { 8.0 } else { 43.0 }));
+        // Rows, then a line saying what is going on (recording, a refused key, a clash).
+        let footer_h = 30.0;
+        let list = ERect::from_min_max(pos2(full.min.x + 8.0, bar.max.y + 8.0), pos2(full.max.x - 8.0, full.max.y - footer_h - if s.hotkeys_enabled { 8.0 } else { 43.0 }));
+        let mut menu: Option<(Action, HotkeyMenu)> = None;
         let mut lchild = ui.new_child(egui::UiBuilder::new().max_rect(list));
         lchild.set_clip_rect(list);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut lchild, |ui| {
@@ -438,10 +497,35 @@ impl Dialogs {
                 // Hotkey button.
                 let current = action.hotkey(s).to_string();
                 let recording = self.recording == Some(action);
-                if Self::hotkey_button(ui, p, hk, &current, recording, self.hotkey_errors.get(&action), Id::NULL.with(("hk", i))) {
+                let (r, fix) = Self::hotkey_button(ui, p, hk, &current, recording, &self.recording_held, self.hotkey_errors.get(&action), Id::NULL.with(("hk", i)));
+                if fix {
+                    self.selected_row = Some(i);
+                    self.recording = None;
+                    self.requests.push(Request::FindFreeHotkey(action));
+                } else if r.clicked() {
                     self.selected_row = Some(i);
                     self.recording = if recording { None } else { Some(action) };
+                    self.recording_note = None;
                 }
+                r.context_menu(|ui| {
+                    if ui.button("Record new keys").clicked() {
+                        menu = Some((action, HotkeyMenu::Record));
+                        ui.close();
+                    }
+                    if ui.button("Find free keys").on_hover_text("Choose keys no other program has taken").clicked() {
+                        menu = Some((action, HotkeyMenu::FindFree));
+                        ui.close();
+                    }
+                    if ui.add_enabled(!current.is_empty(), egui::Button::new("Clear")).clicked() {
+                        menu = Some((action, HotkeyMenu::Clear));
+                        ui.close();
+                    }
+                    let default = action.default_hotkey();
+                    if !default.is_empty() && ui.add_enabled(default != current, egui::Button::new(format!("Restore default ({})", widgets::pretty_keys(&default).join(" + ")))).clicked() {
+                        menu = Some((action, HotkeyMenu::Default));
+                        ui.close();
+                    }
+                });
                 ui.add_space(4.0);
                 if custom && self.expanded == Some(i) {
                     let wi = i - n_builtin;
@@ -453,6 +537,44 @@ impl Dialogs {
                 }
             }
         });
+        if let Some((action, what)) = menu {
+            self.recording_note = None;
+            match what {
+                HotkeyMenu::Record => self.recording = Some(action),
+                HotkeyMenu::FindFree => {
+                    self.recording = None;
+                    self.requests.push(Request::FindFreeHotkey(action));
+                }
+                HotkeyMenu::Clear | HotkeyMenu::Default => {
+                    self.recording = None;
+                    if let Some(h) = action.hotkey_mut(s) {
+                        *h = if matches!(what, HotkeyMenu::Default) { action.default_hotkey() } else { String::new() };
+                    }
+                    changed = true;
+                    rebind = true;
+                }
+            }
+        }
+        // Status line.
+        let footer = ERect::from_min_size(pos2(full.min.x + 10.0, list.max.y + 4.0), vec2(full.width() - 20.0, footer_h - 6.0));
+        let any_error = !self.hotkey_errors.is_empty();
+        let (text, colour) = if let Some(note) = &self.recording_note {
+            (note.clone(), if self.recording.is_some() { p.danger } else { p.text })
+        } else if self.recording.is_some() {
+            ("Hold Ctrl, Alt, Shift or Win and press a key. Esc cancels, Backspace clears.".to_string(), p.text)
+        } else if any_error && self.sharex_running {
+            ("ShareX is running and may hold these keys: right-click its tray icon > Disable hotkeys, or exit it.".to_string(), p.danger)
+        } else if any_error {
+            ("Red keys are not working. Click Fix to choose keys nothing else uses.".to_string(), p.danger)
+        } else {
+            ("Click a hotkey to change it; right-click it for more.".to_string(), p.dim)
+        };
+        let shown = truncate(ui.painter(), &text, theme::ui(12.5), footer.width());
+        let fr = ui.interact(footer, Id::NULL.with("hk-footer"), Sense::hover());
+        ui.painter().text(pos2(footer.min.x, footer.center().y), Align2::LEFT_CENTER, shown, theme::ui(12.5), colour);
+        if fr.hovered() {
+            fr.on_hover_text(text);
+        }
         if !s.hotkeys_enabled {
             let b = ERect::from_min_size(pos2(full.min.x + 8.0, full.max.y - 35.0), vec2(full.width() - 16.0, 27.0));
             if ui.put(b, egui::Button::new(RichText::new("Hotkeys are disabled. You can click here to enable them.").color(p.danger))).clicked() {
@@ -467,6 +589,126 @@ impl Dialogs {
         if rebind {
             self.requests.push(Request::Rebind);
         }
+    }
+
+    // ---- Import from ShareX ----
+
+    fn import_sharex(&mut self, ui: &mut egui::Ui, full: ERect, s: &mut Settings, p: &Palette) {
+        if !self.sharex_loaded {
+            self.sharex = crate::sharex::default_dir().map(|d| crate::sharex::load(&d));
+            self.sharex_loaded = true;
+        }
+        let inner = full.shrink(14.0);
+        let footer_h = 74.0;
+        let body = ERect::from_min_max(inner.min, pos2(inner.max.x, inner.max.y - footer_h));
+        let mut c = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));
+        let Some(found) = self.sharex.as_mut() else {
+            c.label(RichText::new("No ShareX setup found").font(theme::semibold(15.0)).color(p.text));
+            c.add_space(6.0);
+            c.label(RichText::new("LawyerX looks for ShareX's settings in Documents\\ShareX. If ShareX keeps them somewhere else (a portable copy), start LawyerX with LAWYERX_SHAREX_DIR set to that folder.").font(theme::ui(13.0)).color(p.dim));
+            return;
+        };
+        c.label(RichText::new("Bring your ShareX setup over").font(theme::semibold(15.0)).color(p.text));
+        c.add_space(2.0);
+        c.label(RichText::new(format!("From {}. Nothing in ShareX is changed. Untick anything you want to leave behind.", found.dir.display())).font(theme::ui(12.5)).color(p.dim));
+        c.add_space(8.0);
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut c, |ui| {
+            let text = |t: String| RichText::new(t).font(theme::ui(13.0));
+            group(ui, p, &format!("Hotkeys ({})", found.hotkeys.len()), |ui| {
+                if found.hotkeys.is_empty() {
+                    ui.label(text("None set in ShareX.".into()).color(p.dim));
+                }
+                for h in found.hotkeys.iter_mut() {
+                    let keys = if h.keys.is_empty() { "no keys".to_string() } else { widgets::pretty_keys(&h.keys).join(" + ") };
+                    let kind = match &h.target {
+                        crate::sharex::Target::Builtin(_) => String::new(),
+                        crate::sharex::Target::Workflow(_) => "  (as a workflow)".into(),
+                        crate::sharex::Target::Unsupported => "  (not in LawyerX)".into(),
+                    };
+                    let usable = !matches!(h.target, crate::sharex::Target::Unsupported) && !h.keys.is_empty();
+                    ui.add_enabled(usable, egui::Checkbox::new(&mut h.selected, text(format!("{}: {keys}{kind}", h.label))));
+                }
+            });
+            group(ui, p, "Settings", |ui| {
+                if found.settings.is_empty() {
+                    ui.label(text("ShareX's application settings were not found.".into()).color(p.dim));
+                }
+                for st in found.settings.iter_mut() {
+                    ui.checkbox(&mut st.selected, text(format!("{}: {}", st.label, st.value)));
+                }
+            });
+            group(ui, p, "Custom uploaders", |ui| {
+                if found.uploaders.is_empty() {
+                    ui.label(text("None in ShareX.".into()).color(p.dim));
+                }
+                for u in found.uploaders.iter_mut() {
+                    ui.checkbox(&mut u.selected, text(u.destination.name.clone()));
+                }
+            });
+            group(ui, p, "History", |ui| match found.history.as_mut() {
+                Some(h) => {
+                    ui.checkbox(&mut h.selected, text(format!("{} captures", h.count)));
+                    ui.label(RichText::new("The files stay where ShareX saved them. LawyerX lists them in its history, searchable by window title, with their upload links. Thumbnails are made as you scroll.").font(theme::ui(12.0)).color(p.dim));
+                }
+                None => {
+                    ui.label(text("No history found.".into()).color(p.dim));
+                }
+            });
+        });
+
+        // Footer: what happens, then the buttons.
+        let note_rect = ERect::from_min_size(pos2(inner.min.x, inner.max.y - footer_h + 6.0), vec2(inner.width(), 30.0));
+        let hotkeys_chosen = found.hotkeys.iter().any(|h| h.selected);
+        let (note, colour) = match &self.import_note {
+            Some(n) => (n.clone(), p.text),
+            None if hotkeys_chosen && self.sharex_running => ("ShareX is running. After importing, right-click its tray icon > Disable hotkeys (or exit it) so these keys come to LawyerX.".to_string(), p.danger),
+            None => ("Import copies the ticked items into LawyerX. You can change any of them afterwards.".to_string(), p.dim),
+        };
+        let mut nc = ui.new_child(egui::UiBuilder::new().max_rect(note_rect).layout(egui::Layout::top_down(egui::Align::Min)));
+        nc.add(egui::Label::new(RichText::new(note).font(theme::ui(12.5)).color(colour)).wrap());
+        let bar = ERect::from_min_size(pos2(inner.min.x, inner.max.y - 28.0), vec2(inner.width(), 28.0));
+        let mut b = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        b.spacing_mut().item_spacing.x = 8.0;
+        let mut set_all = None;
+        if button(&mut b, "Select all").clicked() {
+            set_all = Some(true);
+        }
+        if button(&mut b, "Select none").clicked() {
+            set_all = Some(false);
+        }
+        if let Some(on) = set_all {
+            for h in found.hotkeys.iter_mut() {
+                h.selected = on && !matches!(h.target, crate::sharex::Target::Unsupported) && !h.keys.is_empty();
+            }
+            found.settings.iter_mut().for_each(|x| x.selected = on);
+            found.uploaders.iter_mut().for_each(|x| x.selected = on);
+            if let Some(h) = found.history.as_mut() {
+                h.selected = on;
+            }
+        }
+        b.with_layout(egui::Layout::right_to_left(egui::Align::Center), |b| {
+            let import = egui::Button::new(RichText::new("Import").font(theme::semibold(13.0)).color(egui::Color32::WHITE)).fill(theme::ACCENT).min_size(vec2(110.0, 27.0));
+            if b.add(import).clicked() {
+                let done = crate::sharex::apply(found, s);
+                let mut parts = Vec::new();
+                for (n, what) in [(done.hotkeys, "hotkey"), (done.workflows, "workflow"), (done.settings, "setting"), (done.uploaders, "uploader")] {
+                    if n > 0 {
+                        parts.push(format!("{n} {what}{}", if n == 1 { "" } else { "s" }));
+                    }
+                }
+                let mut note = if parts.is_empty() { "Nothing new to import.".to_string() } else { format!("Imported {}.", parts.join(", ")) };
+                if let Some(h) = found.history.as_ref().filter(|h| h.selected) {
+                    self.requests.push(Request::ImportShareXHistory(h.db.clone()));
+                    note.push_str(&format!(" Adding {} history captures...", h.count));
+                }
+                if done.hotkeys + done.workflows > 0 && self.sharex_running {
+                    note.push_str(" ShareX is still running: disable its hotkeys so these keys come here.");
+                }
+                self.import_note = Some(note);
+                self.requests.push(Request::SaveSettings);
+                self.requests.push(Request::Rebind);
+            }
+        });
     }
 
     // ---- Application settings ----
@@ -521,6 +763,12 @@ impl Dialogs {
                         self.requests.push(Request::SetExplorerMenu(on));
                     }
                     ui.label(RichText::new("Added for your Windows account only. On Windows 11 they are under \"Show more options\".").color(p.dim));
+                });
+                group(ui, p, "ShareX", |ui| {
+                    ui.label(RichText::new("Bring your ShareX hotkeys, after-capture settings, custom uploaders and history over. Nothing in ShareX is changed.").color(p.dim));
+                    if button(ui, "Import from ShareX...").clicked() {
+                        self.requests.push(Request::Cmd(crate::commands::Cmd::Dialog(Dialog::ImportShareX)));
+                    }
                 });
                 group(ui, p, "Command line", |ui| {
                     ui.label(RichText::new("lawyerx region | window | fullscreen | palette | record | gif | pin | edit | show | settings | quit").font(theme::mono(12.0)));

@@ -66,6 +66,8 @@ pub enum Job {
     Recognize { tag: u64, bitmap: Arc<Bitmap> },
     /// Image combiner: these captures joined into one, answered as a Loaded(Edit).
     Combine { ids: Vec<i64>, vertical: bool },
+    /// List a ShareX history's captures in this one (the files stay where they are).
+    ImportShareXHistory { db: PathBuf },
     /// Upload bytes that are not a capture (text from the clipboard).
     UploadBytes { seq: u64, name: String, mime: &'static str, bytes: Vec<u8>, dest: Destination },
 }
@@ -93,6 +95,8 @@ pub enum Reply {
     Recognized { tag: u64, result: Result<lx_core::ocr::OcrResult, String> },
     /// An upload finished: the link, or a message safe to show.
     Uploaded { seq: u64, destination: String, result: Result<String, String> },
+    /// A ShareX history import finished: captures added, captures found, or why it failed.
+    Imported { added: usize, found: usize, error: Option<String> },
 }
 
 #[derive(Clone)]
@@ -312,8 +316,41 @@ impl Services {
                             reply(Reply::Results { serial, entries, total });
                         }
                         Job::Thumbnail { id } => {
-                            let bitmap = history.as_ref().and_then(|h| h.thumbnail(id).ok().flatten()).and_then(|png| encode::decode_png(&png).ok());
+                            let mut bitmap = history.as_ref().and_then(|h| h.thumbnail(id).ok().flatten()).and_then(|png| encode::decode_png(&png).ok());
+                            // Imported captures (ShareX's) have no thumbnail yet: make it from the file
+                            // the first time it is shown, and keep it.
+                            if bitmap.is_none() {
+                                if let Some(h) = history.as_ref() {
+                                    let path = h.get(id).ok().flatten().filter(|e| e.kind == MediaKind::Image).and_then(|e| e.path);
+                                    if let Some(b) = path.and_then(|p| load_file(Path::new(&p)).ok()) {
+                                        let thumb = b.thumbnail(THUMB_W, THUMB_H);
+                                        if let Ok(png) = encode::png_bytes(&thumb, encode::PngEffort::Fast) {
+                                            let _ = h.set_thumbnail(id, &png);
+                                        }
+                                        bitmap = Some(thumb);
+                                    }
+                                }
+                            }
                             reply(Reply::Thumbnail { id, bitmap });
+                        }
+                        Job::ImportShareXHistory { db } => {
+                            let t = std::time::Instant::now();
+                            let result = lx_core::sharex::read_history(&db).and_then(|items| {
+                                let found = items.len();
+                                let pairs: Vec<_> = items.into_iter().map(|i| (i.entry, i.url)).collect();
+                                match history.as_ref() {
+                                    Some(h) => h.import(&pairs).map(|added| (added, found)).map_err(|e| e.to_string()),
+                                    None => Err("history is turned off or unavailable".to_string()),
+                                }
+                            });
+                            match result {
+                                Ok((added, found)) => {
+                                    log::info!("ShareX history: {added} of {found} captures added in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+                                    reply(Reply::Imported { added, found, error: None });
+                                    reply(Reply::Changed);
+                                }
+                                Err(e) => reply(Reply::Imported { added: 0, found: 0, error: Some(e) }),
+                            }
                         }
                         Job::Load { id, purpose } => {
                             let entry = history.as_ref().and_then(|h| h.get(id).ok().flatten());

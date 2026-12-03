@@ -44,6 +44,10 @@ pub enum Request {
     OpenWindowsKeyboardSettings,
     WorkflowRemoved(usize),
     DragOut(String),
+    /// Give this hotkey a shortcut no program has taken.
+    FindFreeHotkey(crate::app::Action),
+    /// List a ShareX history (its History.db) in LawyerX's.
+    ImportShareXHistory(std::path::PathBuf),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -17,6 +17,7 @@ pub mod gifenc;
 pub mod history;
 pub mod ocr;
 pub mod redact;
+pub mod sharex;
 pub mod upload;
 
 pub use bitmap::Bitmap;

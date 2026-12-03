@@ -254,6 +254,35 @@ impl History {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Adds many entries in one transaction (tens of thousands in about a second), each with
+    /// an optional link, skipping any whose file is already listed. Returns how many were
+    /// added. For importing another program's history.
+    pub fn import(&self, items: &[(NewEntry, Option<String>)]) -> Result<usize, HistoryError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut known: std::collections::HashSet<String> = std::collections::HashSet::new();
+        {
+            let mut st = tx.prepare("SELECT path FROM entries WHERE path IS NOT NULL")?;
+            for p in st.query_map([], |r| r.get::<_, String>(0))?.flatten() {
+                known.insert(p.to_ascii_lowercase());
+            }
+        }
+        let mut added = 0;
+        for (e, url) in items {
+            if let Some(p) = &e.path {
+                if !known.insert(p.to_ascii_lowercase()) {
+                    continue;
+                }
+            }
+            let id = self.insert(e)?;
+            if url.is_some() {
+                self.set_url(id, url.as_deref())?;
+            }
+            added += 1;
+        }
+        tx.commit()?;
+        Ok(added)
+    }
+
     pub fn get(&self, id: i64) -> Result<Option<Entry>, HistoryError> {
         let mut st = self
             .conn
@@ -1012,6 +1041,25 @@ mod tests {
         assert!(h.prune(2).unwrap().is_empty());
         assert_eq!(h.prune(0).unwrap().len(), 2);
         assert_eq!(h.count(&Query::default()).unwrap(), 2);
+    }
+
+    #[test]
+    fn history_import_skips_files_already_listed() {
+        let h = History::open_in_memory().unwrap();
+        let mut a = entry(1, "chrome.exe", "Docs");
+        a.path = Some(r"C:\shots\A.png".into());
+        h.insert(&a).unwrap();
+        let mut b = entry(2, "code.exe", "Build");
+        b.path = Some(r"C:\shots\b.png".into());
+        let mut dup = entry(3, "chrome.exe", "Docs again");
+        dup.path = Some(r"c:\shots\a.png".into());
+        let added = h.import(&[(b.clone(), Some("https://x/b".into())), (dup, None), (b, None)]).unwrap();
+        assert_eq!(added, 1, "a.png was listed already (any case), and b.png came twice");
+        let all = h.search(&Query::default()).unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().any(|e| e.title == "Build" && e.url.as_deref() == Some("https://x/b")));
+        // Imported titles are searchable like any other.
+        assert_eq!(h.search(&Query { text: "build".into(), ..Default::default() }).unwrap().len(), 1);
     }
 
     #[test]

@@ -28,7 +28,7 @@ use lx_core::Rect;
 use lx_platform::os::{self, wins, Frame, Gfx};
 use lx_platform::MonitorInfo;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -134,6 +134,49 @@ impl Action {
             Action::RecordGif => &s.hotkeys.record_gif,
             Action::LastRegion => &s.hotkeys.last_region,
             Action::Workflow(i) => s.workflows.get(i).map(|w| w.hotkey.as_str()).unwrap_or(""),
+        }
+    }
+
+    /// The name shown for it in Hotkey settings.
+    pub fn label(self, s: &Settings) -> String {
+        match self {
+            Action::Region => "Capture region".into(),
+            Action::Fullscreen => "Capture entire screen".into(),
+            Action::ActiveWindow => "Capture active window".into(),
+            Action::Palette => "Open command palette".into(),
+            Action::Record => "Start/Stop screen recording".into(),
+            Action::RecordGif => "Start/Stop screen recording (GIF)".into(),
+            Action::LastRegion => "Capture last region".into(),
+            Action::Workflow(i) => s.workflows.get(i).map(|w| w.name.clone()).unwrap_or_default(),
+        }
+    }
+
+    /// The shortcut it has out of the box.
+    pub fn default_hotkey(self) -> String {
+        let d = crate::settings::Hotkeys::default();
+        match self {
+            Action::Region => d.region,
+            Action::Fullscreen => d.fullscreen,
+            Action::ActiveWindow => d.window,
+            Action::Palette => d.palette,
+            Action::Record => d.record,
+            Action::RecordGif => d.record_gif,
+            Action::LastRegion => d.last_region,
+            Action::Workflow(_) => String::new(),
+        }
+    }
+
+    /// Keys worth trying first when looking for a free shortcut (a letter that names it).
+    pub fn preferred_keys(self) -> &'static [&'static str] {
+        match self {
+            Action::Region => &["KeyD", "KeyR", "KeyS", "Digit4"],
+            Action::Fullscreen => &["KeyF", "Digit3"],
+            Action::ActiveWindow => &["KeyW", "Digit2"],
+            Action::Palette => &["Space", "KeyP"],
+            Action::Record => &["KeyV", "Digit5"],
+            Action::RecordGif => &["KeyG", "Digit6"],
+            Action::LastRegion => &["KeyL"],
+            Action::Workflow(_) => &["Digit1", "Digit7", "Digit8", "Digit9"],
         }
     }
 
@@ -283,6 +326,12 @@ pub struct App {
     capture_seq: u64,
     system_dark: bool,
     hotkeys: Option<GlobalHotKeyManager>,
+    /// The keyboard hook for recording shortcuts could not be installed; the settings
+    /// window's own key events are used instead.
+    keyrec_failed: bool,
+    /// When recording a shortcut began; recording gives up after a while with no key, since
+    /// it keeps keys from every other program.
+    keyrec_since: Option<Instant>,
     hotkey_actions: HashMap<u32, Action>,
     _tray: Option<TrayIcon>,
     settings: Settings,
@@ -434,6 +483,8 @@ impl App {
             file_tasks: None,
             palette: CommandPalette::new(),
             hotkey_errors: HashMap::new(),
+            keyrec_failed: false,
+            keyrec_since: None,
             registered: Vec::new(),
             modifiers: Default::default(),
             pending_action: None,
@@ -526,6 +577,159 @@ impl App {
             ms(t.elapsed() - t_waited),
         );    }
 
+    /// Every action that can have a hotkey: the built-in ones, then the workflows.
+    fn all_actions(&self) -> Vec<Action> {
+        let mut actions = vec![Action::Region, Action::Fullscreen, Action::ActiveWindow, Action::Palette, Action::Record, Action::RecordGif, Action::LastRegion];
+        actions.extend((0..self.settings.workflows.len()).map(Action::Workflow));
+        actions
+    }
+
+    /// Lets go of every global shortcut (while one is being recorded), keeping the list of
+    /// problems shown in settings.
+    fn release_hotkeys(&mut self) {
+        if let Some(manager) = self.hotkeys.as_ref() {
+            for hk in self.registered.drain(..) {
+                let _ = manager.unregister(hk);
+            }
+        }
+        self.hotkey_actions.clear();
+    }
+
+    /// Keeps the keyboard hook in step with Hotkey settings: on while a shortcut is being
+    /// recorded, with LawyerX's own shortcuts released (so pressing one records it rather
+    /// than running it), off again afterwards. Turns what was pressed into the shortcut.
+    fn sync_hotkey_recording(&mut self) {
+        let want = self.dialogs.recording.is_some();
+        let on = os::keyrec::active();
+        if want && !on && !self.keyrec_failed {
+            let proxy = self.proxy.clone();
+            if os::keyrec::start(move || {
+                let _ = proxy.send_event(UserEvent::Wake);
+            }) {
+                self.release_hotkeys();
+                self.dialogs.recording_held.clear();
+                self.keyrec_since = Some(Instant::now());
+            } else {
+                // Falls back to the keys the settings window itself receives.
+                self.keyrec_failed = true;
+            }
+        } else if !want && on {
+            os::keyrec::stop();
+            self.keyrec_since = None;
+            self.dialogs.recording_held.clear();
+            self.register_hotkeys();
+            self.redraw_dialogs();
+            return;
+        }
+        if !os::keyrec::active() {
+            return;
+        }
+        if self.keyrec_since.is_some_and(|t| t.elapsed() > Duration::from_secs(20)) {
+            self.dialogs.recording = None;
+            self.dialogs.recording_note = Some("Stopped waiting for keys. Click the hotkey to try again.".into());
+            os::keyrec::stop();
+            self.keyrec_since = None;
+            self.register_hotkeys();
+            self.redraw_dialogs();
+            return;
+        }
+        let m = os::keyrec::held();
+        let mut held: Vec<&str> = Vec::new();
+        for (on, name) in [(m.ctrl, "Ctrl"), (m.shift, "Shift"), (m.alt, "Alt"), (m.win, "Win")] {
+            if on {
+                held.push(name);
+            }
+        }
+        let held = held.join(" + ");
+        if held != self.dialogs.recording_held {
+            self.dialogs.recording_held = held;
+            self.redraw_dialogs();
+        }
+        if let Some((vk, m)) = os::keyrec::take() {
+            self.recorded_key(vk, m);
+        }
+    }
+
+    /// A key was pressed while recording a shortcut.
+    fn recorded_key(&mut self, vk: u32, m: os::keyrec::Mods) {
+        const ESCAPE: u32 = 0x1B;
+        const BACKSPACE: u32 = 0x08;
+        const DELETE: u32 = 0x2E;
+        let Some(action) = self.dialogs.recording else { return };
+        let set = if !m.any() && vk == ESCAPE {
+            None
+        } else if !m.any() && (vk == BACKSPACE || vk == DELETE) {
+            Some(String::new())
+        } else {
+            let Some(text) = crate::hotkeys::combo(vk, m.ctrl, m.shift, m.alt, m.win) else {
+                self.dialogs.recording_note = Some("That key cannot be used for a hotkey. Try another.".into());
+                self.redraw_dialogs();
+                return;
+            };
+            if let Some(why) = crate::hotkeys::blocks_typing(&text) {
+                self.dialogs.recording_note = Some(why);
+                self.redraw_dialogs();
+                return;
+            }
+            let id = HotKey::from_str(&text).ok().map(|h| h.id());
+            let clash = self.all_actions().into_iter().find(|a| *a != action && HotKey::from_str(a.hotkey(&self.settings)).ok().map(|h| h.id()) == id);
+            if let Some(other) = clash {
+                self.dialogs.recording_note = Some(format!("\"{}\" already uses {}. Press other keys, or change that one first.", other.label(&self.settings), crate::widgets::pretty_keys(&text).join(" + ")));
+                self.redraw_dialogs();
+                return;
+            }
+            Some(text)
+        };
+        if let Some(text) = set {
+            if let Some(h) = action.hotkey_mut(&mut self.settings) {
+                *h = text;
+            }
+            if let Err(e) = self.settings.save() {
+                log::error!("could not save settings: {e}");
+            }
+        }
+        self.dialogs.recording = None;
+        self.dialogs.recording_note = None;
+        os::keyrec::stop();
+        self.keyrec_since = None;
+        self.dialogs.recording_held.clear();
+        self.register_hotkeys();
+        self.redraw_dialogs();
+    }
+
+    /// Gives `action` the first suitable shortcut that no program (LawyerX included) has.
+    fn find_free_hotkey(&mut self, action: Action) {
+        let Some(manager) = self.hotkeys.as_ref() else { return };
+        let others: HashSet<u32> = self.all_actions().into_iter().filter(|a| *a != action).filter_map(|a| HotKey::from_str(a.hotkey(&self.settings)).ok()).map(|h| h.id()).collect();
+        let mut found = None;
+        for text in crate::hotkeys::candidates(action.preferred_keys()) {
+            let Ok(hk) = HotKey::from_str(&text) else { continue };
+            if others.contains(&hk.id()) || self.registered.iter().any(|r| r.id() == hk.id()) {
+                continue;
+            }
+            // Registering is the only way to ask Windows whether a shortcut is free.
+            if manager.register(hk).is_ok() {
+                let _ = manager.unregister(hk);
+                found = Some(text);
+                break;
+            }
+        }
+        match found {
+            Some(text) => {
+                self.dialogs.recording_note = Some(format!("\"{}\" now uses {}, which nothing else had.", action.label(&self.settings), crate::widgets::pretty_keys(&text).join(" + ")));
+                if let Some(h) = action.hotkey_mut(&mut self.settings) {
+                    *h = text;
+                }
+                if let Err(e) = self.settings.save() {
+                    log::error!("could not save settings: {e}");
+                }
+                self.register_hotkeys();
+            }
+            None => self.dialogs.recording_note = Some("No free shortcut found; record one yourself.".into()),
+        }
+        self.redraw_dialogs();
+    }
+
     /// Registers the global shortcuts from settings. Safe to call again after a change:
     /// the previous set is released first.
     fn register_hotkeys(&mut self) {
@@ -558,25 +762,46 @@ impl App {
             self.refresh_tray();
             return;
         }
-        let mut actions = vec![Action::Region, Action::Fullscreen, Action::ActiveWindow, Action::Palette, Action::Record, Action::RecordGif, Action::LastRegion];
-        actions.extend((0..self.settings.workflows.len()).map(Action::Workflow));
-        let bindings: Vec<(Action, String)> = actions.into_iter().map(|a| (a, a.hotkey(&self.settings).to_string())).collect();
+        let bindings: Vec<(Action, String)> = self.all_actions().into_iter().map(|a| (a, a.hotkey(&self.settings).to_string())).collect();
+        // Which shortcut went to which action, to name the clash when two share one.
+        let mut taken: HashMap<u32, Action> = HashMap::new();
+        let sharex = wins::process_running("ShareX.exe");
+        self.dialogs.sharex_running = sharex;
         for (action, text) in bindings {
             if text.trim().is_empty() {
                 continue;
             }
+            // A plain letter (or Shift+letter) registered globally would stop that key typing
+            // anywhere, so it is never registered, even if settings ask for it.
+            if crate::hotkeys::blocks_typing(&text).is_some() {
+                log::warn!("hotkey {text:?} for {action:?} not registered: it would block typing");
+                self.hotkey_errors.insert(action, "Not used: on its own this key would stop working for typing. Hold Ctrl, Alt or Win with it.".to_string());
+                continue;
+            }
             match HotKey::from_str(&text) {
-                Ok(hk) => match manager.register(hk) {
-                    Ok(()) => {
-                        self.hotkey_actions.insert(hk.id(), action);
-                        self.registered.push(hk);
+                Ok(hk) => {
+                    if let Some(other) = taken.get(&hk.id()) {
+                        self.hotkey_errors.insert(action, format!("Same keys as \"{}\". Give one of them other keys.", other.label(&self.settings)));
+                        continue;
                     }
-                    Err(e) => {
-                        // Usually another program already owns the combination.
-                        log::warn!("hotkey {text} for {action:?} could not be registered: {e}");
-                        self.hotkey_errors.insert(action, "In use by another app".to_string());
+                    taken.insert(hk.id(), action);
+                    match manager.register(hk) {
+                        Ok(()) => {
+                            self.hotkey_actions.insert(hk.id(), action);
+                            self.registered.push(hk);
+                        }
+                        Err(e) => {
+                            // Another program already owns the combination.
+                            log::warn!("hotkey {text} for {action:?} could not be registered: {e}");
+                            let why = if sharex {
+                                "Another program has these keys. ShareX is running and is the likely one: right-click its tray icon > Disable hotkeys, or exit it."
+                            } else {
+                                "Another program already uses these keys. Choose others, or right-click > Find free keys."
+                            };
+                            self.hotkey_errors.insert(action, why.to_string());
+                        }
                     }
-                },
+                }
                 Err(e) => {
                     log::warn!("hotkey {text:?} for {action:?} is not valid: {e}");
                     self.hotkey_errors.insert(action, "Not a valid shortcut".to_string());
@@ -2528,6 +2753,7 @@ impl App {
                 }
                 R::SaveSettings => self.settings_changed(),
                 R::Rebind => self.register_hotkeys(),
+                R::FindFreeHotkey(action) => self.find_free_hotkey(action),
                 R::SetAutostart(on) => {
                     if !wins::set_autostart(on) {
                         log::warn!("could not change the start-with-Windows setting");
@@ -2554,6 +2780,7 @@ impl App {
                 }
                 R::ThemeChanged => self.apply_theme(None),
                 R::ImportDestination => self.import_destination(),
+                R::ImportShareXHistory(db) => self.service(Job::ImportShareXHistory { db }),
                 R::WorkflowRemoved(i) => {
                     // Indices after the removed one moved down by one.
                     let shift = |j: usize| if j > i { Some(j - 1) } else if j == i { None } else { Some(j) };
@@ -2725,6 +2952,20 @@ impl App {
                     self.redraw_main();
                 }
             }
+            Reply::Imported { added, found, error } => {
+                let msg = match error {
+                    Some(e) => format!("ShareX's history could not be read: {e}"),
+                    None if added == found => format!("Added all {added} captures from ShareX's history."),
+                    None => format!("Added {added} of {found} captures from ShareX's history; the other {} were listed already.", found - added),
+                };
+                log::info!("{msg}");
+                let note = self.dialogs.import_note.take().map(|n| n.split(" Adding ").next().unwrap_or(&n).to_string());
+                self.dialogs.import_note = Some(match note {
+                    Some(n) => format!("{n} {msg}"),
+                    None => msg,
+                });
+                self.redraw_dialogs();
+            }
             Reply::Uploaded { seq, destination, result } => {
                 let ok = result.is_ok();
                 let mut copied = false;
@@ -2842,6 +3083,11 @@ impl App {
         parts.push(format!("{code:?}"));
         let combo = parts.join("+");
         if HotKey::from_str(&combo).is_err() {
+            return true;
+        }
+        if let Some(why) = crate::hotkeys::blocks_typing(&combo) {
+            self.dialogs.recording_note = Some(why);
+            self.redraw_dialogs();
             return true;
         }
         if let Some(h) = action.hotkey_mut(&mut self.settings) {
@@ -3197,6 +3443,11 @@ impl ApplicationHandler<UserEvent> for App {
                     return;
                 }
             }
+            WindowEvent::Focused(false) if win.kind == WinKind::Dialog(Dialog::HotkeySettings) && self.dialogs.recording.is_some() => {
+                // Recording keeps keys from other programs: never past leaving the window.
+                self.dialogs.recording = None;
+                self.sync_hotkey_recording();
+            }
             WindowEvent::Focused(false) if win.kind == WinKind::Palette => {
                 // Like any launcher, the palette goes away when you click elsewhere.
                 if std::env::var_os("LAWYERX_TEST_NOFOCUS").is_none() {
@@ -3244,6 +3495,7 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        self.sync_hotkey_recording();
         // Any image promised to the clipboard (captures, the editor, history) becomes real
         // data once the event that copied it has been handled.
         os::clipboard::settle();

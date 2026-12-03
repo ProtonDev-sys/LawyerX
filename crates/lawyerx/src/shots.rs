@@ -183,7 +183,9 @@ fn shots_main_window() {
 #[test]
 #[ignore]
 fn shots_dialogs() {
-    for d in [Dialog::HotkeySettings, Dialog::ApplicationSettings, Dialog::TaskSettings, Dialog::CustomUploaders, Dialog::History, Dialog::ImageHistory, Dialog::About] {
+    // The import window reads a sample ShareX setup, not the machine's.
+    std::env::set_var("LAWYERX_SHAREX_DIR", crate::sharex::tests::sample_dir());
+    for d in [Dialog::HotkeySettings, Dialog::ApplicationSettings, Dialog::TaskSettings, Dialog::CustomUploaders, Dialog::History, Dialog::ImageHistory, Dialog::About, Dialog::ImportShareX] {
         let (w, h) = dialogs::size(d);
         let Some(mut rig) = Rig::new(w, h, true) else { return };
         let mut s = settings();
@@ -212,6 +214,39 @@ fn shots_dialogs() {
         }
         rig.save(&format!("dialog-{d:?}.png").to_lowercase());
     }
+}
+
+/// Hotkey settings in the states that need explaining: a key another program holds (with
+/// ShareX running), recording with modifiers held, and a refused key.
+#[test]
+#[ignore]
+fn shots_hotkey_states() {
+    use crate::app::Action;
+    let d = Dialog::HotkeySettings;
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    s.hotkeys.region = "shift+super+KeyD".into();
+    let mut dl = Dialogs::new();
+    dl.sharex_running = true;
+    dl.hotkey_errors.insert(Action::Region, "Another program has these keys. ShareX is running and is the likely one: right-click its tray icon > Disable hotkeys, or exit it.".into());
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("hotkeys-taken.png");
+    dl.hotkey_errors.clear();
+    dl.recording = Some(Action::Fullscreen);
+    dl.recording_held = "Ctrl + Shift".into();
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("hotkeys-recording.png");
+    dl.recording_note = crate::hotkeys::blocks_typing("KeyD");
+    dl.recording_held.clear();
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("hotkeys-refused.png");
 }
 
 #[test]

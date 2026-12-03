@@ -17,6 +17,8 @@ pub enum Dialog {
     History,
     ImageHistory,
     About,
+    /// Bring hotkeys, settings, uploaders and history over from ShareX.
+    ImportShareX,
 }
 
 /// A flag in "After capture tasks" or "After upload tasks".
