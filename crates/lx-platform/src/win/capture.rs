@@ -433,4 +433,39 @@ mod bench {
         stats("build CF_DIB (full monitor)", dib);
         drop(last);
     }
+
+    /// PNG encoding of real screen content: the png crate (fdeflate, one core) against
+    /// the parallel strip encoder. `cargo test -p lx-platform --release png_speed -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn png_speed() {
+        let mut gfx = Gfx::new().expect("graphics device");
+        let frames = capture_all(&mut gfx);
+        let refs: Vec<&Frame> = frames.iter().collect();
+        let primary = frames.iter().find(|f| f.monitor.primary).unwrap_or(&frames[0]);
+        let desktop = frames.iter().fold(primary.monitor.rect, |a, f| a.union(&f.monitor.rect));
+        let one = compose(&gfx, &refs, primary.monitor.rect).unwrap();
+        let all = compose(&gfx, &refs, desktop).unwrap();
+        let region = compose(&gfx, &refs, Rect::new(primary.monitor.rect.x + 100, primary.monitor.rect.y + 100, 1280, 720)).unwrap();
+        for (name, b) in [("1280x720 region", &region), ("primary monitor", &one), ("all monitors", &all)] {
+            let (mut old, mut new) = (Vec::new(), Vec::new());
+            let (mut old_len, mut new_len) = (0, 0);
+            for _ in 0..12 {
+                let t = Instant::now();
+                let mut out = Vec::new();
+                lx_core::encode::png_single_core(b, &mut out).unwrap();
+                old.push(t.elapsed().as_secs_f64() * 1000.0);
+                old_len = out.len();
+                let t = Instant::now();
+                let mut out = Vec::new();
+                lx_core::fastpng::encode(b, &mut out).unwrap();
+                new.push(t.elapsed().as_secs_f64() * 1000.0);
+                new_len = out.len();
+            }
+            println!("{name}: {}x{}", b.width(), b.height());
+            stats("  png crate, fast (one core)", old);
+            stats("  parallel strips", new);
+            println!("  size: {} KB -> {} KB", old_len / 1024, new_len / 1024);
+        }
+    }
 }

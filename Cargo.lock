@@ -1198,13 +1198,16 @@ name = "lx-core"
 version = "0.1.0"
 dependencies = [
  "color_quant",
+ "crc32fast",
  "gif",
  "log",
+ "miniz_oxide 0.8.9",
  "png",
  "regex-lite",
  "rusqlite",
  "serde",
  "serde_json",
+ "simd-adler32",
  "ureq",
 ]
 

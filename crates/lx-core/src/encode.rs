@@ -7,8 +7,9 @@ use std::io::Write;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PngEffort {
-    /// fdeflate fast path. Several times faster than zlib level 6 for a few percent
-    /// more bytes. The default: a screenshot should be on disk before you look for it.
+    /// fdeflate's fixed-code method, run on every core in strips (fastpng.rs): 3.5x faster
+    /// than one core for a 2560x1440 monitor. The default: a screenshot should be on disk
+    /// before you look for it.
     Fast,
     /// Smaller files, slower. For archiving.
     Small,
@@ -51,20 +52,34 @@ pub fn png<W: Write>(bitmap: &Bitmap, effort: PngEffort, out: W) -> Result<(), E
     if bitmap.width() == 0 || bitmap.height() == 0 {
         return Err(EncodeError::Empty);
     }
+    if effort == PngEffort::Fast {
+        // Same compression as the png crate's Fast mode, on every core (see fastpng.rs).
+        return crate::fastpng::encode(bitmap, out).map_err(EncodeError::Io);
+    }
     let opaque = bitmap.is_opaque();
     let mut enc = png::Encoder::new(out, bitmap.width(), bitmap.height());
     enc.set_color(if opaque { png::ColorType::Rgb } else { png::ColorType::Rgba });
     enc.set_depth(png::BitDepth::Eight);
-    match effort {
-        PngEffort::Fast => enc.set_compression(png::Compression::Fast),
-        PngEffort::Small => enc.set_compression(png::Compression::High),
-    }
+    enc.set_compression(png::Compression::High);
     let mut writer = enc.write_header()?;
     if opaque {
         writer.write_image_data(&bitmap.to_rgb())?;
     } else {
         writer.write_image_data(&bitmap.to_rgba())?;
     }
+    writer.finish()?;
+    Ok(())
+}
+
+/// The png crate's Fast path on one core (fdeflate). Kept for comparison benchmarks.
+pub fn png_single_core<W: Write>(bitmap: &Bitmap, out: W) -> Result<(), EncodeError> {
+    let opaque = bitmap.is_opaque();
+    let mut enc = png::Encoder::new(out, bitmap.width(), bitmap.height());
+    enc.set_color(if opaque { png::ColorType::Rgb } else { png::ColorType::Rgba });
+    enc.set_depth(png::BitDepth::Eight);
+    enc.set_compression(png::Compression::Fast);
+    let mut writer = enc.write_header()?;
+    writer.write_image_data(&if opaque { bitmap.to_rgb() } else { bitmap.to_rgba() })?;
     writer.finish()?;
     Ok(())
 }

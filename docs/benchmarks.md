@@ -107,6 +107,18 @@ the release build was used.
 | Magnifier colour per pointer move | a 1x1 texture and a GPU wait | 0.00 ms (memory read) |
 | Building CF_DIB for the clipboard | 2.14 ms on release | 0 on release; built on first paste (delayed rendering) |
 
+### PNG encoding (`png_speed`, headless)
+
+`cargo test -p lx-platform --release png_speed -- --ignored --nocapture`. Real screen content,
+12 runs each, 2026-12-03, other work running on the machine (so the parallel numbers are, if
+anything, pessimistic).
+
+| Image | png crate, Fast, one core | Parallel strips (`fastpng.rs`) | File size |
+|---|---|---|---|
+| 1280x720 region | 6.19 ms median | 3.54 ms | same (755 KB) |
+| One 2560x1440 monitor | 23.76 ms | 6.79 ms (3.5x) | same (2.4 MB) |
+| All three monitors, 7680x1440 | 63.69 ms | 13.25 ms (4.8x) | same (5.8 MB) |
+
 ### Command-line capture (`lx capture`, nothing on screen)
 
 A new process each time, so creating the graphics device is included.

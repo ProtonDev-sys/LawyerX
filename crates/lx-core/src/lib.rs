@@ -6,6 +6,7 @@
 
 pub mod annotate;
 pub mod bitmap;
+pub mod fastpng;
 pub mod encode;
 pub mod geom;
 pub mod gifenc;
