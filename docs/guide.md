@@ -66,6 +66,8 @@ middle button to pan.
 - `Enter` copies the result and closes. `Ctrl+C` copies and keeps editing. `Ctrl+S` saves.
   `Ctrl+U` uploads.
 - `Ctrl+T` copies the text in the image.
+- The Image button rotates (90° either way, 180°) and flips. Annotations are drawn into the image
+  first so they turn with it; Undo goes back to before the turn, with the annotations editable.
 - `Ctrl+R` finds sensitive information (email addresses, card numbers, keys, tokens, passwords,
   phone numbers and more) and offers to cover it. Click one to redact it, or choose Redact all.
   Always check by eye before sharing.

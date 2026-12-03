@@ -140,6 +140,28 @@ pub const COLORS: &[[u8; 3]] = &[
 
 const WIDTHS: &[f32] = &[2.0, 4.0, 8.0];
 
+/// Whole-image rotations and flips (ShareX's Image menu).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transform {
+    RotateCw,
+    RotateCcw,
+    Rotate180,
+    FlipHorizontal,
+    FlipVertical,
+}
+
+impl Transform {
+    pub fn apply(self, b: &Bitmap) -> Bitmap {
+        match self {
+            Transform::RotateCw => b.rotate_cw(),
+            Transform::RotateCcw => b.rotate_ccw(),
+            Transform::Rotate180 => b.rotate_180(),
+            Transform::FlipHorizontal => b.flip_horizontal(),
+            Transform::FlipVertical => b.flip_vertical(),
+        }
+    }
+}
+
 /// What the editor asks its host to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -153,6 +175,9 @@ pub enum Request {
     Save,
     /// Upload the result to the chosen destination.
     Upload,
+    /// Flatten the annotations into the image and rotate or flip it; the host answers with
+    /// `replace_base`.
+    Transform(Transform),
     Close,
 }
 
@@ -210,6 +235,12 @@ pub struct Editor {
     notice: Option<String>,
     /// The colour and thickness dropdown is open.
     style_open: bool,
+    /// The Image menu, while open.
+    image_menu: Option<crate::menus::Popup>,
+    /// The image and annotations before each rotate or flip, so undo can go back past it.
+    before_transform: Vec<(Arc<Bitmap>, Document)>,
+    /// Textures of a replaced image, freed on the next frame (when the GPU is at hand).
+    retired: Vec<TextureId>,
 }
 
 /// Maps image pixels to interface points.
@@ -368,6 +399,9 @@ impl Editor {
             text_to_copy: None,
             notice: None,
             style_open: false,
+            image_menu: None,
+            before_transform: Vec::new(),
+            retired: Vec::new(),
         }
     }
 
@@ -381,7 +415,46 @@ impl Editor {
         (w, h)
     }
 
+    /// Replaces the image after a rotate or flip (the annotations are already in it). The
+    /// previous image and annotations are kept for undo.
+    pub fn replace_base(&mut self, bitmap: Bitmap) {
+        let fresh = Document::new(bitmap.width(), bitmap.height());
+        let old_doc = std::mem::replace(&mut self.doc, fresh);
+        let old_base = std::mem::replace(&mut self.base, Arc::new(bitmap));
+        self.before_transform.push((old_base, old_doc));
+        self.reset_view();
+    }
+
+    /// Undo, reaching back past rotations and flips.
+    fn undo(&mut self) {
+        if self.doc.can_undo() {
+            self.doc.undo();
+        } else if let Some((base, doc)) = self.before_transform.pop() {
+            self.base = base;
+            self.doc = doc;
+            self.reset_view();
+        }
+        self.selected = None;
+    }
+
+    fn can_undo(&self) -> bool {
+        self.doc.can_undo() || !self.before_transform.is_empty()
+    }
+
+    /// After the image itself changed: new textures, fit to the window, nothing selected.
+    fn reset_view(&mut self) {
+        self.retired.extend(self.base_tex.take().into_iter().flatten());
+        self.retired.extend(self.effects.drain().map(|(_, e)| e.tex));
+        self.selected = None;
+        self.drag = None;
+        self.findings.clear();
+        self.fit = true;
+    }
+
     fn sync_textures(&mut self, gpu: &mut Gpu) {
+        for tex in self.retired.drain(..) {
+            gpu.free(tex);
+        }
         if self.base_tex.is_none() {
             self.base_tex = gpu.upload_pair(&self.base);
         }
@@ -590,8 +663,7 @@ impl Editor {
             self.set_tool(t);
         }
         if undo {
-            self.doc.undo();
-            self.selected = None;
+            self.undo();
         }
         if redo {
             self.doc.redo();
@@ -663,6 +735,7 @@ impl Editor {
             Ocr,
             Sensitive,
             Done,
+            ImageMenu,
         }
         let mut items = vec![
             B::Act("save", "Save image   Ctrl+S", Act::Save),
@@ -679,6 +752,7 @@ impl Editor {
             B::Act("undo", "Undo   Ctrl+Z", Act::Undo),
             B::Act("redo", "Redo   Ctrl+Y", Act::Redo),
             B::Act("trash", "Delete   Delete", Act::Delete),
+            B::Act("rotate-right", "Image: rotate and flip", Act::ImageMenu),
             B::Sep,
             B::Act("text-recognition-white", "Copy the text in this image (OCR)   Ctrl+T", Act::Ocr),
             B::Act("shield", "Find sensitive information   Ctrl+R", Act::Sensitive),
@@ -706,6 +780,7 @@ impl Editor {
         let y = bar.min.y + 4.0;
         let mut pick = None;
         let mut act = None;
+        let mut image_anchor = bar.left_bottom();
         for b in &items {
             match b {
                 B::Sep => {
@@ -720,14 +795,18 @@ impl Editor {
                 }
                 B::Act(icon, tip, a) => {
                     let enabled = match a {
-                        Act::Undo => self.doc.can_undo(),
+                        Act::Undo => self.can_undo(),
                         Act::Redo => self.doc.can_redo(),
                         Act::Delete => self.selected.is_some(),
                         _ => true,
                     };
                     let r = ERect::from_min_size(pos2(x + 1.0, y), vec2(btn, btn));
-                    if self.icon_button(ui, r, icon, tip, matches!(a, Act::Sensitive) && !self.findings.is_empty(), enabled, p) {
+                    let lit = (matches!(a, Act::Sensitive) && !self.findings.is_empty()) || (matches!(a, Act::ImageMenu) && self.image_menu.is_some());
+                    if self.icon_button(ui, r, icon, tip, lit, enabled, p) {
                         act = Some(*a);
+                        if matches!(a, Act::ImageMenu) {
+                            image_anchor = pos2(r.min.x, r.max.y + 6.0);
+                        }
                     }
                 }
                 B::Style => {
@@ -761,10 +840,7 @@ impl Editor {
             Some(Act::Copy) => self.requests.push(Request::Copy { close: false }),
             Some(Act::Upload) => self.requests.push(Request::Upload),
             Some(Act::Pin) => self.requests.push(Request::Pin),
-            Some(Act::Undo) => {
-                self.doc.undo();
-                self.selected = None;
-            }
+            Some(Act::Undo) => self.undo(),
             Some(Act::Redo) => {
                 self.doc.redo();
                 self.selected = None;
@@ -778,7 +854,36 @@ impl Editor {
             Some(Act::Ocr) => self.ask_text(TextPurpose::Copy),
             Some(Act::Sensitive) => self.ask_text(TextPurpose::FindSensitive),
             Some(Act::Done) => self.requests.push(Request::Copy { close: true }),
+            Some(Act::ImageMenu) => {
+                self.image_menu = match self.image_menu.take() {
+                    Some(_) => None,
+                    None => {
+                        use crate::menus::Entry;
+                        let entries = vec![
+                            Entry::item("rotate-right", "Rotate 90° clockwise", 0),
+                            Entry::item("rotate-left", "Rotate 90° anticlockwise", 1),
+                            Entry::item("rotate-view", "Rotate 180°", 2),
+                            Entry::Sep,
+                            Entry::item("flip-horizontal", "Flip horizontally", 3),
+                            Entry::item("flip-vertical", "Flip vertically", 4),
+                        ];
+                        Some(crate::menus::Popup::new(ui.scope_id().with("image-menu"), image_anchor, entries))
+                    }
+                };
+            }
             None => {}
+        }
+        if let Some(menu) = self.image_menu.as_mut() {
+            match crate::menus::show(ui.ctx(), menu, p.dark) {
+                crate::menus::Outcome::Open => {}
+                crate::menus::Outcome::Dismissed => self.image_menu = None,
+                crate::menus::Outcome::Chose(a) => {
+                    self.image_menu = None;
+                    let t = [Transform::RotateCw, Transform::RotateCcw, Transform::Rotate180, Transform::FlipHorizontal, Transform::FlipVertical][a as usize % 5];
+                    self.commit_text();
+                    self.requests.push(Request::Transform(t));
+                }
+            }
         }
         bar
     }
@@ -1400,6 +1505,26 @@ mod tests {
                 }
             }
         };
+    }
+
+    #[test]
+    fn rotating_flattens_annotations_and_undo_goes_back_past_it() {
+        let mut rig = rig!(white());
+        rig.drag(screen(50.0, 150.0), screen(250.0, 150.0));
+        assert_eq!(rig.editor.doc.items().len(), 1);
+        // What the host does for Request::Transform.
+        let flat = rig.export();
+        rig.editor.replace_base(Transform::RotateCw.apply(&flat));
+        rig.frame(vec![]);
+        assert_eq!((rig.editor.base.width(), rig.editor.base.height()), (300, 400));
+        assert!(rig.editor.doc.items().is_empty(), "the arrow is part of the image now");
+        assert!(is_red(rig.editor.base.pixel(150, 150)), "and turned with it");
+        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        let z = |pressed| egui::Event::Key { key: Key::Z, physical_key: None, pressed, repeat: false, modifiers: ctrl };
+        rig.frame(vec![egui::Event::ModifiersChanged(ctrl), z(true)]);
+        rig.frame(vec![z(false), egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+        assert_eq!((rig.editor.base.width(), rig.editor.base.height()), (400, 300));
+        assert_eq!(rig.editor.doc.items().len(), 1, "the arrow is editable again");
     }
 
     #[test]

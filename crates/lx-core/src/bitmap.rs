@@ -165,6 +165,67 @@ impl Bitmap {
         set_opaque(&mut self.data);
     }
 
+    /// Rotated a quarter turn clockwise.
+    pub fn rotate_cw(&self) -> Bitmap {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let src = self.as_u32();
+        let mut out = vec![0u32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                // (x, y) goes to (h - 1 - y, x) in an h-wide image.
+                out[x * h + (h - 1 - y)] = src[y * w + x];
+            }
+        }
+        Self::from_u32(h as u32, w as u32, out)
+    }
+
+    /// Rotated a quarter turn anticlockwise.
+    pub fn rotate_ccw(&self) -> Bitmap {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let src = self.as_u32();
+        let mut out = vec![0u32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                out[(w - 1 - x) * h + y] = src[y * w + x];
+            }
+        }
+        Self::from_u32(h as u32, w as u32, out)
+    }
+
+    /// Rotated half a turn.
+    pub fn rotate_180(&self) -> Bitmap {
+        let mut px = self.as_u32();
+        px.reverse();
+        Self::from_u32(self.width, self.height, px)
+    }
+
+    /// Mirrored left to right.
+    pub fn flip_horizontal(&self) -> Bitmap {
+        let mut px = self.as_u32();
+        for row in px.chunks_exact_mut(self.width.max(1) as usize) {
+            row.reverse();
+        }
+        Self::from_u32(self.width, self.height, px)
+    }
+
+    /// Mirrored top to bottom.
+    pub fn flip_vertical(&self) -> Bitmap {
+        let stride = self.stride();
+        let mut data = Vec::with_capacity(self.data.len());
+        for row in self.data.chunks_exact(stride.max(1)).rev() {
+            data.extend_from_slice(row);
+        }
+        Bitmap { width: self.width, height: self.height, data }
+    }
+
+    fn as_u32(&self) -> Vec<u32> {
+        self.data.chunks_exact(4).map(|p| u32::from_le_bytes([p[0], p[1], p[2], p[3]])).collect()
+    }
+
+    fn from_u32(width: u32, height: u32, px: Vec<u32>) -> Bitmap {
+        Bitmap { width, height, data: px.into_iter().flat_map(u32::to_le_bytes).collect() }
+    }
+
     /// Channel-swapped copy for encoders that need RGBA.
     pub fn to_rgba(&self) -> Vec<u8> {
         let mut out = self.data.clone();
@@ -281,5 +342,37 @@ mod tests {
         assert_eq!((t.width(), t.height()), (50, 25));
         let same = b.thumbnail(400, 400);
         assert_eq!((same.width(), same.height()), (200, 100));
+    }
+}
+
+#[cfg(test)]
+mod transform_tests {
+    use super::*;
+
+    fn sample() -> Bitmap {
+        // 3 wide, 2 tall, every pixel distinct.
+        let mut b = Bitmap::new(3, 2);
+        for y in 0..2 {
+            for x in 0..3 {
+                b.set_pixel(x, y, [(y * 3 + x) as u8, 0, 0, 255]);
+            }
+        }
+        b
+    }
+
+    fn ids(b: &Bitmap) -> Vec<Vec<u8>> {
+        (0..b.height()).map(|y| (0..b.width()).map(|x| b.pixel(x, y)[0]).collect()).collect()
+    }
+
+    #[test]
+    fn rotations_and_flips_move_pixels_where_expected() {
+        let b = sample(); // [[0,1,2],[3,4,5]]
+        assert_eq!(ids(&b.rotate_cw()), vec![vec![3, 0], vec![4, 1], vec![5, 2]]);
+        assert_eq!(ids(&b.rotate_ccw()), vec![vec![2, 5], vec![1, 4], vec![0, 3]]);
+        assert_eq!(ids(&b.rotate_180()), vec![vec![5, 4, 3], vec![2, 1, 0]]);
+        assert_eq!(ids(&b.flip_horizontal()), vec![vec![2, 1, 0], vec![5, 4, 3]]);
+        assert_eq!(ids(&b.flip_vertical()), vec![vec![3, 4, 5], vec![0, 1, 2]]);
+        assert_eq!(b.rotate_cw().rotate_ccw(), b);
+        assert_eq!(b.rotate_cw().rotate_cw(), b.rotate_180());
     }
 }

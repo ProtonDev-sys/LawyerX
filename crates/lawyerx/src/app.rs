@@ -2589,7 +2589,7 @@ impl App {
             .with_active(std::env::var_os("LAWYERX_TEST_NOFOCUS").is_none())
             .with_position(pos)
             .with_inner_size(PhysicalSize::new(w, h))
-            .with_min_inner_size(PhysicalSize::new((740.0 * m.scale) as u32, (380.0 * m.scale) as u32))
+            .with_min_inner_size(PhysicalSize::new((780.0 * m.scale) as u32, (380.0 * m.scale) as u32))
             .with_theme(Some(if self.dark { winit::window::Theme::Dark } else { winit::window::Theme::Light }))
             .with_window_icon(icon);
         let window = match el.create_window(attrs) {
@@ -2663,6 +2663,18 @@ impl App {
                     if close {
                         self.close_window(id);
                         return;
+                    }
+                }
+                Request::Transform(t) => {
+                    // Annotations go into the image first, so they turn with it.
+                    if let Some(flat) = self.export_editor(eid, device) {
+                        let turned = t.apply(&flat);
+                        if let Some(ed) = self.editors.get_mut(&eid) {
+                            ed.replace_base(turned);
+                        }
+                        if let Some(w) = self.wins.get(&id) {
+                            w.window.request_redraw();
+                        }
                     }
                 }
                 Request::Upload => {

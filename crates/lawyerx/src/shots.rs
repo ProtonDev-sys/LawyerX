@@ -235,6 +235,13 @@ fn shots_editor() {
         rig.frame(events, |ui, gpu| ed.ui(ui, gpu));
     }
     rig.save("editor-style.png");
+    // The Image menu: the button after Delete.
+    let total = 4.0 * 27.0 + 9.0 + 13.0 * 27.0 + 9.0 + 51.0 + 9.0 + 4.0 * 27.0 + 9.0 + 2.0 * 27.0 + 9.0 + 27.0 + 8.0;
+    let image_x = (1000.0 - total) / 2.0 + 4.0 + 4.0 * 27.0 + 9.0 + 13.0 * 27.0 + 9.0 + 51.0 + 9.0 + 3.0 * 27.0 + 13.0;
+    for events in click(pos2(500.0, 400.0)).into_iter().chain(click(pos2(image_x, 25.0))).chain(hover(pos2(image_x + 20.0, 75.0))) {
+        rig.frame(events, |ui, gpu| ed.ui(ui, gpu));
+    }
+    rig.save("editor-image-menu.png");
 }
 
 #[test]
