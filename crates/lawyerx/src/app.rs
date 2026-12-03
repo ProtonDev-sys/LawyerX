@@ -1014,7 +1014,8 @@ impl App {
         if self.recording_active() {
             self.pending_tray_click = None;
             if !double {
-                self.stop_recording();
+                // As the recording window's tray icon: Start/Stop.
+                self.recbar_action(crate::recbar::Action::StartStop);
             }
             return;
         }
@@ -2632,8 +2633,7 @@ impl App {
         let size = win.window.inner_size();
         let is_overlay = matches!(kind, WinKind::Overlay(_));
         let bg = theme::Palette::of(self.dark).bg0;
-        let accent = theme::ACCENT;
-        let clear = if kind == WinKind::RecFrame { [accent.r() as f32 / 255.0, accent.g() as f32 / 255.0, accent.b() as f32 / 255.0, 1.0] } else if is_overlay { [0.0, 0.0, 0.0, 1.0] } else { [bg.r() as f32 / 255.0, bg.g() as f32 / 255.0, bg.b() as f32 / 255.0, 1.0] };
+        let clear = if kind == WinKind::RecFrame { [20.0 / 255.0, 20.0 / 255.0, 20.0 / 255.0, 1.0] } else if is_overlay { [0.0, 0.0, 0.0, 1.0] } else { [bg.r() as f32 / 255.0, bg.g() as f32 / 255.0, bg.b() as f32 / 255.0, 1.0] };
         let painter = &mut self.painters[win.device];
         let _ = painter.resize(&mut win.surface, size.width, size.height);
         if let Err(e) = painter.paint(&mut win.surface, clear, ppp, &prims, &mut output.textures_delta) {
@@ -4666,6 +4666,11 @@ impl ApplicationHandler<UserEvent> for App {
         if self.toast_next.is_some_and(|at| at <= now) {
             self.toast_tick();
         }
+        // The recording's countdown, fixed duration and health, whether or not its toolbar
+        // window draws.
+        if self.recording.is_some() {
+            self.recording_health();
+        }
         // Recording a shortcut gives up after 20 s without a key; wake for that.
         if let Some(t) = self.keyrec_since {
             next = Some(t + Duration::from_secs(20) + Duration::from_millis(50));
@@ -4751,6 +4756,9 @@ impl ApplicationHandler<UserEvent> for App {
         // The toast's timers and a delayed recording start (merged last, so nothing above
         // replaces them).
         if let Some(at) = self.toast_next {
+            next = Some(next.map_or(at, |n: Instant| n.min(at)));
+        }
+        if let Some(at) = self.recording_next_check(now) {
             next = Some(next.map_or(at, |n: Instant| n.min(at)));
         }
         el.set_control_flow(match next {
