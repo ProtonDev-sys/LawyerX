@@ -3357,7 +3357,7 @@ impl App {
         }
         self.dialogs.hotkey_errors = self.hotkey_errors.clone();
         let (w, h) = dialogs::size(d);
-        if let Some(id) = self.open_app_window(el, WinKind::Dialog(d), dialogs::title(d), (w, h), (w * 0.75, h * 0.75)) {
+        if let Some(id) = self.open_app_window(el, WinKind::Dialog(d), dialogs::title(d), (w, h), dialogs::min_size(d)) {
             self.show_new(id);
         }
     }
@@ -3401,7 +3401,10 @@ impl App {
                 },
                 R::UploadText(text) => match self.settings.upload_destination().cloned() {
                     Some(dest) => self.upload_text(dest, text, "Debug log"),
-                    None => log::warn!("no upload destination is set"),
+                    None => {
+                        self.pending_text_notice = Some("No uploader is set up. Add one in Destinations first.".into());
+                        let _ = self.proxy.send_event(UserEvent::Wake);
+                    }
                 },
                 R::Reveal(path) => wins::reveal_in_folder(std::path::Path::new(&path)),
                 R::OpenPath(path) => wins::shell_open(std::path::Path::new(&path)),

@@ -224,7 +224,7 @@ impl Keys {
                 copy_file: c && m.shift && !m.command,
                 copy_image: c && m.alt && !m.command,
                 delete: del && !m.shift,
-                delete_files: (del && m.shift) || cut_event,
+                delete_files: (del && m.shift) || (cut_event && m.shift && !m.command),
             }
         })
     }

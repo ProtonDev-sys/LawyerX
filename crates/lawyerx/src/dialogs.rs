@@ -37,6 +37,19 @@ pub fn title(d: Dialog) -> &'static str {
 }
 
 /// Window size in points, close to ShareX's own.
+/// The smallest a dialog window can be made (ShareX's MinWidth and MinHeight where set).
+pub fn min_size(d: Dialog) -> (f32, f32) {
+    match d {
+        Dialog::About => (650.0, 500.0),
+        Dialog::DebugLog => (600.0, 420.0),
+        Dialog::ImageHistory => (720.0, 500.0),
+        _ => {
+            let (w, h) = size(d);
+            (w * 0.75, h * 0.75)
+        }
+    }
+}
+
 pub fn size(d: Dialog) -> (f32, f32) {
     match d {
         Dialog::HotkeySettings => (680.0, 600.0),

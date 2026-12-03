@@ -1041,7 +1041,7 @@ impl Editor {
                     }
                 }
             }
-            if cmd && !shift && i.key_pressed(Key::C) {
+            if !shift && crate::widgets::copy_pressed(i) {
                 requests.push(Request::Copy { close: false });
             }
             if cmd && i.key_pressed(Key::U) {
@@ -1073,7 +1073,7 @@ impl Editor {
                 cmd && !shift && i.key_pressed(Key::Z),
                 (cmd && i.key_pressed(Key::Y)) || (cmd && shift && i.key_pressed(Key::Z)),
                 !shift && (i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace)),
-                shift && i.key_pressed(Key::Delete),
+                crate::widgets::shift_delete_pressed(i),
                 nudge,
                 // LawyerX: [ and ] change the thickness.
                 i.key_pressed(Key::CloseBracket) as i32 - i.key_pressed(Key::OpenBracket) as i32,

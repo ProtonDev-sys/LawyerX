@@ -73,10 +73,11 @@ pub fn fmt(n: f64) -> String {
         v /= 1000.0;
         i += 1;
     }
+    // .NET's "0.0" and "0" round (1,999 is 2.0K).
     if v < 100.0 {
-        format!("{:.1}{}", (v * 10.0).floor() / 10.0, SUFFIX[i - 1])
+        format!("{v:.1}{}", SUFFIX[i - 1])
     } else {
-        format!("{}{}", v.floor() as i64, SUFFIX[i - 1])
+        format!("{v:.0}{}", SUFFIX[i - 1])
     }
 }
 

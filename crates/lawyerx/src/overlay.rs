@@ -1123,7 +1123,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
             (pressed(egui::PointerButton::Secondary), released(egui::PointerButton::Secondary)),
             (pressed(egui::PointerButton::Middle), pressed(egui::PointerButton::Extra1), pressed(egui::PointerButton::Extra2)),
             (wheel, i.focused, i.modifiers.ctrl, i.modifiers.shift),
-            (i.key_released(egui::Key::Escape) || i.key_pressed(egui::Key::Escape) && matches!(s.purpose, Purpose::ColorPicker | Purpose::Transparent), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Space), i.key_pressed(egui::Key::Backtick), i.key_pressed(egui::Key::Delete), i.key_pressed(egui::Key::C), nudge),
+            (i.key_released(egui::Key::Escape) || i.key_pressed(egui::Key::Escape) && matches!(s.purpose, Purpose::ColorPicker | Purpose::Transparent), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Space), i.key_pressed(egui::Key::Backtick), i.key_pressed(egui::Key::Delete), i.key_pressed(egui::Key::C) || crate::widgets::copy_pressed(i), nudge),
         )
     });
     let (pos, (l_down, l_up), (r_down, r_up), (m_down, x1_down, x2_down), (scroll, focused, ctrl, shift), (escape, enter, space, tilde, delete, key_c, nudge)) = input;
