@@ -70,6 +70,7 @@ machine was in use. Measured 2026-12-03 with `tools/dev.ps1 -Release`.
 | Overlay teardown | 5-7 ms | 18 |
 | Region released to image on clipboard (full monitor) | 16-31 ms | 8 |
 | Command palette shown | 16.5 ms first time, 0.8 ms after | 2 |
+| Region overlay, one frame of one 2560x1440 monitor after the ShareX port (shapes, tessellation, paint; a hovered window, screen crosshair, magnifier; with and without three picked areas) | median 0.19-0.23 ms, p95 0.9 ms (`cargo test --release bench_overlay_draw -- --ignored`, offscreen, 2026-12-03) | 300 each |
 | Editor window opened and drawn | 22-30 ms | 4 |
 | PNG encode and write, 2560x1440 | 28-76 ms (off the interface thread) | 8 |
 | Text recognition of a 2560x1440 capture | 111-216 ms (off the interface thread; before bands, see Text recognition below) | 6 |

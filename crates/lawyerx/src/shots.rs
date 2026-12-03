@@ -697,3 +697,53 @@ fn shots_app_settings() {
         }
     }
 }
+
+/// How long the region overlay takes to draw one frame of one monitor: building the shapes,
+/// tessellating them, and painting (2560 x 1440, a large hovered window, the screen
+/// crosshair, the magnifier, three picked areas).
+#[test]
+#[ignore]
+fn bench_overlay_draw() {
+    let (w, h) = (2560.0, 1440.0);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let ms = vec![MonitorInfo { id: "M".into(), rect: Rect::new(0, 0, 2560, 1440), scale: 1.0, primary: true, hdr: false, refresh_hz: 60.0 }];
+    let desktop = Bitmap::filled(2560, 1440, [0x8A, 0x5A, 0x2E, 255]);
+    let mut tex = None;
+    for (label, multi) in [("hover", false), ("multi-region", true)] {
+        let mut s = Session::new(ms.clone(), Point::new(1200, 700));
+        s.set_snaps(vec![lx_platform::os::wins::SnapRect { rect: Rect::new(40, 30, 2480, 1380), hwnd: 1, window: true }]);
+        s.set_opts(overlay::RegionOpts { screen_crosshair: true, multi_region: multi, ..Default::default() }, 1.0);
+        let m = ms[0].clone();
+        let mut fx = overlay::Effects::default();
+        let mv = |x: f32, y: f32| egui::Event::PointerMoved(pos2(x, y));
+        let button = |x: f32, y: f32, down| egui::Event::PointerButton { pos: pos2(x, y), button: egui::PointerButton::Primary, pressed: down, modifiers: egui::Modifiers::NONE };
+        if multi {
+            for (a, b) in [((100.0, 100.0), (900.0, 600.0)), ((1000.0, 200.0), (2000.0, 1200.0)), ((300.0, 800.0), (800.0, 1300.0))] {
+                for ev in [vec![mv(a.0, a.1)], vec![button(a.0, a.1, true)], vec![mv(b.0, b.1)], vec![button(b.0, b.1, false)]] {
+                    rig.frame(ev, |ui, gpu| {
+                        if tex.is_none() {
+                            tex = gpu.upload_pair(&desktop).map(|[linear, nearest]| FrameTex { linear, nearest });
+                        }
+                        overlay::draw(ui, &mut s, &m, tex, &mut fx);
+                    });
+                }
+            }
+        }
+        let n = 300;
+        let mut times = Vec::with_capacity(n);
+        for i in 0..n {
+            let x = 1100.0 + (i % 50) as f32 * 3.0;
+            let t = std::time::Instant::now();
+            rig.frame(vec![mv(x, 700.0)], |ui, gpu| {
+                if tex.is_none() {
+                    tex = gpu.upload_pair(&desktop).map(|[linear, nearest]| FrameTex { linear, nearest });
+                }
+                overlay::draw(ui, &mut s, &m, tex, &mut fx);
+            });
+            times.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let mean = times.iter().sum::<f64>() / n as f64;
+        eprintln!("overlay draw ({label}): mean {mean:.3} ms, median {:.3} ms, p95 {:.3} ms, max {:.3} ms", times[n / 2], times[n * 95 / 100], times[n - 1]);
+    }
+}
