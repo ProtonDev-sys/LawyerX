@@ -136,6 +136,146 @@ pub fn set_cursor_pos(p: lx_core::Point) {
     }
 }
 
+/// The pointer as it was at one moment: a copy of its shape, where it was, and its hotspot.
+pub struct CursorShot {
+    icon: windows::Win32::UI::WindowsAndMessaging::HICON,
+    /// Top-left corner of the cursor image, in screen pixels.
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Drop for CursorShot {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyIcon(self.icon);
+        }
+    }
+}
+
+impl CursorShot {
+    /// A snapshot of `cursor` with its hotspot at (`x`, `y`). Takes a copy of the shape.
+    pub fn of(cursor: HCURSOR, x: i32, y: i32) -> Option<Self> {
+        use windows::Win32::Graphics::Gdi::{DeleteObject, GetObjectW, BITMAP};
+        unsafe {
+            let icon = CopyIcon(HICON(cursor.0)).ok()?;
+            let mut info = ICONINFO::default();
+            if GetIconInfo(icon, &mut info).is_err() {
+                let _ = DestroyIcon(icon);
+                return None;
+            }
+            // Size from the colour bitmap, or the mask (twice as tall for monochrome cursors).
+            let mut bm = BITMAP::default();
+            let (w, h) = if !info.hbmColor.is_invalid() && GetObjectW(info.hbmColor.into(), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _)) != 0 {
+                (bm.bmWidth, bm.bmHeight)
+            } else if GetObjectW(info.hbmMask.into(), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _)) != 0 {
+                (bm.bmWidth, bm.bmHeight / 2)
+            } else {
+                (32, 32)
+            };
+            if !info.hbmColor.is_invalid() {
+                let _ = DeleteObject(info.hbmColor.into());
+            }
+            if !info.hbmMask.is_invalid() {
+                let _ = DeleteObject(info.hbmMask.into());
+            }
+            Some(Self { icon, x: x - info.xHotspot as i32, y: y - info.yHotspot as i32, w, h })
+        }
+    }
+}
+
+/// The pointer now, if it is shown.
+pub fn cursor_shot() -> Option<CursorShot> {
+    unsafe {
+        let mut ci = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
+        GetCursorInfo(&mut ci).ok()?;
+        if ci.flags.0 & CURSOR_SHOWING.0 == 0 || ci.hCursor.is_invalid() {
+            return None;
+        }
+        CursorShot::of(ci.hCursor, ci.ptScreenPos.x, ci.ptScreenPos.y)
+    }
+}
+
+/// Draws the pointer onto a captured image whose top-left is at (`ox`, `oy`) on screen.
+/// The pixels under the cursor are drawn on with the system's own cursor drawing, so
+/// inverting cursors (the text I-beam) look as they did on screen.
+pub fn draw_cursor(bitmap: &mut lx_core::Bitmap, ox: i32, oy: i32, c: &CursorShot) {
+    use windows::Win32::Graphics::Gdi::*;
+    let (bx, by) = (c.x - ox, c.y - oy);
+    let (bw, bh) = (bitmap.width() as i32, bitmap.height() as i32);
+    if bx + c.w <= 0 || by + c.h <= 0 || bx >= bw || by >= bh || c.w <= 0 || c.h <= 0 {
+        return;
+    }
+    unsafe {
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        ReleaseDC(None, screen);
+        let mut bi = BITMAPINFO::default();
+        bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bi.bmiHeader.biWidth = c.w;
+        bi.bmiHeader.biHeight = -c.h;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        let mut bits = std::ptr::null_mut();
+        let Ok(dib) = CreateDIBSection(Some(dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(dc);
+            return;
+        };
+        let old = SelectObject(dc, dib.into());
+        let cells = std::slice::from_raw_parts_mut(bits as *mut u8, (c.w * c.h * 4) as usize);
+        // Copy the captured pixels under the cursor in, draw, copy them back out.
+        let stride = bw as usize * 4;
+        for y in 0..c.h {
+            for x in 0..c.w {
+                let (px, py) = (bx + x, by + y);
+                if px >= 0 && py >= 0 && px < bw && py < bh {
+                    let s = py as usize * stride + px as usize * 4;
+                    let d = (y * c.w + x) as usize * 4;
+                    cells[d..d + 4].copy_from_slice(&bitmap.bgra()[s..s + 4]);
+                }
+            }
+        }
+        let _ = DrawIconEx(dc, 0, 0, c.icon, c.w, c.h, 0, None, DI_NORMAL);
+        let _ = GdiFlush();
+        let dst = bitmap.bgra_mut();
+        for y in 0..c.h {
+            for x in 0..c.w {
+                let (px, py) = (bx + x, by + y);
+                if px >= 0 && py >= 0 && px < bw && py < bh {
+                    let s = (y * c.w + x) as usize * 4;
+                    let d = py as usize * stride + px as usize * 4;
+                    dst[d..d + 3].copy_from_slice(&cells[s..s + 3]);
+                    dst[d + 3] = 255;
+                }
+            }
+        }
+        SelectObject(dc, old);
+        let _ = DeleteObject(dib.into());
+        let _ = DeleteDC(dc);
+    }
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+
+    #[test]
+    fn the_arrow_cursor_is_drawn_where_it_was() {
+        let arrow = unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap();
+        // Hotspot at (100, 60) in screen pixels; the image covers (50, 50)-(250, 150).
+        let shot = CursorShot::of(arrow, 100, 60).unwrap();
+        let mut b = lx_core::Bitmap::filled(200, 100, [255, 255, 255, 255]);
+        draw_cursor(&mut b, 50, 50, &shot);
+        // The arrow's tip is black-outlined right at the hotspot; far away nothing changed.
+        let near: Vec<[u8; 4]> = (0..6).flat_map(|d| [b.pixel(50 + d, 10 + d), b.pixel(51 + d, 12 + d)]).collect();
+        assert!(near.iter().any(|p| p[0] < 100), "cursor pixels near the hotspot: {near:?}");
+        assert_eq!(b.pixel(5, 90), [255, 255, 255, 255]);
+        // Off the image: nothing happens and nothing breaks.
+        draw_cursor(&mut b, 5000, 5000, &shot);
+    }
+}
+
 /// Puts the calling thread into (or out of) Windows' background mode: lowest CPU priority,
 /// and low I/O and memory priority, so work nobody is waiting for never slows the
 /// foreground app. Calling it twice with the same value is harmless.

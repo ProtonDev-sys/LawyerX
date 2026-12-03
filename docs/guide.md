@@ -48,6 +48,9 @@ that is the case, with a button to the setting.
 
 ## After a capture
 
+(Task settings > Capture > Show cursor in screenshots draws the pointer where it was when you
+pressed the key, as ShareX does. It is off by default.)
+
 By default the image is copied, saved to `Pictures\LawyerX\<year-month>`, added to history, and
 the image appears in the corner of the screen (the toast). Hover it to see the file path. Click it
 to edit, right-click to close, middle-click to show the file in its folder, or drag it into another

@@ -641,6 +641,7 @@ impl Dialogs {
                     ui.label("Screenshot delay:");
                     changed |= ui.add(egui::DragValue::new(&mut s.capture_delay_s).range(0..=10).suffix(" s")).changed();
                 });
+                changed |= ui.checkbox(&mut s.show_cursor, "Show cursor in screenshots").changed();
                 ui.add_space(6.0);
                 group(ui, p, "Image", |ui| {
                     use crate::settings::ImageFormat;

@@ -192,6 +192,8 @@ struct ActiveOverlay {
     t_hotkey: Instant,
     seen_revision: u64,
     foreground: Option<lx_platform::WindowInfo>,
+    /// The pointer when the hotkey was pressed, if screenshots show it.
+    cursor: Option<wins::CursorShot>,
     /// Frame statistics for the log: frames drawn, total and slowest draw-and-present time.
     frames_drawn: u32,
     draw_total: Duration,
@@ -884,6 +886,7 @@ impl App {
     fn capture_direct(&mut self, rect: Option<Rect>) {
         let t = Instant::now();
         let foreground = wins::foreground_window();
+        let cursor = if self.settings.show_cursor && self.forced_tasks.is_none() { wins::cursor_shot() } else { None };
         let Some(gfx) = self.gfx.as_mut() else { return };
         if os::ipc::take_display_changed() {
             gfx.invalidate_outputs();
@@ -906,7 +909,10 @@ impl App {
             return;
         };
         match composed {
-            Ok(bitmap) => {
+            Ok(mut bitmap) => {
+                if let Some(c) = &cursor {
+                    wins::draw_cursor(&mut bitmap, area.x, area.y, c);
+                }
                 let capture = Capture {
                     bitmap: Arc::new(bitmap),
                     rect: area,
@@ -1058,6 +1064,8 @@ impl App {
         }
         let t0 = Instant::now();
         let foreground = wins::foreground_window();
+        // Taken before the overlay covers the screen (the pointer is hidden under it).
+        let cursor_shot = if self.settings.show_cursor && matches!(purpose, Purpose::Screenshot | Purpose::Pin) { wins::cursor_shot() } else { None };
         let mut cursor = wins::cursor_pos();
         // Tests place a pretend cursor instead of moving the real one.
         if let Some(fake) = std::env::var("LAWYERX_TEST_CURSOR").ok().and_then(|v| v.split_once(',').and_then(|(x, y)| Some(lx_core::Point::new(x.trim().parse().ok()?, y.trim().parse().ok()?)))) {
@@ -1082,7 +1090,7 @@ impl App {
         let mut session = Session::new(monitors.clone(), cursor);
         session.purpose = purpose;
         session.windows = wins::list_windows();
-        self.overlay = Some(ActiveOverlay { session, frames: Vec::new(), t_hotkey: t0, seen_revision: 0, foreground, frames_drawn: 0, draw_total: Duration::ZERO, draw_max: Duration::ZERO });
+        self.overlay = Some(ActiveOverlay { session, frames: Vec::new(), t_hotkey: t0, seen_revision: 0, foreground, cursor: cursor_shot, frames_drawn: 0, draw_total: Duration::ZERO, draw_max: Duration::ZERO });
         let t_prep = t0.elapsed();
 
         let no_focus = std::env::var_os("LAWYERX_TEST_NOFOCUS").is_some();
@@ -1184,7 +1192,10 @@ impl App {
                     let composed = os::compose(gfx, &frames, *rect);
                     log::info!("selection {}x{} read back in {:.2} ms", rect.w, rect.h, ms(t.elapsed()));
                     match composed {
-                        Ok(bitmap) => {
+                        Ok(mut bitmap) => {
+                            if let Some(c) = &ov.cursor {
+                                wins::draw_cursor(&mut bitmap, rect.x, rect.y, c);
+                            }
                             // Label the capture with the window it was snapped to, else the one in front.
                             let source = ov.session.windows.iter().find(|w| w.rect.intersect(rect).map(|i| i == *rect).unwrap_or(false) && w.rect.area() <= rect.area() * 4).or(ov.foreground.as_ref());
                             capture = Some(Capture {
