@@ -466,6 +466,105 @@ mod win {
         Ok(())
     }
 
+    /// Checks what a brand-new duplication actually delivers: is the first frame a real
+    /// image, and if not, how long until one arrives?
+    fn verify_first_frame(outs: &[Out]) -> Result<()> {
+        println!("\n== First frame of a fresh duplication ==");
+        let mut buf = Vec::new();
+        for o in outs {
+            let (device, ctx) = device_for(&o.adapter)?;
+            let (w, h) = ((o.rect.right - o.rect.left) as u32, (o.rect.bottom - o.rect.top) as u32);
+            let t0 = Instant::now();
+            let dup = unsafe { o.output.DuplicateOutput(&device)? };
+            for n in 0..4 {
+                let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+                let mut res = None;
+                let r = unsafe { dup.AcquireNextFrame(200, &mut info, &mut res) };
+                let at = ms(t0);
+                match r {
+                    Ok(()) => {
+                        let tex: ID3D11Texture2D = res.unwrap().cast()?;
+                        let mut d = D3D11_TEXTURE2D_DESC::default();
+                        unsafe { tex.GetDesc(&mut d) };
+                        let st = staging(&device, w, h, d.Format)?;
+                        unsafe { ctx.CopyResource(&st, &tex) };
+                        read_staging(&ctx, &st, w, h, &mut buf)?;
+                        let nonzero = buf.chunks_exact(4).step_by(997).filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0).count();
+                        let sampled = buf.len() / 4 / 997;
+                        println!(
+                            "  {} acquire #{n} at {at:>6.2} ms: present_time {} accumulated {} -> {}/{} sampled pixels non-black",
+                            o.name, info.LastPresentTime, info.AccumulatedFrames, nonzero, sampled
+                        );
+                        unsafe { dup.ReleaseFrame()? };
+                    }
+                    Err(e) => println!("  {} acquire #{n} at {at:>6.2} ms: {}", o.name, e.message()),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The honest cold number: time from "start duplicating every output" until every
+    /// output has delivered a frame that really carries the desktop image
+    /// (LastPresentTime != 0). The first frame of a new duplication can be empty.
+    fn bench_dd_valid(outs: &[Out]) -> Result<()> {
+        println!("\n== Desktop Duplication: time to a VALID frame (devices already created) ==");
+        let mut devices: Vec<(String, ID3D11Device, ID3D11DeviceContext)> = Vec::new();
+        for o in outs {
+            if !devices.iter().any(|d| d.0 == o.adapter_name) {
+                let (d, c) = device_for(&o.adapter)?;
+                devices.push((o.adapter_name.clone(), d, c));
+            }
+        }
+        let mut per: Vec<Stats> = outs.iter().map(|_| Stats::new()).collect();
+        let mut all = Stats::new();
+        let mut empties = vec![0u32; outs.len()];
+        let mut timeouts = vec![0u32; outs.len()];
+        for _ in 0..25 {
+            std::thread::sleep(Duration::from_millis(60));
+            let t0 = Instant::now();
+            let mut dups = Vec::new();
+            for o in outs {
+                let (_, device, _) = devices.iter().find(|d| d.0 == o.adapter_name).unwrap();
+                dups.push(unsafe { o.output.DuplicateOutput(device)? });
+            }
+            let mut done: Vec<Option<f64>> = vec![None; outs.len()];
+            while done.iter().any(|d| d.is_none()) && t0.elapsed() < Duration::from_millis(250) {
+                for (i, dup) in dups.iter().enumerate() {
+                    if done[i].is_some() {
+                        continue;
+                    }
+                    let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+                    let mut res = None;
+                    if unsafe { dup.AcquireNextFrame(0, &mut info, &mut res) }.is_ok() {
+                        if info.LastPresentTime != 0 {
+                            done[i] = Some(ms(t0));
+                        } else {
+                            empties[i] += 1;
+                        }
+                        unsafe { dup.ReleaseFrame()? };
+                    }
+                }
+                std::thread::yield_now();
+            }
+            for (i, d) in done.iter().enumerate() {
+                match d {
+                    Some(v) => per[i].push(*v),
+                    None => timeouts[i] += 1,
+                }
+            }
+            if done.iter().all(|d| d.is_some()) {
+                all.push(done.iter().flatten().cloned().fold(0.0, f64::max));
+            }
+        }
+        for (i, o) in outs.iter().enumerate() {
+            per[i].line(&format!("{} valid frame", o.name));
+            println!("    empty first frames seen: {}, never valid within 250 ms: {}", empties[i], timeouts[i]);
+        }
+        all.line("all outputs valid (run in parallel)");
+        Ok(())
+    }
+
     pub fn run() -> Result<()> {
         unsafe {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -473,6 +572,16 @@ mod win {
         println!("== Displays ==");
         let outs = enumerate()?;
         let which = std::env::args().nth(1).unwrap_or_else(|| "all".into());
+        if which == "all" || which == "verify" {
+            if let Err(e) = verify_first_frame(&outs) {
+                println!("  verify failed: {e}");
+            }
+        }
+        if which == "all" || which == "valid" {
+            if let Err(e) = bench_dd_valid(&outs) {
+                println!("  valid-frame bench failed: {e}");
+            }
+        }
         if which == "all" || which == "gdi" {
             bench_gdi(&outs);
         }

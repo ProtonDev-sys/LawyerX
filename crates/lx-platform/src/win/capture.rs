@@ -94,45 +94,6 @@ impl Frame {
     }
 }
 
-fn duplicate(gfx: &Gfx, out: &Output) -> Result<ID3D11Texture2D> {
-    let dev = gfx.device(out.device_index);
-    let dup = unsafe { out.output.DuplicateOutput(&dev.device)? };
-    // A new duplication hands over the current desktop image on its first acquire.
-    // Some drivers need a moment, so retry briefly before giving up to the fallback.
-    let mut last_err = None;
-    for _ in 0..4 {
-        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
-        let mut res = None;
-        match unsafe { dup.AcquireNextFrame(60, &mut info, &mut res) } {
-            Ok(()) => {
-                let src: ID3D11Texture2D = res.unwrap().cast()?;
-                let mut desc = D3D11_TEXTURE2D_DESC::default();
-                unsafe { src.GetDesc(&mut desc) };
-                let own_desc = D3D11_TEXTURE2D_DESC {
-                    Usage: D3D11_USAGE_DEFAULT,
-                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-                    CPUAccessFlags: 0,
-                    MiscFlags: 0,
-                    MipLevels: 1,
-                    ArraySize: 1,
-                    ..desc
-                };
-                let mut own = None;
-                unsafe {
-                    dev.device.CreateTexture2D(&own_desc, None, Some(&mut own))?;
-                    let own = own.unwrap();
-                    dev.ctx.CopyResource(&own, &src);
-                    dup.ReleaseFrame()?;
-                    return Ok(own);
-                }
-            }
-            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => last_err = Some(e),
-            Err(e) => return Err(e),
-        }
-    }
-    Err(last_err.unwrap())
-}
-
 /// Captures a screen rectangle with GDI. Works everywhere a desktop exists.
 pub fn gdi_capture(rect: Rect) -> Option<Bitmap> {
     if rect.is_empty() {
@@ -178,49 +139,166 @@ pub fn gdi_capture(rect: Rect) -> Option<Bitmap> {
     }
 }
 
-fn capture_output(gfx: &Gfx, out: &Output) -> Option<Frame> {
-    if out.rotation == DXGI_MODE_ROTATION_IDENTITY || out.rotation == DXGI_MODE_ROTATION_UNSPECIFIED {
-        match duplicate(gfx, out) {
-            Ok(texture) => {
-                // An HDR desktop duplicated through the legacy call is already converted to
-                // BGRA8 by the compositor. Anything else is unexpected; fall through to GDI.
-                let mut desc = D3D11_TEXTURE2D_DESC::default();
-                unsafe { texture.GetDesc(&mut desc) };
-                if desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM {
-                    return Some(Frame {
-                        monitor: out.info.clone(),
-                        device_index: out.device_index,
-                        texture,
-                        source: Source::DesktopDuplication,
-                    });
-                }
-                log::warn!("{}: duplication returned format {}, using GDI", out.info.id, desc.Format.0);
-            }
-            Err(e) => log::warn!("{}: desktop duplication failed ({e}), using GDI", out.info.id),
-        }
-    }
+fn gdi_frame(gfx: &Gfx, out: &Output) -> Option<Frame> {
     let bitmap = gdi_capture(out.info.rect)?;
     let dev = gfx.device(out.device_index);
     let texture = texture_from_bgra(&dev.device, bitmap.width(), bitmap.height(), bitmap.bgra()).ok()?;
     Some(Frame { monitor: out.info.clone(), device_index: out.device_index, texture, source: Source::Gdi })
 }
 
-/// Freezes every monitor. Frames are returned left to right.
-pub fn capture_all(gfx: &mut Gfx) -> Vec<Frame> {
-    if let Err(e) = gfx.refresh_outputs() {
-        log::error!("display enumeration failed: {e}");
-    }
-    let frames: Vec<Frame> = gfx.outputs().iter().filter_map(|o| capture_output(gfx, o)).collect();
-    // Submit the GPU copies now so later readbacks do not pay for them.
-    for d in gfx.devices() {
-        unsafe { d.ctx.Flush() };
-    }
-    frames
+enum Slot {
+    /// Waiting for the compositor to deliver a frame that carries the desktop image.
+    Waiting(IDXGIOutputDuplication),
+    Done(Frame),
+    /// Duplication is not usable for this output; GDI will be used.
+    Fallback,
+    Taken,
 }
 
+/// A capture of every monitor, in progress.
+///
+/// A new duplication's first frame is always empty (measured: 25 of 25 on the reference
+/// machine); the real image arrives with the compositor's next pass, 6-38 ms later. So
+/// all duplications are started together and polled together, which makes the total
+/// wait the slowest monitor's, not the sum. Callers show each monitor as it arrives.
+pub struct CaptureJob {
+    slots: Vec<Slot>,
+    started: std::time::Instant,
+}
+
+/// How long to wait for the compositor before falling back to GDI for a monitor.
+const DUPLICATION_DEADLINE: std::time::Duration = std::time::Duration::from_millis(120);
+
+impl CaptureJob {
+    pub fn start(gfx: &mut Gfx) -> Self {
+        if let Err(e) = gfx.refresh_outputs() {
+            log::error!("display enumeration failed: {e}");
+        }
+        let slots = gfx
+            .outputs()
+            .iter()
+            .map(|out| {
+                if out.rotation != DXGI_MODE_ROTATION_IDENTITY && out.rotation != DXGI_MODE_ROTATION_UNSPECIFIED {
+                    return Slot::Fallback;
+                }
+                let dev = gfx.device(out.device_index);
+                match unsafe { out.output.DuplicateOutput(&dev.device) } {
+                    Ok(dup) => Slot::Waiting(dup),
+                    Err(e) => {
+                        log::warn!("{}: desktop duplication unavailable ({e}), using GDI", out.info.id);
+                        Slot::Fallback
+                    }
+                }
+            })
+            .collect();
+        Self { slots, started: std::time::Instant::now() }
+    }
+
+    pub fn pending(&self) -> bool {
+        self.slots.iter().any(|s| matches!(s, Slot::Waiting(_) | Slot::Fallback | Slot::Done(_)))
+    }
+
+    /// Advances the capture and returns the frames that became ready, each with the
+    /// index of its monitor in `gfx.outputs()`. Never blocks for more than a moment.
+    pub fn poll(&mut self, gfx: &Gfx) -> Vec<(usize, Frame)> {
+        let timed_out = self.started.elapsed() > DUPLICATION_DEADLINE;
+        let mut ready = Vec::new();
+        for (i, out) in gfx.outputs().iter().enumerate() {
+            let Some(slot) = self.slots.get_mut(i) else { break };
+            if let Slot::Waiting(dup) = slot {
+                match try_take(gfx, out, dup) {
+                    Ok(Some(frame)) => *slot = Slot::Done(frame),
+                    Ok(None) if timed_out => {
+                        log::warn!("{}: no frame from the compositor in {:?}, using GDI", out.info.id, DUPLICATION_DEADLINE);
+                        *slot = Slot::Fallback;
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        log::warn!("{}: desktop duplication failed ({e}), using GDI", out.info.id);
+                        *slot = Slot::Fallback;
+                    }
+                }
+            }
+            if matches!(slot, Slot::Fallback) {
+                *slot = match gdi_frame(gfx, out) {
+                    Some(f) => Slot::Done(f),
+                    None => {
+                        log::error!("{}: could not be captured", out.info.id);
+                        Slot::Taken
+                    }
+                };
+            }
+            if matches!(slot, Slot::Done(_)) {
+                if let Slot::Done(frame) = std::mem::replace(slot, Slot::Taken) {
+                    ready.push((i, frame));
+                }
+            }
+        }
+        ready
+    }
+}
+
+/// Takes the duplication's current frame if it carries a desktop image.
+fn try_take(gfx: &Gfx, out: &Output, dup: &IDXGIOutputDuplication) -> Result<Option<Frame>> {
+    let dev = gfx.device(out.device_index);
+    let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+    let mut res = None;
+    match unsafe { dup.AcquireNextFrame(0, &mut info, &mut res) } {
+        Ok(()) => {}
+        Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    // LastPresentTime is zero for frames that only report pointer movement, and for the
+    // empty frame every new duplication starts with.
+    if info.LastPresentTime == 0 {
+        unsafe { dup.ReleaseFrame()? };
+        return Ok(None);
+    }
+    let src: ID3D11Texture2D = res.unwrap().cast()?;
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    unsafe { src.GetDesc(&mut desc) };
+    if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
+        unsafe { dup.ReleaseFrame()? };
+        return Err(windows::core::Error::new(windows::Win32::Foundation::E_FAIL, format!("unexpected surface format {}", desc.Format.0)));
+    }
+    let own_desc = D3D11_TEXTURE2D_DESC {
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+        MipLevels: 1,
+        ArraySize: 1,
+        ..desc
+    };
+    let mut own = None;
+    unsafe {
+        dev.device.CreateTexture2D(&own_desc, None, Some(&mut own))?;
+        let own = own.unwrap();
+        dev.ctx.CopyResource(&own, &src);
+        // Submit the copy before the surface goes back to the compositor.
+        dev.ctx.Flush();
+        dup.ReleaseFrame()?;
+        Ok(Some(Frame { monitor: out.info.clone(), device_index: out.device_index, texture: own, source: Source::DesktopDuplication }))
+    }
+}
+
+/// Freezes every monitor and waits until all are captured. Frames are returned left to
+/// right. Use `CaptureJob` directly to act on each monitor as soon as it is ready.
+pub fn capture_all(gfx: &mut Gfx) -> Vec<Frame> {
+    let mut job = CaptureJob::start(gfx);
+    let mut frames: Vec<(usize, Frame)> = Vec::new();
+    while job.pending() {
+        frames.extend(job.poll(gfx));
+        if job.pending() {
+            std::thread::yield_now();
+        }
+    }
+    frames.sort_by_key(|(i, _)| *i);
+    frames.into_iter().map(|(_, f)| f).collect()
+}
 /// Builds one bitmap for `area` (virtual-desktop coordinates) out of the frames it
 /// touches. Parts of `area` that lie on no monitor stay transparent black.
-pub fn compose(gfx: &Gfx, frames: &[Frame], area: Rect) -> Result<Bitmap> {
+pub fn compose(gfx: &Gfx, frames: &[&Frame], area: Rect) -> Result<Bitmap> {
     if area.is_empty() {
         return Ok(Bitmap::new(0, 0));
     }

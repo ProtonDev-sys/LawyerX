@@ -127,3 +127,28 @@ pub fn cursor_pos() -> lx_core::Point {
     }
     lx_core::Point::new(p.x, p.y)
 }
+
+/// Moves the OS cursor. Used for single-pixel keyboard nudging in the overlay.
+pub fn set_cursor_pos(p: lx_core::Point) {
+    unsafe {
+        let _ = SetCursorPos(p.x, p.y);
+    }
+}
+
+/// Opens a folder or file with the shell's default handler.
+pub fn shell_open(path: &std::path::Path) {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    let wide = super::wide(&path.to_string_lossy());
+    unsafe {
+        ShellExecuteW(None, windows::core::w!("open"), windows::core::PCWSTR(wide.as_ptr()), None, None, SW_SHOWNORMAL);
+    }
+}
+
+/// Tunes a capture-overlay window: no show/hide animation, so it appears in one frame.
+pub fn prepare_overlay_window(hwnd: isize) {
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
+    let on: i32 = 1;
+    unsafe {
+        let _ = DwmSetWindowAttribute(HWND(hwnd as *mut _), DWMWA_TRANSITIONS_FORCEDISABLED, &on as *const _ as *const _, 4);
+    }
+}

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/lx-core", "crates/lx-platform", "crates/lawyerx", "bench/capture-probe"]
+members = ["crates/lx-core", "crates/lx-platform", "crates/lawyerx", "bench/capture-probe", "bench/latency"]
 default-members = ["crates/lawyerx"]
 
 [workspace.package]

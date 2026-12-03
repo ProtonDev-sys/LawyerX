@@ -155,6 +155,14 @@ impl Gfx {
                 });
             }
         }
+        // LAWYERX_MONITORS=DISPLAY1,DISPLAY2 limits LawyerX to those displays. It exists so
+        // development and tests can stay off a screen that is in use.
+        if let Ok(only) = std::env::var("LAWYERX_MONITORS") {
+            let wanted: Vec<&str> = only.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+            if !wanted.is_empty() {
+                outputs.retain(|o| wanted.iter().any(|w| o.info.id.ends_with(w)));
+            }
+        }
         // Left to right, then top to bottom: a stable, human order.
         outputs.sort_by_key(|o| (o.info.rect.x, o.info.rect.y));
         self.outputs = outputs;

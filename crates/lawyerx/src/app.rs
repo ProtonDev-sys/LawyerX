@@ -1,0 +1,715 @@
+//! The application: one event loop that owns every window, the GPU devices, the global
+//! hotkeys and the tray icon.
+//!
+//! LawyerX is a resident process. Everything needed to answer a hotkey (devices,
+//! shaders, fonts, overlay windows) is created at startup and kept, so the hotkey path
+//! itself only captures, draws and shows.
+
+use crate::gfx::{Painter, Surface};
+use crate::overlay::{self, FrameTex, Outcome, Session};
+use crate::pipeline::{self, Capture};
+use crate::settings::{Settings, ThemePref};
+use crate::theme;
+use global_hotkey::hotkey::HotKey;
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use lx_core::Rect;
+use lx_platform::os::{self, wins, Frame, Gfx};
+use lx_platform::MonitorInfo;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::{TrayIcon, TrayIconBuilder};
+use windows::Win32::Foundation::HWND;
+use winit::application::ApplicationHandler;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
+use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
+use winit::window::{Window, WindowId, WindowLevel};
+
+#[derive(Debug)]
+pub enum UserEvent {
+    Hotkey(u32),
+    Menu(String),
+    /// A command from the command line or another instance; see `Command`.
+    Command(u32),
+    Repaint(WindowId, Duration),
+    Saved { path: PathBuf, ms: f64 },
+    SaveFailed(String),
+}
+
+/// Command codes shared by the command line and the control channel.
+pub mod command {
+    pub const REGION: u32 = 1;
+    pub const FULLSCREEN: u32 = 2;
+    pub const WINDOW: u32 = 3;
+    pub const CANCEL: u32 = 4;
+    pub const QUIT: u32 = 5;
+
+    pub fn parse(arg: &str) -> Option<u32> {
+        Some(match arg.trim_start_matches('-') {
+            "region" => REGION,
+            "fullscreen" | "screen" => FULLSCREEN,
+            "window" => WINDOW,
+            "cancel" => CANCEL,
+            "quit" | "exit" => QUIT,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Region,
+    Fullscreen,
+    ActiveWindow,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum WinKind {
+    /// Capture overlay for the monitor with this id.
+    Overlay(String),
+}
+
+struct Win {
+    window: Arc<Window>,
+    kind: WinKind,
+    egui: egui::Context,
+    input: egui_winit::State,
+    surface: Surface,
+    device: usize,
+    repaint_at: Option<Instant>,
+    last_present: Instant,
+    frame_tex: Option<FrameTex>,
+    monitor: Option<MonitorInfo>,
+}
+
+struct ActiveOverlay {
+    session: Session,
+    /// Captured frames with the index of their monitor in the session.
+    frames: Vec<(usize, Frame)>,
+    t_hotkey: Instant,
+    seen_revision: u64,
+    foreground: Option<lx_platform::WindowInfo>,
+}
+
+pub struct App {
+    proxy: EventLoopProxy<UserEvent>,
+    process_start: Instant,
+    ready: bool,
+    gfx: Option<Gfx>,
+    painters: Vec<Painter>,
+    fonts: Option<theme::Fonts>,
+    wins: HashMap<WindowId, Win>,
+    overlay: Option<ActiveOverlay>,
+    hotkeys: Option<GlobalHotKeyManager>,
+    hotkey_actions: HashMap<u32, Action>,
+    _tray: Option<TrayIcon>,
+    settings: Settings,
+    dark: bool,
+}
+
+fn hwnd_of(window: &Window) -> HWND {
+    match window.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => HWND(h.hwnd.get() as *mut _),
+        _ => HWND::default(),
+    }
+}
+
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+impl App {
+    pub fn new(proxy: EventLoopProxy<UserEvent>, process_start: Instant) -> Self {
+        Self {
+            proxy,
+            process_start,
+            ready: false,
+            gfx: None,
+            painters: Vec::new(),
+            fonts: None,
+            wins: HashMap::new(),
+            overlay: None,
+            hotkeys: None,
+            hotkey_actions: HashMap::new(),
+            _tray: None,
+            settings: Settings::load(),
+            dark: true,
+        }
+    }
+
+    fn init(&mut self, el: &ActiveEventLoop) {
+        let t = Instant::now();
+        os::clipboard::init();
+        let proxy = self.proxy.clone();
+        os::ipc::listen(Box::new(move |code| {
+            let _ = proxy.send_event(UserEvent::Command(code));
+        }));
+        let gfx = match Gfx::new() {
+            Ok(g) => g,
+            Err(e) => {
+                log::error!("no usable graphics device: {e}");
+                el.exit();
+                return;
+            }
+        };
+        let t_gfx = t.elapsed();
+        for d in gfx.devices() {
+            match Painter::new(&d.device, &d.ctx) {
+                Ok(p) => self.painters.push(p),
+                Err(e) => {
+                    log::error!("renderer setup failed on {}: {e}", d.name);
+                    el.exit();
+                    return;
+                }
+            }
+        }
+        let t_painter = t.elapsed();
+        self.fonts = Some(theme::Fonts::load());
+        self.dark = match self.settings.theme {
+            ThemePref::Dark => true,
+            ThemePref::Light => false,
+            ThemePref::System => el.system_theme().map(|t| t == winit::window::Theme::Dark).unwrap_or(true),
+        };
+        let monitors = gfx.monitors();
+        let device_of: Vec<usize> = monitors.iter().map(|m| gfx.device_index_for_monitor(&m.id)).collect();
+        self.gfx = Some(gfx);
+        // Overlay windows are created now, hidden, so a hotkey never waits for one.
+        for (m, device) in monitors.iter().zip(device_of) {
+            self.ensure_overlay_window(el, m, device);
+        }
+        let t_windows = t.elapsed();
+        self.register_hotkeys();
+        self.create_tray();
+        self.ready = true;
+        log::info!(
+            "ready in {:.1} ms since process start (devices {:.1}, renderer {:.1}, overlay windows {:.1}, hotkeys+tray {:.1})",
+            ms(self.process_start.elapsed()),
+            ms(t_gfx),
+            ms(t_painter - t_gfx),
+            ms(t_windows - t_painter),
+            ms(t.elapsed() - t_windows),
+        );
+    }
+
+    fn register_hotkeys(&mut self) {
+        let manager = match GlobalHotKeyManager::new() {
+            Ok(m) => m,
+            Err(e) => {
+                log::error!("global hotkeys unavailable: {e}");
+                return;
+            }
+        };
+        let bindings = [
+            (Action::Region, self.settings.hotkeys.region.clone()),
+            (Action::Fullscreen, self.settings.hotkeys.fullscreen.clone()),
+            (Action::ActiveWindow, self.settings.hotkeys.window.clone()),
+        ];
+        for (action, text) in bindings {
+            if text.trim().is_empty() {
+                continue;
+            }
+            match HotKey::from_str(&text) {
+                Ok(hk) => match manager.register(hk) {
+                    Ok(()) => {
+                        self.hotkey_actions.insert(hk.id(), action);
+                    }
+                    // Usually another program already owns the combination.
+                    Err(e) => log::warn!("hotkey {text} for {action:?} could not be registered: {e}"),
+                },
+                Err(e) => log::warn!("hotkey {text:?} for {action:?} is not valid: {e}"),
+            }
+        }
+        let proxy = self.proxy.clone();
+        GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
+            if e.state() == HotKeyState::Pressed {
+                let _ = proxy.send_event(UserEvent::Hotkey(e.id()));
+            }
+        }));
+        self.hotkeys = Some(manager);
+    }
+
+    fn create_tray(&mut self) {
+        let menu = Menu::new();
+        let item = |id: &str, label: &str| MenuItem::with_id(id, label, true, None);
+        let _ = menu.append_items(&[
+            &item("region", "Capture region"),
+            &item("window", "Capture active window"),
+            &item("fullscreen", "Capture all screens"),
+            &PredefinedMenuItem::separator(),
+            &item("folder", "Open screenshots folder"),
+            &PredefinedMenuItem::separator(),
+            &item("quit", "Quit LawyerX"),
+        ]);
+        let proxy = self.proxy.clone();
+        MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
+            let _ = proxy.send_event(UserEvent::Menu(e.id.0));
+        })));
+        let size = 32;
+        let icon = tray_icon::Icon::from_rgba(crate::logo::rgba(size), size, size).ok();
+        let mut builder = TrayIconBuilder::new().with_tooltip("LawyerX").with_menu(Box::new(menu));
+        if let Some(icon) = icon {
+            builder = builder.with_icon(icon);
+        }
+        match builder.build() {
+            Ok(t) => self._tray = Some(t),
+            Err(e) => log::warn!("tray icon unavailable: {e}"),
+        }
+    }
+
+    fn new_egui(&self, window: &Window, id: WindowId) -> (egui::Context, egui_winit::State) {
+        let ctx = egui::Context::default();
+        if let Some(f) = &self.fonts {
+            theme::install(&ctx, f, self.dark);
+        }
+        let proxy = self.proxy.clone();
+        ctx.set_request_repaint_callback(move |info| {
+            let _ = proxy.send_event(UserEvent::Repaint(id, info.delay));
+        });
+        let state = egui_winit::State::new(ctx.clone(), egui::ViewportId::ROOT, window, Some(window.scale_factor() as f32), None, Some(16384));
+        (ctx, state)
+    }
+
+    fn overlay_window_for(&self, monitor_id: &str) -> Option<WindowId> {
+        self.wins.iter().find(|(_, w)| w.kind == WinKind::Overlay(monitor_id.to_string())).map(|(id, _)| *id)
+    }
+
+    /// Returns the overlay window for a monitor, creating or re-fitting it as needed.
+    fn ensure_overlay_window(&mut self, el: &ActiveEventLoop, m: &MonitorInfo, device: usize) -> Option<WindowId> {
+        let size = PhysicalSize::new(m.rect.w as u32, m.rect.h as u32);
+        let pos = PhysicalPosition::new(m.rect.x, m.rect.y);
+        if let Some(id) = self.overlay_window_for(&m.id) {
+            let win = self.wins.get_mut(&id)?;
+            if win.device == device {
+                if win.window.outer_position().ok() != Some(pos) {
+                    win.window.set_outer_position(pos);
+                }
+                if win.window.inner_size() != size {
+                    let _ = win.window.request_inner_size(size);
+                }
+                let _ = self.painters[device].resize(&mut win.surface, size.width, size.height);
+                win.monitor = Some(m.clone());
+                return Some(id);
+            }
+            // The monitor moved to another GPU: rebuild on the right device.
+            self.wins.remove(&id);
+        }
+        let attrs = Window::default_attributes()
+            .with_title("LawyerX capture")
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_visible(false)
+            .with_active(false)
+            .with_position(pos)
+            .with_inner_size(size)
+            .with_window_level(WindowLevel::AlwaysOnTop)
+            .with_skip_taskbar(true)
+            .with_no_redirection_bitmap(true)
+            .with_undecorated_shadow(false)
+            .with_corner_preference(CornerPreference::DoNotRound);
+        let window = match el.create_window(attrs) {
+            Ok(w) => Arc::new(w),
+            Err(e) => {
+                log::error!("could not create overlay window: {e}");
+                return None;
+            }
+        };
+        let hwnd = hwnd_of(&window);
+        os::wins::prepare_overlay_window(hwnd.0 as isize);
+        let surface = match self.painters[device].create_surface(hwnd, size.width, size.height) {
+            Ok(s) => s,
+            Err(e) => {
+                log::error!("could not create overlay surface: {e}");
+                return None;
+            }
+        };
+        let id = window.id();
+        let (egui, input) = self.new_egui(&window, id);
+        // Draw one frame now (without presenting it) so fonts, glyphs, shaders and GPU
+        // buffers are all warm before the first hotkey.
+        let mut surface = surface;
+        let mut warm = egui.run_ui(egui::RawInput::default(), |ui| {
+            let text = "0123456789 × #ABCDEF, Drag region Click window C copy colour Esc cancel Release capture Space move back";
+            ui.painter().text(egui::pos2(0.0, 0.0), egui::Align2::LEFT_TOP, text, theme::mono(12.0), egui::Color32::WHITE);
+            ui.painter().text(egui::pos2(0.0, 0.0), egui::Align2::LEFT_TOP, text, theme::mono(11.0), egui::Color32::WHITE);
+            ui.painter().text(egui::pos2(0.0, 0.0), egui::Align2::LEFT_TOP, text, theme::ui(12.0), egui::Color32::WHITE);
+        });
+        let prims = egui.tessellate(warm.shapes, warm.pixels_per_point);
+        if let Err(e) = self.painters[device].paint(&mut surface, [0.0, 0.0, 0.0, 1.0], warm.pixels_per_point, &prims, &mut warm.textures_delta) {
+            log::warn!("overlay warm-up draw failed: {e}");
+        }
+        self.wins.insert(
+            id,
+            Win {
+                window,
+                kind: WinKind::Overlay(m.id.clone()),
+                egui,
+                input,
+                surface,
+                device,
+                repaint_at: None,
+                last_present: Instant::now(),
+                frame_tex: None,
+                monitor: Some(m.clone()),
+            },
+        );
+        Some(id)
+    }
+
+    // ---- capture actions ----
+
+    pub fn run_action(&mut self, el: &ActiveEventLoop, action: Action) {
+        if !self.ready || self.overlay.is_some() {
+            return;
+        }
+        match action {
+            Action::Region => self.begin_region(el),
+            Action::Fullscreen => self.capture_direct(None),
+            Action::ActiveWindow => {
+                let rect = wins::foreground_window().map(|w| w.rect);
+                self.capture_direct(rect);
+            }
+        }
+    }
+
+    /// Captures without an overlay: the given rectangle, or every screen.
+    fn capture_direct(&mut self, rect: Option<Rect>) {
+        let t = Instant::now();
+        let foreground = wins::foreground_window();
+        let Some(gfx) = self.gfx.as_mut() else { return };
+        let frames = os::capture_all(gfx);
+        let desktop = gfx.virtual_desktop();
+        let area = rect.and_then(|r| r.intersect(&desktop)).unwrap_or(desktop);
+        let refs: Vec<&Frame> = frames.iter().collect();
+        match os::compose(gfx, &refs, area) {
+            Ok(bitmap) => {
+                let capture = Capture {
+                    bitmap: Arc::new(bitmap),
+                    rect: area,
+                    app: foreground.as_ref().map(|w| w.app.clone()).unwrap_or_default(),
+                    title: foreground.as_ref().map(|w| w.title.clone()).unwrap_or_default(),
+                };
+                self.deliver(capture, t);
+            }
+            Err(e) => log::error!("capture failed: {e}"),
+        }
+    }
+
+    fn begin_region(&mut self, el: &ActiveEventLoop) {
+        let t0 = Instant::now();
+        let foreground = wins::foreground_window();
+        let mut cursor = wins::cursor_pos();
+        // Tests place a pretend cursor instead of moving the real one.
+        if let Some(fake) = std::env::var("LAWYERX_TEST_CURSOR").ok().and_then(|v| v.split_once(',').and_then(|(x, y)| Some(lx_core::Point::new(x.trim().parse().ok()?, y.trim().parse().ok()?)))) {
+            cursor = fake;
+        }
+        let Some(gfx) = self.gfx.as_mut() else { return };
+        // Ask the compositor for every monitor at once. Frames arrive a few milliseconds
+        // later; that wait is spent preparing everything else.
+        let mut job = os::CaptureJob::start(gfx);
+        let monitors = gfx.monitors();
+        if monitors.is_empty() {
+            log::error!("no monitor to capture");
+            return;
+        }
+        let device_of: Vec<usize> = gfx.outputs().iter().map(|o| o.device_index).collect();
+        let ids: Vec<Option<WindowId>> = monitors.iter().zip(&device_of).map(|(m, d)| self.ensure_overlay_window(el, m, *d)).collect();
+        let mut session = Session::new(monitors.clone(), cursor);
+        session.windows = wins::list_windows();
+        self.overlay = Some(ActiveOverlay { session, frames: Vec::new(), t_hotkey: t0, seen_revision: 0, foreground });
+        let t_prep = t0.elapsed();
+
+        let no_focus = std::env::var_os("LAWYERX_TEST_NOFOCUS").is_some();
+        let cursor_monitor = monitors.iter().position(|m| m.rect.contains(cursor)).unwrap_or(0);
+        let mut shown: Vec<(usize, Duration)> = Vec::new();
+        while job.pending() {
+            let ready = match self.gfx.as_ref() {
+                Some(gfx) => job.poll(gfx),
+                None => break,
+            };
+            if ready.is_empty() {
+                std::thread::yield_now();
+                continue;
+            }
+            for (i, frame) in ready {
+                let Some(id) = ids.get(i).copied().flatten() else { continue };
+                if let Some(win) = self.wins.get_mut(&id) {
+                    let painter = &self.painters[win.device];
+                    if let Some(old) = win.frame_tex.take() {
+                        win.surface.free_texture(old.linear);
+                        win.surface.free_texture(old.nearest);
+                    }
+                    match (painter.register_texture(&mut win.surface, &frame.texture, false, true), painter.register_texture(&mut win.surface, &frame.texture, true, true)) {
+                        (Ok(linear), Ok(nearest)) => win.frame_tex = Some(FrameTex { linear, nearest }),
+                        _ => log::error!("could not bind frame texture for {}", frame.monitor.id),
+                    }
+                }
+                if let Some(ov) = self.overlay.as_mut() {
+                    ov.frames.push((i, frame));
+                }
+                self.render(id);
+                if let Some(win) = self.wins.get(&id) {
+                    win.window.set_visible(true);
+                    if i == cursor_monitor && !no_focus {
+                        win.window.focus_window();
+                    }
+                }
+                shown.push((i, t0.elapsed()));
+            }
+        }
+        let t_all = t0.elapsed();
+
+        // Off the critical path: CPU copies for the colour readout under the cursor.
+        if let (Some(ov), Some(gfx)) = (self.overlay.as_mut(), self.gfx.as_ref()) {
+            for (i, f) in &ov.frames {
+                let full = Rect::new(0, 0, f.monitor.rect.w, f.monitor.rect.h);
+                ov.session.cpu[*i] = f.read(gfx, full).ok();
+            }
+            ov.session.revision += 1;
+        }
+        for id in ids.iter().flatten() {
+            if let Some(w) = self.wins.get(id) {
+                w.window.request_redraw();
+            }
+        }
+        let per: Vec<String> = shown.iter().map(|(i, t)| format!("{} {:.1}", monitors[*i].id.trim_start_matches("\\\\.\\"), ms(*t))).collect();
+        log::info!(
+            "overlay: prep {:.2} ms, monitors shown at [{}] ms, all shown {:.2} ms, colour readback done {:.2} ms",
+            ms(t_prep),
+            per.join(", "),
+            ms(t_all),
+            ms(t0.elapsed()),
+        );
+    }
+    fn finish_overlay(&mut self, outcome: Outcome) {
+        let Some(ov) = self.overlay.take() else { return };
+        let t = Instant::now();
+        let mut capture = None;
+        match &outcome {
+            Outcome::Region(rect) => {
+                if let Some(gfx) = self.gfx.as_ref() {
+                    let frames: Vec<&Frame> = ov.frames.iter().map(|(_, f)| f).collect();
+                    match os::compose(gfx, &frames, *rect) {
+                        Ok(bitmap) => {
+                            // Label the capture with the window it was snapped to, else the one in front.
+                            let source = ov.session.windows.iter().find(|w| w.rect.intersect(rect).map(|i| i == *rect).unwrap_or(false) && w.rect.area() <= rect.area() * 4).or(ov.foreground.as_ref());
+                            capture = Some(Capture {
+                                bitmap: Arc::new(bitmap),
+                                rect: *rect,
+                                app: source.map(|w| w.app.clone()).unwrap_or_default(),
+                                title: source.map(|w| w.title.clone()).unwrap_or_default(),
+                            });
+                        }
+                        Err(e) => log::error!("reading the selected region failed: {e}"),
+                    }
+                }
+            }
+            Outcome::Color(hex) => {
+                os::clipboard::set_text(hex);
+            }
+            Outcome::Cancelled => {}
+        }
+        if let Some(c) = capture {
+            self.deliver(c, t);
+        }
+        // Hide after the clipboard is set: the image is ready by the time the desktop is back.
+        for win in self.wins.values_mut() {
+            if matches!(win.kind, WinKind::Overlay(_)) {
+                win.window.set_visible(false);
+                if let Some(tex) = win.frame_tex.take() {
+                    win.surface.free_texture(tex.linear);
+                    win.surface.free_texture(tex.nearest);
+                }
+            }
+        }
+        log::info!("overlay closed after {:.0} ms on screen ({outcome:?}), teardown {:.2} ms", ms(ov.t_hotkey.elapsed()), ms(t.elapsed()));
+    }
+
+    fn deliver(&mut self, capture: Capture, since: Instant) {
+        let mut generation = None;
+        if self.settings.copy_to_clipboard {
+            generation = os::clipboard::set_image(capture.bitmap.clone());
+            if generation.is_none() {
+                log::warn!("clipboard was busy; the capture was not copied");
+            }
+        }
+        log::info!(
+            "captured {}x{} from {:?} [{}]; on clipboard {:.2} ms after selection",
+            capture.bitmap.width(),
+            capture.bitmap.height(),
+            capture.title,
+            capture.app,
+            ms(since.elapsed()),
+        );
+        if self.settings.save_to_disk {
+            pipeline::save_async(capture.bitmap.clone(), self.settings.save_dir(), generation, self.proxy.clone());
+        }
+    }
+
+    // ---- rendering ----
+
+    fn render(&mut self, id: WindowId) {
+        let Some(win) = self.wins.get_mut(&id) else { return };
+        let raw = win.input.take_egui_input(&win.window);
+        let mut fx = overlay::Effects::default();
+        let mut outcome = None;
+        let mut output = match &win.kind {
+            WinKind::Overlay(_) => {
+                let mut session = self.overlay.as_mut().map(|o| &mut o.session);
+                let monitor = win.monitor.clone();
+                let tex = win.frame_tex;
+                let out = win.egui.run_ui(raw, |ui| {
+                    if let (Some(s), Some(m)) = (session.as_deref_mut(), monitor.as_ref()) {
+                        overlay::draw(ui, s, m, tex, &mut fx);
+                    }
+                });
+                if let Some(ov) = self.overlay.as_mut() {
+                    outcome = ov.session.outcome.take();
+                }
+                out
+            }
+        };
+        win.input.handle_platform_output(&win.window, output.platform_output);
+        let ppp = output.pixels_per_point;
+        let prims = win.egui.tessellate(output.shapes, ppp);
+        let size = win.window.inner_size();
+        let painter = &mut self.painters[win.device];
+        let _ = painter.resize(&mut win.surface, size.width, size.height);
+        if let Err(e) = painter.paint(&mut win.surface, [0.0, 0.0, 0.0, 1.0], ppp, &prims, &mut output.textures_delta) {
+            log::error!("paint failed: {e}");
+        }
+        painter.present(&mut win.surface, false);
+        win.last_present = Instant::now();
+        win.repaint_at = None;
+
+        if let Some((dx, dy)) = fx.nudge {
+            let p = wins::cursor_pos();
+            wins::set_cursor_pos(lx_core::Point::new(p.x + dx, p.y + dy));
+        }
+
+        // A change made through this window must show on the other monitors too.
+        if let Some(ov) = self.overlay.as_mut() {
+            if ov.session.revision != ov.seen_revision {
+                ov.seen_revision = ov.session.revision;
+                for (other, w) in &self.wins {
+                    if *other != id && matches!(w.kind, WinKind::Overlay(_)) {
+                        w.window.request_redraw();
+                    }
+                }
+            }
+        }
+        if let Some(outcome) = outcome {
+            self.finish_overlay(outcome);
+        }
+    }
+}
+
+
+impl ApplicationHandler<UserEvent> for App {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if !self.ready {
+            self.init(el);
+        }
+    }
+
+    fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
+        match event {
+            UserEvent::Hotkey(id) => {
+                if let Some(action) = self.hotkey_actions.get(&id).copied() {
+                    self.run_action(el, action);
+                }
+            }
+            UserEvent::Menu(id) => match id.as_str() {
+                "region" => self.run_action(el, Action::Region),
+                "window" => self.run_action(el, Action::ActiveWindow),
+                "fullscreen" => self.run_action(el, Action::Fullscreen),
+                "folder" => {
+                    let dir = self.settings.save_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    wins::shell_open(&dir);
+                }
+                "quit" => el.exit(),
+                _ => {}
+            },
+            UserEvent::Command(code) => match code {
+                command::REGION => self.run_action(el, Action::Region),
+                command::FULLSCREEN => self.run_action(el, Action::Fullscreen),
+                command::WINDOW => self.run_action(el, Action::ActiveWindow),
+                command::CANCEL => self.finish_overlay(Outcome::Cancelled),
+                command::QUIT => el.exit(),
+                _ => {}
+            },
+            UserEvent::Repaint(id, delay) => {
+                if let Some(win) = self.wins.get_mut(&id) {
+                    if delay.is_zero() {
+                        win.window.request_redraw();
+                    } else if let Some(at) = Instant::now().checked_add(delay) {
+                        win.repaint_at = Some(win.repaint_at.map_or(at, |t| t.min(at)));
+                    }
+                }
+            }
+            UserEvent::Saved { path, ms } => log::info!("saved {} ({ms:.1} ms encode+write)", path.display()),
+            UserEvent::SaveFailed(error) => log::error!("save failed: {error}"),
+        }
+    }
+
+    fn window_event(&mut self, _el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let Some(win) = self.wins.get_mut(&id) else { return };
+        match &event {
+            WindowEvent::RedrawRequested => {
+                // Only draw overlay windows while a capture is in progress.
+                if matches!(win.kind, WinKind::Overlay(_)) && self.overlay.is_none() {
+                    return;
+                }
+                self.render(id);
+                return;
+            }
+            WindowEvent::CloseRequested => {
+                if matches!(win.kind, WinKind::Overlay(_)) && self.overlay.is_some() {
+                    self.finish_overlay(Outcome::Cancelled);
+                }
+                return;
+            }
+            WindowEvent::Focused(false) => {
+                // Losing focus (Alt+Tab, Win key) must not leave a frozen screen behind.
+                if matches!(win.kind, WinKind::Overlay(_)) && self.overlay.is_some() {
+                    let focused_elsewhere = self.wins.values().any(|w| matches!(w.kind, WinKind::Overlay(_)) && w.window.has_focus());
+                    if !focused_elsewhere {
+                        self.finish_overlay(Outcome::Cancelled);
+                        return;
+                    }
+                }
+            }
+            _ => {}
+        }
+        let Some(win) = self.wins.get_mut(&id) else { return };
+        let response = win.input.on_window_event(&win.window, &event);
+        if response.repaint {
+            win.window.request_redraw();
+        }
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        let now = Instant::now();
+        let mut next: Option<Instant> = None;
+        for win in self.wins.values_mut() {
+            if let Some(at) = win.repaint_at {
+                if at <= now {
+                    win.repaint_at = None;
+                    win.window.request_redraw();
+                } else {
+                    next = Some(next.map_or(at, |n| n.min(at)));
+                }
+            }
+        }
+        el.set_control_flow(match next {
+            Some(at) => ControlFlow::WaitUntil(at),
+            None => ControlFlow::Wait,
+        });
+    }
+}

@@ -3,9 +3,10 @@
 pub mod capture;
 pub mod clipboard;
 pub mod gfx;
+pub mod ipc;
 pub mod wins;
 
-pub use capture::{capture_all, compose, Frame};
+pub use capture::{capture_all, compose, CaptureJob, Frame};
 pub use gfx::{Device, Gfx, Output};
 
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};

@@ -1,0 +1,9 @@
+
+== Desktop Duplication: time to a VALID frame (devices already created) ==
+  \\.\DISPLAY3 valid frame                             min    9.73  med   16.68  p95   34.22  max   37.71 ms  (n=25)
+    empty first frames seen: 25, never valid within 250 ms: 0
+  \\.\DISPLAY1 valid frame                             min    6.22  med    9.80  p95   24.30  max   27.98 ms  (n=25)
+    empty first frames seen: 25, never valid within 250 ms: 0
+  \\.\DISPLAY2 valid frame                             min   10.10  med   13.83  p95   29.25  max   32.99 ms  (n=25)
+    empty first frames seen: 97, never valid within 250 ms: 0
+  all outputs valid (run in parallel)                  min   13.00  med   16.68  p95   34.22  max   37.71 ms  (n=25)

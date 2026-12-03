@@ -1,0 +1,122 @@
+//! User settings, stored as readable JSON.
+//!
+//! Location, first match wins:
+//! 1. `LAWYERX_HOME` environment variable (used by tests and benchmarks),
+//! 2. a `data` folder next to the executable (portable mode),
+//! 3. the per-user config directory (`%APPDATA%\LawyerX` on Windows).
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Hotkeys {
+    pub region: String,
+    pub fullscreen: String,
+    pub window: String,
+}
+
+impl Default for Hotkeys {
+    fn default() -> Self {
+        Self { region: "PrintScreen".into(), fullscreen: "ctrl+PrintScreen".into(), window: "alt+PrintScreen".into() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePref {
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Settings {
+    pub hotkeys: Hotkeys,
+    pub theme: ThemePref,
+    /// Where captures are saved. `None` means Pictures/LawyerX.
+    pub save_dir: Option<PathBuf>,
+    pub copy_to_clipboard: bool,
+    pub save_to_disk: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { hotkeys: Hotkeys::default(), theme: ThemePref::System, save_dir: None, copy_to_clipboard: true, save_to_disk: true }
+    }
+}
+
+pub fn home() -> PathBuf {
+    if let Some(p) = std::env::var_os("LAWYERX_HOME") {
+        return PathBuf::from(p);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let portable = dir.join("data");
+            if portable.is_dir() {
+                return portable;
+            }
+        }
+    }
+    dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("LawyerX")
+}
+
+impl Settings {
+    pub fn path() -> PathBuf {
+        home().join("settings.json")
+    }
+
+    /// Loads settings. A missing file gives defaults; a broken file gives defaults too
+    /// and is kept aside as `settings.broken.json` rather than being overwritten.
+    pub fn load() -> Self {
+        let path = Self::path();
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return Self::default();
+        };
+        match serde_json::from_str(&text) {
+            Ok(s) => s,
+            Err(e) => {
+                log::error!("settings.json is not valid ({e}); using defaults");
+                let _ = std::fs::rename(&path, path.with_file_name("settings.broken.json"));
+                Self::default()
+            }
+        }
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        let path = Self::path();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        // Write to a temp file and rename, so a crash mid-write cannot corrupt settings.
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)?;
+        std::fs::rename(tmp, path)
+    }
+
+    pub fn save_dir(&self) -> PathBuf {
+        self.save_dir.clone().unwrap_or_else(|| dirs::picture_dir().unwrap_or_else(home).join("LawyerX"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_and_missing_fields_are_tolerated() {
+        let s: Settings = serde_json::from_str(r#"{ "hotkeys": { "region": "ctrl+shift+KeyS" }, "future_field": 1 }"#).unwrap();
+        assert_eq!(s.hotkeys.region, "ctrl+shift+KeyS");
+        assert_eq!(s.hotkeys.window, Hotkeys::default().window);
+        assert!(s.copy_to_clipboard);
+    }
+
+    #[test]
+    fn round_trips() {
+        let s = Settings { theme: ThemePref::Light, save_to_disk: false, ..Default::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(s, back);
+    }
+}
