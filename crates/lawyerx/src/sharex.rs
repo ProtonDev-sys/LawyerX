@@ -280,13 +280,19 @@ pub fn load(dir: &Path) -> Found {
 
 /// Applies the selected hotkeys, settings and uploaders (history is imported by the
 /// services thread). The selected ShareX rows replace LawyerX's hotkey list, as ShareX's
-/// own list; rows for tasks only LawyerX has (the command palette) stay, after them.
+/// own list. Rows made in LawyerX stay, after them: those with their own settings, and the
+/// command palette (unless ShareX's rows already have those); keys an imported row now uses
+/// are taken off them.
 pub fn apply(found: &Found, s: &mut Settings) -> Applied {
     let mut done = Applied::default();
     let rows: Vec<Workflow> = found.hotkeys.iter().filter(|h| h.selected).filter_map(|h| h.row.clone()).collect();
     if !rows.is_empty() {
         done.hotkeys = rows.len();
-        let own: Vec<Workflow> = s.workflows.drain(..).filter(|w| w.job == Job::CommandPalette && !rows.iter().any(|r| r.job == Job::CommandPalette)).collect();
+        let own: Vec<Workflow> = s
+            .workflows
+            .drain(..)
+            .filter(|w| (w.custom || (w.job == Job::CommandPalette && !rows.iter().any(|r| r.job == Job::CommandPalette))) && !rows.iter().any(|r| r.job == w.job && r.custom == w.custom && r.tasks == w.tasks && r.name == w.name))
+            .collect();
         s.workflows = rows;
         // A kept row loses keys an imported row now uses.
         for mut w in own {
@@ -372,7 +378,12 @@ pub(crate) mod tests {
         assert_eq!(found.uploaders.len(), 1);
 
         let mut s = Settings::default();
+        // A workflow made in LawyerX, on keys ShareX's list does not use.
+        let mine = Workflow { name: "Mine".into(), hotkey: "ctrl+alt+KeyM".into(), job: Job::RectangleRegion, custom: true, ..Default::default() };
+        s.workflows.push(mine.clone());
         let done = apply(&found, &mut s);
+        assert_eq!(s.workflows.last(), Some(&mine), "the user's own workflow stays, after ShareX's rows");
+        s.workflows.pop();
         let jobs: Vec<Job> = s.workflows.iter().map(|w| w.job).collect();
         assert_eq!(jobs, [Job::RectangleRegion, Job::PrintScreen, Job::ActiveWindow, Job::ScreenRecorder, Job::ScreenRecorderGIF, Job::OCR, Job::RectangleRegion, Job::HashCheck, Job::ScrollingCapture, Job::CommandPalette]);
         assert_eq!(s.workflows[0].hotkey, "shift+super+KeyD");
@@ -391,6 +402,8 @@ pub(crate) mod tests {
         let before = s.workflows.clone();
         let again = apply(&found, &mut s);
         assert_eq!((again.uploaders, &s.workflows), (0, &before));
+        // A ShareX row identical to one already kept is not added twice.
+        assert_eq!(s.workflows.iter().filter(|w| w.name == "Region, pin it").count(), 1);
         // Every imported hotkey is one LawyerX can register and that does not block typing.
         for h in found.hotkeys.iter().filter(|h| h.selected) {
             assert!(crate::hotkeys::blocks_typing(&h.keys).is_none(), "{}", h.keys);

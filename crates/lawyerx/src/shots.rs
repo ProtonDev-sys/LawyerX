@@ -245,6 +245,16 @@ fn shots_hotkey_states() {
         rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
     }
     rig.save("hotkeys-refused.png");
+    // "Edit task settings..." on the row with its own settings, in both themes.
+    dl.recording_note = None;
+    dl.expand(Some(7));
+    for dark in [true, false] {
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, dark));
+        }
+        rig.save(if dark { "hotkeys-edit.png" } else { "light-hotkeys-edit.png" });
+    }
+    dl.expand(None);
     // The task menu of the first row, with the Screen capture group open.
     dl.recording = None;
     dl.recording_note = None;

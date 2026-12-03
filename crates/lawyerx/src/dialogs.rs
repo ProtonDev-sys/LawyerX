@@ -306,6 +306,8 @@ impl Dialogs {
         let sel = self.selected_row;
         let modal = self.confirm_reset;
         let live = !modal;
+        // A menu open when the frame starts takes Escape for itself.
+        let menu_was_open = self.task_menu.is_some() || self.keys_menu.is_some();
         let mut changed = false;
         let mut rebind = false;
         let text_w = |t: &str, f: &egui::FontId| painter.layout_no_wrap(t.to_string(), f.clone(), Color32::WHITE).size().x;
@@ -348,6 +350,14 @@ impl Dialogs {
         let r = ERect::from_min_size(pos2(tb.max.x - 1.0 - 8.0 - reset_w, y), vec2(reset_w, 34.0));
         if sx_button(ui, &sx, r, Id::NULL.with("hk-reset"), live, Some("reset"), "Reset...", &semi).clicked() {
             tool = Some(Tool::Reset);
+        }
+        if tool.is_some() {
+            // Row menus point at rows by number; the toolbar may be about to move them.
+            self.task_menu = None;
+            self.keys_menu = None;
+        }
+        if matches!(tool, Some(Tool::Up | Tool::Down)) {
+            self.requests.push(Request::WorkflowsReplaced);
         }
         match tool {
             Some(Tool::Add) => {
@@ -537,7 +547,8 @@ impl Dialogs {
                     ("circle-dashed", sx.text_secondary, "Not configured".to_string())
                 } else if !supported {
                     ("circle-dashed", sx.text_secondary, "Not configured: this task is not in LawyerX yet, so its keys are left free.".to_string())
-                } else if !s.hotkeys_enabled {
+                } else if !s.hotkeys_enabled && w.job != Job::DisableHotkeys {
+                    // Disabled hotkeys are released, except the one that switches them back on.
                     ("circle-dashed", sx.text_secondary, "Not configured: hotkeys are disabled.".to_string())
                 } else if let Some(e) = error {
                     ("circle-x", Color32::from_rgb(0xEF, 0x44, 0x44), format!("Registration failed\n\n{e}\n\nClick to choose keys no other program has taken."))
@@ -555,6 +566,8 @@ impl Dialogs {
                     ui.add_space(4.0);
                     egui::Frame::new().fill(sx.bg_main).stroke(Stroke::new(1.0, sx.border)).corner_radius(CornerRadius::same(4)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
+                        // The rows above are packed edge to edge; the editor needs egui's spacing.
+                        ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
                         changed |= workflow_editor(ui, p, s, i);
                     });
                     ui.add_space(6.0);
@@ -686,9 +699,11 @@ impl Dialogs {
             let mut confirmed = false;
             egui::Area::new(Id::NULL.with("hk-reset-buttons")).order(egui::Order::Tooltip).fixed_pos(full.min).show(ui.ctx(), |ui| {
                 cancelled = sx_button(ui, &sx, cancel, Id::NULL.with("hk-reset-cancel"), true, None, "Cancel", &semi).clicked();
-                let danger = Color32::from_rgb(0xEF, 0x44, 0x44);
+                // task-mode-button danger: TaskMode.Cancel fill and border, the border colour on hover.
+                let (fill, border) = (Color32::from_rgb(0xDC, 0x26, 0x26), Color32::from_rgb(0xEF, 0x44, 0x44));
                 let r = ui.interact(reset, Id::NULL.with("hk-reset-ok"), Sense::click());
-                ui.painter().rect_filled(reset, CornerRadius::same(4), if r.hovered() { danger.gamma_multiply(0.85) } else { danger });
+                ui.painter().rect_filled(reset, CornerRadius::same(4), if r.hovered() { border } else { fill });
+                ui.painter().rect_stroke(reset, CornerRadius::same(4), Stroke::new(1.0, border), StrokeKind::Inside);
                 ui.painter().text(reset.center(), Align2::CENTER_CENTER, "Reset", semi.clone(), Color32::WHITE);
                 confirmed = r.clicked();
             });
@@ -697,6 +712,7 @@ impl Dialogs {
             }
             if confirmed {
                 self.recording = None;
+                self.requests.push(Request::WorkflowsReplaced);
                 s.workflows = crate::settings::default_hotkeys();
                 self.selected_row = None;
                 self.expanded = None;
@@ -710,7 +726,7 @@ impl Dialogs {
 
         // Escape closes the window, unless it is cancelling something first. (While keys are
         // being recorded the keyboard hook has Escape, to cancel the recording.)
-        if !modal && self.recording.is_none() && self.task_menu.is_none() && self.keys_menu.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if !modal && !menu_was_open && self.recording.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.requests.push(Request::CloseDialog(Dialog::HotkeySettings));
         }
         if changed {
@@ -724,6 +740,11 @@ impl Dialogs {
     #[cfg(test)]
     pub fn task_menu_close(&mut self) {
         self.task_menu = None;
+    }
+
+    #[cfg(test)]
+    pub fn expand(&mut self, row: Option<usize>) {
+        self.expanded = row;
     }
 
     #[cfg(test)]
@@ -770,7 +791,7 @@ impl Dialogs {
                     ui.label(text("None set in ShareX.".into()).color(p.dim));
                 }
                 if !found.hotkeys.is_empty() {
-                    ui.label(RichText::new("The ticked rows replace LawyerX's hotkey list, in ShareX's order.").font(theme::ui(12.0)).color(p.dim));
+                    ui.label(RichText::new("The ticked rows replace LawyerX's hotkey list, in ShareX's order. Your own workflows (rows with their own settings) and the command palette stay, after them.").font(theme::ui(12.0)).color(p.dim));
                 }
                 for h in found.hotkeys.iter_mut() {
                     let keys = if h.keys.is_empty() { "no keys".to_string() } else { widgets::pretty_keys(&h.keys).join(" + ") };
@@ -860,6 +881,10 @@ impl Dialogs {
                     note.push_str(" ShareX is still running: disable its hotkeys so these keys come here.");
                 }
                 self.import_note = Some(note);
+                if done.hotkeys > 0 {
+                    self.recording = None;
+                    self.requests.push(Request::WorkflowsReplaced);
+                }
                 self.requests.push(Request::SaveSettings);
                 self.requests.push(Request::Rebind);
             }

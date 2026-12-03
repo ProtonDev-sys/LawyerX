@@ -14,6 +14,7 @@ if (-not (Test-Path $ref)) { throw "ShareX's source is not at reference\sharex (
 # not yet ported), or Missing. Windows not listed are Missing.
 $windows = @{
     'MainWindow' = 'Ported'
+    # Its "Edit task..." opens the row's settings under the row until TaskSettingsWindow is ported.
     'HotkeySettingsWindow' = 'Ported'
     'TaskSettingsWindow' = 'Old'
     'ApplicationSettingsWindow' = 'Old'

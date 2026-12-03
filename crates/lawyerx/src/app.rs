@@ -352,8 +352,17 @@ enum Delayed {
 }
 
 /// Commands that capture the screen, so the main window must leave it first.
-fn takes_screen(cmd: &Cmd) -> bool {
-    matches!(cmd, Cmd::Capture(_) | Cmd::CaptureMonitor(_) | Cmd::CaptureWindow(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::ScrollingCapture | Cmd::Workflow(_)) && !matches!(cmd, Cmd::Capture(Action::Palette | Action::Workflow(_)))
+fn takes_screen(cmd: &Cmd, s: &Settings) -> bool {
+    match cmd {
+        Cmd::Workflow(i) => s.workflows.get(*i).is_some_and(row_takes_screen),
+        Cmd::Capture(Action::Palette | Action::Workflow(_)) => false,
+        _ => matches!(cmd, Cmd::Capture(_) | Cmd::CaptureMonitor(_) | Cmd::CaptureWindow(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::ScrollingCapture),
+    }
+}
+
+/// A hotkey row whose task captures or records the screen.
+fn row_takes_screen(w: &crate::settings::Workflow) -> bool {
+    w.job.capture_kind().is_some() || matches!(w.job.action(), Some(Action::Region | Action::Fullscreen | Action::ActiveWindow | Action::LastRegion | Action::Record | Action::RecordGif))
 }
 
 /// Text-recognition requests with this tag put the text on the clipboard.
@@ -736,13 +745,15 @@ impl App {
         }
         self.hotkey_actions.clear();
         self.hotkey_errors.clear();
-        if !self.settings.hotkeys_enabled {
-            // "Disable hotkeys": everything is released until they are switched back on.
-            self.dialogs.hotkey_errors.clear();
-            self.refresh_tray();
-            return;
-        }
-        let bindings: Vec<(Action, String)> = self.all_actions().into_iter().map(|a| (a, a.hotkey(&self.settings).to_string())).collect();
+        // "Disable hotkeys" releases every hotkey but the ones that switch them back on (as
+        // ShareX's HotkeyManager.ToggleHotkeys).
+        let enabled = self.settings.hotkeys_enabled;
+        let bindings: Vec<(Action, String)> = self
+            .all_actions()
+            .into_iter()
+            .filter(|a| enabled || matches!(a, Action::Workflow(i) if self.settings.workflows.get(*i).is_some_and(|w| w.job == crate::jobs::Job::DisableHotkeys)))
+            .map(|a| (a, a.hotkey(&self.settings).to_string()))
+            .collect();
         // Which shortcut went to which action, to name the clash when two share one.
         let mut taken: HashMap<u32, Action> = HashMap::new();
         let sharex = wins::process_running("ShareX.exe");
@@ -1589,6 +1600,26 @@ impl App {
         self.capture_for_workflow(el, i);
     }
 
+    /// The hotkey list was reordered or replaced: a capture waiting to run a row, or one in
+    /// progress for a row, no longer knows which row it meant, so it uses the defaults.
+    fn forget_rows(&mut self) {
+        if matches!(self.pending_delayed, Some((Delayed::Workflow(_), _))) {
+            self.pending_delayed = None;
+        }
+        self.active_workflow = None;
+    }
+
+    /// Runs a hotkey row whose wait is over: no further delay.
+    fn run_workflow_now(&mut self, el: &ActiveEventLoop, i: usize) {
+        let Some(w) = self.settings.workflows.get(i) else { return };
+        match w.job.run(w.custom) {
+            Some(crate::jobs::Run::Action(a)) => self.run_action_now(el, a),
+            Some(crate::jobs::Run::Capture(_)) => self.capture_for_workflow(el, i),
+            Some(crate::jobs::Run::Cmd(c)) => self.run_cmd(el, c),
+            None => {}
+        }
+    }
+
     fn capture_for_workflow(&mut self, el: &ActiveEventLoop, i: usize) {
         let Some(w) = self.settings.workflows.get(i).cloned() else { return };
         let Some(kind) = w.job.capture_kind() else { return };
@@ -1644,7 +1675,7 @@ impl App {
     /// Runs a capture whose delay has passed.
     fn run_delayed(&mut self, el: &ActiveEventLoop, delayed: Delayed) {
         match delayed {
-            Delayed::Workflow(i) => self.capture_for_workflow(el, i),
+            Delayed::Workflow(i) => self.run_workflow_now(el, i),
             Delayed::Region => self.begin_region(el, Purpose::Screenshot),
             Delayed::Capture(cmd) => self.capture_now(el, cmd),
         }
@@ -1686,7 +1717,17 @@ impl App {
             }
             Cmd::OpenImageEditor => self.open_image_file(el, false),
             Cmd::PinFile => self.open_image_file(el, true),
-            Cmd::Workflow(i) => self.start_workflow(el, i),
+            // From a menu: a capture waits for the menu to leave the screen, and for its delay.
+            Cmd::Workflow(i) => match self.settings.workflows.get(i) {
+                Some(w) if row_takes_screen(w) => {
+                    let screenshot = w.job.capture_kind().is_some_and(|k| k.is_capture()) || matches!(w.job.action(), Some(Action::Region | Action::Fullscreen | Action::ActiveWindow | Action::LastRegion));
+                    let delay = if w.custom { w.delay_s } else if screenshot { self.settings.capture_delay_s } else { 0 };
+                    let wait = Duration::from_secs(delay as u64).max(Duration::from_millis(150));
+                    self.pending_delayed = Some((Delayed::Workflow(i), Instant::now() + wait));
+                }
+                Some(_) => self.start_workflow(el, i),
+                None => {}
+            },
             Cmd::Toggle(TaskFlag::UploadImage) if self.settings.upload_to.is_none() && self.settings.destinations.is_empty() => self.open_dialog(el, Dialog::CustomUploaders),
             Cmd::Toggle(flag) => {
                 let s = &mut self.settings;
@@ -2766,7 +2807,7 @@ impl App {
         use mainwin::Request as R;
         for request in requests {
             match request {
-                R::Cmd(cmd) if from_main && takes_screen(&cmd) => {
+                R::Cmd(cmd) if from_main && takes_screen(&cmd, &self.settings) => {
                     // Get the main window out of the picture first; it stays minimised.
                     if let Some(w) = self.main_window().and_then(|id| self.wins.get(&id)) {
                         w.window.set_minimized(true);
@@ -2807,6 +2848,7 @@ impl App {
                 R::SaveSettings => self.settings_changed(),
                 R::Rebind => self.register_hotkeys(),
                 R::FindFreeHotkey(action) => self.find_free_hotkey(action),
+                R::WorkflowsReplaced => self.forget_rows(),
                 R::CloseDialog(d) => {
                     if let Some(id) = self.dialog_window(d) {
                         self.close_window(id);

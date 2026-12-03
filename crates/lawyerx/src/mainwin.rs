@@ -53,6 +53,8 @@ pub enum Request {
     Chrome(ChromeAction),
     /// Hide (true) or show a tool in the Tools grid, by its name.
     SetToolHidden(String, bool),
+    /// The hotkey list was reordered or replaced: row numbers held elsewhere are stale.
+    WorkflowsReplaced,
     /// Close this dialog window (Escape in Hotkey settings, as ShareX).
     CloseDialog(crate::commands::Dialog),
 }
@@ -716,11 +718,10 @@ impl MainWin {
 
     /// With nothing captured yet: the "hotkeys" panel (MainWindow.axaml: hotkey-panel).
     fn empty_state(&mut self, ui: &mut egui::Ui, area: ERect, s: &Settings, sx: &Sx) {
-        let tips: Vec<(Action, String, String)> = [Action::Region, Action::Fullscreen, Action::ActiveWindow, Action::LastRegion, Action::Record, Action::RecordGif, Action::Palette]
-            .into_iter()
-            .chain((0..s.workflows.len()).map(Action::Workflow))
-            .filter(|a| !a.hotkey(s).is_empty())
-            .map(|a| (a, widgets::pretty_keys(a.hotkey(s)).join(" + "), a.label(s)))
+        // The hotkey list's rows that have keys and a task.
+        let tips: Vec<(Action, String, String)> = (0..s.workflows.len())
+            .filter(|&i| !s.workflows[i].hotkey.is_empty() && s.workflows[i].job != crate::jobs::Job::None)
+            .map(|i| (Action::Workflow(i), crate::hotkeys::display(&s.workflows[i].hotkey), s.workflows[i].title()))
             .collect();
         let pad = 18.0;
         let row_h = 17.0 + 16.0;
