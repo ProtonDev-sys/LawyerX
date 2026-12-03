@@ -48,6 +48,8 @@ mod recsetup;
 mod services;
 mod settings;
 mod settingsui;
+mod stats;
+mod statswin;
 mod tasksettings;
 mod taskwin;
 mod sharex;

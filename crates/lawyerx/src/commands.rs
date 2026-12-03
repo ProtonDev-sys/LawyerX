@@ -23,6 +23,8 @@ pub enum Dialog {
     AutoCapture,
     /// Bring hotkeys, settings, uploaders and history over from ShareX.
     ImportShareX,
+    /// ShareX's Stats window.
+    Stats,
 }
 
 /// A flag in "After capture tasks" or "After upload tasks" (ShareX's flag name), or Capture >

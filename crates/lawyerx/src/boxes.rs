@@ -60,6 +60,8 @@ pub enum Common {
     /// Application settings > Print > "Image print settings...": the print options for a
     /// screenshot of the active screen, preview only.
     PrintSettings,
+    /// Stats > Share: a picture of the Stats page through the after capture tasks.
+    ShareStats,
 }
 
 /// What to do with the answer.

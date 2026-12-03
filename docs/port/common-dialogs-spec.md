@@ -276,3 +276,54 @@ Used for (`TaskHelpers.cs:735-753`, `ApplicationSettingsViewModel.cs:877-884`): 
 LawyerX: `crates/lawyerx/src/printwin.rs`, `crates/lx-platform/src/win/print.rs`. The override printer is used only
 without the Windows print dialog (ShareX also applies it after the dialog, replacing the printer just chosen). The
 page is placed on the whole sheet (ShareX's .NET drawing starts at the printable area's corner). Tests never print.
+
+## 8. Stats (`SW`, `SC`, `HS`)
+
+Window (`SW.axaml:12-18`): title "ShareX - Stats", 1060 x 900, Min 720 x 480, centred on the screen; one at a time
+(`HistoryIntegration.cs:53-70`). Opened from the main window's "Stats..." (`MainMenuBuilder.cs:75`). Escape closes.
+
+Page (`SW.axaml:117-343`): a vertical ScrollViewer over a panel with padding 24, `Background.Main`.
+- Title row (margin bottom 14), columns 9 apart: `BarChart` icon 22 (`Accent.Icon`), "Stats" 24 SemiBold
+  (`Accent.Text`), the subtitle (12, `Text.Secondary`, margin 6,4,0,0, trimmed): "Counting since {date} ·
+  {N days}", and on the right Refresh (`Refresh` icon) and Share (`Share` icon, tooltip "Take a picture of these
+  stats and run your after capture tasks on it.", enabled with data), 6 apart, default buttons (40, padding 10,6,
+  icon and text 8 apart).
+- Without data, one card (padding 24) with "Calculating statistics..." or "Nothing to count yet. Captures and
+  uploads show up here once they are saved to history.", centred.
+- Cards (`Background.Panel`, 1 px border, 6 px corners, padding 12), 8 apart:
+  1. Total: "Total" (15 SemiBold, 3 below), the count (32 SemiBold), the rate ("about {0} a day", or "a week" under
+     one a day); 32 to the right, vertically centred: the split bar (10 high: images, recordings, other, each at
+     least 4 px, 2 apart, 3 px corners) and 12 below the legend (10 px swatch, name, count SemiBold, share in hint
+     style; 7 apart, 22 between kinds).
+  2. Four highlight cards, 8 apart: Today (count; "Images 12 · Recordings 2" or "nothing yet"), Past 7 days
+     (count; "▲ 12%" green / "▼ 12%" red SemiBold hint + "vs previous 7 days", or "none in the 7 days before" /
+     "none the 7 days before either"), Streak ("N days"; "your longest yet" or "longest {n} to {date}"), Busiest
+     day (count and "Thu, Dec 3, 2026", or "—" and "nothing yet"). Values 26 SemiBold.
+  3. Every day: header (margin bottom 10) "Every day" + "{active} of {N days} active"; "Less" [5 swatches] "More"
+     (11 px, 6 apart, 10 px squares 3 apart); a span combo (Past year, All years, then each year, newest first;
+     only when the history goes back past this year; MinWidth 140, MinHeight 32). The calendar
+     (`SC StatsCalendar`): weeks as columns from the locale's first day of the week, rows Sun..Sat rotated to it,
+     every other weekday named (10 px, muted), month names above (when 3 columns from the last), cell step 11..20
+     px with 3 px gaps, 3 px corners; the past year shows as many weeks as fit (up to 53); years use 54 columns
+     and get their own row headed by the year (All years). Levels: 0 empty, then the quartiles of the busy days
+     shown. Days before the history began are outlined. Hover rings the day and tells its tally.
+  4. Time of day: "Time of day" + "busiest 11:00–12:00"; filter buttons All / Images / Recordings (32 high, padding
+     12,4, the chosen one `active`). The chart (230 high): a round scale (step 1/2/5/10 x 10^n of half the
+     maximum), grid lines and values (10 px), 24 columns, bars with a 22 % gap and 4 px top corners, the peak
+     hour in the peak colour, hours every 3 under them, and the four quarters (Night, Morning, Afternoon,
+     Evening) with their share. Hover highlights the column and tells its tally.
+  5. Day of the week (+ "busiest on Thursday") | Top apps captured; 6. Destinations | File types. Rows 26 high: the
+     label (44 or 150 wide, SemiBold for the peak), a meter (10 high, 3 px corners), the share (12, right, at
+     least 44 wide); "No data yet" when empty. Lists show the top 6, the rest folded into "Other".
+- Palette (`SC StatsPalette`): the accent border colour, then the first two of five candidate hues at least 45°
+  from it; peaks mixed 45 % toward white (dark) or 35 % toward black (light); the ramp from #313131 / #EBEBEF.
+
+Counting (`HS`): every history item by local date and hour; recordings are video files and GIFs, images are
+image files, the rest other files; past 7 days counts the 7 x 24 h before now, previous 7 days the 7 before
+that; the streak counts back from today (or yesterday when today has nothing).
+
+Share (`SW.cs:89-124`): the whole page drawn as it looks, without the title's buttons, run by the default after
+capture tasks as a capture from "LawyerX".
+
+LawyerX: `crates/lawyerx/src/stats.rs` (counting and text), `crates/lawyerx/src/statswin.rs`. LawyerX's history
+does not record which uploader a file went to, so Destinations shows "No data yet". Dates use English formats.

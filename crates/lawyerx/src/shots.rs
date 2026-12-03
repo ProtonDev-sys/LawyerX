@@ -1223,3 +1223,45 @@ fn shots_print_window() {
     }
     rig.save("print-preview.png");
 }
+
+/// ShareX's Stats window over a year of made-up history: the window as it opens, and the
+/// whole page as Share pictures it (light).
+#[test]
+#[ignore]
+fn shots_stats_window() {
+    use chrono::{Duration, NaiveDate};
+    use crate::stats::Stats;
+    let apps = ["Code", "chrome", "Discord", "explorer", "RobloxStudioBeta", "Figma", "Slack", "notepad", "obs64"];
+    let exts = ["png", "png", "png", "jpg", "mp4", "gif", "png", "webp"];
+    let entries: Vec<lx_core::history::Entry> = (0..1400u32)
+        .map(|i| {
+            let ext = exts[(i * 7 % 8) as usize];
+            lx_core::history::Entry { id: i as i64, created_ms: 0, kind: lx_core::history::MediaKind::Image, path: Some(format!("C:/x/{i}.{ext}")), width: 1, height: 1, bytes: 1, app: apps[(i * i % 9) as usize].into(), title: String::new(), text: String::new(), url: None, tags: vec![], pinned: false }
+        })
+        .collect();
+    let today = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+    let items: Vec<_> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| {
+            let back = (i as i64 * 37 % 420) - (i as i64 % 3) * 30;
+            let day = today - Duration::days(back.max(0));
+            let hour = [9, 10, 11, 14, 15, 16, 21, 2][i % 8] as u32;
+            (back % 11 != 0 || i % 5 == 0).then(|| (day.and_hms_opt(hour, 15, 0).unwrap(), e, None))
+        })
+        .collect();
+    let s = Stats::calculate(&items, today.and_hms_opt(18, 0, 0).unwrap(), 1);
+    let mut w = crate::statswin::StatsWin::default();
+    w.set(s);
+    let Some(mut rig) = Rig::new(1060.0, 900.0, true) else { return };
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.ui(ui, true));
+    }
+    rig.save("stats.png");
+    let h = w.page_height();
+    let Some(mut rig) = Rig::new(1060.0, h, false) else { return };
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, _| w.snapshot(ui, false));
+    }
+    rig.save("stats-share-light.png");
+}

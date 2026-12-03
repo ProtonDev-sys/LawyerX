@@ -59,6 +59,7 @@ impl App {
                 let p = crate::colorpicker::ColorPicker::new(recent, selected, clip.as_deref());
                 self.boxes.show(crate::boxes::Kind::Color(p), Then::Nothing);
             }
+            crate::boxes::Common::ShareStats => self.share_stats(),
             // ApplicationSettingsViewModel.cs:877-884: the active screen, preview only.
             crate::boxes::Common::PrintSettings => {
                 let cursor = wins::cursor_pos();
@@ -68,6 +69,45 @@ impl App {
                     self.boxes.show(crate::boxes::Kind::Print(crate::printwin::PrintWin::new(Arc::new(image), s, true)), Then::Nothing);
                 }
             }
+        }
+    }
+
+    /// Stats > Share (StatsWindow.axaml.cs:89-124): the whole page drawn as it looks (also what
+    /// is scrolled out of view, without the title's buttons), then run as a capture by the
+    /// default after capture tasks (TaskHelpers.cs:962-966).
+    fn share_stats(&mut self) {
+        let Some(win) = self.dialog_window(Dialog::Stats).and_then(|id| self.wins.get(&id)) else { return };
+        let (device, scale) = (win.device, win.window.scale_factor() as f32);
+        let width = win.window.inner_size().width as f32 / scale;
+        let height = self.dialogs.statswin.page_height();
+        let (pw, ph) = ((width * scale).round() as u32, (height * scale).round() as u32);
+        let Some(fonts) = self.fonts.as_ref() else { return };
+        let painter = &mut self.painters[device];
+        let Ok(mut surface) = painter.create_offscreen(pw, ph) else {
+            log::warn!("could not draw the stats picture");
+            return;
+        };
+        let ctx = egui::Context::default();
+        theme::install(&ctx, fonts, self.dark);
+        let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))), ..Default::default() };
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
+        let stats = &mut self.dialogs.statswin;
+        let dark = self.dark;
+        // Twice: the first frame lays out the fonts.
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| stats.snapshot(ui, dark));
+            let prims = ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
+            if let Err(e) = painter.paint(&mut surface, [0.0, 0.0, 0.0, 1.0], out.pixels_per_point, &prims, &mut out.textures_delta) {
+                log::warn!("could not draw the stats picture: {e}");
+                return;
+            }
+        }
+        match painter.read_offscreen(&surface) {
+            Ok(bitmap) => {
+                let rect = lx_core::Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
+                self.deliver(Capture { bitmap: Arc::new(bitmap), rect, app: "LawyerX".into(), title: "LawyerX - Stats".into() }, Instant::now());
+            }
+            Err(e) => log::warn!("could not read the stats picture: {e}"),
         }
     }
 

@@ -895,6 +895,18 @@ pub fn recycle(path: &std::path::Path) -> bool {
     unsafe { SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool() }
 }
 
+/// The first day of the week in the user's regional format (Control Panel\International
+/// iFirstDayOfWeek): 0 is Monday ... 6 is Sunday. Read only.
+pub fn first_day_of_week() -> Option<u32> {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    let mut buf = [0u16; 8];
+    let mut len = (buf.len() * 2) as u32;
+    // SAFETY: the buffer and its length in bytes are passed together.
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, windows::core::w!("Control Panel\\International"), windows::core::w!("iFirstDayOfWeek"), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut len)).ok().ok()? };
+    let text = String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)]);
+    text.trim().parse::<u32>().ok().filter(|d| *d < 7)
+}
+
 /// A Yes/No question in a system message box; true for Yes.
 pub fn ask_yes_no(title: &str, text: &str) -> bool {
     let t: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();

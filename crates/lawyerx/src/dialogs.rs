@@ -34,6 +34,7 @@ pub fn title(d: Dialog) -> &'static str {
         Dialog::DebugLog => "LawyerX - Debug log",
         Dialog::AutoCapture => "LawyerX - Auto capture",
         Dialog::ImportShareX => "LawyerX - Import from ShareX",
+        Dialog::Stats => "LawyerX - Stats",
     }
 }
 
@@ -46,6 +47,7 @@ pub fn min_size(d: Dialog) -> (f32, f32) {
         // Not resizable in ShareX.
         Dialog::AutoCapture => (460.0, 430.0),
         Dialog::ImageHistory => (720.0, 500.0),
+        Dialog::Stats => crate::statswin::MIN,
         _ => {
             let (w, h) = size(d);
             (w * 0.75, h * 0.75)
@@ -65,6 +67,7 @@ pub fn size(d: Dialog) -> (f32, f32) {
         Dialog::DebugLog => (850.0, 600.0),
         Dialog::AutoCapture => (460.0, 430.0),
         Dialog::ImportShareX => (640.0, 600.0),
+        Dialog::Stats => crate::statswin::SIZE,
     }
 }
 
@@ -105,6 +108,8 @@ pub struct Dialogs {
     debuglog: crate::debuglog::DebugLogWin,
     aboutwin: crate::about::AboutWin,
     autocapture: crate::autocapture::AutoCaptureWin,
+    /// ShareX's Stats window (its picture is taken by the app for Share).
+    pub statswin: crate::statswin::StatsWin,
     /// The auto capture run as the window shows it, its count, and the virtual screen.
     pub auto_running: Option<crate::autocapture::Running>,
     pub auto_total: u64,
@@ -115,6 +120,7 @@ pub struct Dialogs {
 /// Search serials for History are offset so replies can be routed.
 pub const HISTORY_SERIAL: u64 = 1 << 41;
 pub const IMAGE_HISTORY_SERIAL: u64 = 1 << 42;
+pub const STATS_SERIAL: u64 = 1 << 43;
 
 /// A ShareX button (ControlStyles.axaml): control fill, hover fill, 1 px border, 4 px corners;
 /// an icon and label laid out as its compact toolbar buttons (9 px padding, 7 px gap).
@@ -182,6 +188,7 @@ impl Dialogs {
             debuglog: Default::default(),
             aboutwin: Default::default(),
             autocapture: Default::default(),
+            statswin: Default::default(),
             auto_running: None,
             auto_total: 0,
             desktop: lx_core::Rect::default(),
@@ -197,6 +204,13 @@ impl Dialogs {
 
     /// Routes a search reply; returns false if it was not for a dialog.
     pub fn set_results(&mut self, serial: u64, entries: Vec<Entry>, total: u64) -> bool {
+        if serial >= STATS_SERIAL {
+            // SW.cs:126-160: the whole history, counted in local time.
+            use chrono::TimeZone;
+            let items: Vec<_> = entries.iter().filter_map(|e| chrono::Local.timestamp_millis_opt(e.created_ms).single().map(|t| (t.naive_local(), e, None))).collect();
+            self.statswin.set(crate::stats::Stats::calculate(&items, chrono::Local::now().naive_local(), crate::stats::first_day_of_week()));
+            return true;
+        }
         if (HISTORY_SERIAL..IMAGE_HISTORY_SERIAL).contains(&serial) {
             self.historywin.set_items(entries);
             return true;
@@ -231,6 +245,7 @@ impl Dialogs {
             // The clicker is never saved: a new game with every window.
             Dialog::About => self.aboutwin = Default::default(),
             Dialog::AutoCapture => self.autocapture = Default::default(),
+            Dialog::Stats => self.statswin = Default::default(),
             Dialog::History => {
                 // A new window each time, as ShareX.
                 self.historywin = crate::historywin::HistoryWin::new();
@@ -320,6 +335,17 @@ impl Dialogs {
                 }
             }
             Dialog::ImportShareX => self.import_sharex(ui, full, s, &p),
+            Dialog::Stats => {
+                self.statswin.ui(ui, dark);
+                for r in std::mem::take(&mut self.statswin.requests) {
+                    use crate::statswin::StatsRequest as S;
+                    self.requests.push(match r {
+                        S::Load => Request::Search { query: Query { limit: 0, ..Default::default() }, serial: STATS_SERIAL },
+                        S::Share => Request::Cmd(crate::commands::Cmd::Common(crate::boxes::Common::ShareStats)),
+                        S::Close => Request::CloseDialog(Dialog::Stats),
+                    });
+                }
+            }
         }
     }
 

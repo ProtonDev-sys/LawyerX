@@ -242,7 +242,7 @@ fn nav_items() -> Vec<NavItem> {
         n("screenshots-folder", "Screenshots folder...", Nav::Run(Cmd::ScreenshotsFolder)),
         n("history", "History...", Nav::Run(Cmd::Dialog(Dialog::History))),
         n("image-history", "Image history...", Nav::Run(Cmd::Dialog(Dialog::ImageHistory))),
-        n("bar-chart", "Stats...", Nav::NotYet),
+        n("bar-chart", "Stats...", Nav::Run(Cmd::Dialog(Dialog::Stats))),
         n("bug", "Debug", Nav::Menu(NavMenu::Debug)),
         n("heart", "Donate...", Nav::Url("https://getsharex.com/donate")),
         n("follow", "Follow ShareX...", Nav::Url("https://x.com/ShareX")),
