@@ -45,6 +45,7 @@ pub struct Tools {
     pub options: crate::ffmpegopts::FFmpegOptionsWin,
     pub gif_maker: crate::gifmaker::GifMakerWin,
     pub gif_trimmer: crate::giftrim::GifTrimmerWin,
+    pub player: crate::videoplayer::VideoPlayerWin,
 }
 
 impl Tools {
@@ -70,6 +71,10 @@ impl Tools {
                 self.gif_trimmer.show(ui, dark);
                 std::mem::take(&mut self.gif_trimmer.requests)
             }
+            Dialog::VideoPlayer => {
+                self.player.show(ui, dark);
+                std::mem::take(&mut self.player.requests)
+            }
             _ => Vec::new(),
         };
         for r in requests {
@@ -91,6 +96,7 @@ impl Tools {
             Dialog::FFmpegOptions => self.options = Default::default(),
             Dialog::GifMaker => self.gif_maker = Default::default(),
             Dialog::GifTrimmer => self.gif_trimmer = Default::default(),
+            Dialog::VideoPlayer => self.player = Default::default(),
             _ => {}
         }
     }
@@ -103,6 +109,7 @@ impl Tools {
             Dialog::FFmpegOptions => self.options.picked(slot, paths),
             Dialog::GifMaker => self.gif_maker.picked(slot, paths),
             Dialog::GifTrimmer => self.gif_trimmer.picked(slot, paths),
+            Dialog::VideoPlayer => self.player.picked(slot, paths),
             _ => {}
         }
     }
@@ -115,8 +122,11 @@ impl Tools {
         }
     }
 
-    /// The window's title when it has changed since it was last set.
-    pub fn title_change(&mut self, _d: Dialog) -> Option<String> {
-        None
+    /// The window's title and fullscreen state, when they changed since they were last set.
+    pub fn window_change(&mut self, d: Dialog) -> (Option<String>, Option<bool>) {
+        match d {
+            Dialog::VideoPlayer => self.player.window_change(),
+            _ => (None, None),
+        }
     }
 }

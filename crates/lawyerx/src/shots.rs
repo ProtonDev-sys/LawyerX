@@ -1092,3 +1092,39 @@ fn shots_gif_trimmer() {
     rig.save("gif-trimmer-light.png");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A short test clip made by the ffmpeg on this PC (headless), if there is one.
+fn test_clip(dir: &std::path::Path, seconds: u32) -> Option<std::path::PathBuf> {
+    let exe = crate::ffmpeg::locate(&crate::tasksettings::TaskDoc::default())?;
+    let clip = dir.join("Code_2026-12-03_10-12-44.mp4");
+    let (ok, _) = crate::ffmpeg::run_to_end(&exe, &format!("-hide_banner -f lavfi -i testsrc2=size=1280x720:rate=30 -t {seconds} -pix_fmt yuv420p -y \"{}\"", clip.display()), std::time::Duration::from_secs(60));
+    ok.then_some(clip)
+}
+
+/// ShareX's Video player: empty, then a clip (muted, paused) with its bar.
+#[test]
+#[ignore]
+fn shots_video_player() {
+    use crate::videoplayer::VideoPlayerWin;
+    let Some(mut rig) = Rig::new(960.0, 600.0, true) else { return };
+    let mut w = VideoPlayerWin::default();
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.show(ui, true));
+    }
+    rig.save("video-player-empty.png");
+    let dir = std::env::temp_dir().join(format!("lx-shot-player-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let Some(clip) = test_clip(&dir, 4) else { return };
+    w.test_muted = true;
+    let ctx = rig.ctx.clone();
+    w.load(clip, &ctx);
+    assert!(w.wait_loaded(&ctx), "the clip plays");
+    w.pause_for_test();
+    for _ in 0..4 {
+        rig.frame(hover(pos2(480.0, 300.0)).concat(), |ui, _| w.show(ui, true));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    rig.save("video-player.png");
+    drop(w);
+    let _ = std::fs::remove_dir_all(&dir);
+}

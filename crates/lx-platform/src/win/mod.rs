@@ -12,6 +12,8 @@ pub mod keyrec;
 pub mod ocr;
 pub mod pick;
 #[cfg(feature = "record")]
+pub mod player;
+#[cfg(feature = "record")]
 pub mod record;
 #[cfg(feature = "record")]
 pub mod video;

@@ -2357,8 +2357,12 @@ impl App {
                         self.dialogs.history_title = title;
                     }
                 }
-                if let Some(title) = self.dialogs.video.title_change(d) {
+                let (title, fullscreen) = self.dialogs.video.window_change(d);
+                if let Some(title) = title {
                     win.window.set_title(&title);
+                }
+                if let Some(on) = fullscreen {
+                    win.window.set_fullscreen(on.then_some(winit::window::Fullscreen::Borderless(None)));
                 }
                 if d == Dialog::ImageHistory {
                     let title = self.dialogs.imagehistorywin.title();

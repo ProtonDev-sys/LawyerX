@@ -50,6 +50,7 @@ mod ffmpegopts;
 mod gifmaker;
 mod giftrim;
 mod trimkit;
+mod videoplayer;
 mod gditext;
 mod videothumb;
 mod videoconv;
