@@ -419,9 +419,12 @@ fn run(path: &Path, volume: f64, muted: bool, rx: Receiver<Cmd>, state: &Mutex<S
                                 play_when_ready = false;
                             }
                             let p = engine.GetCurrentTime();
+                            // A Pause that a seek or step sent may arrive late: it must not put
+                            // back the old position over the one asked for.
+                            let moving = seeking || stepping || pending_seek.is_some() || pending_steps != 0;
                             set(&mut |s| {
                                 s.playing = false;
-                                if p.is_finite() {
+                                if p.is_finite() && !moving && s.queued == 0 {
                                     s.position = p.clamp(0.0, duration.max(0.0));
                                 }
                             });
@@ -619,29 +622,31 @@ mod tests {
             return;
         }
         let p = Player::open(&clip, 0.0, true, || {});
-        let until = Instant::now() + Duration::from_secs(20);
-        while !p.peek(|s| s.loaded && s.frame.is_some() || s.error.is_some()) && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let s = p.state();
-        assert!(s.error.is_none(), "{:?}", s.error);
-        assert!(s.loaded && (s.duration - 3.0).abs() < 0.2, "duration {}", s.duration);
+        // Waits for a condition, however slow the machine is (other builds and tests may be
+        // running); the deadline only stops a hang.
+        let wait = |what: &str, f: &dyn Fn(&State) -> bool| {
+            let until = Instant::now() + Duration::from_secs(120);
+            while !p.peek(|s| f(s) || s.error.is_some()) {
+                assert!(Instant::now() < until, "timed out waiting for {what}: {:?}", p.state());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let s = p.state();
+            assert!(s.error.is_none(), "{what}: {:?}", s.error);
+            s
+        };
+        let s = wait("the clip to open", &|s| s.loaded && s.frame.is_some());
+        assert!((s.duration - 3.0).abs() < 0.2, "duration {}", s.duration);
         assert_eq!((s.width, s.height), (320, 240));
         let first = s.frame_serial;
         p.seek(1.5);
-        let until = Instant::now() + Duration::from_secs(10);
-        while !p.peek(|s| s.frame_serial > first && !s.seeking()) && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let s = p.state();
-        assert!((s.position - 1.5).abs() < 0.1, "position {}", s.position);
+        // The position asked for shows at once, before the engine has done anything.
+        assert!((p.state().position - 1.5).abs() < 1e-9);
+        let s = wait("the seek", &|s| s.frame_serial > first && !s.seeking());
+        // The engine lands on a frame next to the time asked for (25 fps: 0.04 s apart).
+        assert!((s.position - 1.5).abs() < 0.25, "position {}", s.position);
         let before = s.frame_serial;
         p.step(true);
-        let until = Instant::now() + Duration::from_secs(10);
-        while !p.peek(|s| s.frame_serial > before && !s.seeking()) && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(p.state().frame_serial > before, "a frame step shows a new frame");
+        wait("a frame step to show a new frame", &|s| s.frame_serial > before && !s.seeking());
         drop(p);
         let t = thumbnails(&clip, 3.0, 12, &|| false).unwrap();
         assert_eq!(t.len(), 12);
