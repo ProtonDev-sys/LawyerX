@@ -71,8 +71,10 @@ pub fn attrs(w: Win) -> Attrs {
 }
 
 /// The upload commands of menus and hotkeys (ShareX's UploadManager entry points).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpCmd {
+    /// Send this kind of upload to the custom uploader with this name (the Destinations menu).
+    Choose(Type, String),
     /// UploadFolder: every file under a folder.
     Folder,
     /// The main window's clipboard upload: the content viewer when ShowClipboardContentViewer.
@@ -91,6 +93,7 @@ pub enum UpCmd {
 
 /// What the windows ask of the app.
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum UpRequest {
     Close(Win),
     /// Move the window with the pointer (a press on the drop window).
@@ -109,6 +112,8 @@ pub enum UpRequest {
     Open(String),
     ShowInFolder(PathBuf),
     SaveSettings,
+    /// Open Custom uploader settings (from Destination settings).
+    OpenCustomUploaders,
     ImportUploaders,
     ExportUploader(usize),
     ExportAllUploaders,
@@ -121,6 +126,7 @@ pub enum UpRequest {
 }
 
 /// What the Multi upload window is confirming.
+#[allow(clippy::large_enum_variant)]
 enum Confirming {
     Files(Vec<PathBuf>),
     /// The large file warning of an upload thread's question.
@@ -340,7 +346,12 @@ impl UploadWins {
             match &p.ask {
                 Ask::Upload(u) => {
                     let app = s.app_doc();
-                    if crate::prompt::is_large(u.bytes.len() as u64, app.num("ShowLargeFileSizeWarning") as i64, app.bool("BinaryUnits")) && self.confirm.is_none() {
+                    if crate::prompt::is_large(u.bytes.len() as u64, app.num("ShowLargeFileSizeWarning") as i64, app.bool("BinaryUnits")) {
+                        if self.confirm.is_some() {
+                            // The Multi upload question is open: this one waits for it.
+                            self.asks.push_front(p);
+                            return;
+                        }
                         self.confirm = Some((crate::uploadconfirm::ConfirmWin::new(crate::uploadconfirm::Kind::LargeFile), Confirming::Upload(p)));
                         self.show_window(Win::Confirm);
                         return;
@@ -387,7 +398,12 @@ impl UploadWins {
         };
         match w {
             Win::Destinations => {
-                self.destinations.show(ui, s, dark);
+                if self.destinations.show(ui, s, dark) {
+                    self.requests.push(UpRequest::SaveSettings);
+                }
+                if std::mem::take(&mut self.destinations.open_custom) {
+                    self.requests.push(UpRequest::OpenCustomUploaders);
+                }
                 if std::mem::take(&mut self.destinations.close) {
                     self.requests.push(UpRequest::Close(w));
                 }
@@ -786,6 +802,22 @@ mod tests {
         u.closed(Win::Confirm, &mut s);
         assert_eq!(big_rx.recv().unwrap(), Answer::Upload(None), "closing the warning cancels");
         assert_eq!(next_rx.recv().unwrap(), Answer::Upload(Some(dest)));
+    }
+
+    #[test]
+    fn a_large_upload_waits_for_an_open_multi_upload_question() {
+        let mut s = Settings::default();
+        s.app_mut().set("ShowLargeFileSizeWarning", 1);
+        let mut u = UploadWins::default();
+        u.upload_files((0..11).map(|i| PathBuf::from(format!("{i}.png"))).collect(), &s);
+        let dest = Destination { name: "Host".into(), ..Default::default() };
+        let (big, rx) = pending(upload_ask(2_000_000, &dest));
+        u.ask(big, &s);
+        assert!(rx.try_recv().is_err(), "not waved through while the other question is open");
+        u.confirmed(crate::uploadconfirm::Answer { go: false, dont_show_again: false }, &mut s);
+        assert!(matches!(u.confirm, Some((ref c, Confirming::Upload(_))) if c.kind == crate::uploadconfirm::Kind::LargeFile));
+        u.closed(Win::Confirm, &mut s);
+        assert_eq!(rx.recv().unwrap(), Answer::Upload(None));
     }
 
     #[test]

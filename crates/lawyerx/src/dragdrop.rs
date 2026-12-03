@@ -72,7 +72,9 @@ impl DropWin {
         Self { settings, hovered: false }
     }
 
-    /// The window's opacity now (DD.cs:76-78, 216-226).
+    /// The window's opacity now (DD.cs:76-78, 216-226). Not applied yet: LawyerX's windows
+    /// cannot be see-through.
+    #[cfg(test)]
     pub fn opacity(&self) -> u8 {
         if self.hovered { self.settings.hover_opacity } else { self.settings.opacity }
     }

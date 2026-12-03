@@ -1005,13 +1005,18 @@ fn shots_custom_uploaders() {
 fn shots_destination_settings() {
     let (w, h) = crate::destsettings::SIZE;
     let Some(mut rig) = Rig::new(w, h, true) else { return };
-    let mut s = Settings::default();
+    let mut s = upload_settings();
     let mut d = crate::destsettings::DestSettingsWin::default();
-    frames(&mut rig, 3, |ui| d.show(ui, &mut s, true));
+    frames(&mut rig, 3, |ui| {
+        d.show(ui, &mut s, true);
+    });
     rig.save("destination-settings.png");
-    d.select("amazon-s3");
-    frames(&mut rig, 3, |ui| d.show(ui, &mut s, true));
-    rig.save("destination-settings-s3.png");
+    let mut empty = Settings::default();
+    let mut d = crate::destsettings::DestSettingsWin::default();
+    frames(&mut rig, 3, |ui| {
+        d.show(ui, &mut empty, true);
+    });
+    rig.save("destination-settings-empty.png");
 }
 
 #[test]

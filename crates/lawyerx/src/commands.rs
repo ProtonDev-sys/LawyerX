@@ -331,13 +331,16 @@ impl Builder {
         for d in &s.destinations {
             uploaders.push(self.check(&d.name, s.upload_to.as_deref() == Some(d.name.as_str()), Cmd::SetDestination(Some(d.name.clone()))));
         }
-        vec![
-            Entry::sub("image", format!("Image uploader: {current}"), uploaders),
-            Self::soon("file-text", "Text uploader"),
-            Self::soon("file-upload", "File uploader"),
-            Self::soon("short-link", "URL shortener"),
-            Self::soon("share", "URL sharing service"),
-        ]
+        let mut out = vec![Entry::sub("image", format!("Image uploader: {current}"), uploaders)];
+        // The other kinds go to the custom uploader chosen for them (LawyerX has no built-in services).
+        use crate::customuploaders::Type;
+        for (t, icon) in [(Type::Text, "file-text"), (Type::File, "file-upload"), (Type::Shortener, "short-link"), (Type::Sharing, "share")] {
+            let chosen = crate::customuploaders::selected_name(s, t).map(str::to_string);
+            let list: Vec<Entry> = crate::destsettings::candidates(s, t).into_iter().map(|i| &s.destinations[i]).map(|d| self.check(&crate::customuploaders::title_of(d), chosen.as_deref() == Some(d.name.as_str()), Cmd::Upload(crate::uploadwins::UpCmd::Choose(t, d.name.clone())))).collect();
+            let shown = chosen.as_deref().and_then(|n| s.destinations.iter().find(|d| d.name == n)).map(crate::customuploaders::title_of).unwrap_or_else(|| "None".into());
+            out.push(if list.is_empty() { Self::soon(icon, &format!("{}: None", t.label())) } else { Entry::sub(icon, format!("{}: {shown}", t.label()), list) });
+        }
+        out
     }
 
     /// Debug (MainMenuBuilder.BuildDebugMenu).

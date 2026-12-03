@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 impl App {
     /// Upload threads ask their questions through the event loop.
+    #[allow(clippy::result_large_err)]
     pub(super) fn install_prompts(&self) {
         let proxy = self.proxy.clone();
         crate::prompt::install(move |p| {
@@ -77,7 +78,11 @@ impl App {
         }
         let a = crate::uploadwins::attrs(w);
         let title = self.dialogs.up.title(w);
-        let Some(id) = self.open_app_window_with(el, WinKind::Dialog(d), &title, a.size, a.min, a.activate) else { return };
+        let Some(id) = self.open_app_window_with(el, WinKind::Dialog(d), &title, a.size, a.min, a.activate) else {
+            // No window: a waiting question gets its "closed" answer rather than waiting forever.
+            self.upload_closed(w);
+            return;
+        };
         if let Some(win) = self.wins.get(&id) {
             win.window.set_resizable(a.resizable);
             if !a.maximize {
@@ -137,6 +142,11 @@ impl App {
 
     pub(super) fn upload_cmd(&mut self, el: &ActiveEventLoop, c: UpCmd) {
         match c {
+            UpCmd::Choose(t, name) => {
+                crate::customuploaders::set_selected(&mut self.settings, t, Some(name));
+                self.settings_changed();
+                return;
+            }
             UpCmd::Folder => {
                 let start = self.settings.save_dir();
                 if let Some(dir) = wins::pick_folder(self.owner_hwnd(), "LawyerX - Folder upload", Some(&start)) {
@@ -197,6 +207,10 @@ impl App {
             UpRequest::Open(u) => wins::shell_open(std::path::Path::new(&u)),
             UpRequest::ShowInFolder(p) => wins::reveal_in_folder(&p),
             UpRequest::SaveSettings => self.settings_changed(),
+            UpRequest::OpenCustomUploaders => {
+                self.pending_cmds.push(Cmd::Dialog(Dialog::CustomUploaders));
+                let _ = self.proxy.send_event(UserEvent::Wake);
+            }
             UpRequest::ImportUploaders => self.import_uploaders(),
             UpRequest::ExportUploader(i) => self.export_uploader(i),
             UpRequest::ExportAllUploaders => self.export_all_uploaders(),

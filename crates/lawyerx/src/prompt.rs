@@ -44,6 +44,7 @@ pub struct UploadAsk {
 }
 
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum Ask {
     Upload(UploadAsk),
     /// Saving would replace this file.
@@ -53,6 +54,7 @@ pub enum Ask {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Answer {
     /// Upload there, or cancel.
     Upload(Option<Destination>),
