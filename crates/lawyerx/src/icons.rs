@@ -52,6 +52,71 @@ pub fn paint(painter: &egui::Painter, name: &'static str, rect: Rect, size_pt: f
     }
 }
 
+/// ShareX 22.5's Modern pack, by its key: "app.camera" (or just "camera" for the app.*
+/// icons). Drawn in `currentColor` in ShareX; here rasterised once in white and tinted.
+fn modern_source(key: &str) -> Option<&'static [u8]> {
+    let full;
+    let key = if key.contains('.') {
+        key
+    } else {
+        full = format!("app.{key}");
+        &full
+    };
+    MODERN.binary_search_by(|(n, _)| (*n).cmp(key)).ok().map(|i| MODERN[i].1)
+}
+
+fn rasterize_modern(key: &str, px: u32) -> Option<ColorImage> {
+    let svg = String::from_utf8_lossy(modern_source(key)?).replace("currentColor", "#ffffff");
+    let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &resvg::usvg::Options::default()).ok()?;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(px, px)?;
+    let size = tree.size();
+    let scale = px as f32 / size.width().max(size.height());
+    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+    Some(ColorImage::from_rgba_premultiplied([px as usize, px as usize], pixmap.data()))
+}
+
+/// Paints a Modern icon if the pack has `key`; returns whether it did.
+pub fn modern_try(painter: &egui::Painter, key: &str, rect: Rect, size_pt: f32, color: Color32) -> bool {
+    if modern_source(key).is_none() {
+        return false;
+    }
+    modern(painter, key, rect, size_pt, color);
+    true
+}
+
+#[derive(Clone, Default)]
+struct ModernCache(HashMap<(String, u32), Option<TextureHandle>>);
+
+/// Paints a Modern icon (ShareX 22.5) centred in `rect`, `size_pt` square, in `color`, as
+/// ShareX's IconPresenter does with its FontSize and Foreground.
+pub fn modern(painter: &egui::Painter, key: &str, rect: Rect, size_pt: f32, color: Color32) {
+    let ctx = painter.ctx();
+    let px = (size_pt * ctx.pixels_per_point()).round().max(1.0) as u32;
+    let id = egui::Id::NULL.with("lx-modern-icon-cache");
+    let cached = ctx.data(|d| d.get_temp::<ModernCache>(id).and_then(|c| c.0.get(&(key.to_string(), px)).cloned()));
+    let tex = match cached {
+        Some(t) => t,
+        None => {
+            let t = rasterize_modern(key, px).map(|img| ctx.load_texture(format!("modern-{key}-{px}"), img, TextureOptions::LINEAR));
+            ctx.data_mut(|d| {
+                d.get_temp_mut_or_default::<ModernCache>(id).0.insert((key.to_string(), px), t.clone());
+            });
+            t
+        }
+    };
+    if let Some(tex) = tex {
+        let r = Rect::from_center_size(rect.center(), egui::vec2(size_pt, size_pt));
+        let ppp = ctx.pixels_per_point();
+        let snapped = Rect::from_min_size(egui::pos2((r.min.x * ppp).round() / ppp, (r.min.y * ppp).round() / ppp), r.size());
+        painter.image(tex.id(), snapped, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), color);
+    }
+}
+
+#[cfg(test)]
+pub fn modern_exists(key: &str) -> bool {
+    modern_source(key).is_some()
+}
+
 #[cfg(test)]
 pub fn exists(name: &str) -> bool {
     source(name).is_some()
@@ -71,6 +136,47 @@ mod tests {
             assert!(img.pixels().iter().any(|p| p.a() > 200), "{name} has visible pixels");
         }
         assert!(rasterize("no-such-icon", 16).is_none());
+    }
+
+    #[test]
+    fn sharex_modern_icons_are_embedded_and_render_in_white() {
+        assert_eq!(MODERN.len(), 604, "ShareX 22.5's Modern pack");
+        assert!(MODERN.windows(2).all(|w| w[0].0 < w[1].0), "binary search needs sorted names");
+        for key in ["camera", "app.keyboard", "caption-close", "circle-check", "wrench"] {
+            let img = rasterize_modern(key, 24).unwrap_or_else(|| panic!("{key} should render"));
+            let lit: Vec<_> = img.pixels().iter().filter(|p| p.a() > 200).collect();
+            assert!(!lit.is_empty(), "{key} has visible pixels");
+            assert!(lit.iter().all(|p| p.r() == p.a() && p.g() == p.a()), "{key} is drawn in white, to be tinted");
+        }
+        assert!(modern_source("no-such-icon").is_none());
+    }
+
+    /// Every Modern icon key written in the source next to `icons::modern(` must exist.
+    #[test]
+    fn every_modern_icon_named_in_the_source_exists() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut missing = Vec::new();
+        let mut checked = 0;
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            for line in text.lines() {
+                for (i, _) in line.match_indices("sx_icon: \"").chain(line.match_indices("icons::modern(")) {
+                    let rest = &line[i..];
+                    let Some(open) = rest.find('"') else { continue };
+                    let after = &rest[open + 1..];
+                    let Some(close) = after.find('"') else { continue };
+                    let key = &after[..close];
+                    if open < 60 && !key.is_empty() && key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.') {
+                        checked += 1;
+                        if !modern_exists(key) {
+                            missing.push(key.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        let _ = checked;
+        assert!(missing.is_empty(), "Modern icons missing: {missing:?}");
     }
 }
 

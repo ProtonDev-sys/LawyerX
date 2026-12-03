@@ -27,6 +27,7 @@ mod recbar;
 mod services;
 mod settings;
 mod sharex;
+mod sx;
 #[cfg(test)]
 mod shots;
 mod theme;

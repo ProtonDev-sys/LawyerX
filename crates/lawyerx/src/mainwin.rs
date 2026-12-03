@@ -9,7 +9,8 @@ use crate::icons;
 use crate::menus::{self, Entry as MenuEntry, Popup};
 use crate::services::LoadPurpose;
 use crate::settings::Settings;
-use crate::theme::{self, Palette};
+use crate::sx::{self, Sx};
+use crate::theme;
 use crate::widgets;
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, Id, Rect as ERect, Sense, Stroke, StrokeKind, TextureId};
 use lx_core::history::{Entry, Query};
@@ -48,6 +49,35 @@ pub enum Request {
     FindFreeHotkey(crate::app::Action),
     /// List a ShareX history (its History.db) in LawyerX's.
     ImportShareXHistory(std::path::PathBuf),
+    /// The main window's own title bar and edges (it has no system frame).
+    Chrome(ChromeAction),
+}
+
+/// What the main window's title bar and edges ask of its window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChromeAction {
+    ToggleTheme,
+    ToggleTopmost,
+    Minimize,
+    ToggleMaximize,
+    Close,
+    /// Start moving the window with the pointer.
+    Drag,
+    /// Start resizing it from this edge or corner.
+    Resize(ResizeDir),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ResizeDir {
+    North,
+    South,
+    East,
+    West,
+    NorthEast,
+    NorthWest,
+    SouthEast,
+    SouthWest,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,19 +88,24 @@ enum View {
 
 struct Thumb {
     tex: Option<TextureId>,
+    /// The texture's size in pixels (imported history entries do not record one).
+    size: egui::Vec2,
     requested: bool,
 }
 
-const SIDEBAR_W: f32 = 200.0;
-const ROW_H: f32 = 30.0;
 const THUMB_W: f32 = 200.0;
 const THUMB_H: f32 = 150.0;
-const TITLE_H: f32 = 20.0;
+
+/// MainWindow_HotkeyHint.
+const HOTKEY_HINT: &str = "Use a hotkey to capture or upload. Your results will appear here as thumbnails.";
 
 pub struct MainWin {
     pub requests: Vec<Request>,
     pub hotkey_errors: HashMap<Action, String>,
     pub print_screen_blocked: bool,
+    /// The window's state, kept by the app, for the title bar's buttons.
+    pub maximized: bool,
+    pub topmost: bool,
     serial: u64,
     sent: bool,
     entries: Vec<Entry>,
@@ -126,44 +161,114 @@ fn file_name(path: &str) -> String {
     std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// One item of the left menu.
-enum Side {
-    Drop(&'static str, &'static str),
-    Button(&'static str, &'static str, Cmd),
-    Sep,
+/// What a navigation entry does.
+enum Nav {
+    Run(Cmd),
+    Url(&'static str),
+    Menu(NavMenu),
+    /// A ShareX entry LawyerX does not have yet: shown, greyed out.
+    NotYet,
 }
 
-fn side_items() -> Vec<Side> {
+#[derive(Clone, Copy)]
+enum NavMenu {
+    Capture,
+    Upload,
+    Workflows,
+    Tools,
+    AfterCapture,
+    AfterUpload,
+    Destinations,
+    Debug,
+}
+
+struct NavItem {
+    sx_icon: &'static str,
+    label: &'static str,
+    does: Nav,
+}
+
+/// ShareX 22.5's left navigation (MainMenuBuilder.BuildNavigation), in its order and words.
+fn nav_items() -> Vec<NavItem> {
+    let n = |sx_icon, label, does| NavItem { sx_icon, label, does };
     vec![
-        Side::Drop("camera", "Capture"),
-        Side::Drop("upload", "Upload"),
-        Side::Drop("workflows", "Workflows"),
-        Side::Drop("wrench", "Tools"),
-        Side::Sep,
-        Side::Drop("after-capture-tasks", "After capture tasks"),
-        Side::Drop("after-upload-tasks", "After upload tasks"),
-        Side::Drop("destinations", "Destinations"),
-        Side::Sep,
-        Side::Button("settings", "Application settings...", Cmd::Dialog(Dialog::ApplicationSettings)),
-        Side::Button("sliders", "Task settings...", Cmd::Dialog(Dialog::TaskSettings)),
-        Side::Button("keyboard", "Hotkey settings...", Cmd::Dialog(Dialog::HotkeySettings)),
-        Side::Button("custom-uploader-settings", "Custom uploader settings...", Cmd::Dialog(Dialog::CustomUploaders)),
-        Side::Sep,
-        Side::Button("screenshots-folder", "Screenshots folder...", Cmd::ScreenshotsFolder),
-        Side::Button("history", "History...", Cmd::Dialog(Dialog::History)),
-        Side::Button("image-history", "Image history...", Cmd::Dialog(Dialog::ImageHistory)),
-        Side::Sep,
-        Side::Drop("bug", "Debug"),
-        Side::Button("crown", "About...", Cmd::Dialog(Dialog::About)),
+        n("camera", "Capture", Nav::Menu(NavMenu::Capture)),
+        n("upload", "Upload", Nav::Menu(NavMenu::Upload)),
+        n("workflows", "Workflows", Nav::Menu(NavMenu::Workflows)),
+        n("wrench", "Tools", Nav::Menu(NavMenu::Tools)),
+        n("after-capture-tasks", "After capture tasks", Nav::Menu(NavMenu::AfterCapture)),
+        n("after-upload-tasks", "After upload tasks", Nav::Menu(NavMenu::AfterUpload)),
+        n("destinations", "Destinations", Nav::Menu(NavMenu::Destinations)),
+        n("settings", "Application settings...", Nav::Run(Cmd::Dialog(Dialog::ApplicationSettings))),
+        n("sliders", "Task settings...", Nav::Run(Cmd::Dialog(Dialog::TaskSettings))),
+        n("keyboard", "Hotkey settings...", Nav::Run(Cmd::Dialog(Dialog::HotkeySettings))),
+        n("destination-settings", "Destination settings...", Nav::NotYet),
+        n("custom-uploader-settings", "Custom uploader settings...", Nav::Run(Cmd::Dialog(Dialog::CustomUploaders))),
+        n("screenshots-folder", "Screenshots folder...", Nav::Run(Cmd::ScreenshotsFolder)),
+        n("history", "History...", Nav::Run(Cmd::Dialog(Dialog::History))),
+        n("image-history", "Image history...", Nav::Run(Cmd::Dialog(Dialog::ImageHistory))),
+        n("bar-chart", "Stats...", Nav::NotYet),
+        n("bug", "Debug", Nav::Menu(NavMenu::Debug)),
+        n("heart", "Donate...", Nav::Url("https://getsharex.com/donate")),
+        n("follow", "Follow ShareX...", Nav::Url("https://x.com/ShareX")),
+        n("discord", "Discord...", Nav::Url("https://discord.gg/ShareX")),
+        n("info", "About...", Nav::Run(Cmd::Dialog(Dialog::About))),
     ]
 }
 
+/// A capture's details, for its card's tooltip.
+fn details(e: &Entry) -> String {
+    let mut lines = vec![e.path.as_deref().map(file_name).unwrap_or_else(|| e.title.clone())];
+    let size = widgets::dims(e.width, e.height, " x ");
+    if !size.is_empty() {
+        lines.push(size);
+    }
+    lines.push(relative_time(e.created_ms));
+    if !e.title.is_empty() {
+        lines.push(e.title.clone());
+    }
+    if let Some(url) = &e.url {
+        lines.push(url.clone());
+    }
+    lines.join("\n")
+}
+
+/// ShareX.Brush.Checkered: 15 px squares, behind images that may be transparent.
+fn checkerboard(painter: &egui::Painter, rect: ERect, sx: &Sx) {
+    painter.rect_filled(rect, CornerRadius::same(4), sx.checker.0);
+    let p = painter.with_clip_rect(rect.shrink(1.0).intersect(painter.clip_rect()));
+    let cell = 15.0;
+    let (cols, rows) = ((rect.width() / cell).ceil() as i32, (rect.height() / cell).ceil() as i32);
+    for r in 0..rows {
+        for c in 0..cols {
+            if (r + c) % 2 == 0 {
+                p.rect_filled(ERect::from_min_size(rect.min + vec2(c as f32 * cell, r as f32 * cell), vec2(cell, cell)), 0.0, sx.checker.1);
+            }
+        }
+    }
+}
+
+/// The app's icon as a texture, for the title bar.
+fn logo_texture(ctx: &egui::Context, size_pt: f32) -> Option<egui::TextureHandle> {
+    let px = (size_pt * ctx.pixels_per_point()).round().max(1.0) as u32;
+    let id = Id::NULL.with(("lx-logo", px));
+    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return Some(t);
+    }
+    let rgba = crate::logo::rgba(px);
+    let img = egui::ColorImage::from_rgba_unmultiplied([px as usize, px as usize], &rgba);
+    let t = ctx.load_texture("lx-logo", img, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+    Some(t)
+}
 impl MainWin {
     pub fn new() -> Self {
         Self {
             requests: Vec::new(),
             hotkey_errors: HashMap::new(),
             print_screen_blocked: false,
+            maximized: false,
+            topmost: false,
             serial: 0,
             sent: false,
             entries: Vec::new(),
@@ -203,7 +308,8 @@ impl MainWin {
     fn sync(&mut self, gpu: &mut Gpu) {
         for (id, bitmap) in self.pending_thumbs.drain(..) {
             let tex = bitmap.as_ref().and_then(|b| gpu.upload(b, false));
-            if let Some(old) = self.thumbs.insert(id, Thumb { tex, requested: true }).and_then(|t| t.tex) {
+            let size = bitmap.as_ref().map(|b| vec2(b.width().max(1) as f32, b.height().max(1) as f32)).unwrap_or(vec2(1.0, 1.0));
+            if let Some(old) = self.thumbs.insert(id, Thumb { tex, size, requested: true }).and_then(|t| t.tex) {
                 gpu.free(old);
             }
         }
@@ -219,89 +325,166 @@ impl MainWin {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, gpu: &mut Gpu, settings: &Settings, monitors: &[MonitorInfo], dark: bool) {
-        let p = Palette::of(dark);
+        let sx = Sx::of(dark);
         self.sync(gpu);
         let full = ui.max_rect();
-        ui.painter().rect_filled(full, 0.0, p.bg0);
-        let side = ERect::from_min_max(full.min, pos2(full.min.x + SIDEBAR_W, full.max.y));
-        let content = ERect::from_min_max(pos2(side.max.x + 1.0, full.min.y), full.max);
-        self.sidebar(ui, side, settings, monitors, &p);
-        // ShareX draws a 1 px border on the toolbar's right edge.
-        ui.painter().vline(side.max.x, side.y_range(), Stroke::new(1.0, p.line));
+        // WindowFrame: the main background inside a 1 px border.
+        ui.painter().rect_filled(full, 0.0, sx.bg_main);
+        let bar = ERect::from_min_size(full.min, vec2(full.width(), sx::TITLE_BAR_H));
+        let body = ERect::from_min_max(pos2(full.min.x, bar.max.y), full.max);
+        let nav = ERect::from_min_max(body.min, pos2(body.min.x + sx::NAV_MIN_W, body.max.y));
+        let content = ERect::from_min_max(pos2(nav.max.x + 1.0, body.min.y), body.max);
+        self.navigation(ui, nav, settings, monitors, &sx);
         let visible: Vec<Entry> = self.visible().into_iter().cloned().collect();
         if self.loaded && visible.is_empty() {
-            self.empty_state(ui, content, settings, &p);
+            self.empty_state(ui, content, settings, &sx);
         } else {
             match self.view {
-                View::Thumbnails => self.thumbnails(ui, content, &visible, &p),
-                View::List => self.list(ui, content, &visible, &p),
+                View::Thumbnails => self.thumbnails(ui, content, &visible, &sx),
+                View::List => self.list(ui, content, &visible, &sx),
             }
         }
+        self.title_bar(ui, bar, &sx);
+        ui.painter().rect_stroke(full, 0.0, Stroke::new(1.0, sx.border), StrokeKind::Inside);
+        self.resize_edges(ui, full);
         self.popups(ui, dark);
     }
 
-    // ---- left menu ----
+    // ---- title bar (MainWindow.axaml: TitleBar) ----
 
-    fn sidebar(&mut self, ui: &mut egui::Ui, side: ERect, s: &Settings, monitors: &[MonitorInfo], p: &Palette) {
-        let mut y = side.min.y + 6.0;
-        let x0 = side.min.x + 8.0;
-        let w = side.width() - 16.0;
-        for (i, item) in side_items().into_iter().enumerate() {
-            match item {
-                Side::Sep => {
-                    let sy = (y + 4.0).round();
-                    ui.painter().hline((x0 + 2.0)..=(x0 + w - 2.0), sy, Stroke::new(1.0, p.line));
-                    ui.painter().hline((x0 + 2.0)..=(x0 + w - 2.0), sy + 1.0, Stroke::new(1.0, if p.dark { Color32::from_rgb(44, 44, 44) } else { Color32::from_rgb(253, 253, 253) }));
-                    y += 9.0;
-                }
-                Side::Drop(icon, label) => {
-                    let row = ERect::from_min_size(pos2(x0, y), vec2(w, ROW_H));
-                    let resp = ui.interact(row, Id::NULL.with(("side", i)), Sense::click());
-                    let open = self.open_item == Some(i);
-                    if resp.hovered() || open {
-                        ui.painter().rect_filled(row, CornerRadius::ZERO, p.bg2);
-                        ui.painter().rect_stroke(row, CornerRadius::ZERO, Stroke::new(1.0, p.line_strong), StrokeKind::Inside);
-                    }
-                    icons::paint(ui.painter(), icon, ERect::from_min_size(row.min, vec2(28.0, ROW_H)), 16.0, false);
-                    ui.painter().text(pos2(row.min.x + 30.0, row.center().y), Align2::LEFT_CENTER, label, theme::ui(13.0), p.text);
-                    // WinForms dropdown arrow.
-                    let c = pos2(row.max.x - 10.0, row.center().y + 1.0);
-                    ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-3.5, -2.0), c + vec2(3.5, -2.0), c + vec2(0.0, 2.0)], p.text, Stroke::NONE));
-                    if resp.clicked() {
+    fn title_bar(&mut self, ui: &mut egui::Ui, bar: ERect, sx: &Sx) {
+        ui.painter().rect_filled(bar, 0.0, sx.bg_toolbar);
+        ui.painter().hline(bar.x_range(), bar.max.y - 0.5, Stroke::new(1.0, sx.separator));
+        let buttons: [(ChromeAction, &str, &str); 5] = [
+            (ChromeAction::ToggleTheme, if sx.dark { "caption-moon" } else { "caption-sun" }, if sx.dark { "Switch to light theme" } else { "Switch to dark theme" }),
+            (ChromeAction::ToggleTopmost, if self.topmost { "caption-unpin" } else { "caption-pin" }, "Always on top"),
+            (ChromeAction::Minimize, "caption-minimize", "Minimize"),
+            (ChromeAction::ToggleMaximize, if self.maximized { "caption-restore" } else { "caption-maximize" }, "Maximize or restore"),
+            (ChromeAction::Close, "caption-close", "Close"),
+        ];
+        let strip_w = sx::CAPTION_BUTTON_W * buttons.len() as f32;
+        // The draggable part: everything left of the caption buttons.
+        let drag = ERect::from_min_max(bar.min, pos2(bar.max.x - strip_w, bar.max.y));
+        let dr = ui.interact(drag, Id::NULL.with("title-drag"), Sense::click_and_drag());
+        if dr.double_clicked() {
+            self.requests.push(Request::Chrome(ChromeAction::ToggleMaximize));
+        } else if dr.drag_started() {
+            self.requests.push(Request::Chrome(ChromeAction::Drag));
+        }
+        // Icon (20 px) and title, 14 px in, 9 px apart.
+        let icon = ERect::from_min_size(pos2(bar.min.x + 14.0, bar.center().y - 10.0), vec2(20.0, 20.0));
+        if let Some(tex) = logo_texture(ui.ctx(), 20.0) {
+            ui.painter().image(tex.id(), icon, ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        ui.painter().text(pos2(icon.max.x + 9.0, bar.center().y), Align2::LEFT_CENTER, "LawyerX", theme::semibold(sx::FONT), sx.text);
+        for (i, (action, icon, tip)) in buttons.into_iter().enumerate() {
+            let r = ERect::from_min_size(pos2(bar.max.x - strip_w + i as f32 * sx::CAPTION_BUTTON_W, bar.min.y), vec2(sx::CAPTION_BUTTON_W, sx::TITLE_BAR_H));
+            let resp = ui.interact(r, Id::NULL.with(("caption", i)), Sense::click());
+            let close = matches!(action, ChromeAction::Close);
+            let pressed = resp.is_pointer_button_down_on();
+            let fill = match (close, resp.hovered(), pressed) {
+                (true, _, true) => Some(sx::CLOSE_PRESSED),
+                (true, true, _) => Some(sx::CLOSE_HOVER),
+                (false, _, true) => Some(sx.control),
+                (false, true, _) => Some(sx.control_hover),
+                _ => None,
+            };
+            if let Some(fill) = fill {
+                // The close button's top-right corner follows the window's (7 px), unless maximized.
+                let radius = if close && !self.maximized { CornerRadius { ne: 7, ..Default::default() } } else { CornerRadius::ZERO };
+                ui.painter().rect_filled(r, radius, fill);
+            }
+            let colour = if close && resp.hovered() { Color32::WHITE } else { sx.text };
+            icons::modern(ui.painter(), icon, r, 16.0, colour);
+            if resp.on_hover_text(tip).clicked() {
+                self.requests.push(Request::Chrome(action));
+            }
+        }
+    }
+
+    /// The window has no system frame; its edges resize it, as Avalonia's BorderOnly windows.
+    fn resize_edges(&mut self, ui: &mut egui::Ui, full: ERect) {
+        if self.maximized {
+            return;
+        }
+        let e = 5.0;
+        let zones = [
+            (ResizeDir::NorthWest, ERect::from_min_size(full.min, vec2(e, e)), egui::CursorIcon::ResizeNorthWest),
+            (ResizeDir::NorthEast, ERect::from_min_size(pos2(full.max.x - e, full.min.y), vec2(e, e)), egui::CursorIcon::ResizeNorthEast),
+            (ResizeDir::SouthWest, ERect::from_min_size(pos2(full.min.x, full.max.y - e), vec2(e, e)), egui::CursorIcon::ResizeSouthWest),
+            (ResizeDir::SouthEast, ERect::from_min_size(pos2(full.max.x - e, full.max.y - e), vec2(e, e)), egui::CursorIcon::ResizeSouthEast),
+            (ResizeDir::North, ERect::from_min_max(pos2(full.min.x + e, full.min.y), pos2(full.max.x - e, full.min.y + 3.0)), egui::CursorIcon::ResizeVertical),
+            (ResizeDir::South, ERect::from_min_max(pos2(full.min.x + e, full.max.y - e), pos2(full.max.x - e, full.max.y)), egui::CursorIcon::ResizeVertical),
+            (ResizeDir::West, ERect::from_min_max(pos2(full.min.x, full.min.y + e), pos2(full.min.x + e, full.max.y - e)), egui::CursorIcon::ResizeHorizontal),
+            (ResizeDir::East, ERect::from_min_max(pos2(full.max.x - e, full.min.y + e), pos2(full.max.x, full.max.y - e)), egui::CursorIcon::ResizeHorizontal),
+        ];
+        for (dir, rect, cursor) in zones {
+            let r = ui.interact(rect, Id::NULL.with(("resize", dir as u8)), Sense::drag());
+            if r.hovered() || r.dragged() {
+                ui.ctx().set_cursor_icon(cursor);
+            }
+            if r.drag_started() {
+                self.requests.push(Request::Chrome(ChromeAction::Resize(dir)));
+            }
+        }
+    }
+
+    // ---- left navigation (MainMenuBuilder.BuildNavigation) ----
+
+    fn navigation(&mut self, ui: &mut egui::Ui, side: ERect, s: &Settings, monitors: &[MonitorInfo], sx: &Sx) {
+        ui.painter().rect_filled(side, 0.0, sx.bg_toolbar);
+        ui.painter().vline(side.max.x + 0.5, side.y_range(), Stroke::new(1.0, sx.border));
+        let x0 = side.min.x + sx::NAV_MARGIN;
+        let w = side.width() - 2.0 * sx::NAV_MARGIN;
+        let mut y = side.min.y + sx::NAV_MARGIN;
+        for (i, item) in nav_items().into_iter().enumerate() {
+            // ShareX puts separators before the 5th, 8th, 13th and 17th entries.
+            if matches!(i, 4 | 7 | 12 | 16) {
+                ui.painter().hline((x0 + 5.0)..=(x0 + w - 5.0), (y + 2.0).round() + 0.5, Stroke::new(1.0, sx.separator));
+                y += 5.0;
+            }
+            let row = ERect::from_min_size(pos2(x0, y), vec2(w, sx::NAV_BUTTON_H));
+            let enabled = !matches!(item.does, Nav::NotYet);
+            let resp = ui.interact(row, Id::NULL.with(("nav", i)), if enabled { Sense::click() } else { Sense::hover() });
+            let open = self.open_item == Some(i);
+            if enabled && (resp.hovered() || open) {
+                ui.painter().rect_filled(row, CornerRadius::same(4), sx.control_hover);
+            }
+            let (icon_c, text_c) = if enabled { (sx.accent_icon, sx.text) } else { (sx.accent_icon.gamma_multiply(0.4), sx.text.gamma_multiply(0.45)) };
+            // Grid "20,*,Auto": 16 px accent icon, label 7 px after, chevron for menus.
+            let icon_cell = ERect::from_min_size(pos2(row.min.x + sx::NAV_PAD_X, row.min.y), vec2(20.0, sx::NAV_BUTTON_H));
+            icons::modern(ui.painter(), item.sx_icon, icon_cell, 16.0, icon_c);
+            ui.painter().text(pos2(icon_cell.max.x + sx::NAV_LABEL_GAP, row.center().y), Align2::LEFT_CENTER, item.label, theme::ui(sx::FONT), text_c);
+            if matches!(item.does, Nav::Menu(_)) {
+                let chevron = ERect::from_min_size(pos2(row.max.x - sx::NAV_PAD_X - 14.0, row.min.y), vec2(14.0, sx::NAV_BUTTON_H));
+                icons::modern(ui.painter(), "chevron-right", chevron, 14.0, sx.accent_icon.gamma_multiply(0.7));
+            }
+            if !enabled {
+                resp.on_hover_text("Not in LawyerX yet");
+            } else if resp.clicked() {
+                match item.does {
+                    Nav::Run(cmd) => self.requests.push(Request::Cmd(cmd)),
+                    Nav::Url(url) => self.requests.push(Request::OpenPath(url.into())),
+                    Nav::Menu(which) => {
                         let mut b = Builder::default();
-                        let entries = match label {
-                            "Capture" => {
-                                let windows = lx_platform::os::wins::list_windows();
-                                b.capture(s, monitors, &windows)
-                            }
-                            "Upload" => b.upload(),
-                            "Workflows" => b.workflows(s),
-                            "Tools" => b.tools(s),
-                            "After capture tasks" => b.after_capture(s),
-                            "After upload tasks" => b.after_upload(s),
-                            "Destinations" => b.destinations(s),
-                            _ => b.debug(),
+                        let entries = match which {
+                            NavMenu::Capture => b.capture(s, monitors, &lx_platform::os::wins::list_windows()),
+                            NavMenu::Upload => b.upload(),
+                            NavMenu::Workflows => b.workflows(s),
+                            NavMenu::Tools => b.tools(s),
+                            NavMenu::AfterCapture => b.after_capture(s),
+                            NavMenu::AfterUpload => b.after_upload(s),
+                            NavMenu::Destinations => b.destinations(s),
+                            NavMenu::Debug => b.debug(),
                         };
+                        // Opens to the right of the button, aligned with its top.
                         self.menu = Some((Popup::new(Id::NULL.with("side-menu"), pos2(row.max.x + 1.0, row.min.y), entries), MenuKind::Commands(b)));
                         self.open_item = Some(i);
                     }
-                    y += ROW_H;
-                }
-                Side::Button(icon, label, cmd) => {
-                    let row = ERect::from_min_size(pos2(x0, y), vec2(w, ROW_H));
-                    let resp = ui.interact(row, Id::NULL.with(("side", i)), Sense::click());
-                    if resp.hovered() {
-                        ui.painter().rect_filled(row, CornerRadius::ZERO, p.bg2);
-                        ui.painter().rect_stroke(row, CornerRadius::ZERO, Stroke::new(1.0, p.line_strong), StrokeKind::Inside);
-                    }
-                    icons::paint(ui.painter(), icon, ERect::from_min_size(row.min, vec2(28.0, ROW_H)), 16.0, false);
-                    ui.painter().text(pos2(row.min.x + 30.0, row.center().y), Align2::LEFT_CENTER, label, theme::ui(13.0), p.text);
-                    if resp.clicked() {
-                        self.requests.push(Request::Cmd(cmd));
-                    }
-                    y += ROW_H;
+                    Nav::NotYet => {}
                 }
             }
+            y += sx::NAV_BUTTON_H;
         }
     }
 
@@ -326,60 +509,67 @@ impl MainWin {
         self.last_clicked = Some(id);
     }
 
-    fn thumbnails(&mut self, ui: &mut egui::Ui, area: ERect, entries: &[Entry], p: &Palette) {
+    /// The thumbnail view: cards of 200x150 previews with the file name above, in rows
+    /// (MainWindow.axaml: "thumbnail-card").
+    fn thumbnails(&mut self, ui: &mut egui::Ui, area: ERect, entries: &[Entry], sx: &Sx) {
         let order: Vec<i64> = entries.iter().map(|e| e.id).collect();
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
         child.set_clip_rect(area);
         let mut clicked_empty = true;
         let mut context: Option<i64> = None;
+        let title_h = 17.0;
+        let card = vec2(THUMB_W + 2.0 * sx::CARD_PAD + 2.0, title_h + 3.0 + THUMB_H + 2.0 * sx::CARD_PAD + 2.0);
+        let cell = card + vec2(2.0 * sx::CARD_MARGIN, 2.0 * sx::CARD_MARGIN);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
-            let gap = 6.0;
             let width = ui.available_width() - 12.0;
-            let tile = vec2(THUMB_W, THUMB_H + TITLE_H + 2.0);
-            let cols = (((width + gap) / (tile.x + gap)).floor() as usize).max(1);
+            let cols = ((width / cell.x).floor() as usize).max(1);
             let rows = entries.len().div_ceil(cols);
-            let (rect, bg) = ui.allocate_exact_size(vec2(width + 12.0, rows as f32 * (tile.y + gap) + 16.0), Sense::click());
+            let (rect, bg) = ui.allocate_exact_size(vec2(width + 12.0, rows as f32 * cell.y + 12.0), Sense::click());
             let (mods, double) = ui.input(|i| (i.modifiers, i.pointer.button_double_clicked(egui::PointerButton::Primary)));
             for (n, e) in entries.iter().enumerate() {
                 let (r, c) = (n / cols, n % cols);
-                let tr = ERect::from_min_size(pos2(rect.min.x + 8.0 + c as f32 * (tile.x + gap), rect.min.y + 8.0 + r as f32 * (tile.y + gap)), tile);
-                if !tr.intersects(ui.clip_rect()) {
+                let cr = ERect::from_min_size(pos2(rect.min.x + 6.0 + c as f32 * cell.x + sx::CARD_MARGIN, rect.min.y + 6.0 + r as f32 * cell.y + sx::CARD_MARGIN), card);
+                if !cr.intersects(ui.clip_rect()) {
                     continue;
                 }
-                let resp = ui.interact(tr, Id::NULL.with(("tile", e.id)), Sense::click_and_drag());
+                let resp = ui.interact(cr, Id::NULL.with(("tile", e.id)), Sense::click_and_drag());
                 let selected = self.selected.contains(&e.id);
-                // Title above the thumbnail, white with a shadow, as ShareX draws it.
+                let lit = selected || resp.hovered();
+                ui.painter().rect_filled(cr, CornerRadius::same(sx::CARD_RADIUS), if lit { sx.control_hover } else { sx.control });
+                ui.painter().rect_stroke(cr, CornerRadius::same(sx::CARD_RADIUS), Stroke::new(1.0, if lit { sx.accent_border } else { sx.border }), StrokeKind::Inside);
+                let inner = cr.shrink(1.0 + sx::CARD_PAD);
+                // Title above (ThumbnailTitleLocation: Top), one line, centred, trimmed.
                 let title = e.path.as_deref().map(file_name).filter(|n| !n.is_empty()).unwrap_or_else(|| e.title.clone());
-                let title = truncate(ui.painter(), &title, theme::ui(12.0), tr.width() - 6.0);
-                let tp = pos2(tr.center().x, tr.min.y + TITLE_H / 2.0);
-                ui.painter().text(tp + vec2(1.0, 1.0), Align2::CENTER_CENTER, &title, theme::ui(12.0), Color32::from_black_alpha(200));
-                ui.painter().text(tp, Align2::CENTER_CENTER, &title, theme::ui(12.0), if p.dark { Color32::WHITE } else { p.text });
-                let panel = ERect::from_min_size(pos2(tr.min.x, tr.min.y + TITLE_H + 2.0), vec2(THUMB_W, THUMB_H));
-                ui.painter().rect_filled(panel, CornerRadius::same(5), if p.dark { Color32::from_rgb(28, 32, 38) } else { p.bg1 });
-                let state = self.thumbs.entry(e.id).or_insert(Thumb { tex: None, requested: false });
+                let shown = truncate(ui.painter(), &title, theme::ui(sx::FONT), inner.width());
+                ui.painter().text(pos2(inner.center().x, inner.min.y + title_h / 2.0), Align2::CENTER_CENTER, shown, theme::ui(sx::FONT), sx.text);
+                let preview = ERect::from_min_size(pos2(inner.min.x, inner.min.y + title_h + 3.0), vec2(THUMB_W, THUMB_H));
+                ui.painter().rect_filled(preview, CornerRadius::same(4), sx.bg_panel);
+                let state = self.thumbs.entry(e.id).or_insert(Thumb { tex: None, size: vec2(1.0, 1.0), requested: false });
                 if !state.requested {
                     state.requested = true;
                     self.requests.push(Request::Thumbnail(e.id));
                 }
-                if let Some(tex) = state.tex {
-                    let inner = panel.shrink(4.0);
-                    let (w, h) = (e.width.max(1) as f32, e.height.max(1) as f32);
-                    let s = (inner.width() / w).min(inner.height() / h).min(1.0);
-                    ui.painter().image(tex, ERect::from_center_size(inner.center(), vec2(w * s, h * s)), ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                match state.tex {
+                    Some(tex) => {
+                        // Stretch="Uniform": scaled to fit, centred.
+                        let size = state.size;
+                        let s = (preview.width() / size.x).min(preview.height() / size.y);
+                        ui.painter().image(tex, ERect::from_center_size(preview.center(), size * s), ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    }
+                    None => {
+                        let icon = if matches!(e.kind, lx_core::history::MediaKind::Video) { "file-video" } else { "file-image" };
+                        icons::modern(ui.painter(), icon, preview, 42.0, sx.text.gamma_multiply(0.45));
+                    }
                 }
-                if matches!(e.kind, lx_core::history::MediaKind::Video) && panel.height() > 64.0 {
-                    icons::paint(ui.painter(), "play", panel, 32.0, false);
-                }
-                if selected {
-                    ui.painter().rect_stroke(panel, CornerRadius::same(5), Stroke::new(2.0, theme::ACCENT), StrokeKind::Outside);
-                } else if resp.hovered() {
-                    ui.painter().rect_stroke(panel, CornerRadius::same(5), Stroke::new(1.0, p.line_strong), StrokeKind::Outside);
+                if matches!(e.kind, lx_core::history::MediaKind::Video) {
+                    // The play badge: 50 px, #B8181818, a 18 px play glyph in #A9A9A9.
+                    let badge = ERect::from_center_size(preview.center(), vec2(50.0, 50.0));
+                    ui.painter().circle_filled(badge.center(), 25.0, Color32::from_rgba_unmultiplied(0x18, 0x18, 0x18, 0xB8));
+                    icons::modern(ui.painter(), "play", badge, 18.0, Color32::from_rgb(0xA9, 0xA9, 0xA9));
                 }
                 if resp.clicked() || resp.secondary_clicked() {
                     clicked_empty = false;
-                    if resp.secondary_clicked() && selected {
-                        // Right-click on a selected tile keeps the selection.
-                    } else {
+                    if !(resp.secondary_clicked() && selected) {
                         self.select(e.id, mods.ctrl, mods.shift, &order);
                     }
                 }
@@ -397,6 +587,7 @@ impl MainWin {
                         self.requests.push(Request::DragOut(path.clone()));
                     }
                 }
+                resp.on_hover_text(details(e));
             }
             if bg.clicked() && clicked_empty {
                 self.selected.clear();
@@ -408,56 +599,57 @@ impl MainWin {
         if let Some(id) = context {
             self.open_task_menu(ui, id);
         }
-        let _ = p;
     }
 
-    fn list(&mut self, ui: &mut egui::Ui, full: ERect, entries: &[Entry], p: &Palette) {
-        // As ShareX's list view: a preview of the selected task beside the list, when there is room.
+    /// The list view: ShareX's task list columns, with the image preview beside it.
+    fn list(&mut self, ui: &mut egui::Ui, full: ERect, entries: &[Entry], sx: &Sx) {
         let preview_w = if full.width() >= 640.0 { (full.width() * 0.32).clamp(220.0, 360.0) } else { 0.0 };
         let area = ERect::from_min_max(full.min, pos2(full.max.x - preview_w, full.max.y));
         if preview_w > 0.0 {
-            self.preview(ui, ERect::from_min_max(pos2(area.max.x, full.min.y), full.max), entries, p);
+            self.preview(ui, ERect::from_min_max(pos2(area.max.x, full.min.y), full.max), entries, sx);
         }
         let order: Vec<i64> = entries.iter().map(|e| e.id).collect();
-        // Short columns get the width their contents need; file name and URL share the rest.
-        let cols: [(&str, f32); 5] = [("Filename", 0.6), ("Status", -70.0), ("Dimensions", -96.0), ("Captured", -104.0), ("URL", 0.4)];
-        let header = ERect::from_min_size(area.min, vec2(area.width(), 24.0));
-        ui.painter().rect_filled(header, 0.0, p.bg2);
-        ui.painter().hline(header.x_range(), header.max.y, Stroke::new(1.0, p.line));
-        let mut x = header.min.x;
-        let fixed: f32 = cols.iter().filter(|(_, f)| *f < 0.0).map(|(_, f)| -f).sum();
-        let flexible = (area.width() - fixed).max(120.0);
-        let widths: Vec<f32> = cols.iter().map(|(_, f)| if *f < 0.0 { -f } else { f * flexible }).collect();
-        for ((name, _), w) in cols.iter().zip(&widths) {
-            ui.painter().text(pos2(x + 6.0, header.center().y), Align2::LEFT_CENTER, *name, theme::ui(12.5), p.text);
-            ui.painter().vline(x + w - 1.0, header.y_range(), Stroke::new(1.0, p.line));
+        // TaskListColumnLayout: a 22 px status icon column, then these defaults; URL takes the rest.
+        let names = ["Filename", "Status", "Progress", "Speed", "Elapsed", "Remaining", "URL"];
+        let widths = [150.0, 65.0, 125.0, 80.0, 55.0, 70.0];
+        let header = ERect::from_min_size(area.min, vec2(area.width(), sx::TASK_HEADER_H));
+        ui.painter().rect_filled(header, 0.0, sx.bg_toolbar);
+        ui.painter().hline(header.x_range(), header.max.y - 0.5, Stroke::new(1.0, sx.separator));
+        let mut x = header.min.x + 22.0;
+        for (i, name) in names.iter().enumerate() {
+            let w = widths.get(i).copied().unwrap_or((header.max.x - x).max(40.0));
+            let t = truncate(ui.painter(), name, theme::semibold(12.0), w - 8.0);
+            ui.painter().text(pos2(x + 4.0, header.center().y), Align2::LEFT_CENTER, t, theme::semibold(12.0), sx.text_secondary);
+            if i < widths.len() {
+                ui.painter().vline(x + w - 0.5, (header.min.y + 5.0)..=(header.max.y - 5.0), Stroke::new(1.0, sx.separator));
+            }
             x += w;
         }
-        let body = ERect::from_min_max(pos2(area.min.x, header.max.y + 1.0), area.max);
+        let body = ERect::from_min_max(pos2(area.min.x, header.max.y), area.max);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body));
         child.set_clip_rect(body);
         let mut context = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
+            // Rows are 22 px and touch, as in ShareX's task list.
+            ui.spacing_mut().item_spacing.y = 0.0;
             let mods = ui.input(|i| i.modifiers);
             for e in entries {
-                let (row, resp) = ui.allocate_exact_size(vec2(body.width(), 22.0), Sense::click_and_drag());
+                let (row, resp) = ui.allocate_exact_size(vec2(body.width(), sx::TASK_ROW_H), Sense::click_and_drag());
                 let selected = self.selected.contains(&e.id);
                 if selected {
-                    ui.painter().rect_filled(row, 0.0, theme::ACCENT.gamma_multiply(0.35));
+                    ui.painter().rect_filled(row, 0.0, sx.accent);
                 } else if resp.hovered() {
-                    ui.painter().rect_filled(row, 0.0, p.bg2);
+                    ui.painter().rect_filled(row, 0.0, sx.control_hover);
                 }
-                let values = [
-                    e.path.as_deref().map(file_name).unwrap_or_else(|| e.title.clone()),
-                    if e.url.is_some() { "Uploaded".into() } else if e.path.is_some() { "Done".into() } else { "Not saved".into() },
-                    crate::widgets::dims(e.width, e.height, " × "),
-                    relative_time(e.created_ms),
-                    e.url.clone().unwrap_or_default(),
-                ];
-                let mut x = row.min.x;
-                for (v, w) in values.iter().zip(&widths) {
-                    let t = truncate(ui.painter(), v, theme::ui(12.5), w - 10.0);
-                    ui.painter().text(pos2(x + 6.0, row.center().y), Align2::LEFT_CENTER, t, theme::ui(12.5), p.text);
+                let ink = if selected { sx.on_accent } else { sx.text };
+                let (status, icon) = if e.url.is_some() || e.path.is_some() { ("Done", "circle-check") } else { ("Stopped", "circle") };
+                icons::modern(ui.painter(), icon, ERect::from_min_size(row.min, vec2(22.0, row.height())), 13.0, if selected { sx.on_accent } else { sx.text_secondary });
+                let values = [e.path.as_deref().map(file_name).unwrap_or_else(|| e.title.clone()), status.to_string(), "100%".to_string(), String::new(), String::new(), String::new(), e.url.clone().unwrap_or_default()];
+                let mut x = row.min.x + 22.0;
+                for (i, v) in values.iter().enumerate() {
+                    let w = widths.get(i).copied().unwrap_or((row.max.x - x).max(40.0));
+                    let t = truncate(ui.painter(), v, theme::ui(12.0), w - 8.0);
+                    ui.painter().text(pos2(x + 4.0, row.center().y), Align2::LEFT_CENTER, t, theme::ui(12.0), ink);
                     x += w;
                 }
                 if resp.clicked() || (resp.secondary_clicked() && !selected) {
@@ -483,86 +675,70 @@ impl MainWin {
         }
     }
 
-    /// The selected capture (or the newest), large, with its details.
-    fn preview(&mut self, ui: &mut egui::Ui, pane: ERect, entries: &[Entry], p: &Palette) {
-        ui.painter().rect_filled(pane, 0.0, p.bg1);
-        ui.painter().vline(pane.min.x, pane.y_range(), Stroke::new(1.0, p.line));
+    /// The image preview beside the list: a checkered, rounded frame 6 px in.
+    fn preview(&mut self, ui: &mut egui::Ui, pane: ERect, entries: &[Entry], sx: &Sx) {
+        ui.painter().rect_filled(pane, 0.0, sx.bg_panel);
+        ui.painter().vline(pane.min.x + 0.5, pane.y_range(), Stroke::new(1.0, sx.separator));
         let Some(e) = self.last_clicked.and_then(|id| entries.iter().find(|e| e.id == id)).or(entries.first()) else { return };
-        let state = self.thumbs.entry(e.id).or_insert(Thumb { tex: None, requested: false });
+        let state = self.thumbs.entry(e.id).or_insert(Thumb { tex: None, size: vec2(1.0, 1.0), requested: false });
         if !state.requested {
             state.requested = true;
             self.requests.push(Request::Thumbnail(e.id));
         }
-        let pad = 12.0;
-        let img_area = ERect::from_min_size(pane.min + vec2(pad, pad), vec2(pane.width() - 2.0 * pad, (pane.width() - 2.0 * pad) * 0.75));
-        ui.painter().rect_filled(img_area, CornerRadius::same(3), Color32::from_rgb(28, 32, 38));
-        if let Some(tex) = state.tex {
-            let (w, h) = (e.width.max(1) as f32, e.height.max(1) as f32);
-            let s = (img_area.width() / w).min(img_area.height() / h);
-            ui.painter().image(tex, ERect::from_center_size(img_area.center(), vec2(w * s, h * s)), ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        }
-        let name = e.path.as_deref().map(file_name).unwrap_or_else(|| e.title.clone());
-        let mut y = img_area.max.y + 12.0;
-        let width = pane.width() - 2.0 * pad;
-        let mut line = |ui: &egui::Ui, text: &str, font: egui::FontId, color: Color32| {
-            let t = truncate(ui.painter(), text, font.clone(), width);
-            ui.painter().text(pos2(pane.min.x + pad, y), Align2::LEFT_TOP, t, font, color);
-            y += 20.0;
-        };
-        line(ui, &name, theme::semibold(13.5), p.text);
-        let size = crate::widgets::dims(e.width, e.height, " × ");
-            line(ui, &if size.is_empty() { relative_time(e.created_ms) } else { format!("{size}   ·   {}", relative_time(e.created_ms)) }, theme::ui(12.5), p.dim);
-        if !e.title.is_empty() {
-            line(ui, &e.title, theme::ui(12.5), p.dim);
-        }
-        if let Some(path) = &e.path {
-            line(ui, path, theme::ui(12.0), p.faint);
-        }
-        if let Some(url) = &e.url {
-            line(ui, url, theme::ui(12.5), p.accent_ink);
-        }
+        let Some(tex) = state.tex else { return };
+        let frame = pane.shrink(6.0);
+        checkerboard(ui.painter(), frame, sx);
+        ui.painter().rect_stroke(frame, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+        // StretchDirection="DownOnly": never enlarged.
+        let size = state.size;
+        let s = (frame.width() / size.x).min(frame.height() / size.y).min(1.0);
+        ui.painter().image(tex, ERect::from_center_size(frame.center(), size * s), ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     }
 
-    /// ShareX's empty state: the configured hotkeys, so you know what to press.
-    fn empty_state(&mut self, ui: &mut egui::Ui, area: ERect, s: &Settings, p: &Palette) {
-        let rows: Vec<(Action, &str)> = vec![
-            (Action::Region, "Capture region"),
-            (Action::Fullscreen, "Capture entire screen"),
-            (Action::ActiveWindow, "Capture active window"),
-            (Action::Record, "Start/Stop screen recording"),
-            (Action::RecordGif, "Start/Stop screen recording (GIF)"),
-            (Action::Palette, "Open command palette"),
-        ];
-        let rows: Vec<(Action, &str)> = rows.into_iter().filter(|(a, _)| !a.hotkey(s).is_empty()).collect();
-        let row_h = 34.0;
-        let table_w = 560.0f32.min(area.width() - 40.0);
-        let table_h = rows.len() as f32 * row_h;
-        let hint_h = 40.0;
-        let warn_h = if self.print_screen_blocked && s.hotkeys.region.eq_ignore_ascii_case("PrintScreen") { 64.0 } else { 0.0 };
-        let top = area.center().y - (table_h + hint_h + warn_h) / 2.0;
-        ui.painter().text(pos2(area.center().x, top + 14.0), Align2::CENTER_CENTER, "Use a hotkey to capture or upload. Your results will appear here as thumbnails.", theme::ui(13.0), p.dim);
-        let mut y = top + hint_h;
-        let x0 = area.center().x - table_w / 2.0;
-        for (action, desc) in rows {
-            let keys = action.hotkey(s);
-            let row = ERect::from_min_size(pos2(x0, y), vec2(table_w, row_h));
-            ui.painter().hline(row.x_range(), row.max.y, Stroke::new(1.0, p.line));
-            let ok = !self.hotkey_errors.contains_key(&action);
-            icons::paint(ui.painter(), if ok { "circle-check" } else { "circle-x" }, ERect::from_min_size(row.min, vec2(30.0, row_h)), 16.0, false);
-            let pretty = widgets::pretty_keys(keys).join(" + ");
-            ui.painter().text(pos2(row.min.x + 150.0, row.center().y), Align2::CENTER_CENTER, pretty, theme::ui(16.0), p.text);
-            ui.painter().text(pos2(row.min.x + 280.0, row.center().y), Align2::LEFT_CENTER, desc, theme::ui(16.0), if ok { p.text } else { p.danger });
-            y += row_h;
-        }
-        if warn_h > 0.0 {
-            let warn = ERect::from_min_size(pos2(x0, y + 14.0), vec2(table_w, warn_h - 14.0));
-            ui.painter().rect_filled(warn, CornerRadius::same(3), if p.dark { Color32::from_rgb(58, 48, 26) } else { Color32::from_rgb(255, 244, 206) });
-            ui.painter().text(pos2(warn.min.x + 12.0, warn.min.y + 14.0), Align2::LEFT_CENTER, "Windows is using the Print Screen key for Snipping Tool.", theme::ui(13.0), p.text);
-            let link = ui.interact(ERect::from_min_size(pos2(warn.min.x + 12.0, warn.min.y + 26.0), vec2(320.0, 18.0)), Id::NULL.with("ps-link"), Sense::click());
-            ui.painter().text(pos2(warn.min.x + 12.0, warn.min.y + 34.0), Align2::LEFT_CENTER, "Open the Windows setting to give it to LawyerX", theme::ui(13.0), p.accent_ink);
-            if link.clicked() {
-                self.requests.push(Request::OpenWindowsKeyboardSettings);
+    /// With nothing captured yet: the "hotkeys" panel (MainWindow.axaml: hotkey-panel).
+    fn empty_state(&mut self, ui: &mut egui::Ui, area: ERect, s: &Settings, sx: &Sx) {
+        let tips: Vec<(Action, String, String)> = [Action::Region, Action::Fullscreen, Action::ActiveWindow, Action::LastRegion, Action::Record, Action::RecordGif, Action::Palette]
+            .into_iter()
+            .chain((0..s.workflows.len()).map(Action::Workflow))
+            .filter(|a| !a.hotkey(s).is_empty())
+            .map(|a| (a, widgets::pretty_keys(a.hotkey(s)).join(" + "), a.label(s)))
+            .collect();
+        let pad = 18.0;
+        let row_h = 17.0 + 16.0;
+        let inner_w = (area.width() - 56.0).min(530.0) - 2.0 * pad;
+        let hint_font = theme::ui(sx::FONT);
+        let hint = ui.painter().layout(HOTKEY_HINT.to_string(), hint_font.clone(), sx.text, inner_w - 16.0);
+        let content_h = 28.0 + 8.0 + hint.size().y + 8.0 + 8.0 + tips.len() as f32 * row_h;
+        let panel_h = (content_h + 2.0 * pad).min(430.0).min(area.height() - 56.0);
+        let panel = ERect::from_center_size(area.center(), vec2(inner_w + 2.0 * pad, panel_h));
+        ui.painter().rect_filled(panel, CornerRadius::same(8), sx.bg_panel);
+        ui.painter().rect_stroke(panel, CornerRadius::same(8), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+        let inner = panel.shrink(pad);
+        // Heading: keyboard icon (22, accent) and "LawyerX hotkeys" (19, semibold), 9 apart.
+        let title_font = theme::semibold(19.0);
+        let title = ui.painter().layout_no_wrap("LawyerX hotkeys".into(), title_font, sx.text);
+        let head_w = 22.0 + 9.0 + title.size().x;
+        let head_x = inner.center().x - head_w / 2.0;
+        icons::modern(ui.painter(), "keyboard", ERect::from_min_size(pos2(head_x, inner.min.y), vec2(22.0, 28.0)), 22.0, sx.accent_icon);
+        ui.painter().galley(pos2(head_x + 31.0, inner.min.y + 14.0 - title.size().y / 2.0), title, sx.text);
+        let mut y = inner.min.y + 28.0 + 8.0;
+        ui.painter().galley(pos2(inner.center().x - hint.size().x / 2.0, y), hint.clone(), sx.text);
+        y += hint.size().y + 16.0;
+        let key_w = tips.iter().map(|(_, k, _)| ui.painter().layout_no_wrap(k.clone(), theme::mono(sx::FONT), sx.text).size().x).fold(155.0f32, f32::max);
+        for (action, keys, desc) in &tips {
+            if y + row_h > inner.max.y + 1.0 {
+                break;
             }
+            let row = ERect::from_min_size(pos2(inner.min.x, y), vec2(inner.width(), row_h));
+            ui.painter().hline(row.x_range(), row.min.y + 0.5, Stroke::new(1.0, sx.border));
+            let ok = !self.hotkey_errors.contains_key(action);
+            let cell = ERect::from_min_size(pos2(row.min.x + 6.0, row.min.y), vec2(24.0, row_h));
+            icons::modern(ui.painter(), if ok { "circle-check" } else { "circle-x" }, cell, 17.0, if ok { sx.accent_icon } else { sx::FAILED });
+            ui.painter().text(pos2(cell.max.x + 10.0, row.center().y), Align2::LEFT_CENTER, keys, theme::mono(sx::FONT), sx.text);
+            let dx = cell.max.x + 10.0 + key_w + 10.0;
+            let d = truncate(ui.painter(), desc, theme::ui(sx::FONT), row.max.x - 6.0 - dx);
+            ui.painter().text(pos2(dx, row.center().y), Align2::LEFT_CENTER, d, theme::ui(sx::FONT), sx.text);
+            y += row_h;
         }
     }
 

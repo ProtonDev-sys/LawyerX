@@ -72,6 +72,7 @@ const COMMANDS: &[CommandInfo] = &[
     CommandInfo { command: Command::EditLast, icon: "image-editor", title: "Edit last capture", keywords: "annotate draw arrow blur redact" },
     CommandInfo { command: Command::PinLast, icon: "pin", title: "Pin last capture to screen", keywords: "float reference always on top" },
     CommandInfo { command: Command::Cmd(Cmd::PinRegion), icon: "pin", title: "Pin region to screen", keywords: "float reference always on top" },
+    CommandInfo { command: Command::Cmd(Cmd::PinFile), icon: "pin", title: "Pin image file to screen", keywords: "float reference open picture" },
     CommandInfo { command: Command::Cmd(Cmd::OcrRegion), icon: "text-recognition", title: "OCR", keywords: "text recognition copy read words" },
     CommandInfo { command: Command::Cmd(Cmd::QrScan), icon: "qr-scan", title: "Scan QR code", keywords: "qr barcode read decode" },
     CommandInfo { command: Command::Cmd(Cmd::QrFromClipboard), icon: "qr-code", title: "QR code from clipboard text", keywords: "qr make generate encode" },

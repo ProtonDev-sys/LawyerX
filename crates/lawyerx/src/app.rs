@@ -1705,10 +1705,10 @@ impl App {
                     TaskFlag::ShowFileInExplorer => flip(&mut s.after_show_in_folder),
                     TaskFlag::RecognizeText => flip(&mut s.after_ocr),
                     TaskFlag::UploadImage => s.upload_to = if s.upload_to.is_some() { None } else { s.destinations.first().map(|d| d.name.clone()) },
-                    TaskFlag::ShowNotification => flip(&mut s.show_card),
                     TaskFlag::Beautify => flip(&mut s.after_beautify),
                     TaskFlag::CopyUrl => flip(&mut s.copy_link),
                     TaskFlag::OpenUrl => flip(&mut s.open_link),
+                    TaskFlag::ShowCursor => flip(&mut s.show_cursor),
                 }
                 self.settings_changed();
             }
@@ -1723,7 +1723,6 @@ impl App {
                 wins::shell_open(&dir);
             }
             Cmd::DebugLog => wins::shell_open(&crate::settings::home().join("logs").join("lawyerx.log")),
-            Cmd::Palette => self.open_palette(el),
             Cmd::ToggleHotkeys => {
                 self.settings.hotkeys_enabled = !self.settings.hotkeys_enabled;
                 self.settings_changed();
@@ -1968,8 +1967,10 @@ impl App {
                 let settings = &self.settings;
                 let monitors = self.gfx.as_ref().map(|g| g.monitors()).unwrap_or_default();
                 let dark = self.dark;
+                let maximized = win.window.is_maximized();
                 win.egui.run_ui(raw, |ui| {
                     if let Some(m) = main.as_deref_mut() {
+                        m.maximized = maximized;
                         let mut gpu = Gpu { painter, surface: &mut *surface };
                         m.ui(ui, &mut gpu, settings, &monitors, dark);
                     }
@@ -2600,6 +2601,49 @@ impl App {
         self.wins.iter().find(|(_, w)| w.kind == WinKind::Main).map(|(id, _)| *id)
     }
 
+    /// The main window's own title bar buttons and edges (it has no system frame).
+    fn main_chrome(&mut self, a: crate::mainwin::ChromeAction) {
+        use crate::mainwin::{ChromeAction as C, ResizeDir as D};
+        use winit::window::{ResizeDirection, WindowLevel};
+        let Some(id) = self.main_window() else { return };
+        let Some(window) = self.wins.get(&id).map(|w| w.window.clone()) else { return };
+        match a {
+            C::ToggleTheme => {
+                self.settings.theme = if self.dark { ThemePref::Light } else { ThemePref::Dark };
+                if let Err(e) = self.settings.save() {
+                    log::error!("could not save settings: {e}");
+                }
+                self.apply_theme(None);
+            }
+            C::ToggleTopmost => {
+                if let Some(m) = self.main.as_mut() {
+                    m.topmost = !m.topmost;
+                    window.set_window_level(if m.topmost { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal });
+                }
+            }
+            C::Minimize => window.set_minimized(true),
+            C::ToggleMaximize => window.set_maximized(!window.is_maximized()),
+            C::Close => self.close_window(id),
+            C::Drag => {
+                let _ = window.drag_window();
+            }
+            C::Resize(d) => {
+                let dir = match d {
+                    D::North => ResizeDirection::North,
+                    D::South => ResizeDirection::South,
+                    D::East => ResizeDirection::East,
+                    D::West => ResizeDirection::West,
+                    D::NorthEast => ResizeDirection::NorthEast,
+                    D::NorthWest => ResizeDirection::NorthWest,
+                    D::SouthEast => ResizeDirection::SouthEast,
+                    D::SouthWest => ResizeDirection::SouthWest,
+                };
+                let _ = window.drag_resize_window(dir);
+            }
+        }
+        self.redraw_main();
+    }
+
     fn redraw_main(&self) {
         if let Some(w) = self.main_window().and_then(|id| self.wins.get(&id)) {
             w.window.request_redraw();
@@ -2687,9 +2731,18 @@ impl App {
         main.hotkey_errors = self.hotkey_errors.clone();
         main.print_screen_blocked = wins::print_screen_taken_by_windows();
         self.main = Some(main);
-        // ShareX's main window is 900 x 580 at 100 %.
-        match self.open_app_window(el, WinKind::Main, "LawyerX", (900.0, 580.0), (620.0, 420.0)) {
-            Some(id) => self.show_new(id),
+        // ShareX 22.5's main window: 900 wide (760 at least), as tall as its navigation
+        // (6 + 21 x 30 + 4 separators x 5) under the 38 px title bar, with its own title bar
+        // instead of the system's.
+        match self.open_app_window(el, WinKind::Main, "LawyerX", (900.0, 696.0), (760.0, 560.0)) {
+            Some(id) => {
+                if let Some(w) = self.wins.get(&id) {
+                    use winit::platform::windows::WindowExtWindows;
+                    w.window.set_decorations(false);
+                    w.window.set_undecorated_shadow(true);
+                }
+                self.show_new(id)
+            }
             None => self.main = None,
         }
     }
@@ -2783,6 +2836,7 @@ impl App {
                     self.dialogs.explorer_menu = wins::explorer_menu_enabled();
                 }
                 R::ThemeChanged => self.apply_theme(None),
+                R::Chrome(a) => self.main_chrome(a),
                 R::ImportDestination => self.import_destination(),
                 R::ImportShareXHistory(db) => self.service(Job::ImportShareXHistory { db }),
                 R::WorkflowRemoved(i) => {

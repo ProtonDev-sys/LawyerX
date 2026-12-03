@@ -127,7 +127,7 @@ fn monitors() -> Vec<MonitorInfo> {
 #[test]
 #[ignore]
 fn shots_main_window() {
-    let Some(mut rig) = Rig::new(900.0, 580.0, true) else { return };
+    let Some(mut rig) = Rig::new(900.0, 696.0, true) else { return };
     let s = settings();
     let ms = monitors();
     let mut main = MainWin::new();
@@ -151,7 +151,7 @@ fn shots_main_window() {
     for (i, e) in entries().iter().enumerate() {
         main.set_thumbnail(e.id, Some(fake_window(e.width / 4, e.height / 4, colours[i % 4])));
     }
-    for events in click(pos2(300.0, 92.0)) {
+    for events in click(pos2(300.0, 73.0)) {
         rig.frame(events, |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
     }
     rig.frame(vec![], |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
@@ -163,18 +163,18 @@ fn shots_main_window() {
         rig.frame(vec![], |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
     }
 
-    for events in click(pos2(60.0, 20.0)).into_iter().chain(hover(pos2(250.0, 66.0))) {
+    for events in click(pos2(60.0, 59.0)).into_iter().chain(hover(pos2(260.0, 160.0))) {
         rig.frame(events, |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
     }
     rig.save("main-capture-menu.png");
-    for events in click(pos2(800.0, 500.0)).into_iter().chain(click(pos2(60.0, 140.0))).chain(hover(pos2(250.0, 160.0))) {
+    for events in click(pos2(800.0, 650.0)).into_iter().chain(click(pos2(60.0, 184.0))).chain(hover(pos2(260.0, 200.0))) {
         rig.frame(events, |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
     }
     rig.save("main-after-capture-menu.png");
     // Right-click on the first thumbnail: ShareX's task menu.
-    let at = pos2(300.0, 100.0);
+    let at = pos2(320.0, 130.0);
     let right = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
-    for events in click(pos2(800.0, 560.0)).into_iter().chain([vec![egui::Event::PointerMoved(at)], vec![right(true)], vec![right(false)], vec![]]).chain(hover(pos2(330.0, 150.0))) {
+    for events in click(pos2(800.0, 680.0)).into_iter().chain([vec![egui::Event::PointerMoved(at)], vec![right(true)], vec![right(false)], vec![]]).chain(hover(pos2(350.0, 145.0))) {
         rig.frame(events, |ui, gpu| main.ui(ui, gpu, &s, &ms, true));
     }
     rig.save("main-task-menu.png");

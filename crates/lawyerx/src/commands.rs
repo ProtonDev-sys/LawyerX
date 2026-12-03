@@ -33,10 +33,11 @@ pub enum TaskFlag {
     ShowFileInExplorer,
     RecognizeText,
     UploadImage,
-    ShowNotification,
     Beautify,
     CopyUrl,
     OpenUrl,
+    /// Capture > Show cursor.
+    ShowCursor,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,7 +67,6 @@ pub enum Cmd {
     Dialog(Dialog),
     ScreenshotsFolder,
     DebugLog,
-    Palette,
     ToggleHotkeys,
     OpenMain,
     Exit,
@@ -89,11 +89,6 @@ impl Builder {
         Entry::item(icon, label, id)
     }
 
-    fn keyed(&mut self, icon: &'static str, label: &str, c: Cmd, keys: &str) -> Entry {
-        let id = self.id(c);
-        Entry::item(icon, label, id).shortcut(crate::widgets::pretty_keys(keys).join("+"))
-    }
-
     fn check(&mut self, label: &str, on: bool, c: Cmd) -> Entry {
         let id = self.id(c);
         Entry::check(label, on, id)
@@ -103,46 +98,70 @@ impl Builder {
         self.cmds.get(action as usize).cloned()
     }
 
+    /// A ShareX entry LawyerX does not have yet: shown in its place, greyed out.
+    fn soon(icon: &'static str, label: &str) -> Entry {
+        Entry::item(icon, label, u32::MAX).enabled(false)
+    }
+
+    /// Capture (MainMenuBuilder.BuildCaptureMenu).
     pub fn capture(&mut self, s: &Settings, monitors: &[MonitorInfo], windows: &[WindowInfo]) -> Vec<Entry> {
-        let hk = |a: Action| a.hotkey(s).to_string();
         let mut window_items: Vec<Entry> = windows
             .iter()
             .filter(|w| !w.title.trim().is_empty())
-            .take(25)
             .map(|w| {
-                let title = if w.title.chars().count() > 60 { format!("{}…", w.title.chars().take(60).collect::<String>()) } else { w.title.clone() };
+                // ShareX truncates titles to 50 characters with "...".
+                let title = if w.title.chars().count() > 50 { format!("{}...", w.title.chars().take(47).collect::<String>()) } else { w.title.clone() };
                 self.item("window", &title, Cmd::CaptureWindow(w.id))
             })
             .collect();
         if window_items.is_empty() {
-            window_items.push(Entry::plain("No windows found", u32::MAX).enabled(false));
+            window_items.push(Entry::item("window", "No windows found", u32::MAX).enabled(false));
         }
-        let monitor_items: Vec<Entry> = monitors
-            .iter()
-            .enumerate()
-            .map(|(i, m)| self.item("monitor", &format!("{}. {}x{}{}", i + 1, m.rect.w, m.rect.h, if m.primary { " (primary)" } else { "" }), Cmd::CaptureMonitor(i)))
-            .collect();
+        let monitor_items: Vec<Entry> = monitors.iter().enumerate().map(|(i, m)| self.item("monitor", &format!("{}. {}x{}", i + 1, m.rect.w, m.rect.h), Cmd::CaptureMonitor(i))).collect();
         let delay = s.capture_delay_s;
-        let delays: Vec<Entry> = [(0, "No delay"), (1, "1 second"), (2, "2 seconds"), (3, "3 seconds"), (4, "4 seconds"), (5, "5 seconds")].iter().map(|(d, l)| self.check(l, delay == *d, Cmd::SetDelay(*d))).collect();
+        let mut delays: Vec<Entry> = (0..=5u32)
+            .map(|d| {
+                let id = self.id(Cmd::SetDelay(d));
+                Entry::Item { icon: Some(if d == 0 { "timer-off" } else { "timer" }), label: format!("Screenshot delay: {d}s"), shortcut: String::new(), checked: Some(delay == d), enabled: true, action: id }
+            })
+            .collect();
+        delays.push(Entry::Sep);
+        delays.push(Self::soon("timer", "Just once"));
+        let show_cursor = {
+            let id = self.id(Cmd::Toggle(TaskFlag::ShowCursor));
+            Entry::Item { icon: Some("pointer"), label: "Show cursor".into(), shortcut: String::new(), checked: Some(s.show_cursor), enabled: true, action: id }
+        };
         vec![
-            self.keyed("fullscreen", "Fullscreen", Cmd::Capture(Action::Fullscreen), &hk(Action::Fullscreen)),
+            self.item("fullscreen", "Fullscreen", Cmd::Capture(Action::Fullscreen)),
             Entry::sub("window", "Window", window_items),
             Entry::sub("monitor", "Monitor", monitor_items),
-            self.keyed("region", "Region", Cmd::Capture(Action::Region), &hk(Action::Region)),
-            self.keyed("last-region", "Last region", Cmd::Capture(Action::LastRegion), &hk(Action::LastRegion)),
-            self.keyed("screen-recording", "Screen recording", Cmd::Capture(Action::Record), &hk(Action::Record)),
-            self.keyed("animated-gif-maker", "Screen recording (GIF)", Cmd::Capture(Action::RecordGif), &hk(Action::RecordGif)),
+            self.item("region", "Region...", Cmd::Capture(Action::Region)),
+            Self::soon("region-transparent", "Region (Transparent)..."),
+            self.item("last-region", "Last region", Cmd::Capture(Action::LastRegion)),
+            self.item("screen-recording", "Screen recording...", Cmd::Capture(Action::Record)),
+            self.item("film", "Screen recording (GIF)...", Cmd::Capture(Action::RecordGif)),
             self.item("scrolling-capture", "Scrolling capture...", Cmd::ScrollingCapture),
-            self.check("Auto capture", s.auto_capture_running, Cmd::ToggleAutoCapture),
+            self.item("auto-capture", "Auto capture...", Cmd::ToggleAutoCapture),
             Entry::Sep,
-            Entry::sub("timer", "Screenshot delay", delays),
+            show_cursor,
+            Entry::sub("timer", format!("Screenshot delay: {delay}s"), delays),
         ]
     }
 
+    /// Upload (MainMenuBuilder.BuildUploadMenu).
     pub fn upload(&mut self) -> Vec<Entry> {
-        vec![self.item("file-upload", "Upload file...", Cmd::UploadFile), self.item("upload-clipboard", "Upload from clipboard", Cmd::UploadClipboard)]
+        vec![
+            self.item("file-upload", "Upload file...", Cmd::UploadFile),
+            Self::soon("folder-upload", "Upload folder..."),
+            self.item("upload-clipboard", "Upload clipboard...", Cmd::UploadClipboard),
+            Self::soon("file-text", "Upload text..."),
+            Self::soon("link", "Upload URL..."),
+            Self::soon("drag-drop-upload", "Drag and drop upload..."),
+            Self::soon("short-link", "Shorten URL..."),
+        ]
     }
 
+    /// Workflows (MainMenuBuilder.BuildWorkflowsMenu): each with its hotkey after four spaces.
     pub fn workflows(&mut self, s: &Settings) -> Vec<Entry> {
         let mut v: Vec<Entry> = s
             .workflows
@@ -150,7 +169,9 @@ impl Builder {
             .enumerate()
             .map(|(i, w)| {
                 let id = self.id(Cmd::Workflow(i));
-                Entry::item("workflows", &w.name, id).shortcut(crate::widgets::pretty_keys(&w.hotkey).join("+"))
+                let keys = crate::widgets::pretty_keys(&w.hotkey).join(" + ");
+                let title = if keys.is_empty() { w.name.clone() } else { format!("{}    {keys}", w.name) };
+                Entry::item(workflow_icon(w.capture), title, id)
             })
             .collect();
         if !v.is_empty() {
@@ -160,61 +181,147 @@ impl Builder {
         v
     }
 
-    pub fn tools(&mut self, s: &Settings) -> Vec<Entry> {
+    /// Tools (MainMenuBuilder.BuildToolCategories), its five categories one after another.
+    pub fn tools(&mut self, _s: &Settings) -> Vec<Entry> {
         vec![
-            self.item("screen-color-picker", "Screen color picker...", Cmd::ScreenColorPicker),
-            self.item("ruler", "Ruler...", Cmd::Ruler),
+            // Screen & color
+            Self::soon("palette", "Color picker..."),
+            self.item("measure", "Measure...", Cmd::Ruler),
+            Self::soon("mouse-highlighter", "Mouse highlighter..."),
             self.item("pin", "Pin to screen...", Cmd::PinRegion),
-            self.item("pin", "Pin image file to screen...", Cmd::PinFile),
+            Self::soon("ruler", "Ruler..."),
+            self.item("screen-color-picker", "Screen color picker...", Cmd::ScreenColorPicker),
             Entry::Sep,
+            // Images
+            Self::soon("background-remover", "Background remover..."),
+            Self::soon("icon-converter", "Icon converter..."),
+            Self::soon("image-beautifier", "Image beautifier..."),
+            Self::soon("combine", "Image combiner..."),
+            Self::soon("image-comparer", "Image comparer..."),
+            Self::soon("image-converter", "Image converter..."),
             self.item("image-editor", "Image editor...", Cmd::OpenImageEditor),
+            Self::soon("magic-wand", "Image effects..."),
+            Self::soon("resize", "Image resizer..."),
+            Self::soon("split", "Image splitter..."),
+            Self::soon("image-thumbnailer", "Image thumbnailer..."),
+            Self::soon("layers", "Photo editor..."),
+            Self::soon("pixel-editor", "Pixel editor..."),
+            Self::soon("eye", "Image viewer..."),
+            Self::soon("stamp", "Image watermark..."),
             Entry::Sep,
+            // Video
+            Self::soon("animated-gif-maker", "Animated GIF maker..."),
+            Self::soon("scissors-frame", "Animated GIF trimmer..."),
+            Self::soon("video-converter", "Video converter..."),
+            Self::soon("circle-play", "Video player..."),
+            Self::soon("clapperboard", "Video thumbnailer..."),
+            Self::soon("scissors", "Video trimmer..."),
+            Entry::Sep,
+            // Data & text
+            Self::soon("robot", "Analyze image..."),
+            Self::soon("hash", "Hash checker..."),
+            Self::soon("folder-tree", "Index folder..."),
+            Self::soon("tag", "Metadata..."),
             self.item("text-recognition", "OCR...", Cmd::OcrRegion),
-            self.item("qr-scan", "Scan QR code...", Cmd::QrScan),
-            self.item("qr-code", "QR code from clipboard text", Cmd::QrFromClipboard),
+            self.item("qr-code", "QR code...", Cmd::QrScan),
+            Self::soon("remote-storage-browser", "Remote storage browser..."),
             Entry::Sep,
-            self.keyed("search", "Command palette...", Cmd::Palette, &s.hotkeys.palette),
+            // System
+            Self::soon("borderless-window", "Borderless window..."),
+            Self::soon("clipboard-viewer", "Clipboard viewer..."),
+            Self::soon("inspect-window", "Inspect window..."),
+            Self::soon("monitor-test", "Monitor test..."),
+            Self::soon("activity", "Network monitor..."),
         ]
     }
 
+    /// After capture tasks (AfterCaptureTasks, in ShareX's order and words).
     pub fn after_capture(&mut self, s: &Settings) -> Vec<Entry> {
         let t = s.tasks_for(None);
+        let mut check = |icon: &'static str, label: &str, on: bool, flag: Option<TaskFlag>| match flag {
+            Some(f) => {
+                let id = self.id(Cmd::Toggle(f));
+                Entry::Item { icon: Some(icon), label: label.into(), shortcut: String::new(), checked: Some(on), enabled: true, action: id }
+            }
+            None => Entry::Item { icon: Some(icon), label: label.into(), shortcut: String::new(), checked: Some(false), enabled: false, action: u32::MAX },
+        };
         vec![
-            self.check("Beautify image", t.beautify, Cmd::Toggle(TaskFlag::Beautify)),
-            self.check("Open in image editor", t.open_editor, Cmd::Toggle(TaskFlag::OpenInEditor)),
-            self.check("Copy image to clipboard", t.copy_image, Cmd::Toggle(TaskFlag::CopyImage)),
-            self.check("Pin to screen", t.pin, Cmd::Toggle(TaskFlag::PinToScreen)),
-            self.check("Save image to file", t.save, Cmd::Toggle(TaskFlag::SaveImage)),
-            self.check("Copy file to clipboard", t.copy_file, Cmd::Toggle(TaskFlag::CopyFile)),
-            self.check("Copy file path to clipboard", t.copy_path, Cmd::Toggle(TaskFlag::CopyFilePath)),
-            self.check("Show file in explorer", t.show_in_folder, Cmd::Toggle(TaskFlag::ShowFileInExplorer)),
-            self.check("Recognize text (OCR)", t.copy_text, Cmd::Toggle(TaskFlag::RecognizeText)),
-            self.check("Upload image to host", t.upload.is_some(), Cmd::Toggle(TaskFlag::UploadImage)),
-            Entry::Sep,
-            self.check("Show after capture notification", t.show_card, Cmd::Toggle(TaskFlag::ShowNotification)),
+            check("menu", "Show quick task menu", false, None),
+            check("window", "Show \"After capture\" window", false, None),
+            check("image-beautifier", "Beautify image", t.beautify, Some(TaskFlag::Beautify)),
+            check("magic-wand", "Add image effects", false, None),
+            check("image-editor", "Open in image editor", t.open_editor, Some(TaskFlag::OpenInEditor)),
+            check("layers", "Open in photo editor", false, None),
+            check("clipboard-image", "Copy image to clipboard", t.copy_image, Some(TaskFlag::CopyImage)),
+            check("pin", "Pin to screen", t.pin, Some(TaskFlag::PinToScreen)),
+            check("printer", "Print image", false, None),
+            check("save", "Save image to file", t.save, Some(TaskFlag::SaveImage)),
+            check("save-as", "Save image to file as...", false, None),
+            check("image-download", "Save thumbnail image to file", false, None),
+            check("terminal", "Perform actions", false, None),
+            check("clipboard-copy", "Copy file to clipboard", t.copy_file, Some(TaskFlag::CopyFile)),
+            check("clipboard-list", "Copy file path to clipboard", t.copy_path, Some(TaskFlag::CopyFilePath)),
+            check("folder-bookmark", "Copy folder path to clipboard", false, None),
+            check("folder-open", "Show file in explorer", t.show_in_folder, Some(TaskFlag::ShowFileInExplorer)),
+            check("robot", "Analyze image", false, None),
+            check("qr-code", "Scan QR code", false, None),
+            check("text-recognition", "Recognize text (OCR)", t.copy_text, Some(TaskFlag::RecognizeText)),
+            check("window", "Show \"Before upload\" window", false, None),
+            check("cloud-upload", "Upload image to host", t.upload.is_some(), Some(TaskFlag::UploadImage)),
+            check("trash", "Delete file locally", false, None),
         ]
     }
 
+    /// After upload tasks (AfterUploadTasks).
     pub fn after_upload(&mut self, s: &Settings) -> Vec<Entry> {
+        let mut check = |icon: &'static str, label: &str, on: bool, flag: Option<TaskFlag>| match flag {
+            Some(f) => {
+                let id = self.id(Cmd::Toggle(f));
+                Entry::Item { icon: Some(icon), label: label.into(), shortcut: String::new(), checked: Some(on), enabled: true, action: id }
+            }
+            None => Entry::Item { icon: Some(icon), label: label.into(), shortcut: String::new(), checked: Some(false), enabled: false, action: u32::MAX },
+        };
         vec![
-            self.check("Copy URL to clipboard", s.copy_link, Cmd::Toggle(TaskFlag::CopyUrl)),
-            self.check("Open URL", s.open_link, Cmd::Toggle(TaskFlag::OpenUrl)),
+            check("window", "Show \"After upload\" window", false, None),
+            check("short-link", "Shorten URL", false, None),
+            check("share", "Share URL", false, None),
+            check("clipboard-link", "Copy URL to clipboard", s.copy_link, Some(TaskFlag::CopyUrl)),
+            check("external-link", "Open URL", s.open_link, Some(TaskFlag::OpenUrl)),
+            check("qr-code", "Show QR code window", false, None),
         ]
     }
 
+    /// Destinations (MainMenuBuilder.BuildDestinationsMenu): the image uploader is the custom
+    /// uploader chosen (LawyerX has custom uploaders only, so far).
     pub fn destinations(&mut self, s: &Settings) -> Vec<Entry> {
-        let mut uploaders = vec![self.check("None (keep files local)", s.upload_to.is_none(), Cmd::SetDestination(None))];
+        let current = s.upload_to.clone().unwrap_or_else(|| "None".into());
+        let mut uploaders = vec![self.check("None", s.upload_to.is_none(), Cmd::SetDestination(None))];
         for d in &s.destinations {
             uploaders.push(self.check(&d.name, s.upload_to.as_deref() == Some(d.name.as_str()), Cmd::SetDestination(Some(d.name.clone()))));
         }
-        vec![Entry::sub("image-upload", "Image uploaders", uploaders), Entry::Sep, self.item("custom-uploader-settings", "Custom uploader settings...", Cmd::Dialog(Dialog::CustomUploaders))]
+        vec![
+            Entry::sub("image", format!("Image uploader: {current}"), uploaders),
+            Self::soon("file-text", "Text uploader"),
+            Self::soon("file-upload", "File uploader"),
+            Self::soon("short-link", "URL shortener"),
+            Self::soon("share", "URL sharing service"),
+        ]
     }
 
+    /// Debug (MainMenuBuilder.BuildDebugMenu).
     pub fn debug(&mut self) -> Vec<Entry> {
-        vec![self.item("file-text", "Debug log...", Cmd::DebugLog)]
+        vec![
+            self.item("file-text", "Show debug log...", Cmd::DebugLog),
+            Self::soon("monitor", "Display diagnostics..."),
+            Self::soon("image-upload", "Test image upload"),
+            Self::soon("file-upload", "Test text upload"),
+            Self::soon("upload", "Test file upload"),
+            Self::soon("short-link", "Test URL shortener"),
+            Self::soon("share", "Test URL sharing"),
+        ]
     }
 
-    /// The tray menu, in ShareX's order.
+    /// The tray menu (MainMenuBuilder.BuildTrayMenu).
     pub fn tray(&mut self, s: &Settings, monitors: &[MonitorInfo], windows: &[WindowInfo], hotkeys_on: bool) -> Vec<Entry> {
         let capture = self.capture(s, monitors, windows);
         let upload = self.upload();
@@ -236,16 +343,38 @@ impl Builder {
             self.item("settings", "Application settings...", Cmd::Dialog(Dialog::ApplicationSettings)),
             self.item("sliders", "Task settings...", Cmd::Dialog(Dialog::TaskSettings)),
             self.item("keyboard", "Hotkey settings...", Cmd::Dialog(Dialog::HotkeySettings)),
-            self.item("keyboard-off", if hotkeys_on { "Disable hotkeys" } else { "Enable hotkeys" }, Cmd::ToggleHotkeys),
+            self.item(if hotkeys_on { "keyboard-off" } else { "keyboard" }, if hotkeys_on { "Disable hotkeys" } else { "Enable hotkeys" }, Cmd::ToggleHotkeys),
+            Self::soon("destination-settings", "Destination settings..."),
             self.item("custom-uploader-settings", "Custom uploader settings...", Cmd::Dialog(Dialog::CustomUploaders)),
             Entry::Sep,
             self.item("screenshots-folder", "Screenshots folder...", Cmd::ScreenshotsFolder),
             self.item("history", "History...", Cmd::Dialog(Dialog::History)),
             self.item("image-history", "Image history...", Cmd::Dialog(Dialog::ImageHistory)),
             Entry::Sep,
-            self.item("circle-check", "Open main window", Cmd::OpenMain),
+            Self::soon("restart-as-admin", "Restart as administrator"),
+            Self::soon("toolbar", "Actions toolbar"),
+            self.item("window", "Show LawyerX", Cmd::OpenMain),
             self.item("exit", "Exit", Cmd::Exit),
         ]
+    }
+}
+
+/// The menu icon ShareX uses for a workflow's task (TaskHelpers.FindMenuIcon).
+fn workflow_icon(kind: crate::settings::CaptureKind) -> &'static str {
+    use crate::settings::CaptureKind as K;
+    match kind {
+        K::Region => "region",
+        K::Window => "window",
+        K::Fullscreen => "fullscreen",
+        K::LastRegion => "last-region",
+        K::ActiveMonitor => "monitor",
+        K::ScrollingCapture => "scrolling-capture",
+        K::Ocr => "text-recognition",
+        K::QrScan => "qr-code",
+        K::ColorPicker => "screen-color-picker",
+        K::Ruler => "measure",
+        K::PinRegion => "pin",
+        K::UploadClipboard => "upload-clipboard",
     }
 }
 
