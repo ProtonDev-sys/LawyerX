@@ -95,7 +95,10 @@ fn legacy_source(name: &str) -> Option<&'static [u8]> {
 /// their Modern look; the "-white" version on dark backgrounds (a light `color`) when there is one.
 fn legacy_svg(key: &str, color: Color32) -> Option<(String, &'static [u8])> {
     let name = if key.contains('.') { key.to_string() } else { format!("app.{key}") };
-    if name.starts_with("app.caption-") {
+    // The title bar buttons are Modern in both packs; so are the check mark and the chevrons,
+    // which LawyerX draws for check boxes, drop-downs, spinners and sub-menus where ShareX uses
+    // its controls' own glyphs.
+    if name.starts_with("app.caption-") || name == "app.check" || name.starts_with("app.chevron") {
         return None;
     }
     let [r, g, b, _] = color.to_srgba_unmultiplied();
