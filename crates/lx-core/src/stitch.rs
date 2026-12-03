@@ -153,6 +153,26 @@ impl Stitcher {
         (self.rows.len() / (self.width as usize * 4)) as u32 + self.footer
     }
 
+    /// The finished image, at most `max` rows: the top of the page, then the fixed bottom
+    /// part (which a plain crop would cut off).
+    pub fn finish_within(self, max: u32) -> Bitmap {
+        let footer = self.footer.min(max);
+        let full = self.finish();
+        if full.height() <= max {
+            return full;
+        }
+        let w = full.width() as i32;
+        let mut out = full.crop(crate::geom::Rect::new(0, 0, w, (max - footer) as i32));
+        if footer > 0 {
+            let bottom = full.crop(crate::geom::Rect::new(0, (full.height() - footer) as i32, w, footer as i32));
+            let mut joined = Bitmap::new(full.width(), max);
+            joined.blit(&out, 0, 0);
+            joined.blit(&bottom, 0, (max - footer) as i32);
+            out = joined;
+        }
+        out
+    }
+
     /// The finished image: everything stitched, with the fixed bottom part once at the end.
     pub fn finish(mut self) -> Bitmap {
         for y in self.height - self.footer..self.height {
@@ -301,5 +321,19 @@ mod tests {
             assert_eq!(s.push(with_bar(top)).expect("lines up despite the thumb").scrolled, 230);
         }
         assert_eq!(s.finish().height(), top + vh);
+    }
+
+    #[test]
+    fn capping_the_height_keeps_the_footer() {
+        let p = page(240, 2000);
+        let (vh, ft) = (300, 20);
+        let mut s = Stitcher::new(view(&p, 0, vh, 0, ft));
+        for k in 1..6 {
+            s.push(view(&p, k * 200, vh, 0, ft)).unwrap();
+        }
+        let out = s.finish_within(700);
+        assert_eq!(out.height(), 700);
+        assert_eq!(out.pixel(5, 699), [60, 60, 60, 255], "footer at the bottom");
+        assert_eq!(out.crop(crate::geom::Rect::new(0, 0, 240, 680)), p.crop(crate::geom::Rect::new(0, 0, 240, 680)));
     }
 }

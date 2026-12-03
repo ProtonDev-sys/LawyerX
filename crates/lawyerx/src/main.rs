@@ -45,7 +45,9 @@ fn main() {
     }
     let command = std::env::args().nth(1).and_then(|a| app::command::parse(&a));
     // `lawyerx --edit-file <file>` and friends carry a path.
-    let path = command.filter(|c| app::command::takes_path(*c)).and_then(|_| std::env::args_os().nth(2)).map(std::path::PathBuf::from);
+    let path = command.filter(|c| app::command::takes_path(*c)).and_then(|_| std::env::args_os().nth(2)).map(std::path::PathBuf::from)
+        // The resident instance has its own working directory: send an absolute path.
+        .map(|p| std::path::absolute(&p).unwrap_or(p));
     lx_platform::os::init_process();
     // One resident instance per settings folder. The mutex decides who that is, so two
     // launches at the same moment cannot both win.
@@ -54,11 +56,14 @@ fn main() {
         // Already resident (or just starting): hand the command over and leave.
         if let Some(code) = command {
             for _ in 0..60 {
+                // Retry only while the instance is still starting; once it is there, one send
+                // (even one that timed out) is final, so a file is never handled twice.
+                let running = lx_platform::os::ipc::is_running();
                 let sent = match &path {
                     Some(p) => lx_platform::os::ipc::send_text(code, &p.to_string_lossy()),
                     None => lx_platform::os::ipc::send(code),
                 };
-                if sent {
+                if sent || (running && path.is_some()) {
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));

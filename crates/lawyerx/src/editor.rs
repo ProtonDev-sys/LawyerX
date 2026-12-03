@@ -160,7 +160,11 @@ impl Transform {
             Transform::Rotate180 => b.rotate_180(),
             Transform::FlipHorizontal => b.flip_horizontal(),
             Transform::FlipVertical => b.flip_vertical(),
-            Transform::Beautify(o) => lx_core::beautify::beautify(b, &o),
+            // Padding shrinks so the result still fits in one texture.
+            Transform::Beautify(o) => match lx_core::beautify::fitted(&o, b.width(), b.height(), 16_384) {
+                Some(o) => lx_core::beautify::beautify(b, &o),
+                None => b.clone(),
+            },
         }
     }
 }

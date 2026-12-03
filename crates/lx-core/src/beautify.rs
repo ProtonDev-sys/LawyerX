@@ -34,6 +34,13 @@ pub const BACKGROUNDS: [(&str, [u8; 3], [u8; 3]); 5] = [
     ("White", [0xF8, 0xF8, 0xF8], [0xF8, 0xF8, 0xF8]),
 ];
 
+/// `o` with the padding reduced so a `w` x `h` image stays within `max` pixels a side, or
+/// `None` if even no padding would not fit (the image itself is already that large).
+pub fn fitted(o: &Beautify, w: u32, h: u32, max: u32) -> Option<Beautify> {
+    let room = max.checked_sub(w.max(h))?;
+    Some(Beautify { padding: o.padding.min(room / 2), ..*o })
+}
+
 /// How much of the pixel at (x, y) lies inside a w x h rectangle with corner radius r.
 fn coverage(x: u32, y: u32, w: u32, h: u32, r: u32) -> f32 {
     if r == 0 {
@@ -238,5 +245,14 @@ mod tests {
         let t = std::time::Instant::now();
         let out = beautify(&src, &Beautify::default());
         println!("beautify 2560x1440 -> {}x{}: {:.1} ms", out.width(), out.height(), t.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    #[test]
+    fn padding_shrinks_to_stay_within_the_limit() {
+        let o = Beautify::default();
+        assert_eq!(fitted(&o, 1000, 16_300, 16_384).unwrap().padding, 42);
+        assert_eq!(fitted(&o, 800, 600, 16_384).unwrap().padding, o.padding);
+        assert_eq!(fitted(&o, 100, 16_384, 16_384).unwrap().padding, 0);
+        assert!(fitted(&o, 100, 16_385, 16_384).is_none());
     }
 }

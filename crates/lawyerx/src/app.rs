@@ -255,6 +255,8 @@ pub struct App {
     pending_pin: Option<Capture>,
     /// The area of a Tools > OCR request, shown with the text once it is read.
     pending_ocr: Option<Capture>,
+    /// A message to show in the toast on the next turn (no image to go with it).
+    pending_text_notice: Option<String>,
     /// An area chosen for scrolling capture, started once the overlay is hidden.
     pending_scroll: Option<Rect>,
     /// Area of the last region screenshot, for "capture last region again".
@@ -444,6 +446,7 @@ impl App {
             pending_pin: None,
             pending_ocr: None,
             pending_scroll: None,
+            pending_text_notice: None,
             last_region: None,
             last_capture_rect: None,
             pin_rect_pending: None,
@@ -960,8 +963,9 @@ impl App {
     /// Starts scrolling capture of `area`: the pointer is put in its middle, and each step
     /// grabs the area, stitches it, and turns the wheel.
     fn start_scrolling(&mut self, area: Rect) {
-        let centre = area.center();
-        wins::set_cursor_pos(centre);
+        wins::set_cursor_pos(area.center());
+        // Where the pointer really landed (rounding across monitors can move it a pixel).
+        let centre = wins::cursor_pos();
         self.scrolling = Some(Scrolling { area, centre, stitcher: None, notches: 1, per_notch: None, still: 0, candidate: None, tries: 0, started: Instant::now(), next_at: Instant::now() + Duration::from_millis(150), foreground: wins::foreground_window() });
         log::info!("scrolling capture of {area:?} started");
     }
@@ -970,7 +974,8 @@ impl App {
     fn scrolling_step(&mut self) {
         let Some(mut job) = self.scrolling.take() else { return };
         // Moving the mouse is how to stop (the app has no keyboard focus to take Esc).
-        if wins::cursor_pos() != job.centre {
+        let now_at = wins::cursor_pos();
+        if (now_at.x - job.centre.x).abs() > 3 || (now_at.y - job.centre.y).abs() > 3 {
             log::info!("scrolling capture stopped: the pointer moved");
             return self.finish_scrolling(job);
         }
@@ -1026,12 +1031,14 @@ impl App {
     }
 
     fn finish_scrolling(&mut self, job: Scrolling) {
-        let Some(s) = job.stitcher else { return };
+        let Some(s) = job.stitcher else {
+            log::info!("scrolling capture ended before the first frame");
+            self.pending_text_notice = Some("Scrolling capture stopped before it began (the mouse moved)".into());
+            let _ = self.proxy.send_event(UserEvent::Wake);
+            return;
+        };
         let frames = s.frames;
-        let mut bitmap = s.finish();
-        if bitmap.height() > MAX_STITCHED {
-            bitmap = bitmap.crop(Rect::new(0, 0, bitmap.width() as i32, MAX_STITCHED as i32));
-        }
+        let bitmap = s.finish_within(MAX_STITCHED);
         log::info!("scrolling capture: {frames} frames stitched into {}x{} in {:.1} s", bitmap.width(), bitmap.height(), job.started.elapsed().as_secs_f32());
         let rect = Rect::new(job.area.x, job.area.y, bitmap.width() as i32, bitmap.height() as i32);
         let capture = Capture {
@@ -1044,6 +1051,11 @@ impl App {
     }
 
     fn begin_region(&mut self, el: &ActiveEventLoop, purpose: Purpose) {
+        if self.scrolling.is_some() {
+            // The overlay would end up in the stitched frames.
+            log::info!("region capture ignored: a scrolling capture is running");
+            return;
+        }
         let t0 = Instant::now();
         let foreground = wins::foreground_window();
         let mut cursor = wins::cursor_pos();
@@ -1268,10 +1280,16 @@ impl App {
         let tasks = self.forced_tasks.take().unwrap_or_else(|| self.settings.tasks_for(workflow.as_ref()));
         let mut capture = capture;
         if tasks.beautify {
-            let t_b = Instant::now();
-            capture.bitmap = Arc::new(lx_core::beautify::beautify(&capture.bitmap, &self.settings.beautify_options()));
-            log::info!("beautified in {:.1} ms", ms(t_b.elapsed()));
-            self.last_capture = Some(capture.clone());
+            // The result must still fit in one texture (editor, pins); padding shrinks if needed.
+            if let Some(o) = lx_core::beautify::fitted(&self.settings.beautify_options(), capture.bitmap.width(), capture.bitmap.height(), MAX_STITCHED) {
+                let t_b = Instant::now();
+                capture.bitmap = Arc::new(lx_core::beautify::beautify(&capture.bitmap, &o));
+                // Centred on where the capture was, so a pin lands around it.
+                let p = o.padding as i32;
+                capture.rect = Rect::new(capture.rect.x - p, capture.rect.y - p, capture.bitmap.width() as i32, capture.bitmap.height() as i32);
+                log::info!("beautified in {:.1} ms", ms(t_b.elapsed()));
+                self.last_capture = Some(capture.clone());
+            }
         }
         let mut generation = None;
         if tasks.copy_image {
@@ -1590,11 +1608,23 @@ impl App {
 
     /// Edit, upload or pin a file named on the command line (Explorer's right-click menu).
     fn file_command(&mut self, el: &ActiveEventLoop, code: u32, path: std::path::PathBuf) {
+        // Network paths are not followed (that alone would contact the server).
+        if path.to_string_lossy().starts_with(r"\\") {
+            log::warn!("network paths are not opened: {}", path.display());
+            return;
+        }
         if !path.is_file() {
             log::warn!("no such file: {}", path.display());
+            self.show_notice(el, format!("File not found: {}", path.display()));
             return;
         }
         if code == command::UPLOAD_FILE {
+            // Another program can send this command; only images and videos are uploaded this way.
+            if !matches!(crate::services::mime_for(&path), m if m.starts_with("image/") || m.starts_with("video/")) {
+                log::warn!("upload refused: {} is not an image or video", path.display());
+                self.show_notice(el, "Only images and videos can be uploaded from Explorer".into());
+                return;
+            }
             match self.settings.upload_destination().cloned() {
                 Some(dest) => self.upload_path(dest, path),
                 None => self.open_dialog(el, Dialog::CustomUploaders),
@@ -1918,6 +1948,12 @@ impl App {
             win.repaint_at = Some(Instant::now() + Duration::from_secs_f32(seconds));
             win.window.request_redraw();
         }
+    }
+
+    /// A message in the toast, with no image of its own.
+    fn show_notice(&mut self, el: &ActiveEventLoop, msg: String) {
+        let blank = Capture { bitmap: Arc::new(lx_core::Bitmap::filled(180, 100, [32, 32, 32, 255])), rect: Rect::new(0, 0, 180, 100), app: String::new(), title: String::new() };
+        self.show_text_toast(el, blank, Err(msg));
     }
 
     /// Copies text read from an area and shows the area in the toast, with the text (or
@@ -2967,6 +3003,9 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 if self.auto_next.is_some_and(|at| Instant::now() >= at) {
                     self.auto_capture_tick();
+                }
+                if let Some(msg) = self.pending_text_notice.take() {
+                    self.show_notice(el, msg);
                 }
                 if let Some(area) = self.pending_scroll.take() {
                     self.start_scrolling(area);

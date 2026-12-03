@@ -32,6 +32,8 @@ struct Pending {
 }
 
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
+/// When `settle` may try again, and how many times it has failed for this image.
+static SETTLE_RETRY: Mutex<Option<(std::time::Instant, u32)>> = Mutex::new(None);
 static GENERATION: Mutex<u64> = Mutex::new(0);
 static OWNER: OnceLock<isize> = OnceLock::new();
 static PNG_FORMAT: OnceLock<u32> = OnceLock::new();
@@ -149,6 +151,10 @@ fn owner() -> Option<HWND> {
 }
 
 fn open(owner: HWND) -> bool {
+    open_within(owner, std::time::Duration::from_millis(250))
+}
+
+fn open_within(owner: HWND, limit: std::time::Duration) -> bool {
     // Another app may hold the clipboard for a moment. Often that app is Windows' clipboard
     // history, waiting for *us* to render a format we promised earlier: its WM_RENDERFORMAT
     // is a message sent to this thread. Sleeping here would keep it waiting on us while we
@@ -159,8 +165,8 @@ fn open(owner: HWND) -> bool {
         if unsafe { OpenClipboard(Some(owner)) }.is_ok() {
             return true;
         }
-        if started.elapsed() > std::time::Duration::from_millis(250) {
-            log::warn!("clipboard: still held by another program after 250 ms");
+        if started.elapsed() > limit {
+            log::warn!("clipboard: still held by another program after {} ms", limit.as_millis());
             return false;
         }
         unsafe {
@@ -217,6 +223,7 @@ pub fn set_image(bitmap: Arc<Bitmap>) -> Option<u64> {
         let _ = EmptyClipboard();
         // EmptyClipboard sent WM_DESTROYCLIPBOARD for the previous image; set ours after it.
         *PENDING.lock().unwrap() = Some(Pending { generation, bitmap: bitmap.clone(), png: None, dib_done: false, png_done: false });
+        *SETTLE_RETRY.lock().unwrap() = None;
 
         // Both formats are promised and built only when something asks (a paste, or a
         // clipboard history that copies at once). Copying therefore costs no pixel copy
@@ -237,14 +244,33 @@ pub fn settle() {
     if !PENDING.lock().unwrap().as_ref().is_some_and(|p| !p.dib_done) {
         return;
     }
-    unsafe {
-        if GetClipboardOwner().map(|o| o == owner).unwrap_or(false) && open(owner) {
-            // Ownership may have moved while opening; only our own promise is fulfilled.
-            if GetClipboardOwner().map(|o| o == owner).unwrap_or(false) {
-                render_dib();
-            }
-            let _ = CloseClipboard();
+    // This runs on every turn of the event loop. If another program holds the clipboard,
+    // try again later (backing off, then giving up) rather than stalling the interface.
+    let now = std::time::Instant::now();
+    if let Some((at, n)) = *SETTLE_RETRY.lock().unwrap() {
+        // Waiting out the back-off, or given up on this image (it stays a promise, which a
+        // paste can still fulfil).
+        if now < at || n >= 8 {
+            return;
         }
+    }
+    unsafe {
+        let ours = GetClipboardOwner().map(|o| o == owner).unwrap_or(false);
+        if !ours {
+            return;
+        }
+        if !open_within(owner, std::time::Duration::from_millis(15)) {
+            let mut retry = SETTLE_RETRY.lock().unwrap();
+            let n = retry.map(|(_, n)| n).unwrap_or(0) + 1;
+            *retry = Some((now + std::time::Duration::from_millis(50 << n.min(4)), n));
+            return;
+        }
+        // Ownership may have moved while opening; only our own promise is fulfilled.
+        if GetClipboardOwner().map(|o| o == owner).unwrap_or(false) {
+            render_dib();
+        }
+        let _ = CloseClipboard();
+        *SETTLE_RETRY.lock().unwrap() = None;
     }
 }
 

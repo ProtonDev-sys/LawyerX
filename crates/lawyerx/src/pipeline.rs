@@ -73,6 +73,12 @@ pub fn name_from_pattern(pattern: &str, now: chrono::DateTime<chrono::Local>, ap
     if name.is_empty() {
         name = "LawyerX".into();
     }
+    // Names Windows reserves for devices (CON, NUL, COM1...) would write nowhere.
+    let stem = name.split('.').next().unwrap_or(&name).trim().to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || ((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4 && stem.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        name.insert(0, '_');
+    }
     format!("{name}.{ext}")
 }
 
@@ -110,6 +116,9 @@ mod tests {
         assert_eq!(name_from_pattern("100%% %ms", t, "", "", "png"), "100% 000.png");
         assert_eq!(name_from_pattern("   ", t, "", "", "png"), file_name(t));
         assert_eq!(name_from_pattern("%t", t, "", "", "png"), "LawyerX.png", "never an empty name");
+        assert_eq!(name_from_pattern("%t", t, "", "nul", "png"), "_nul.png", "device names are avoided");
+        assert_eq!(name_from_pattern("COM3", t, "", "", "png"), "_COM3.png");
+        assert_eq!(name_from_pattern("CONTRACT", t, "", "", "png"), "CONTRACT.png");
         let long = name_from_pattern(&"x".repeat(300), t, "", "", "png");
         assert_eq!(long.len(), 124);
     }
