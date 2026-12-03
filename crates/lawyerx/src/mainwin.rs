@@ -43,6 +43,8 @@ pub enum Request {
     ThemeChanged,
     /// Ask the user for a ShareX uploader file and add it.
     ImportDestination,
+    OpenWindowsKeyboardSettings,
+    DismissWelcome,
 }
 
 struct Thumb {
@@ -72,6 +74,10 @@ pub struct MainWin {
     pub hotkey_errors: HashMap<Action, String>,
     pub autostart: bool,
     pub notice: Option<String>,
+    /// First run: show the welcome panel at the top of History.
+    pub welcome: bool,
+    /// Windows owns the Print Screen key, so the default shortcut cannot work yet.
+    pub print_screen_blocked: bool,
     confirm_clear: bool,
     pub requests: Vec<Request>,
 }
@@ -131,6 +137,8 @@ impl MainWin {
             hotkey_errors: HashMap::new(),
             autostart: false,
             notice: None,
+            welcome: false,
+            print_screen_blocked: false,
             confirm_clear: false,
             requests: Vec::new(),
         }
@@ -198,7 +206,7 @@ impl MainWin {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content.shrink2(vec2(24.0, 0.0))));
         child.set_clip_rect(content);
         match self.page {
-            Page::History => self.history(&mut child, &p),
+            Page::History => self.history(&mut child, &p, settings),
             Page::AfterCapture | Page::Destinations | Page::Shortcuts | Page::Settings => self.settings(&mut child, settings, &p),
         }
     }
@@ -273,10 +281,60 @@ impl MainWin {
         ui.painter().text(pos2(x0, side.max.y - 16.0), Align2::LEFT_CENTER, format!("Version {}", env!("CARGO_PKG_VERSION")), theme::ui(11.0), p.faint);
     }
 
-    // ---- history ----
+    /// Shown once, on first run: what the keys are, and whether they will work.
+    fn welcome_panel(&mut self, ui: &mut egui::Ui, p: &Palette, s: &Settings) {
+        let width = ui.available_width();
+        let rows: [(Action, &str); 4] = [(Action::Region, "Capture a region or window"), (Action::Record, "Record the screen"), (Action::Palette, "Search captures and commands"), (Action::Fullscreen, "Capture every screen")];
+        let blocked = self.print_screen_blocked && s.hotkeys.region.eq_ignore_ascii_case("PrintScreen");
+        let height = 64.0 + rows.len() as f32 * 30.0 + if blocked { 78.0 } else { 0.0 } + 44.0;
+        let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        ui.painter().rect_filled(rect, CornerRadius::same(10), p.bg1);
+        ui.painter().rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, p.line), StrokeKind::Inside);
+        let x = rect.min.x + 20.0;
+        let mut y = rect.min.y + 26.0;
+        ui.painter().text(pos2(x, y), Align2::LEFT_CENTER, "LawyerX is ready", theme::semibold(16.0), p.text);
+        y += 22.0;
+        ui.painter().text(pos2(x, y), Align2::LEFT_CENTER, "It waits in the tray. These keys work from anywhere:", theme::ui(12.5), p.dim);
+        y += 26.0;
+        for (action, label) in rows {
+            let keys = action.hotkey(s);
+            ui.painter().text(pos2(x, y), Align2::LEFT_CENTER, label, theme::ui(13.0), p.text);
+            if keys.is_empty() {
+                ui.painter().text(pos2(rect.max.x - 20.0, y), Align2::RIGHT_CENTER, "Not set", theme::ui(12.0), p.faint);
+            } else {
+                widgets::keycaps(ui, p, pos2(rect.max.x - 20.0, y), keys);
+            }
+            y += 30.0;
+        }
+        if blocked {
+            y += 4.0;
+            let warn = ERect::from_min_size(pos2(x, y), vec2(rect.width() - 40.0, 66.0));
+            ui.painter().rect_filled(warn, CornerRadius::same(8), p.accent.gamma_multiply(if p.dark { 0.12 } else { 0.22 }));
+            ui.painter().text(pos2(warn.min.x + 14.0, warn.min.y + 18.0), Align2::LEFT_CENTER, "Windows is using the Print Screen key for Snipping Tool", theme::semibold(12.5), p.text);
+            ui.painter().text(pos2(warn.min.x + 14.0, warn.min.y + 38.0), Align2::LEFT_CENTER, "Turn off “Use the Print screen key to open screen capture” to give it to LawyerX.", theme::ui(12.0), p.dim);
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ERect::from_min_max(pos2(warn.max.x - 230.0, warn.min.y + 44.0), pos2(warn.max.x - 10.0, warn.max.y - 4.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
+            if widgets::button(&mut child, p, ButtonKind::Quiet, Some(Icon::ExternalLink), "Open Windows setting").clicked() {
+                self.requests.push(Request::OpenWindowsKeyboardSettings);
+            }
+            y += 78.0;
+        }
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ERect::from_min_max(pos2(x, y), pos2(rect.max.x - 20.0, rect.max.y - 10.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        if widgets::button(&mut child, p, ButtonKind::Primary, None, "Got it").clicked() {
+            self.welcome = false;
+            self.requests.push(Request::DismissWelcome);
+        }
+        if widgets::button(&mut child, p, ButtonKind::Quiet, Some(Icon::Keyboard), "Change shortcuts").clicked() {
+            self.page = Page::Shortcuts;
+        }
+    }
 
-    fn history(&mut self, ui: &mut egui::Ui, p: &Palette) {
+    // ---- history ----
+    fn history(&mut self, ui: &mut egui::Ui, p: &Palette, s: &Settings) {
         ui.add_space(20.0);
+        if self.welcome {
+            self.welcome_panel(ui, p, s);
+            ui.add_space(16.0);
+        }
         let width = ui.available_width();
         ui.horizontal(|ui| {
             let count = if self.loaded_once {
@@ -331,7 +389,7 @@ impl MainWin {
             ui.add_space(6.0);
         }
 
-        if self.loaded_once && self.entries.is_empty() {
+        if self.loaded_once && self.entries.is_empty() && !self.welcome {
             let area = ui.available_rect_before_wrap();
             let c = pos2(area.center().x, area.min.y + area.height() * 0.38);
             let (icon, title, body) = if self.query.trim().is_empty() && self.app_filter.is_none() {

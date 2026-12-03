@@ -247,3 +247,45 @@ pub fn hide_window(hwnd: isize) {
         let _ = ShowWindow(HWND(hwnd as *mut _), SW_HIDE);
     }
 }
+
+/// Whether Windows itself takes the Print Screen key (to open Snipping Tool). On
+/// Windows 11 this is on by default, and while it is on no app receives the key.
+pub fn print_screen_taken_by_windows() -> bool {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let mut value = 0u32;
+    let mut size = 4u32;
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            windows::core::w!("Control Panel\\Keyboard"),
+            windows::core::w!("PrintScreenKeyForSnippingEnabled"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut value as *mut u32 as *mut _),
+            Some(&mut size),
+        )
+    };
+    if read.is_ok() {
+        return value != 0;
+    }
+    // Not set: Windows 11 22H2 and later default to on, earlier versions to off.
+    windows_build() >= 22621
+}
+
+fn windows_build() -> u32 {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+    let mut buf = [0u16; 16];
+    let mut size = (buf.len() * 2) as u32;
+    let ok = unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, windows::core::w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"), windows::core::w!("CurrentBuildNumber"), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut size))
+    };
+    if ok.is_err() {
+        return 0;
+    }
+    super::from_wide(&buf).parse().unwrap_or(0)
+}
+
+/// Opens the Windows settings page where the Print Screen key can be given back to apps.
+pub fn open_keyboard_settings() {
+    shell_open(std::path::Path::new("ms-settings:easeofaccess-keyboard"));
+}

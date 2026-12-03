@@ -332,6 +332,10 @@ impl App {
         self.register_hotkeys();
         self.create_tray();
         self.ready = true;
+        if !self.settings.welcomed {
+            // First run: say hello and show the keys, once.
+            self.open_main(el, Page::History);
+        }
         log::info!(
             "ready in {:.1} ms since process start (devices {:.1}, renderer {:.1}, overlay windows {:.1}, hotkeys+tray {:.1})",
             ms(self.process_start.elapsed()),
@@ -1426,6 +1430,8 @@ impl App {
         let mut main = MainWin::new(page);
         main.hotkey_errors = self.hotkey_errors.clone();
         main.autostart = wins::autostart_enabled();
+        main.welcome = !self.settings.welcomed;
+        main.print_screen_blocked = wins::print_screen_taken_by_windows();
         self.main = Some(main);
         self.wins.insert(id, Win { window, kind: WinKind::Main, egui, input, surface, device, repaint_at: None, last_present: Instant::now(), frame_tex: None, monitor: Some(m) });
         self.render(id);
@@ -1466,6 +1472,13 @@ impl App {
                 }
                 mainwin::Request::ThemeChanged => self.apply_theme(None),
                 mainwin::Request::ImportDestination => self.import_destination(),
+                mainwin::Request::OpenWindowsKeyboardSettings => wins::open_keyboard_settings(),
+                mainwin::Request::DismissWelcome => {
+                    self.settings.welcomed = true;
+                    if let Err(e) = self.settings.save() {
+                        log::error!("could not save settings: {e}");
+                    }
+                }
                 mainwin::Request::Capture(action) => {
                     // Get the window out of the picture before capturing.
                     if let Some(w) = self.main_window().and_then(|id| self.wins.get(&id)) {
