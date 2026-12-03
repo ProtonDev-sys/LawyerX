@@ -29,6 +29,7 @@ const SECTION_H: f32 = 28.0;
 pub enum Command {
     Capture(Action),
     EditLast,
+    PinLast,
     History,
     Settings,
     Shortcuts,
@@ -63,7 +64,9 @@ const COMMANDS: &[CommandInfo] = &[
     CommandInfo { command: Command::Capture(Action::Fullscreen), icon: Icon::Monitor, title: "Capture all screens", keywords: "screenshot fullscreen monitor display" },
     CommandInfo { command: Command::Capture(Action::Record), icon: Icon::Video, title: "Record screen", keywords: "video mp4 screencast capture" },
     CommandInfo { command: Command::Capture(Action::RecordGif), icon: Icon::Film, title: "Record GIF", keywords: "animation animated gif" },
+    CommandInfo { command: Command::Capture(Action::LastRegion), icon: Icon::Repeat, title: "Capture last region again", keywords: "repeat same area previous" },
     CommandInfo { command: Command::EditLast, icon: Icon::Pencil, title: "Edit last capture", keywords: "annotate draw arrow blur redact" },
+    CommandInfo { command: Command::PinLast, icon: Icon::Pin, title: "Pin last capture to screen", keywords: "float reference always on top" },
     CommandInfo { command: Command::History, icon: Icon::History, title: "Open history", keywords: "library captures browse" },
     CommandInfo { command: Command::AfterCapture, icon: Icon::Workflow, title: "After capture tasks", keywords: "copy save clipboard workflow" },
     CommandInfo { command: Command::Shortcuts, icon: Icon::Keyboard, title: "Shortcuts", keywords: "hotkeys keys bindings" },
@@ -89,6 +92,7 @@ struct ActionInfo {
 const CAPTURE_ACTIONS: &[ActionInfo] = &[
     ActionInfo { label: "Copy image", keys: "Enter", icon: Icon::Copy },
     ActionInfo { label: "Edit", keys: "ctrl+KeyE", icon: Icon::Pencil },
+    ActionInfo { label: "Pin to screen", keys: "ctrl+KeyP", icon: Icon::Pin },
     ActionInfo { label: "Copy text in image", keys: "ctrl+KeyT", icon: Icon::TextSelect },
     ActionInfo { label: "Show in folder", keys: "ctrl+KeyO", icon: Icon::FolderOpen },
     ActionInfo { label: "Remove from history", keys: "ctrl+Delete", icon: Icon::Trash2 },
@@ -208,12 +212,13 @@ impl CommandPalette {
         match n {
             0 => self.requests.push(Request::Open(entry.id, LoadPurpose::Copy)),
             1 => self.requests.push(Request::Open(entry.id, LoadPurpose::Edit)),
-            2 => {
+            2 => self.requests.push(Request::Open(entry.id, LoadPurpose::Pin)),
+            3 => {
                 if !entry.text.is_empty() {
                     self.requests.push(Request::CopyText(entry.text.clone()));
                 }
             }
-            3 => {
+            4 => {
                 if let Some(p) = &entry.path {
                     self.requests.push(Request::Reveal(p.clone()));
                 }
@@ -245,6 +250,7 @@ impl CommandPalette {
         };
 
         // ---- keys ----
+        let pin = ui.input(|i| i.modifiers.command && i.key_pressed(Key::P));
         let (up, down, enter, escape, toggle_actions, edit, copy_text, reveal, delete, page) = ui.input(|i| {
             let cmd = i.modifiers.command;
             (
@@ -306,7 +312,7 @@ impl CommandPalette {
                 self.action_selected = 0;
             }
             if let Some(e) = &current_capture {
-                let chosen = if enter { Some(0) } else if edit { Some(1) } else if copy_text { Some(2) } else if reveal { Some(3) } else if delete { Some(4) } else { None };
+                let chosen = if enter { Some(0) } else if edit { Some(1) } else if pin { Some(2) } else if copy_text { Some(3) } else if reveal { Some(4) } else if delete { Some(5) } else { None };
                 if let Some(n) = chosen {
                     self.run_capture_action(e, n);
                 }

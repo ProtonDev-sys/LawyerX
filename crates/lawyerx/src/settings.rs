@@ -20,11 +20,13 @@ pub struct Hotkeys {
     pub record: String,
     /// Starts (and stops) a GIF recording of a region.
     pub record_gif: String,
+    /// Captures the same area as the previous region capture, without the overlay.
+    pub last_region: String,
 }
 
 impl Default for Hotkeys {
     fn default() -> Self {
-        Self { region: "PrintScreen".into(), fullscreen: "ctrl+PrintScreen".into(), window: "alt+PrintScreen".into(), palette: "alt+shift+Space".into(), record: "shift+PrintScreen".into(), record_gif: "ctrl+shift+PrintScreen".into() }
+        Self { region: "PrintScreen".into(), fullscreen: "ctrl+PrintScreen".into(), window: "alt+PrintScreen".into(), palette: "alt+shift+Space".into(), record: "shift+PrintScreen".into(), record_gif: "ctrl+shift+PrintScreen".into(), last_region: String::new() }
     }
 }
 

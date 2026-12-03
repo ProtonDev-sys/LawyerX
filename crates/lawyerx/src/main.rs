@@ -12,6 +12,7 @@ mod logo;
 mod mainwin;
 mod overlay;
 mod palette;
+mod pin;
 mod pipeline;
 mod recbar;
 mod services;

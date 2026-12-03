@@ -42,6 +42,7 @@ pub struct Toast {
 pub enum Action {
     Edit,
     Reveal,
+    Pin,
     Close,
 }
 
@@ -126,6 +127,12 @@ pub fn ui(ui: &mut egui::Ui, toast: &mut Toast, gpu: &mut Gpu, dark: bool) -> Op
     x -= size + 2.0;
     if toast.saved.is_some() && footer_button(ui, ERect::from_min_size(pos2(x, y - size / 2.0), vec2(size, size)), Icon::FolderOpen, "Show in folder", &p) {
         action = Some(Action::Reveal);
+    }
+    if toast.video.is_none() {
+        x -= size + 2.0;
+        if footer_button(ui, ERect::from_min_size(pos2(x, y - size / 2.0), vec2(size, size)), Icon::Pin, "Pin to screen", &p) {
+            action = Some(Action::Pin);
+        }
     }
 
     toast.hovered = ui.rect_contains_pointer(full);

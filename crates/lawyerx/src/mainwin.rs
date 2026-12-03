@@ -519,11 +519,12 @@ impl MainWin {
                     ui.label(egui::RichText::new(notice).font(theme::ui(12.0)).color(p.dim));
                 }
             }            if page == Page::Shortcuts {
-            let rows: [(Action, &str, &str); 6] = [
+            let rows: [(Action, &str, &str); 7] = [
                 (Action::Palette, "Open command palette", "Search captures and run any command from the keyboard"),
                 (Action::Region, "Capture region", "Drag an area, or click a window to take all of it"),
                 (Action::ActiveWindow, "Capture active window", "The window you are working in, no overlay"),
                 (Action::Fullscreen, "Capture all screens", "Every monitor in one image"),
+                (Action::LastRegion, "Capture last region again", "The same area as last time, no overlay"),
                 (Action::Record, "Record screen", "Press again to stop. Saves an MP4"),
                 (Action::RecordGif, "Record GIF", "Press again to stop. Saves an animated GIF"),
             ];

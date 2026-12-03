@@ -47,6 +47,7 @@ enum OcrJob {
 pub enum LoadPurpose {
     Edit,
     Copy,
+    Pin,
 }
 
 #[derive(Debug)]

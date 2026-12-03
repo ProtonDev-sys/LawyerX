@@ -17,6 +17,8 @@ pub enum Outcome {
     Region(Rect),
     /// Copy this colour value (already formatted) instead of an image.
     Color(String),
+    /// Capture this area and pin it to the screen.
+    Pin(Rect),
 }
 
 /// What the selected area will be used for.
@@ -203,10 +205,10 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
             i.pointer.secondary_pressed(),
             i.smooth_scroll_delta.y,
             i.key_down(egui::Key::Space),
-            (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::C), nudge),
+            (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::C), nudge, i.key_pressed(egui::Key::P)),
         )
     });
-    let (escape, enter, copy_colour, nudge) = keys;
+    let (escape, enter, copy_colour, nudge, pin) = keys;
 
     if let Some(pos) = pos {
         let p = Point::new(origin.x + (pos.x * ppp).round() as i32, origin.y + (pos.y * ppp).round() as i32);
@@ -227,6 +229,11 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
     if enter {
         if let Some(r) = s.active() {
             s.outcome = Some(Outcome::Region(r));
+        }
+    }
+    if pin && s.purpose == Purpose::Screenshot {
+        if let Some(r) = s.active() {
+            s.outcome = Some(Outcome::Pin(r));
         }
     }
     if copy_colour {
@@ -383,7 +390,7 @@ fn draw_hint(painter: &egui::Painter, s: &Session, full: ERect) {
         &[("Release", "capture"), ("Space", "move"), ("Esc", "back")]
     } else {
         match s.purpose {
-            Purpose::Screenshot => &[("Drag", "region"), ("Click", "window"), ("C", "copy colour"), ("Esc", "cancel")],
+            Purpose::Screenshot => &[("Drag", "region"), ("Click", "window"), ("P", "pin"), ("C", "copy colour"), ("Esc", "cancel")],
             Purpose::Record => &[("Drag", "area to record"), ("Click", "window or screen"), ("Esc", "cancel")],
             Purpose::RecordGif => &[("Drag", "area for a GIF"), ("Click", "window or screen"), ("Esc", "cancel")],
         }

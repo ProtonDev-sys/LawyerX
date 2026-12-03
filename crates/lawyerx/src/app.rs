@@ -13,6 +13,7 @@ use crate::services::{Job, LoadPurpose, Reply, Services};
 use crate::overlay::{self, FrameTex, Outcome, Purpose, Session};
 use crate::pipeline;
 use crate::recbar;
+use crate::pin::{self, Pin};
 use crate::pipeline::Capture;
 use crate::settings::{Settings, ThemePref};
 use crate::theme;
@@ -67,6 +68,7 @@ pub mod command {
     pub const PALETTE: u32 = 9;
     pub const RECORD: u32 = 10;
     pub const RECORD_GIF: u32 = 11;
+    pub const PIN: u32 = 12;
 
     pub fn parse(arg: &str) -> Option<u32> {
         Some(match arg.trim_start_matches('-') {
@@ -81,6 +83,7 @@ pub mod command {
             "palette" => PALETTE,
             "record" => RECORD,
             "gif" | "record-gif" => RECORD_GIF,
+            "pin" => PIN,
             _ => return None,
         })
     }
@@ -94,6 +97,7 @@ pub enum Action {
     Palette,
     Record,
     RecordGif,
+    LastRegion,
 }
 
 impl Action {
@@ -105,6 +109,7 @@ impl Action {
             Action::Palette => &s.hotkeys.palette,
             Action::Record => &s.hotkeys.record,
             Action::RecordGif => &s.hotkeys.record_gif,
+            Action::LastRegion => &s.hotkeys.last_region,
         }
     }
 
@@ -116,6 +121,7 @@ impl Action {
             Action::Palette => &mut s.hotkeys.palette,
             Action::Record => &mut s.hotkeys.record,
             Action::RecordGif => &mut s.hotkeys.record_gif,
+            Action::LastRegion => &mut s.hotkeys.last_region,
         }
     }
 }
@@ -134,6 +140,8 @@ enum WinKind {
     RecBar,
     /// One edge of the frame around the recorded area.
     RecFrame,
+    /// A capture pinned to the screen; the number keys into `App::pins`.
+    Pin(u64),
     /// The command palette.
     Palette,
 }
@@ -195,6 +203,15 @@ pub struct App {
     /// The first frame of the recording being finalised, for its card and history.
     recording_capture: Option<Capture>,
     pending_recording: Option<(Capture, bool)>,
+    pins: HashMap<u64, Pin>,
+    next_pin: u64,
+    pending_pin: Option<Capture>,
+    /// Area of the last region screenshot, for "capture last region again".
+    last_region: Option<Rect>,
+    /// Screen area of the most recent capture, kept after its pixels are released.
+    last_capture_rect: Option<Rect>,
+    /// Where a pin being loaded from a file should appear.
+    pin_rect_pending: Option<Rect>,
     /// Counts captures, so late replies are matched to the capture they belong to.
     capture_seq: u64,
     system_dark: bool,
@@ -253,6 +270,12 @@ impl App {
             recording: None,
             recording_capture: None,
             pending_recording: None,
+            pins: HashMap::new(),
+            next_pin: 1,
+            pending_pin: None,
+            last_region: None,
+            last_capture_rect: None,
+            pin_rect_pending: None,
             capture_seq: 0,
             system_dark: true,
             hotkeys: None,
@@ -345,7 +368,7 @@ impl App {
         }
         self.hotkey_actions.clear();
         self.hotkey_errors.clear();
-        let bindings = [Action::Region, Action::Fullscreen, Action::ActiveWindow, Action::Palette, Action::Record, Action::RecordGif].map(|a| (a, a.hotkey(&self.settings).clone()));
+        let bindings = [Action::Region, Action::Fullscreen, Action::ActiveWindow, Action::Palette, Action::Record, Action::RecordGif, Action::LastRegion].map(|a| (a, a.hotkey(&self.settings).clone()));
         for (action, text) in bindings {
             if text.trim().is_empty() {
                 continue;
@@ -536,6 +559,11 @@ impl App {
             Action::Region => self.begin_region(el, Purpose::Screenshot),
             Action::Record => self.toggle_recording(el, false),
             Action::RecordGif => self.toggle_recording(el, true),
+            Action::LastRegion => match self.last_region {
+                Some(r) => self.capture_direct(Some(r)),
+                // Nothing to repeat yet: ask for an area instead.
+                None => self.begin_region(el, Purpose::Screenshot),
+            },
             Action::Fullscreen => self.capture_direct(None),
             Action::ActiveWindow => {
                 let rect = wins::foreground_window().map(|w| w.rect);
@@ -685,7 +713,7 @@ impl App {
         let t = Instant::now();
         let mut capture = None;
         match &outcome {
-            Outcome::Region(rect) => {
+            Outcome::Region(rect) | Outcome::Pin(rect) => {
                 if let Some(gfx) = self.gfx.as_ref() {
                     let frames: Vec<&Frame> = ov.frames.iter().map(|(_, f)| f).collect();
                     match os::compose(gfx, &frames, *rect) {
@@ -710,7 +738,14 @@ impl App {
         }
         if let Some(c) = capture {
             match ov.session.purpose {
-                Purpose::Screenshot => self.deliver(c, t),
+                _ if matches!(outcome, Outcome::Pin(_)) => {
+                    self.pending_pin = Some(c);
+                    let _ = self.proxy.send_event(UserEvent::Wake);
+                }
+                Purpose::Screenshot => {
+                    self.last_region = Some(c.rect);
+                    self.deliver(c, t)
+                }
                 // Recording needs the event loop to make its windows; start it next turn.
                 purpose => {
                     self.pending_recording = Some((c, purpose == Purpose::RecordGif));
@@ -740,6 +775,7 @@ impl App {
         self.capture_seq += 1;
         let seq = self.capture_seq;
         self.last_capture = Some(capture.clone());
+        self.last_capture_rect = Some(capture.rect);
         let mut generation = None;
         if self.settings.copy_to_clipboard {
             generation = os::clipboard::set_image(capture.bitmap.clone());
@@ -782,6 +818,7 @@ impl App {
         let mut outcome = None;
         let mut toast_action = None;
         let mut recbar_action = None;
+        let mut pin_action = None;
         let kind = win.kind.clone();
         let recbar_view = if kind == WinKind::RecBar { self.recbar_view() } else { None };
         let Some(win) = self.wins.get_mut(&id) else { return };
@@ -836,6 +873,17 @@ impl App {
                 })
             }
             WinKind::RecFrame => win.egui.run_ui(raw, |_| {}),
+            WinKind::Pin(pid) => {
+                let painter = &self.painters[win.device];
+                let surface = &mut win.surface;
+                let mut state = self.pins.get_mut(pid);
+                win.egui.run_ui(raw, |ui| {
+                    if let Some(pin) = state.as_deref_mut() {
+                        let mut gpu = Gpu { painter, surface: &mut *surface };
+                        pin_action = pin.ui(ui, &mut gpu);
+                    }
+                })
+            }
             WinKind::RecBar => {
                 let view = recbar_view;
                 win.egui.run_ui(raw, |ui| {
@@ -921,6 +969,9 @@ impl App {
         }
         if let Some(action) = recbar_action {
             self.recbar_action(action);
+        }
+        if let (WinKind::Pin(pid), Some(action)) = (&kind, pin_action) {
+            self.pin_action(id, *pid, action);
         }
         if kind == WinKind::Main {
             self.main_requests();
@@ -1033,6 +1084,13 @@ impl App {
     fn toast_action(&mut self, action: toast::Action) {
         match action {
             toast::Action::Close => self.hide_toast(),
+            toast::Action::Pin => {
+                if let Some(t) = self.toast.as_ref() {
+                    self.pending_pin = Some(t.capture.clone());
+                    let _ = self.proxy.send_event(UserEvent::Wake);
+                }
+                self.hide_toast();
+            }
             toast::Action::Reveal => {
                 if let Some(path) = self.toast.as_ref().and_then(|t| t.saved.clone()) {
                     wins::reveal_in_folder(&path);
@@ -1075,8 +1133,99 @@ impl App {
         }
     }
 
-    // ---- command palette ----
+    // ---- pins ----
 
+    /// Pins a capture to the screen. A capture from the screen is pinned exactly where
+    /// it was taken, so it appears to stay in place; others open under the pointer.
+    fn open_pin(&mut self, el: &ActiveEventLoop, capture: Capture) {
+        let Some(gfx) = self.gfx.as_ref() else { return };
+        let monitors = gfx.monitors();
+        let pin = Pin::new(capture);
+        let (w, h) = pin.physical_size();
+        let on_screen = monitors.iter().any(|m| m.rect.contains(lx_core::Point::new(pin.capture.rect.x, pin.capture.rect.y)));
+        let anchor = if on_screen { lx_core::Point::new(pin.capture.rect.x, pin.capture.rect.y) } else { wins::cursor_pos() };
+        let Some(m) = monitors.iter().find(|m| m.rect.contains(anchor)).or(monitors.first()).cloned() else { return };
+        let device = gfx.device_index_for_monitor(&m.id);
+        let pos = if on_screen {
+            PhysicalPosition::new(anchor.x, anchor.y)
+        } else {
+            let r = Rect::new(anchor.x - w as i32 / 2, anchor.y - h as i32 / 2, w as i32, h as i32).clamp_inside(&m.rect);
+            PhysicalPosition::new(r.x, r.y)
+        };
+        let attrs = Window::default_attributes()
+            .with_title("LawyerX pin")
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_visible(false)
+            .with_position(pos)
+            .with_inner_size(PhysicalSize::new(w, h))
+            .with_window_level(WindowLevel::AlwaysOnTop)
+            .with_skip_taskbar(true)
+            .with_undecorated_shadow(true)
+            .with_corner_preference(CornerPreference::DoNotRound);
+        let window = match el.create_window(attrs) {
+            Ok(w) => Arc::new(w),
+            Err(e) => {
+                log::error!("could not create a pin window: {e}");
+                return;
+            }
+        };
+        os::wins::prepare_overlay_window(hwnd_of(&window).0 as isize);
+        let Some(painter) = self.painters.get(device) else { return };
+        let surface = match painter.create_surface(hwnd_of(&window), w, h) {
+            Ok(s) => s,
+            Err(e) => {
+                log::error!("could not create a pin surface: {e}");
+                return;
+            }
+        };
+        let id = window.id();
+        let (egui, input) = self.new_egui(&window, id);
+        let pid = self.next_pin;
+        self.next_pin += 1;
+        self.pins.insert(pid, pin);
+        self.wins.insert(id, Win { window, kind: WinKind::Pin(pid), egui, input, surface, device, repaint_at: None, last_present: Instant::now(), frame_tex: None, monitor: Some(m) });
+        self.render(id);
+        if let Some(w) = self.wins.get(&id) {
+            w.window.set_visible(true);
+            if std::env::var_os("LAWYERX_TEST_NOFOCUS").is_none() {
+                w.window.focus_window();
+            }
+        }
+        log::info!("pinned a {w}x{h} capture");
+    }
+
+    fn pin_action(&mut self, id: WindowId, pid: u64, action: pin::Action) {
+        match action {
+            pin::Action::Drag => {
+                if let Some(w) = self.wins.get(&id) {
+                    let _ = w.window.drag_window();
+                }
+            }
+            pin::Action::Zoom => {
+                if let (Some(pin), Some(w)) = (self.pins.get(&pid), self.wins.get(&id)) {
+                    let (pw, ph) = pin.physical_size();
+                    let _ = w.window.request_inner_size(PhysicalSize::new(pw, ph));
+                    w.window.request_redraw();
+                }
+            }
+            pin::Action::Copy => {
+                if let Some(pin) = self.pins.get(&pid) {
+                    os::clipboard::set_image(pin.capture.bitmap.clone());
+                }
+            }
+            pin::Action::Edit => {
+                if let Some(capture) = self.pins.get(&pid).map(|p| p.capture.clone()) {
+                    self.close_window(id);
+                    self.pending_edit = Some(capture);
+                    let _ = self.proxy.send_event(UserEvent::Wake);
+                }
+            }
+            pin::Action::Close => self.close_window(id),
+        }
+    }
+
+    // ---- command palette ----
     fn palette_window(&self) -> Option<WindowId> {
         self.wins.iter().find(|(_, w)| w.kind == WinKind::Palette).map(|(id, _)| *id)
     }
@@ -1197,6 +1346,7 @@ impl App {
                 self.pending_action = Some((action, Instant::now() + Duration::from_millis(120)));
             }
             palette::Command::EditLast => self.edit_last(el),
+            palette::Command::PinLast => self.pin_last(el),
             palette::Command::History => self.open_main(el, Page::History),
             palette::Command::Settings => self.open_main(el, Page::Settings),
             palette::Command::Shortcuts => self.open_main(el, Page::Shortcuts),
@@ -1366,6 +1516,16 @@ impl App {
         }
     }
 
+    /// Pins the most recent capture, from memory or from its file.
+    fn pin_last(&mut self, el: &ActiveEventLoop) {
+        if let Some(c) = self.last_capture.clone() {
+            self.open_pin(el, c);
+        } else if let Some(id) = self.last_saved {
+            self.pin_rect_pending = self.last_capture_rect;
+            self.service(Job::Load { id, purpose: LoadPurpose::Pin });
+        }
+    }
+
     fn service(&self, job: Job) {        if let Some(s) = &self.services {
             s.send(job);
         }
@@ -1495,6 +1655,11 @@ impl App {
                         LoadPurpose::Copy => {
                             os::clipboard::set_image(capture.bitmap.clone());
                         }
+                        LoadPurpose::Pin => {
+                            // Back where it was taken if this is the last capture; else under the pointer.
+                            let rect = self.pin_rect_pending.take().filter(|r| r.w == capture.rect.w && r.h == capture.rect.h).unwrap_or(Rect::new(i32::MIN, i32::MIN, capture.rect.w, capture.rect.h));
+                            self.open_pin(el, Capture { rect, ..capture })
+                        }
                     }
                 }
             }
@@ -1623,6 +1788,14 @@ impl App {
                         self.service(Job::Recognize { tag: eid, bitmap });
                     }
                 }
+                Request::Pin => {
+                    if let Some(bitmap) = self.export_editor(eid, device) {
+                        let rect = Rect::new(i32::MIN, i32::MIN, bitmap.width() as i32, bitmap.height() as i32);
+                        let source = self.editors.get(&eid).map(|e| e.source.clone()).unwrap_or_default();
+                        self.pending_pin = Some(Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: source });
+                        let _ = self.proxy.send_event(UserEvent::Wake);
+                    }
+                }
                 Request::CopyText => {
                     if let Some(text) = self.editors.get_mut(&eid).and_then(|e| e.text_to_copy.take()) {
                         os::clipboard::set_text(&text);
@@ -1671,6 +1844,9 @@ impl App {
             }
             if win.kind == WinKind::Main {
                 self.main = None;
+            }
+            if let WinKind::Pin(pid) = win.kind {
+                self.pins.remove(&pid);
             }
             // Release the swap chain before its window goes away.
             let Win { surface, window, .. } = win;
@@ -1726,6 +1902,7 @@ impl ApplicationHandler<UserEvent> for App {
                 command::PALETTE => self.open_palette(el),
                 command::RECORD => self.run_action(el, Action::Record),
                 command::RECORD_GIF => self.run_action(el, Action::RecordGif),
+                command::PIN => self.pin_last(el),
                 command::REGION => self.run_action(el, Action::Region),
                 command::FULLSCREEN => self.run_action(el, Action::Fullscreen),
                 command::WINDOW => self.run_action(el, Action::ActiveWindow),
@@ -1749,6 +1926,9 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 if let Some(capture) = self.pending_edit.take() {
                     self.open_editor(el, &capture);
+                }
+                if let Some(capture) = self.pending_pin.take() {
+                    self.open_pin(el, capture);
                 }
                 if let Some((capture, gif)) = self.pending_recording.take() {
                     self.start_recording(el, capture, gif);

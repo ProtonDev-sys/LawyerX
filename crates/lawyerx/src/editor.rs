@@ -110,6 +110,8 @@ pub enum Request {
     Recognize,
     /// Put this text on the clipboard.
     CopyText,
+    /// Pin the result to the screen.
+    Pin,
     Save,
     Close,
 }
@@ -655,6 +657,11 @@ impl Editor {
         rx -= size + 7.0;
         Self::divider(ui, rx, bar, p);
         rx -= 7.0;
+        let pin = ERect::from_min_size(pos2(rx - size, y), vec2(size, size));
+        if self.icon_button(ui, pin, Icon::Pin, "Pin to screen", false, true, p) {
+            self.requests.push(Request::Pin);
+        }
+        rx -= size + 2.0;
         let shield = ERect::from_min_size(pos2(rx - size, y), vec2(size, size));
         if self.icon_button(ui, shield, Icon::ShieldCheck, "Find sensitive information   Ctrl+R", !self.findings.is_empty(), true, p) {
             self.ask_text(TextPurpose::FindSensitive);
