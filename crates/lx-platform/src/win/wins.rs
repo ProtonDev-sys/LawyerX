@@ -694,6 +694,37 @@ pub fn pick_file(owner: isize, title: &str, filter_name: &str, spec: &str) -> Op
     }
 }
 
+/// Shows the system "open file" dialog allowing several files. Blocks; empty if cancelled.
+pub fn pick_files(owner: isize, title: &str, filter_name: &str, spec: &str) -> Vec<std::path::PathBuf> {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, FOS_ALLOWMULTISELECT, SIGDN_FILESYSPATH};
+    let (title, name, spec) = (super::wide(title), super::wide(filter_name), super::wide(spec));
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(dialog) = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) else { return out };
+        if let Ok(options) = dialog.GetOptions() {
+            let _ = dialog.SetOptions(options | FOS_ALLOWMULTISELECT);
+        }
+        let _ = dialog.SetTitle(PCWSTR(title.as_ptr()));
+        let _ = dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: PCWSTR(spec.as_ptr()) }]);
+        if dialog.Show(Some(HWND(owner as *mut _))).is_err() {
+            return out;
+        }
+        let Ok(items) = dialog.GetResults() else { return out };
+        for i in 0..items.GetCount().unwrap_or(0) {
+            let Ok(item) = items.GetItemAt(i) else { continue };
+            let Ok(raw) = item.GetDisplayName(SIGDN_FILESYSPATH) else { continue };
+            if let Ok(s) = raw.to_string() {
+                out.push(std::path::PathBuf::from(s));
+            }
+            CoTaskMemFree(Some(raw.0 as *const _));
+        }
+    }
+    out
+}
+
 /// Shows the system "save file" dialog. `filters` are (name, pattern) pairs; `index` picks
 /// the one selected first (0-based). Blocks; initialises COM on the calling thread if needed.
 pub fn save_file(owner: isize, title: &str, name: &str, dir: Option<&std::path::Path>, filters: &[(&str, &str)], index: usize, ext: &str) -> Option<std::path::PathBuf> {

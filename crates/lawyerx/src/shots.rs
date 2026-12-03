@@ -1144,6 +1144,58 @@ fn shots_editor_clone() {
     rig.save("editor-clone.png");
 }
 
+// ---- ShareX's upload windows (docs/port/upload-windows-spec.md) ----
+
+fn upload_settings() -> Settings {
+    use lx_core::upload::{Body, Destination};
+    let d = |name: &str, url: &str, types: &[&str]| Destination { name: name.into(), url: url.into(), body: Body::Multipart { file_field: "file".into() }, arguments: vec![("reqtype".into(), "fileupload".into()), ("expiry".into(), "24h".into())], headers: vec![("Accept".into(), "application/json".into())], result_url: "{json:files[0].url}".into(), thumbnail_url: "{json:files[0].thumb}".into(), destination_types: types.iter().map(|t| t.to_string()).collect(), ..Default::default() };
+    let mut s = Settings::default();
+    s.destinations = vec![
+        d("Catbox", "https://catbox.example/user/api.php", &["ImageUploader", "TextUploader", "FileUploader"]),
+        d("", "https://www.share.example.org/upload", &["ImageUploader"]),
+        d("Team paste", "https://paste.example.net/api/v1/paste", &["TextUploader"]),
+        d("Short", "https://s.example.io/api/shorten", &["URLShortener"]),
+    ];
+    s.upload_to = Some("Catbox".into());
+    s
+}
+
+fn frames(rig: &mut Rig, n: usize, mut f: impl FnMut(&mut egui::Ui)) {
+    for _ in 0..n {
+        rig.frame(vec![], |ui, _| f(ui));
+    }
+}
+
+/// Custom uploader settings: each section, then the URL syntax test.
+#[test]
+#[ignore]
+fn shots_custom_uploaders() {
+    let (w, h) = crate::customuploaders::SIZE;
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = upload_settings();
+    let mut up = crate::uploadwins::UploadWins::default();
+    frames(&mut rig, 3, |ui| up.show_custom(ui, &mut s, true));
+    rig.save("custom-uploaders.png");
+    // The section bar: Overview, Request, Body, Response, Test (bar at 276,124).
+    let tabs = [("request", 427.0), ("body", 512.0), ("response", 600.0), ("test", 688.0)];
+    for (name, x) in tabs {
+        for events in click(pos2(x, 84.0)) {
+            rig.frame(events, |ui, _| up.show_custom(ui, &mut s, true));
+        }
+        frames(&mut rig, 2, |ui| up.show_custom(ui, &mut s, true));
+        rig.save(&format!("custom-uploaders-{name}.png"));
+    }
+    up.requests.clear();
+    let mut empty = Settings::default();
+    let mut up2 = crate::uploadwins::UploadWins::default();
+    frames(&mut rig, 3, |ui| up2.show_custom(ui, &mut empty, true));
+    rig.save("custom-uploaders-empty.png");
+    let Some(mut light) = Rig::new(w, h, false) else { return };
+    let mut up3 = crate::uploadwins::UploadWins::default();
+    frames(&mut light, 3, |ui| up3.show_custom(ui, &mut s, false));
+    light.save("custom-uploaders-light.png");
+}
+
 #[test]
 #[ignore]
 fn shots_editor_insert_image() {
@@ -1157,6 +1209,25 @@ fn shots_editor_insert_image() {
     }
     rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
     rig.save("editor-insert-image.png");
+}
+
+#[test]
+#[ignore]
+fn shots_destination_settings() {
+    let (w, h) = crate::destsettings::SIZE;
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = upload_settings();
+    let mut d = crate::destsettings::DestSettingsWin::default();
+    frames(&mut rig, 3, |ui| {
+        d.show(ui, &mut s, true);
+    });
+    rig.save("destination-settings.png");
+    let mut empty = Settings::default();
+    let mut d = crate::destsettings::DestSettingsWin::default();
+    frames(&mut rig, 3, |ui| {
+        d.show(ui, &mut empty, true);
+    });
+    rig.save("destination-settings-empty.png");
 }
 
 #[test]
@@ -1187,3 +1258,495 @@ fn shots_editor_cursor() {
     rig.save("editor-cursor.png");
 }
 
+#[test]
+#[ignore]
+fn shots_text_upload() {
+    let (w, h) = crate::textupload::SIZE;
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = Settings::default();
+    let mut up = crate::uploadwins::UploadWins::default();
+    up.open_text(Some("fn main() {\n    println!(\"Hello from LawyerX\");\n}\n".into()));
+    frames(&mut rig, 3, |ui| up.show(crate::uploadwins::Win::TextUpload, ui, &mut s, true));
+    rig.save("text-upload.png");
+}
+
+#[test]
+#[ignore]
+fn shots_response() {
+    let (w, h) = crate::responsewin::SIZE;
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let r = crate::uploadwins::Record { url: "https://catbox.example/abc123.png".into(), thumbnail_url: "https://catbox.example/thumb/abc123.png".into(), deletion_url: "https://catbox.example/delete/abc123".into(), status: Some(200), response_url: "https://catbox.example/user/api.php".into(), headers: vec![("Content-Type".into(), "application/json; charset=utf-8".into()), ("Server".into(), "nginx".into())], body: "{\"success\":true,\"files\":[{\"url\":\"https://catbox.example/abc123.png\"}]}".into(), ..Default::default() };
+    let mut w1 = crate::responsewin::ResponseWin::new(r);
+    let sx = crate::sx::Sx::of(true);
+    for (i, name) in ["response.png", "response-info.png", "response-text.png"].iter().enumerate() {
+        w1.select(i);
+        frames(&mut rig, 3, |ui| {
+            w1.show(ui, &sx);
+        });
+        rig.save(name);
+    }
+    let mut w2 = crate::responsewin::ResponseWin::new(crate::uploadwins::Record { error: Some("server returned HTTP 413".into()), status: Some(413), body: "<html>Too large</html>".into(), ..Default::default() });
+    frames(&mut rig, 3, |ui| {
+        w2.show(ui, &sx);
+    });
+    rig.save("response-error.png");
+}
+
+#[test]
+#[ignore]
+fn shots_parser_select() {
+    let texts: Vec<String> = ["png", "jpg", "gif", "webp", "bmp", "tiff", "ico", "avif", "heic", "jxl", "svg", "pdf"].iter().map(|s| s.to_string()).collect();
+    let w = crate::parserselect::ParserSelectWin::new(texts.clone());
+    // Sized as the window would be.
+    let Some(mut probe) = Rig::new(400.0, 200.0, true) else { return };
+    let mut bw = 0.0;
+    probe.frame(vec![], |ui, _| bw = w.button_w(ui.painter()));
+    let (cw, ch) = crate::parserselect::size(texts.len(), bw);
+    let Some(mut rig) = Rig::new(cw, ch, true) else { return };
+    let mut s = Settings::default();
+    let mut up = crate::uploadwins::UploadWins::default();
+    let (p, _rx) = crate::prompt::Pending::for_test(crate::prompt::Ask::Select(texts));
+    up.ask(p, &s);
+    frames(&mut rig, 3, |ui| up.show(crate::uploadwins::Win::Select, ui, &mut s, true));
+    rig.save("parser-select.png");
+}
+
+#[test]
+#[ignore]
+fn shots_shorten_url() {
+    let Some(mut rig) = Rig::new(crate::shortenurl::WIDTH, crate::shortenurl::height(false), true) else { return };
+    let mut s = Settings::default();
+    let mut up = crate::uploadwins::UploadWins::default();
+    up.open_url(true, Some("https://getsharex.com/docs/custom-uploader".into()));
+    frames(&mut rig, 3, |ui| up.show(crate::uploadwins::Win::ShortenUrl, ui, &mut s, true));
+    rig.save("shorten-url.png");
+    let Some(mut bad) = Rig::new(crate::shortenurl::WIDTH, crate::shortenurl::height(true), true) else { return };
+    up.open_url(true, None);
+    for ev in [vec![], vec![egui::Event::Text("not a url".into())], vec![], vec![]] {
+        bad.frame(ev, |ui, _| up.show(crate::uploadwins::Win::ShortenUrl, ui, &mut s, true));
+    }
+    bad.save("shorten-url-invalid.png");
+}
+
+#[test]
+#[ignore]
+fn shots_url_upload() {
+    let Some(mut rig) = Rig::new(crate::shortenurl::WIDTH, crate::shortenurl::height(false), true) else { return };
+    let mut s = Settings::default();
+    let mut up = crate::uploadwins::UploadWins::default();
+    up.open_url(false, Some("https://example.com/files/report.pdf".into()));
+    frames(&mut rig, 3, |ui| up.show(crate::uploadwins::Win::UrlUpload, ui, &mut s, true));
+    rig.save("url-upload.png");
+}
+
+#[test]
+#[ignore]
+fn shots_clipboard_upload() {
+    use crate::clipupload::Content;
+    let (w, h) = crate::clipupload::SIZE;
+    let mut s = Settings::default();
+    let image = Content::Image(std::sync::Arc::new(fake_window(1280, 720, [0x09, 0xAA, 0xFF, 255])));
+    let text = Content::Text("Meeting notes\n- ship the upload windows\n- review on Friday".into());
+    let files = Content::Files(vec![r"C:\Users\me\Documents\Report Q3.pdf".into(), r"C:\Users\me\Pictures\Shot 01.png".into()]);
+    for (name, content, check) in [("clipboard-upload-image.png", image, true), ("clipboard-upload-text.png", text, false), ("clipboard-upload-files.png", files, false), ("clipboard-upload-empty.png", Content::Empty, false)] {
+        let Some(mut rig) = Rig::new(w, h, true) else { return };
+        let mut up = crate::uploadwins::UploadWins::default();
+        up.open_clipboard(content, check);
+        frames(&mut rig, 3, |ui| up.show(crate::uploadwins::Win::Clipboard, ui, &mut s, true));
+        rig.save(name);
+    }
+}
+
+#[test]
+#[ignore]
+fn shots_drag_drop() {
+    let mut s = Settings::default();
+    let Some(mut rig) = Rig::new(150.0, 150.0, true) else { return };
+    let mut up = crate::uploadwins::UploadWins::default();
+    up.open_drop(&s);
+    frames(&mut rig, 3, |ui| up.show(crate::uploadwins::Win::DragDrop, ui, &mut s, true));
+    rig.save("drag-drop.png");
+    if let Some(d) = up.drop.as_mut() {
+        d.hovered = true;
+    }
+    frames(&mut rig, 2, |ui| up.show(crate::uploadwins::Win::DragDrop, ui, &mut s, true));
+    rig.save("drag-drop-hover.png");
+}
+
+#[test]
+#[ignore]
+fn shots_before_upload() {
+    let (w, h) = crate::beforeupload::SIZE;
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = upload_settings();
+    s.custom_selected.file = Some("Catbox".into());
+    let mut up = crate::uploadwins::UploadWins::default();
+    up.note_task(7, crate::uploadwins::TaskFlags { before_upload: true, ..Default::default() });
+    let png = lx_core::encode::png_bytes(&fake_window(960, 540, [0xF2, 0x8C, 0x30, 255]), lx_core::encode::PngEffort::Fast).unwrap();
+    let dest = s.destinations[1].clone();
+    let (p, _rx) = crate::prompt::Pending::for_test(crate::prompt::Ask::Upload(crate::prompt::UploadAsk { seq: 7, name: "LawyerX 2026-12-03 10.15.42.png".into(), bytes: std::sync::Arc::new(png), kind: crate::prompt::DataKind::Image, dest }));
+    up.ask(p, &s);
+    frames(&mut rig, 3, |ui| up.show(crate::uploadwins::Win::BeforeUpload, ui, &mut s, true));
+    rig.save("before-upload.png");
+}
+
+#[test]
+#[ignore]
+fn shots_after_upload() {
+    let (w, h) = crate::afterupload::SIZE;
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = Settings::default();
+    let mut up = crate::uploadwins::UploadWins::default();
+    let r = crate::uploadwins::Record { seq: 3, file_name: "LawyerX 2026-12-03 10.15.42.png".into(), url: "https://catbox.example/abc123.png".into(), thumbnail_url: "https://catbox.example/thumb/abc123.png".into(), ..Default::default() };
+    up.open_after_upload(r, Some(std::sync::Arc::new(fake_window(1280, 720, [0x30, 0xB3, 0x6A, 255]))), &s);
+    frames(&mut rig, 3, |ui| up.show(crate::uploadwins::Win::AfterUpload(3), ui, &mut s, true));
+    rig.save("after-upload.png");
+}
+
+#[test]
+#[ignore]
+fn shots_upload_confirm() {
+    let mut s = Settings::default();
+    let Some(mut rig) = Rig::new(crate::uploadconfirm::WIDTH, crate::uploadconfirm::height(), true) else { return };
+    let mut up = crate::uploadwins::UploadWins::default();
+    up.upload_files((0..24).map(|i| std::path::PathBuf::from(format!("{i}.png"))).collect(), &s);
+    frames(&mut rig, 3, |ui| up.show(crate::uploadwins::Win::Confirm, ui, &mut s, true));
+    rig.save("multi-upload.png");
+    let Some(mut rig) = Rig::new(crate::uploadconfirm::WIDTH, crate::uploadconfirm::height(), true) else { return };
+    s.app_mut().set("ShowLargeFileSizeWarning", 1);
+    let mut up = crate::uploadwins::UploadWins::default();
+    let (p, _rx) = crate::prompt::Pending::for_test(crate::prompt::Ask::Upload(crate::prompt::UploadAsk { seq: 1, name: "video.mp4".into(), bytes: std::sync::Arc::new(vec![0; 1_000_001]), kind: crate::prompt::DataKind::File, dest: Default::default() }));
+    up.ask(p, &s);
+    frames(&mut rig, 3, |ui| up.show(crate::uploadwins::Win::Confirm, ui, &mut s, true));
+    rig.save("large-file.png");
+}
+
+#[test]
+#[ignore]
+fn shots_file_exist() {
+    let Some(mut rig) = Rig::new(crate::fileexist::WIDTH, crate::fileexist::height(), true) else { return };
+    let mut s = Settings::default();
+    let mut up = crate::uploadwins::UploadWins::default();
+    let (p, _rx) = crate::prompt::Pending::for_test(crate::prompt::Ask::FileExist(std::path::PathBuf::from(r"C:\Users\me\Pictures\LawyerX\2026-12\Code_01.png")));
+    up.ask(p, &s);
+    frames(&mut rig, 3, |ui| up.show(crate::uploadwins::Win::FileExist, ui, &mut s, true));
+    rig.save("file-exist.png");
+}
+
+/// A test image file in a fresh folder: a colourful gradient, `w` x `h`.
+fn tool_image(dir: &std::path::Path, name: &str, w: u32, h: u32) -> std::path::PathBuf {
+    let mut b = Bitmap::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            b.set_pixel(x, y, [(x * 255 / w) as u8, (y * 255 / h) as u8, 0xC0, 255]);
+        }
+    }
+    let path = dir.join(name);
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(&path, lx_core::encode::png_bytes(&b, lx_core::encode::PngEffort::Fast).unwrap()).unwrap();
+    path
+}
+
+fn tool_dir(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("lawyerx-shots-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+/// ShareX's Image splitter, empty and then with an image and a 3 x 2 grid.
+#[test]
+#[ignore]
+fn shots_image_splitter() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::ImageSplitter);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-splitter-empty.png");
+    let dir = tool_dir("splitter");
+    let img = tool_image(&dir, "screenshot.png", 300, 200);
+    dl.tools.picked(Tool::ImageSplitter, 0, vec![img]);
+    dl.tools.splitter.columns = 3;
+    dl.tools.splitter.rows = 2;
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-splitter.png");
+    assert!(dl.requests.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ShareX's Image combiner: empty, then three images side by side, centred, with a gap.
+#[test]
+#[ignore]
+fn shots_image_combiner() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::ImageCombiner);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-combiner-empty.png");
+    let dir = tool_dir("combiner");
+    let files = vec![tool_image(&dir, "first.png", 320, 200), tool_image(&dir, "second.png", 200, 260), tool_image(&dir, "third.png", 260, 160)];
+    dl.tools.picked(Tool::ImageCombiner, 0, files);
+    dl.tools.combiner.options = Some(crate::imgcombiner::Options { horizontal: true, align: lx_core::imagetools::layout::Align::Center, space: 12, wrap_after: 0, auto_fill: false });
+    dl.tools.combiner.list.selected = vec![1];
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    let (painter, surface) = (&rig.painter, &mut rig.surface);
+    let mut gpu = Gpu { painter, surface };
+    assert!(dl.tools.combiner.wait_preview(&mut gpu));
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-combiner.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ShareX's Image resizer with two images, JPEG output and the preview.
+#[test]
+#[ignore]
+fn shots_image_resizer() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::ImageResizer);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-resizer-empty.png");
+    let dir = tool_dir("resizer");
+    let files = vec![tool_image(&dir, "holiday.png", 900, 600), tool_image(&dir, "receipt.png", 300, 800)];
+    dl.tools.picked(Tool::ImageResizer, 0, files);
+    dl.tools.resizer.out.jpeg = true;
+    dl.tools.resizer.width = 800;
+    dl.tools.resizer.height = 800;
+    dl.tools.resizer.message = "Access to the path is denied.".into();
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    let (painter, surface) = (&rig.painter, &mut rig.surface);
+    let mut gpu = Gpu { painter, surface };
+    assert!(dl.tools.resizer.wait_preview(&mut gpu));
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-resizer.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ShareX's Image converter: PNG options, then GIF with the grey palette, then the format list
+/// with WebP greyed out.
+#[test]
+#[ignore]
+fn shots_image_converter() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::ImageConverter);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    let dir = tool_dir("converter");
+    dl.tools.picked(Tool::ImageConverter, 0, vec![tool_image(&dir, "diagram.png", 640, 400), tool_image(&dir, "logo.png", 256, 256)]);
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    let (painter, surface) = (&rig.painter, &mut rig.surface);
+    assert!(dl.tools.converter.wait_preview(&mut Gpu { painter, surface }));
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-converter.png");
+    dl.tools.converter.opts.format = lx_core::imagetools::convert::Format::Gif;
+    dl.tools.converter.opts.gif_quality = lx_core::imagetools::convert::GifQuality::Grayscale;
+    dl.tools.converter.refresh_soon();
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    let (painter, surface) = (&rig.painter, &mut rig.surface);
+    assert!(dl.tools.converter.wait_preview(&mut Gpu { painter, surface }));
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-converter-gif.png");
+    // Open the format list.
+    for events in click(pos2(388.0 + 120.0 + 100.0, 16.0 + 17.0 + 20.0 + 10.0 + 20.0)).into_iter().chain([vec![]]) {
+        rig.frame(events, |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-converter-formats.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+
+/// ShareX's Image thumbnailer with three images, one selected, and a finished run's message.
+#[test]
+#[ignore]
+fn shots_image_thumbnailer() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::ImageThumbnailer);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    let dir = tool_dir("thumbnailer");
+    dl.tools.picked(Tool::ImageThumbnailer, 0, vec![tool_image(&dir, "a.png", 64, 64), tool_image(&dir, "b.png", 64, 64), tool_image(&dir, "c.png", 64, 64)]);
+    dl.tools.thumbnailer.list.selected = vec![2];
+    dl.tools.thumbnailer.message = crate::imgthumbnailer::generated(3);
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-thumbnailer.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ShareX's Image watermark: the default text watermark rotated, then an image watermark.
+#[test]
+#[ignore]
+fn shots_image_watermark() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::ImageWatermark);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    let dir = tool_dir("watermark");
+    dl.tools.picked(Tool::ImageWatermark, 0, vec![tool_image(&dir, "beach.png", 1200, 800)]);
+    dl.tools.watermark.opts.rotation = -20.0;
+    dl.tools.watermark.opts.opacity = 90;
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    let (painter, surface) = (&rig.painter, &mut rig.surface);
+    assert!(dl.tools.watermark.wait_preview(&mut Gpu { painter, surface }));
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-watermark.png");
+    let logo = tool_image(&dir, "logo.png", 200, 120);
+    dl.tools.watermark.opts.kind = lx_core::imagetools::watermark::Kind::Image;
+    dl.tools.watermark.opts.position = lx_core::imagetools::watermark::Position::TopLeft;
+    dl.tools.picked(Tool::ImageWatermark, 2, vec![logo]);
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    let (painter, surface) = (&rig.painter, &mut rig.surface);
+    assert!(dl.tools.watermark.wait_preview(&mut Gpu { painter, surface }));
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-watermark-image.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ShareX's Icon converter: empty, then with an image loaded and 8 bits chosen.
+#[test]
+#[ignore]
+fn shots_icon_converter() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::IconConverter);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("icon-converter-empty.png");
+    let dir = tool_dir("icon");
+    dl.tools.picked(Tool::IconConverter, 0, vec![tool_image(&dir, "app-logo.png", 512, 512)]);
+    dl.tools.icon.depth = lx_core::imagetools::ico::BitDepth::Palette8;
+    dl.tools.icon.sizes[2] = false;
+    dl.tools.icon.status = r"Icon saved to C:\Users\me\Desktop\app-logo.ico".into();
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("icon-converter.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ShareX's Image comparer: empty, then two slightly different images with the slider, then
+/// the diff view.
+#[test]
+#[ignore]
+fn shots_image_comparer() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::ImageComparer);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-comparer-empty.png");
+    let dir = tool_dir("comparer");
+    let a = tool_image(&dir, "before.png", 800, 500);
+    let mut other = Bitmap::new(800, 500);
+    for y in 0..500 {
+        for x in 0..800 {
+            let v = if (300..420).contains(&x) && (180..260).contains(&y) { [255, 255, 255, 255] } else { [(x * 255 / 800) as u8, (y * 255 / 500) as u8, 0xC0, 255] };
+            other.set_pixel(x, y, v);
+        }
+    }
+    let b = dir.join("after.png");
+    std::fs::write(&b, lx_core::encode::png_bytes(&other, lx_core::encode::PngEffort::Fast).unwrap()).unwrap();
+    dl.tools.picked(Tool::ImageComparer, 0, vec![a]);
+    dl.tools.picked(Tool::ImageComparer, 1, vec![b]);
+    dl.tools.comparer.divider = Some(0.4);
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-comparer.png");
+    dl.tools.comparer.diff_view = true;
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-comparer-diff.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The converter's JPEG options with the background colour picker open.
+#[test]
+#[ignore]
+fn shots_image_converter_jpeg() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::ImageConverter);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    dl.tools.converter.opts.format = lx_core::imagetools::convert::Format::Jpeg;
+    for events in [vec![], vec![]].into_iter().chain(click(pos2(600.0, 250.0))).chain([vec![]]) {
+        rig.frame(events, |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-converter-jpeg.png");
+}
+
+/// Real clicks: Browse asks for a picker, and a click on a row selects only that row.
+#[test]
+fn tool_windows_answer_clicks() {
+    use crate::toolwin::{Pick, Tool};
+    let d = Dialog::Tool(Tool::ImageSplitter);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    for events in click(pos2(620.0, 49.0)) {
+        rig.frame(events, |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    assert!(dl.requests.iter().any(|r| matches!(r, crate::mainwin::Request::ToolPick { tool: Tool::ImageSplitter, slot: 0, pick: Pick::Images { many: false, .. } })), "{:?}", dl.requests.len());
+
+    let d = Dialog::Tool(Tool::ImageResizer);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut dl = Dialogs::new();
+    let dir = tool_dir("clicks");
+    dl.tools.picked(Tool::ImageResizer, 0, vec![tool_image(&dir, "a.png", 20, 20), tool_image(&dir, "b.png", 20, 20)]);
+    assert_eq!(dl.tools.resizer.list.selected, vec![0]);
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    for events in click(pos2(150.0, 78.0 + crate::toolwin::ROW_H * 1.5)) {
+        rig.frame(events, |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    assert_eq!(dl.tools.resizer.list.selected, vec![1]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

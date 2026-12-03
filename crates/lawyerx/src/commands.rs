@@ -6,6 +6,7 @@
 use crate::app::Action;
 use crate::menus::Entry;
 use crate::settings::Settings;
+use crate::toolwin::Tool;
 use lx_platform::{MonitorInfo, WindowInfo};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -25,6 +26,10 @@ pub enum Dialog {
     ActionsToolbarEditor,
     /// Bring hotkeys, settings, uploaders and history over from ShareX.
     ImportShareX,
+    /// One of ShareX's upload windows (crate::uploadwins).
+    Upload(crate::uploadwins::Win),
+    /// One of ShareX's image tools (Image combiner, splitter, ...).
+    Tool(crate::toolwin::Tool),
 }
 
 /// A flag in "After capture tasks" or "After upload tasks" (ShareX's flag name), or Capture >
@@ -101,6 +106,8 @@ pub enum Cmd {
     ShowTrayMenu,
     /// Show or close ShareX's Actions toolbar.
     ToggleActionsToolbar,
+    /// Open one of ShareX's upload windows or run its upload (crate::uploadwins).
+    Upload(crate::uploadwins::UpCmd),
 }
 
 /// Builds menus: entries refer to commands by index into `cmds`.
@@ -183,12 +190,12 @@ impl Builder {
     pub fn upload(&mut self) -> Vec<Entry> {
         vec![
             self.item("file-upload", "Upload file...", Cmd::UploadFile),
-            Self::soon("folder-upload", "Upload folder..."),
-            self.item("upload-clipboard", "Upload clipboard...", Cmd::UploadClipboard),
-            Self::soon("file-text", "Upload text..."),
-            Self::soon("link", "Upload URL..."),
-            Self::soon("drag-drop-upload", "Drag and drop upload..."),
-            Self::soon("short-link", "Shorten URL..."),
+            self.item("folder-upload", "Upload folder...", Cmd::Upload(crate::uploadwins::UpCmd::Folder)),
+            self.item("upload-clipboard", "Upload clipboard...", Cmd::Upload(crate::uploadwins::UpCmd::ClipboardMain)),
+            self.item("file-text", "Upload text...", Cmd::Upload(crate::uploadwins::UpCmd::Text)),
+            self.item("link", "Upload URL...", Cmd::Upload(crate::uploadwins::UpCmd::Url)),
+            self.item("drag-drop-upload", "Drag and drop upload...", Cmd::Upload(crate::uploadwins::UpCmd::DragDrop)),
+            self.item("short-link", "Shorten URL...", Cmd::Upload(crate::uploadwins::UpCmd::Shorten)),
         ]
     }
 
@@ -238,20 +245,20 @@ impl Builder {
             ]),
             ("Images", vec![
                 Self::soon("background-remover", "Background remover..."),
-                Self::soon("icon-converter", "Icon converter..."),
+                self.item("icon-converter", "Icon converter...", Cmd::Dialog(Dialog::Tool(Tool::IconConverter))),
                 Self::soon("image-beautifier", "Image beautifier..."),
-                Self::soon("combine", "Image combiner..."),
-                Self::soon("image-comparer", "Image comparer..."),
-                Self::soon("image-converter", "Image converter..."),
+                self.item("combine", "Image combiner...", Cmd::Dialog(Dialog::Tool(Tool::ImageCombiner))),
+                self.item("image-comparer", "Image comparer...", Cmd::Dialog(Dialog::Tool(Tool::ImageComparer))),
+                self.item("image-converter", "Image converter...", Cmd::Dialog(Dialog::Tool(Tool::ImageConverter))),
                 self.item("image-editor", "Image editor...", Cmd::OpenImageEditor),
                 Self::soon("magic-wand", "Image effects..."),
-                Self::soon("resize", "Image resizer..."),
-                Self::soon("split", "Image splitter..."),
-                Self::soon("image-thumbnailer", "Image thumbnailer..."),
+                self.item("resize", "Image resizer...", Cmd::Dialog(Dialog::Tool(Tool::ImageResizer))),
+                self.item("split", "Image splitter...", Cmd::Dialog(Dialog::Tool(Tool::ImageSplitter))),
+                self.item("image-thumbnailer", "Image thumbnailer...", Cmd::Dialog(Dialog::Tool(Tool::ImageThumbnailer))),
                 Self::soon("layers", "Photo editor..."),
                 Self::soon("pixel-editor", "Pixel editor..."),
                 Self::soon("eye", "Image viewer..."),
-                Self::soon("stamp", "Image watermark..."),
+                self.item("stamp", "Image watermark...", Cmd::Dialog(Dialog::Tool(Tool::ImageWatermark))),
             ]),
             ("Video", vec![
                 Self::soon("animated-gif-maker", "Animated GIF maker..."),
@@ -338,7 +345,16 @@ impl Builder {
         for d in &s.destinations {
             uploaders.push(self.check(&d.name, s.upload_to.as_deref() == Some(d.name.as_str()), Cmd::SetDestination(Some(d.name.clone()))));
         }
-        vec![Entry::sub("image", format!("Uploader: {current}"), uploaders)]
+        let mut out = vec![Entry::sub("image", format!("Image uploader: {current}"), uploaders)];
+        // The other kinds go to the custom uploader chosen for them (LawyerX has no built-in services).
+        use crate::customuploaders::Type;
+        for (t, icon) in [(Type::Text, "file-text"), (Type::File, "file-upload"), (Type::Shortener, "short-link"), (Type::Sharing, "share")] {
+            let chosen = crate::customuploaders::selected_name(s, t).map(str::to_string);
+            let list: Vec<Entry> = crate::destsettings::candidates(s, t).into_iter().map(|i| &s.destinations[i]).map(|d| self.check(&crate::customuploaders::title_of(d), chosen.as_deref() == Some(d.name.as_str()), Cmd::Upload(crate::uploadwins::UpCmd::Choose(t, d.name.clone())))).collect();
+            let shown = chosen.as_deref().and_then(|n| s.destinations.iter().find(|d| d.name == n)).map(crate::customuploaders::title_of).unwrap_or_else(|| "None".into());
+            out.push(if list.is_empty() { Self::soon(icon, &format!("{}: None", t.label())) } else { Entry::sub(icon, format!("{}: {shown}", t.label()), list) });
+        }
+        out
     }
 
     /// Debug (MainMenuBuilder.BuildDebugMenu).
@@ -377,7 +393,7 @@ impl Builder {
             self.item("sliders", "Task settings...", Cmd::Dialog(Dialog::TaskSettings)),
             self.item("keyboard", "Hotkey settings...", Cmd::Dialog(Dialog::HotkeySettings)),
             self.item(if hotkeys_on { "keyboard-off" } else { "keyboard" }, if hotkeys_on { "Disable hotkeys" } else { "Enable hotkeys" }, Cmd::ToggleHotkeys),
-            Self::soon("destination-settings", "Destination settings..."),
+            self.item("destination-settings", "Destination settings...", Cmd::Dialog(Dialog::Upload(crate::uploadwins::Win::Destinations))),
             self.item("custom-uploader-settings", "Custom uploader settings...", Cmd::Dialog(Dialog::CustomUploaders)),
             Entry::Sep,
             self.item("screenshots-folder", "Screenshots folder...", Cmd::ScreenshotsFolder),

@@ -1247,6 +1247,8 @@ dependencies = [
  "serde",
  "serde_json",
  "simd-adler32",
+ "skrifa",
+ "tiny-skia",
  "ureq",
 ]
 

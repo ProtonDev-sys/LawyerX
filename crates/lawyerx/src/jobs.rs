@@ -5,6 +5,7 @@
 use crate::app::Action;
 use crate::commands::{Cmd, Dialog, RecordArea};
 use crate::settings::CaptureKind;
+use crate::uploadwins::UpCmd;
 use serde::{Deserialize, Serialize};
 
 // The names are ShareX's, so settings and ShareX's HotkeysConfig.json read the same.
@@ -177,9 +178,23 @@ impl Job {
             Job::OpenScreenshotsFolder => Cmd::ScreenshotsFolder,
             Job::OpenHistory => Cmd::Dialog(Dialog::History),
             Job::OpenImageHistory => Cmd::Dialog(Dialog::ImageHistory),
+            Job::ImageCombiner => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageCombiner)),
+            Job::ImageSplitter => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageSplitter)),
+            Job::ImageResizer => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageResizer)),
+            Job::ImageConverter => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageConverter)),
+            Job::ImageThumbnailer => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageThumbnailer)),
+            Job::ImageWatermark => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageWatermark)),
+            Job::ImageComparer => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageComparer)),
+            Job::IconConverter => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::IconConverter)),
             Job::ExitShareX => Cmd::Exit,
             Job::ToggleTrayMenu => Cmd::ShowTrayMenu,
             Job::ToggleActionsToolbar => Cmd::ToggleActionsToolbar,
+            Job::FolderUpload => Cmd::Upload(UpCmd::Folder),
+            Job::ClipboardUploadWithContentViewer => Cmd::Upload(UpCmd::ClipboardViewer),
+            Job::UploadText => Cmd::Upload(UpCmd::Text),
+            Job::UploadURL => Cmd::Upload(UpCmd::Url),
+            Job::DragDropUpload => Cmd::Upload(UpCmd::DragDrop),
+            Job::ShortenURL => Cmd::Upload(UpCmd::Shorten),
             _ => return None,
         })
     }
