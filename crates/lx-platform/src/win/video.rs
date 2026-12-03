@@ -58,20 +58,46 @@ impl Picture {
             let mut b = Bitmap::new(w as u32, h as u32);
             if let Some(buf) = buffer {
                 unsafe {
-                    let mut ptr = std::ptr::null_mut();
-                    let mut len = 0u32;
-                    if buf.Lock(&mut ptr, None, Some(&mut len)).is_ok() {
-                        if len as usize >= needed {
-                            let data = std::slice::from_raw_parts(ptr, needed);
-                            lx_core::yuv::nv12_to_bgra(&data[..y_len], &data[y_len..], pitch, w, h, matrix, b.bgra_mut());
+                    with_pixels(buf, pitch, |data, p| {
+                        if p == pitch && data.len() >= needed {
+                            lx_core::yuv::nv12_to_bgra(&data[..y_len], &data[y_len..needed], pitch, w, h, matrix, b.bgra_mut());
                         }
-                        let _ = buf.Unlock();
-                    }
+                    });
                 }
             }
             b
         })
     }
+}
+
+/// Lends a frame buffer's bytes, from its first row, with their row pitch. A decoder's
+/// buffers are usually two-dimensional, and `IMFMediaBuffer::Lock` on one copies the whole
+/// frame into a contiguous buffer (measured: most of the decode loop's time besides
+/// decoding); `Lock2DSize` lends the decoder's own memory. Other buffers are locked plainly,
+/// with `pitch` as their row pitch.
+unsafe fn with_pixels<R>(buf: &IMFMediaBuffer, pitch: usize, f: impl FnOnce(&[u8], usize) -> R) -> Option<R> {
+    if let Ok(two_d) = buf.cast::<IMF2DBuffer2>() {
+        let (mut scan0, mut p, mut start, mut len) = (std::ptr::null_mut(), 0i32, std::ptr::null_mut(), 0u32);
+        if two_d.Lock2DSize(MF2DBuffer_LockFlags_Read, &mut scan0, &mut p, &mut start, &mut len).is_ok() {
+            // Bottom-up (negative pitch) buffers take the plain path below.
+            if p > 0 && scan0 >= start {
+                let avail = (len as usize).saturating_sub(scan0 as usize - start as usize);
+                let r = f(std::slice::from_raw_parts(scan0, avail), p as usize);
+                let _ = two_d.Unlock2D();
+                return Some(r);
+            }
+            let _ = two_d.Unlock2D();
+        }
+    }
+    with_contiguous(buf, pitch, f)
+}
+
+unsafe fn with_contiguous<R>(buf: &IMFMediaBuffer, pitch: usize, f: impl FnOnce(&[u8], usize) -> R) -> Option<R> {
+    let (mut ptr, mut len) = (std::ptr::null_mut(), 0u32);
+    buf.Lock(&mut ptr, None, Some(&mut len)).ok()?;
+    let r = f(std::slice::from_raw_parts(ptr, len as usize), pitch);
+    let _ = buf.Unlock();
+    Some(r)
 }
 
 fn e(what: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -86,6 +112,7 @@ pub fn decode(path: &Path, fps: u32, width: u32, height: u32, mut frame: impl Fn
     if fps == 0 || width == 0 || height == 0 {
         return Err("invalid frame size or rate".into());
     }
+    let t_start = std::time::Instant::now();
     unsafe {
         let com = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
         MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(e("MFStartup"))?;
@@ -122,18 +149,22 @@ pub fn decode(path: &Path, fps: u32, width: u32, height: u32, mut frame: impl Fn
 
         log::info!("decoding {}: {}, BT.{} {} range", path.display(), if nv12 { "NV12, converted here" } else { "RGB32 from Media Foundation" }, if matrix.bt709 { 709 } else { 601 }, if matrix.limited { "limited" } else { "full" });
         let (mut coded_w, mut coded_h, mut stride) = layout(&reader, nv12)?;
+        let t_setup = t_start.elapsed();
 
         let step = 10_000_000i64 / fps as i64; // 100 ns units
         let mut next_out = 0i64;
         let mut emitted = 0u64;
         let mut last: Option<Picture> = None;
+        let (mut t_read, mut t_conv, mut t_frame) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
         loop {
+            let started = std::time::Instant::now();
             let mut flags = 0u32;
             let mut timestamp = 0i64;
             let mut sample: Option<IMFSample> = None;
             reader
                 .ReadSample(FIRST_VIDEO_STREAM, 0, None, Some(&mut flags), Some(&mut timestamp), Some(&mut sample))
                 .map_err(e("read frame"))?;
+            t_read += started.elapsed();
             if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                 break;
             }
@@ -143,26 +174,34 @@ pub fn decode(path: &Path, fps: u32, width: u32, height: u32, mut frame: impl Fn
             }
             let (w, h) = (width.min(coded_w), height.min(coded_h));
             let Some(sample) = sample else { continue };
+            // One buffer per sample is the norm, and then this is that buffer, not a copy.
             let buffer = sample.ConvertToContiguousBuffer().map_err(e("frame buffer"))?;
-            let mut ptr = std::ptr::null_mut();
-            let mut len = 0u32;
-            buffer.Lock(&mut ptr, None, Some(&mut len)).map_err(e("lock frame"))?;
             let pitch = stride.unsigned_abs() as usize;
             let mut cur = Picture { buffer: None, needed: 0, pitch, y_len: 0, w: w as usize, h: h as usize, bmp: None };
             if nv12 {
-                // Keep the decoder's buffer; convert only if this frame is shown.
+                // Keep the decoder's buffer; convert only if this frame is shown. Only the
+                // layout is read here, without copying the frame.
                 // Y plane of `coded_h` rows, then interleaved chroma at half height.
                 let (wu, hu) = (w as usize, h as usize);
-                let y_len = pitch * coded_h as usize;
-                let needed = y_len + pitch * (hu.div_ceil(2) - 1) + wu.div_ceil(2) * 2;
-                if pitch >= wu && (len as usize) >= needed {
-                    cur.buffer = Some(buffer.clone());
-                    cur.needed = needed;
-                    cur.y_len = y_len;
-                } else {
-                    cur.bmp = Some(Bitmap::new(w, h));
+                let fits = with_pixels(&buffer, pitch, |data, p| {
+                    let y_len = p * coded_h as usize;
+                    let needed = y_len + p * (hu.div_ceil(2) - 1) + wu.div_ceil(2) * 2;
+                    (p >= wu && data.len() >= needed).then_some((p, y_len, needed))
+                })
+                .flatten();
+                match fits {
+                    Some((p, y_len, needed)) => {
+                        cur.buffer = Some(buffer);
+                        cur.pitch = p;
+                        cur.needed = needed;
+                        cur.y_len = y_len;
+                    }
+                    None => cur.bmp = Some(Bitmap::new(w, h)),
                 }
             } else {
+                let mut ptr = std::ptr::null_mut();
+                let mut len = 0u32;
+                buffer.Lock(&mut ptr, None, Some(&mut len)).map_err(e("lock frame"))?;
                 let mut bmp = Bitmap::new(w, h);
                 // Bottom-up rows are read from the end of the coded picture, so all of it must be there.
                 let needed = pitch * if stride < 0 { coded_h as usize } else { h as usize };
@@ -175,18 +214,23 @@ pub fn decode(path: &Path, fps: u32, width: u32, height: u32, mut frame: impl Fn
                         lx_core::bitmap::copy_opaque(&mut dst[y * row..(y + 1) * row], std::slice::from_raw_parts(ptr.add(src_row * pitch), row));
                     }
                 }
+                let _ = buffer.Unlock();
                 cur.bmp = Some(bmp);
             }
-            let _ = buffer.Unlock();
 
             // Resample to the requested rate: repeat or skip decoded frames as needed. The
             // frame is lent, never copied, and converted at most once.
             while next_out <= timestamp {
+                let c = std::time::Instant::now();
                 let out = match last.as_mut() {
                     Some(prev) if next_out + step <= timestamp => prev.bitmap(matrix),
                     _ => cur.bitmap(matrix),
                 };
-                if !frame(out, Duration::from_nanos(next_out as u64 * 100)) {
+                t_conv += c.elapsed();
+                let c = std::time::Instant::now();
+                let go = frame(out, Duration::from_nanos(next_out as u64 * 100));
+                t_frame += c.elapsed();
+                if !go {
                     return Ok(emitted + 1);
                 }
                 emitted += 1;
@@ -199,6 +243,11 @@ pub fn decode(path: &Path, fps: u32, width: u32, height: u32, mut frame: impl Fn
             if emitted == 0 && frame(b.bitmap(matrix), Duration::ZERO) {
                 emitted = 1;
             }
+        }
+        log::debug!("decoded {}: setup {:.0} ms, reading {:.0} ms, converting {:.0} ms, handing over {:.0} ms", path.display(), t_setup.as_secs_f64() * 1e3, t_read.as_secs_f64() * 1e3, t_conv.as_secs_f64() * 1e3, t_frame.as_secs_f64() * 1e3);
+        #[cfg(test)]
+        if std::env::var_os("LX_DECODE_STATS").is_some() {
+            eprintln!("decode: setup {:.0} ms, loop {:.0} ms, reading {:.0} ms, converting {:.0} ms, handing over {:.0} ms", t_setup.as_secs_f64() * 1e3, (t_start.elapsed() - t_setup).as_secs_f64() * 1e3, t_read.as_secs_f64() * 1e3, t_conv.as_secs_f64() * 1e3, t_frame.as_secs_f64() * 1e3);
         }
         let _ = reader.cast::<IMFSourceReader>();
         Ok(emitted)

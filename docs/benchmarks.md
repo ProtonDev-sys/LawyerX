@@ -156,6 +156,14 @@ GIF frames at 960 wide; the machine was busier, so the in-turn baseline measured
 | Shrinking frames (1280 -> 960 wide) split across cores | 3.1 -> 1.4-1.8 ms per frame; it ran in order for every frame |
 | **Decode + GIF, the app's path** | **478-493 ms** (one 597 ms outlier), against 652-926 ms in turn: the encoder now spends 330 ms and waits about 130 ms for frames, so decoding (about 350 ms) is the limit |
 
+Then the decode loop itself (`LX_DECODE_STATS=1` with `gif_conversion`, which prints the loop's
+parts): reading frames from the decoder took 47-74 ms of a 322 ms loop; locking each frame's buffer
+with `IMFMediaBuffer::Lock` made Media Foundation copy the decoder's two-dimensional buffer into a
+contiguous one, for every decoded frame and again for every converted one. `Lock2DSize` lends the
+decoder's memory instead: loop 322 -> 187-197 ms, decoding alone 338-410 -> 260-279 ms, pixels
+unchanged (`unaligned_width_decodes_without_shearing` compares against ffmpeg). Setting up the reader
+costs 47-55 ms of each conversion.
+
 Where decode time went (`decode_formats`): reading the clip as the decoder's own NV12 took 93-117
 ms; Media Foundation's RGB32 conversion added 520-670 ms. LawyerX now converts NV12 itself (0.78
 ms per 720p frame across cores, `yuv_speed`), only for frames the GIF uses. GIF frames are
