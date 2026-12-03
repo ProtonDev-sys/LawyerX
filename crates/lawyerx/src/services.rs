@@ -64,6 +64,8 @@ pub enum Job {
     SetText { id: i64, text: String },
     /// Read the text of an image for a window (`tag` says which one asked).
     Recognize { tag: u64, bitmap: Arc<Bitmap> },
+    /// Upload bytes that are not a capture (text from the clipboard).
+    UploadBytes { seq: u64, name: String, mime: &'static str, bytes: Vec<u8>, dest: Destination },
 }
 
 enum OcrJob {
@@ -238,6 +240,9 @@ impl Services {
                             if id.is_some() {
                                 reply(Reply::Changed);
                             }
+                        }
+                        Job::UploadBytes { seq, name, mime, bytes, dest } => {
+                            spawn_upload(seq, dest, name, Arc::new(bytes), mime, None, upload_tx.clone(), proxy.clone());
                         }
                         Job::Recognize { tag, bitmap } => {
                             let _ = ocr_tx.send(OcrJob::Read(tag, bitmap));

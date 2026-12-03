@@ -1578,7 +1578,7 @@ impl App {
         let _ = self.proxy.send_event(UserEvent::Wake);    }
 
     /// "Upload from clipboard": files copied in Explorer go up as they are; an image is
-    /// uploaded as PNG.
+    /// uploaded in the chosen format; text goes up as a text file.
     fn upload_clipboard(&mut self, el: &ActiveEventLoop) {
         let Some(dest) = self.settings.upload_destination().cloned() else {
             self.open_dialog(el, Dialog::CustomUploaders);
@@ -1599,10 +1599,19 @@ impl App {
                 self.pending_toast = Some((capture, false));
                 let _ = self.proxy.send_event(UserEvent::Wake);
             }
-            None => {
-                let blank = Capture { bitmap: Arc::new(lx_core::Bitmap::filled(180, 100, [32, 32, 32, 255])), rect: Rect::new(0, 0, 180, 100), app: String::new(), title: String::new() };
-                self.show_text_toast(el, blank, Err("The clipboard has no image or file to upload".into()));
-            }
+            None => match os::clipboard::get_text().filter(|t| !t.trim().is_empty()) {
+                // As ShareX: text goes up as a text file.
+                Some(text) => {
+                    self.capture_seq += 1;
+                    let name = crate::pipeline::name_from_pattern(&self.settings.name_pattern, chrono::Local::now(), "", "", "txt");
+                    self.service(Job::UploadBytes { seq: self.capture_seq, name, mime: "text/plain; charset=utf-8", bytes: text.into_bytes(), dest });
+                    let blank = Capture { bitmap: Arc::new(lx_core::Bitmap::filled(180, 100, [32, 32, 32, 255])), rect: Rect::new(0, 0, 180, 100), app: String::new(), title: "Clipboard text".into() };
+                    self.pending_upload = true;
+                    self.pending_toast = Some((blank, false));
+                    let _ = self.proxy.send_event(UserEvent::Wake);
+                }
+                None => self.show_notice(el, "The clipboard has nothing to upload".into()),
+            },
         }
     }
 
