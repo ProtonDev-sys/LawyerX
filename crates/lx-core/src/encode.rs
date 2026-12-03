@@ -84,6 +84,9 @@ pub fn jpeg_bytes(bitmap: &Bitmap, quality: u8) -> Result<Vec<u8>, EncodeError> 
         return Err(EncodeError::Io(std::io::Error::other("too large for JPEG (65535 px per side)")));
     }
     let quality = quality.clamp(1, 100);
+    // Transparent parts become white, not black (TaskHelpers.cs:445).
+    let white = bitmap.on_white();
+    let bitmap: &Bitmap = &white;
     let (w, h) = (bitmap.width() as usize, bitmap.height() as usize);
     // As the encoder chooses by itself: 4:2:0 below quality 90, else full colour. Its
     // blocks of pixels (MCUs) are then 16 or 8 px square.
