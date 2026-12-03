@@ -12,12 +12,12 @@ use crate::icons;
 use crate::jobs::Job;
 use crate::menus::{self, Entry as MenuEntry, Popup};
 use crate::sx::{self, Sx};
-use crate::mainwin::{relative_time, truncate, Request};
+use crate::mainwin::{truncate, Request};
 use crate::services::LoadPurpose;
 use crate::settings::{Settings, Workflow};
 use crate::theme::{self, Palette};
 use crate::widgets;
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, Id, Rect as ERect, RichText, Sense, Stroke, StrokeKind, TextureId};
+use egui::{pos2, vec2, Align2, Color32, CornerRadius, Id, Rect as ERect, RichText, Sense, Stroke, StrokeKind};
 use lx_core::history::{Entry, Query};
 use lx_core::Bitmap;
 use std::collections::HashMap;
@@ -29,7 +29,7 @@ pub fn title(d: Dialog) -> &'static str {
         Dialog::TaskSettings => "LawyerX - Task settings",
         Dialog::CustomUploaders => "LawyerX - Custom uploader settings",
         Dialog::History => "LawyerX - History",
-        Dialog::ImageHistory => "LawyerX - Image history",
+        Dialog::ImageHistory => "LawyerX - Image History",
         Dialog::About => "LawyerX - About",
         Dialog::ImportShareX => "LawyerX - Import from ShareX",
     }
@@ -43,27 +43,10 @@ pub fn size(d: Dialog) -> (f32, f32) {
         Dialog::TaskSettings => crate::taskwin::SIZE,
         Dialog::CustomUploaders => (680.0, 420.0),
         Dialog::History => (1300.0, 700.0),
-        Dialog::ImageHistory => (960.0, 620.0),
+        Dialog::ImageHistory => (1100.0, 720.0),
         Dialog::About => (460.0, 340.0),
         Dialog::ImportShareX => (640.0, 600.0),
     }
-}
-
-struct Thumb {
-    tex: Option<TextureId>,
-    requested: bool,
-}
-
-/// Search state shared by History and Image history.
-#[derive(Default)]
-struct Search {
-    query: String,
-    sent: Option<String>,
-    serial: u64,
-    entries: Vec<Entry>,
-    total: u64,
-    loaded: bool,
-    focus: bool,
 }
 
 pub struct Dialogs {
@@ -95,28 +78,12 @@ pub struct Dialogs {
     /// The right-click menu of a hotkey button, and its row.
     keys_menu: Option<(Popup, usize)>,
     confirm_reset: bool,
-    history: Search,
-    image_history: Search,
     /// ShareX's History window, and the title its window shows.
     pub historywin: crate::historywin::HistoryWin,
     pub history_title: String,
-    thumbs: HashMap<i64, Thumb>,
-    pending_thumbs: Vec<(i64, Option<Bitmap>)>,
+    pub imagehistorywin: crate::historywin::HistoryWin,
+    pub image_history_title: String,
     selected_uploader: Option<usize>,
-    /// The right-click menu of a History or Image history item, while open.
-    history_menu: Option<(crate::menus::Popup, Vec<HistAct>)>,
-}
-
-/// What an item of the history menu does.
-#[derive(Clone)]
-enum HistAct {
-    Open(String),
-    Reveal(String),
-    CopyImage(i64),
-    CopyText(String),
-    Edit(i64),
-    Pin(i64),
-    Delete(i64),
 }
 
 /// Search serials for History are offset so replies can be routed.
@@ -183,21 +150,17 @@ impl Dialogs {
             task_menu: None,
             keys_menu: None,
             confirm_reset: false,
-            history: Search { focus: true, ..Default::default() },
-            image_history: Search { focus: true, ..Default::default() },
             historywin: crate::historywin::HistoryWin::new(),
             history_title: String::new(),
-            thumbs: HashMap::new(),
-            pending_thumbs: Vec::new(),
+            imagehistorywin: crate::historywin::HistoryWin::new_images(),
+            image_history_title: String::new(),
             selected_uploader: None,
-            history_menu: None,
         }
     }
 
     pub fn refresh(&mut self) {
-        self.history.sent = None;
-        self.image_history.sent = None;
         self.historywin.reload();
+        self.imagehistorywin.reload();
     }
 
     /// Routes a search reply; returns false if it was not for a dialog.
@@ -206,17 +169,16 @@ impl Dialogs {
             self.historywin.set_items(entries);
             return true;
         }
-        let (s, base) = if serial >= IMAGE_HISTORY_SERIAL { (&mut self.image_history, IMAGE_HISTORY_SERIAL) } else if serial >= HISTORY_SERIAL { (&mut self.history, HISTORY_SERIAL) } else { return false };
-        if serial - base == s.serial {
-            s.entries = entries;
-            s.total = total;
-            s.loaded = true;
+        if serial >= IMAGE_HISTORY_SERIAL {
+            self.imagehistorywin.set_items(entries);
+            return true;
         }
-        true
+        let _ = total;
+        false
     }
 
     pub fn set_thumbnail(&mut self, id: i64, bitmap: Option<Bitmap>) {
-        self.pending_thumbs.push((id, bitmap));
+        self.imagehistorywin.set_thumbnail(id, bitmap);
     }
 
     /// A dialog window closed. Its textures went with its surface.
@@ -229,12 +191,11 @@ impl Dialogs {
                 self.keys_menu = None;
             }
             Dialog::ImageHistory => {
-                self.thumbs.clear();
-                self.pending_thumbs.clear();
-                self.image_history = Search { focus: true, ..Default::default() };
+                // A new window each time, as ShareX; its textures went with its surface.
+                self.imagehistorywin = crate::historywin::HistoryWin::new_images();
+                self.image_history_title.clear();
             }
             Dialog::History => {
-                self.history = Search { focus: true, ..Default::default() };
                 // A new window each time, as ShareX.
                 self.historywin = crate::historywin::HistoryWin::new();
                 self.history_title.clear();
@@ -251,15 +212,6 @@ impl Dialogs {
 
     pub fn ui(&mut self, d: Dialog, ui: &mut egui::Ui, gpu: &mut Gpu, s: &mut Settings, dark: bool) {
         let p = Palette::of(dark);
-        // Thumbnails are textures of the Image history window's own surface.
-        if d == Dialog::ImageHistory {
-            for (id, bitmap) in self.pending_thumbs.drain(..) {
-                let tex = bitmap.as_ref().and_then(|b| gpu.upload(b, false));
-                if let Some(old) = self.thumbs.insert(id, Thumb { tex, requested: true }).and_then(|t| t.tex) {
-                    gpu.free(old);
-                }
-            }
-        }
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, p.bg0);
         match d {
@@ -296,47 +248,60 @@ impl Dialogs {
             Dialog::CustomUploaders => self.uploaders(ui, full, s, &p),
             Dialog::History => {
                 self.historywin.show(ui, gpu, s, dark);
-                for r in std::mem::take(&mut self.historywin.requests) {
-                    use crate::historywin::HistRequest as H;
-                    match r {
-                        H::LoadAll => self.requests.push(Request::Search { query: Query { limit: 0, ..Default::default() }, serial: HISTORY_SERIAL + 1 }),
-                        H::Preview(id) => self.requests.push(Request::Open(id, LoadPurpose::Preview(id))),
-                        H::OpenPath(p) => self.requests.push(Request::OpenPath(p)),
-                        H::Reveal(p) => self.requests.push(Request::Reveal(p)),
-                        H::CopyText(t) => self.requests.push(Request::CopyText(t)),
-                        H::CopyFiles(f) => self.requests.push(Request::CopyFiles(f)),
-                        H::CopyImage(id) => self.requests.push(Request::Open(id, LoadPurpose::Copy)),
-                        H::Edit(id) => self.requests.push(Request::Open(id, LoadPurpose::Edit)),
-                        H::Pin(id) => self.requests.push(Request::Open(id, LoadPurpose::Pin)),
-                        H::Upload(p) => self.requests.push(Request::UploadPath(p)),
-                        H::Delete(ids) => self.requests.extend(ids.into_iter().map(Request::Delete)),
-                        H::DeleteFiles(files) => {
-                            // Deleted for good, as ShareX's File.Delete.
-                            for (id, path) in files {
-                                if let Err(e) = std::fs::remove_file(&path) {
-                                    log::warn!("could not delete {path}: {e}");
-                                }
-                                self.requests.push(Request::Delete(id));
-                            }
-                        }
-                        H::SetTags(id, tags) => self.requests.push(Request::SetTags(id, tags)),
-                        H::Rename(id, name) => {
-                            if let Some(old) = self.historywin.path_of(id) {
-                                let p = std::path::Path::new(&old);
-                                let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-                                let new = p.with_file_name(format!("{name}{ext}"));
-                                if new != p && std::fs::rename(p, &new).is_ok() {
-                                    self.requests.push(Request::SetPath(id, new.to_string_lossy().into_owned()));
-                                }
-                            }
-                        }
-                        H::SaveSettings => self.requests.push(Request::SaveSettings),
-                    }
-                }
+                self.history_requests(false);
             }
-            Dialog::ImageHistory => self.history(ui, full, &p, true),
+            Dialog::ImageHistory => {
+                self.imagehistorywin.show(ui, gpu, s, dark);
+                self.history_requests(true);
+            }
             Dialog::About => self.about(ui, full, &p),
             Dialog::ImportShareX => self.import_sharex(ui, full, s, &p),
+        }
+    }
+
+    /// What the History or Image history window asked for.
+    fn history_requests(&mut self, images: bool) {
+        let win = if images { &mut self.imagehistorywin } else { &mut self.historywin };
+        let requests = std::mem::take(&mut win.requests);
+        for r in requests {
+            use crate::historywin::HistRequest as H;
+            let win = if images { &self.imagehistorywin } else { &self.historywin };
+            match r {
+                H::LoadAll => self.requests.push(Request::Search { query: Query { limit: 0, ..Default::default() }, serial: if images { IMAGE_HISTORY_SERIAL } else { HISTORY_SERIAL } + 1 }),
+                H::Preview(id) => self.requests.push(Request::Open(id, LoadPurpose::Preview(id))),
+                H::Thumbnail(id) => self.requests.push(Request::Thumbnail(id)),
+                H::Close => self.requests.push(Request::CloseDialog(if images { Dialog::ImageHistory } else { Dialog::History })),
+                H::OpenPath(p) => self.requests.push(Request::OpenPath(p)),
+                H::Reveal(p) => self.requests.push(Request::Reveal(p)),
+                H::CopyText(t) => self.requests.push(Request::CopyText(t)),
+                H::CopyFiles(f) => self.requests.push(Request::CopyFiles(f)),
+                H::CopyImage(id) => self.requests.push(Request::Open(id, LoadPurpose::Copy)),
+                H::Edit(id) => self.requests.push(Request::Open(id, LoadPurpose::Edit)),
+                H::Pin(id) => self.requests.push(Request::Open(id, LoadPurpose::Pin)),
+                H::Upload(p) => self.requests.push(Request::UploadPath(p)),
+                H::Delete(ids) => self.requests.extend(ids.into_iter().map(Request::Delete)),
+                H::DeleteFiles(files) => {
+                    // Deleted for good, as ShareX's File.Delete.
+                    for (id, path) in files {
+                        if let Err(e) = std::fs::remove_file(&path) {
+                            log::warn!("could not delete {path}: {e}");
+                        }
+                        self.requests.push(Request::Delete(id));
+                    }
+                }
+                H::SetTags(id, tags) => self.requests.push(Request::SetTags(id, tags)),
+                H::Rename(id, name) => {
+                    if let Some(old) = win.path_of(id) {
+                        let p = std::path::Path::new(&old);
+                        let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+                        let new = p.with_file_name(format!("{name}{ext}"));
+                        if new != p && std::fs::rename(p, &new).is_ok() {
+                            self.requests.push(Request::SetPath(id, new.to_string_lossy().into_owned()));
+                        }
+                    }
+                }
+                H::SaveSettings => self.requests.push(Request::SaveSettings),
+            }
         }
     }
 
@@ -1018,179 +983,6 @@ impl Dialogs {
         if changed {
             self.requests.push(Request::SaveSettings);
         }
-    }
-
-    // ---- History and Image history ----
-
-    fn history(&mut self, ui: &mut egui::Ui, full: ERect, p: &Palette, images: bool) {
-        let (search, base) = if images { (&mut self.image_history, IMAGE_HISTORY_SERIAL) } else { (&mut self.history, HISTORY_SERIAL) };
-        let wanted = search.query.trim().to_string();
-        if search.sent.as_ref() != Some(&wanted) {
-            search.serial += 1;
-            self.requests.push(Request::Search { query: Query { text: wanted.clone(), limit: 300, ..Default::default() }, serial: base + search.serial });
-            search.sent = Some(wanted);
-        }
-        let bar = ERect::from_min_size(full.min + vec2(8.0, 8.0), vec2(full.width() - 16.0, 30.0));
-        let mut b = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        b.label("Search:");
-        let r = widgets::text_field(&mut b, p, &mut search.query, "Text inside captures, window titles, apps, file names", Some("search"), (bar.width() - 270.0).max(200.0));
-        if search.focus {
-            r.request_focus();
-            search.focus = false;
-        }
-        b.label(RichText::new(format!("{} items", search.total)).color(p.dim));
-        let area = ERect::from_min_max(pos2(full.min.x + 8.0, bar.max.y + 8.0), pos2(full.max.x - 8.0, full.max.y - 8.0));
-        let entries = search.entries.clone();
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
-        child.set_clip_rect(area);
-        if images {
-            self.image_grid(&mut child, area, &entries, p);
-        } else {
-            self.history_list(&mut child, area, &entries, p);
-        }
-        self.show_history_menu(ui.ctx(), p.dark);
-    }
-
-    /// ShareX's menu for a history item, at the pointer.
-    fn open_history_menu(&mut self, ui: &egui::Ui, e: &Entry) {
-        use crate::menus::Entry as M;
-        let mut acts = Vec::new();
-        let add = |acts: &mut Vec<HistAct>, a: HistAct| {
-            acts.push(a);
-            (acts.len() - 1) as u32
-        };
-        let mut open = Vec::new();
-        let mut copy = Vec::new();
-        if let Some(path) = &e.path {
-            open.push(M::item("file-image", "File", add(&mut acts, HistAct::Open(path.clone()))));
-            open.push(M::item("folder-open", "Folder", add(&mut acts, HistAct::Reveal(path.clone()))));
-            copy.push(M::item("clipboard-image", "Image", add(&mut acts, HistAct::CopyImage(e.id))));
-            copy.push(M::item("clipboard-list", "File path", add(&mut acts, HistAct::CopyText(path.clone()))));
-        }
-        if let Some(url) = &e.url {
-            open.push(M::item("external-link", "URL", add(&mut acts, HistAct::Open(url.clone()))));
-            copy.push(M::item("clipboard-link", "URL", add(&mut acts, HistAct::CopyText(url.clone()))));
-        }
-        if !e.text.is_empty() {
-            copy.push(M::item("text-recognition", "Text", add(&mut acts, HistAct::CopyText(e.text.clone()))));
-        }
-        let mut entries = Vec::new();
-        if !open.is_empty() {
-            entries.push(M::sub("folder-open", "Open", open));
-        }
-        if !copy.is_empty() {
-            entries.push(M::sub("copy", "Copy", copy));
-        }
-        if e.path.is_some() {
-            entries.push(M::item("image-editor", "Edit image...", add(&mut acts, HistAct::Edit(e.id))));
-            entries.push(M::item("pin", "Pin to screen", add(&mut acts, HistAct::Pin(e.id))));
-        }
-        entries.push(M::Sep);
-        entries.push(M::item("trash", "Delete from history", add(&mut acts, HistAct::Delete(e.id))));
-        let at = ui.ctx().pointer_latest_pos().unwrap_or(ui.max_rect().center());
-        self.history_menu = Some((crate::menus::Popup::new(Id::NULL.with(("history-menu", e.id)), at, entries), acts));
-    }
-
-    fn show_history_menu(&mut self, ctx: &egui::Context, dark: bool) {
-        let Some((menu, acts)) = self.history_menu.as_mut() else { return };
-        match crate::menus::show(ctx, menu, dark) {
-            crate::menus::Outcome::Open => {}
-            crate::menus::Outcome::Dismissed => self.history_menu = None,
-            crate::menus::Outcome::Chose(a) => {
-                let act = acts.get(a as usize).cloned();
-                self.history_menu = None;
-                self.requests.push(match act {
-                    Some(HistAct::Open(p)) => Request::OpenPath(p),
-                    Some(HistAct::Reveal(p)) => Request::Reveal(p),
-                    Some(HistAct::CopyImage(id)) => Request::Open(id, LoadPurpose::Copy),
-                    Some(HistAct::CopyText(t)) => Request::CopyText(t),
-                    Some(HistAct::Edit(id)) => Request::Open(id, LoadPurpose::Edit),
-                    Some(HistAct::Pin(id)) => Request::Open(id, LoadPurpose::Pin),
-                    Some(HistAct::Delete(id)) => Request::Delete(id),
-                    None => return,
-                });
-            }
-        }
-    }
-
-    fn history_list(&mut self, ui: &mut egui::Ui, area: ERect, entries: &[Entry], p: &Palette) {
-        let cols = [("Date", 0.16), ("File name", 0.30), ("Window", 0.30), ("Size", 0.10), ("URL", 0.14)];
-        let widths: Vec<f32> = cols.iter().map(|(_, f)| f * area.width()).collect();
-        let header = ERect::from_min_size(area.min, vec2(area.width(), 24.0));
-        ui.painter().rect_filled(header, 0.0, p.bg2);
-        let mut x = header.min.x;
-        for ((n, _), w) in cols.iter().zip(&widths) {
-            ui.painter().text(pos2(x + 6.0, header.center().y), Align2::LEFT_CENTER, *n, theme::ui(12.5), p.text);
-            x += w;
-        }
-        ui.allocate_exact_size(vec2(area.width(), 25.0), Sense::hover());
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for e in entries {
-                let (row, resp) = ui.allocate_exact_size(vec2(area.width(), 22.0), Sense::click());
-                if resp.hovered() {
-                    ui.painter().rect_filled(row, 0.0, p.bg2);
-                }
-                let when = chrono::DateTime::from_timestamp_millis(e.created_ms).map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default();
-                let name = e.path.as_deref().and_then(|p| std::path::Path::new(p).file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let values = [when, name, e.title.clone(), widgets::dims(e.width, e.height, "×"), e.url.clone().unwrap_or_default()];
-                let mut x = row.min.x;
-                for (v, w) in values.iter().zip(&widths) {
-                    ui.painter().text(pos2(x + 6.0, row.center().y), Align2::LEFT_CENTER, truncate(ui.painter(), v, theme::ui(12.5), w - 10.0), theme::ui(12.5), p.text);
-                    x += w;
-                }
-                if resp.double_clicked() {
-                    if let Some(path) = &e.path {
-                        self.requests.push(Request::OpenPath(path.clone()));
-                    }
-                }
-                if resp.secondary_clicked() {
-                    self.open_history_menu(ui, e);
-                }
-            }
-        });
-    }
-
-    fn image_grid(&mut self, ui: &mut egui::Ui, area: ERect, entries: &[Entry], p: &Palette) {
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let size = 180.0;
-            let gap = 8.0;
-            let width = ui.available_width() - 8.0;
-            let cols = (((width + gap) / (size + gap)).floor() as usize).max(1);
-            let rows = entries.len().div_ceil(cols);
-            let (rect, _) = ui.allocate_exact_size(vec2(width, rows as f32 * (size + gap)), Sense::hover());
-            for (n, e) in entries.iter().enumerate() {
-                let tile = ERect::from_min_size(pos2(rect.min.x + (n % cols) as f32 * (size + gap), rect.min.y + (n / cols) as f32 * (size + gap)), vec2(size, size));
-                if !tile.intersects(ui.clip_rect()) {
-                    continue;
-                }
-                let r = ui.interact(tile, Id::NULL.with(("ih", e.id)), Sense::click());
-                ui.painter().rect_filled(tile, CornerRadius::same(3), p.bg1);
-                let state = self.thumbs.entry(e.id).or_insert(Thumb { tex: None, requested: false });
-                if !state.requested {
-                    state.requested = true;
-                    self.requests.push(Request::Thumbnail(e.id));
-                }
-                if let Some(tex) = state.tex {
-                    let inner = tile.shrink(4.0);
-                    let (w, h) = (e.width.max(1) as f32, e.height.max(1) as f32);
-                    let s = (inner.width() / w).min(inner.height() / h).min(1.0);
-                    ui.painter().image(tex, ERect::from_center_size(inner.center(), vec2(w * s, h * s)), ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                }
-                if r.hovered() {
-                    ui.painter().rect_stroke(tile, CornerRadius::same(3), Stroke::new(1.0, theme::ACCENT), StrokeKind::Inside);
-                }
-                if r.double_clicked() {
-                    self.requests.push(Request::Open(e.id, LoadPurpose::Edit));
-                }
-                if r.secondary_clicked() {
-                    self.open_history_menu(ui, e);
-                }
-                let size = widgets::dims(e.width, e.height, "×");
-                    let tip = if size.is_empty() { format!("{}\n{}", e.title, relative_time(e.created_ms)) } else { format!("{}\n{} · {size}", e.title, relative_time(e.created_ms)) };
-                r.on_hover_text(tip);
-            }
-        });
-        let _ = area;
     }
 
     // ---- About ----

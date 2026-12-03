@@ -698,7 +698,7 @@ pub(crate) fn text_box_response(ui: &mut egui::Ui, sx: &Sx, value: &mut String, 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn number_box(ui: &mut egui::Ui, sx: &Sx, value: &mut f64, min: f64, max: f64, step: f64, decimals: usize, enabled: bool) -> bool {
+pub(crate) fn number_box(ui: &mut egui::Ui, sx: &Sx, value: &mut f64, min: f64, max: f64, step: f64, decimals: usize, enabled: bool) -> bool {
     let (r, _) = ui.allocate_exact_size(vec2(d::NUMBER_W, d::NUMBER_H), Sense::hover());
     let p = ui.painter().clone();
     p.rect_filled(r, CornerRadius::same(4), sx.control);

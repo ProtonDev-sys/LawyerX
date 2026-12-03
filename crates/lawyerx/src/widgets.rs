@@ -1,34 +1,9 @@
-//! Shared controls: the search field and hotkey labels.
+//! Shared controls: hotkey labels and sizes.
 //! Everything here is a thin layer over egui's painter and interaction primitives, so
 //! each control looks the same in every window.
 
 use crate::theme::{self, Palette};
-use egui::{pos2, vec2, Color32, CornerRadius, Rect, Response, Sense, Stroke, StrokeKind, Ui};
-
-/// A single-line text field with an optional leading icon. Returns the edit response.
-pub fn text_field(ui: &mut Ui, p: &Palette, text: &mut String, hint: &str, icon: Option<&'static str>, width: f32) -> Response {
-    let height = 32.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    let id = ui.scope_id().with(("field", rect.min.x as i32, rect.min.y as i32));
-    let focused = ui.memory(|m| m.has_focus(id));
-    ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), p.bg1);
-    ui.painter().rect_stroke(rect, CornerRadius::same(theme::RADIUS), Stroke::new(1.0, if focused { p.accent_ink } else { p.line_strong }), StrokeKind::Inside);
-    let mut inner = rect.shrink2(vec2(10.0, 0.0));
-    if let Some(icon) = icon {
-        crate::icons::paint(ui.painter(), icon, Rect::from_center_size(pos2(inner.min.x + 8.0, rect.center().y), vec2(16.0, 16.0)), 16.0, false);
-        inner.min.x += 24.0;
-    }
-    let edit = egui::TextEdit::singleline(text)
-        .id(id)
-        .frame(egui::Frame::NONE)
-        .margin(egui::Margin::ZERO)
-        .hint_text(egui::RichText::new(hint).color(p.faint))
-        .text_color(p.text)
-        .font(theme::ui(13.0))
-        .desired_width(inner.width())
-        .align(egui::Align2::LEFT_CENTER);
-    ui.put(Rect::from_min_max(pos2(inner.min.x, rect.min.y), pos2(inner.max.x, rect.max.y)), edit)
-}
+use egui::{pos2, vec2, Color32, CornerRadius, Rect, Ui};
 
 /// Key caps for a shortcut such as `ctrl+shift+KeyS`, drawn at `right_centre`,
 /// growing leftwards. Returns the total width used.

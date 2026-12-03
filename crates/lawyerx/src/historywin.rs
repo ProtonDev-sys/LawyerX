@@ -10,6 +10,9 @@ use egui::{pos2, vec2, Align2, Color32, CornerRadius, Key, Pos2, Rect as ERect, 
 use lx_core::history::{Entry, MediaKind};
 use std::collections::BTreeSet;
 
+#[path = "historywin_images.rs"]
+mod images;
+
 /// What the window asks of its host.
 #[derive(Clone, Debug, PartialEq)]
 pub enum HistRequest {
@@ -30,6 +33,10 @@ pub enum HistRequest {
     SetTags(i64, Vec<String>),
     Rename(i64, String),
     SaveSettings,
+    /// A card's thumbnail (Image history).
+    Thumbnail(i64),
+    /// Escape with no dialog open: close the window.
+    Close,
 }
 
 /// ShareX's list columns (HistoryColumn), in display order.
@@ -65,6 +72,7 @@ const COLS: [(Col, &str, &str, bool, f32); 10] = [
 enum Modal {
     Stats(String),
     Settings { remember_search: bool, remember_window: bool },
+    ImageSettings(images::ImageSettings),
     Prompt { kind: PromptKind, ids: Vec<i64>, text: String, focus: bool },
 }
 
@@ -74,6 +82,8 @@ enum PromptKind {
     Rename,
     Delete,
     DeleteFiles,
+    /// Image history: a file that is not an image, text or video (IHW.cs:968-978).
+    OpenFile,
 }
 
 #[derive(Clone, Debug)]
@@ -123,6 +133,9 @@ pub struct HistoryWin {
     cols_menu: Option<Popup>,
     modal: Option<Modal>,
     restored: bool,
+    /// The Image history window (thumbnail cards) rather than History (the list).
+    images: bool,
+    img: images::ImgState,
 }
 
 fn file_name(e: &Entry) -> String {
@@ -208,11 +221,17 @@ impl HistoryWin {
     }
 
     pub fn title(&self) -> String {
+        let name = if self.images { "Image History" } else { "History" };
         if self.loaded {
-            format!("LawyerX - History ({} items)", group_thousands(self.filtered.len()))
+            format!("LawyerX - {name} ({} items)", group_thousands(self.filtered.len()))
         } else {
-            "LawyerX - History".into()
+            format!("LawyerX - {name}")
         }
+    }
+
+    /// The settings object of this window.
+    fn key(&self, field: &str) -> String {
+        format!("{}.{field}", if self.images { "ImageHistorySettings" } else { "HistorySettings" })
     }
 
     fn restore(&mut self, s: &crate::settings::Settings) {
@@ -242,6 +261,15 @@ impl HistoryWin {
     }
 
     fn save_layout(&mut self, s: &mut crate::settings::Settings) {
+        if self.images {
+            let d = s.app_mut();
+            d.set("ImageHistorySettings.Favorites", self.favorites);
+            if d.bool("ImageHistorySettings.RememberSearchText") {
+                d.set("ImageHistorySettings.SearchText", self.search.clone());
+            }
+            self.requests.push(HistRequest::SaveSettings);
+            return;
+        }
         let cols: Vec<serde_json::Value> = self.cols.iter().map(|(c, v, w)| serde_json::json!({ "Name": COLS.iter().find(|x| x.0 == *c).unwrap().1, "Visible": v, "Width": w.round() })).collect();
         let d = s.app_mut();
         d.set("HistorySettings.Columns", serde_json::Value::Array(cols));
@@ -312,11 +340,19 @@ impl HistoryWin {
         let sx = Sx::of(dark);
         if !self.restored {
             self.restored = true;
-            self.restore(s);
+            if self.images {
+                images::restore(self, s);
+            } else {
+                self.restore(s);
+            }
         }
         if !self.asked {
             self.asked = true;
             self.requests.push(HistRequest::LoadAll);
+        }
+        if self.images {
+            images::show(self, ui, gpu, s, &sx, dark);
+            return;
         }
         if let Some((id, bitmap)) = self.pending_preview.take() {
             if let Some((_, Some(old), _)) = self.preview.take() {
@@ -377,20 +413,28 @@ impl HistoryWin {
         p.rect_filled(bar, radius, sx.bg_panel);
         p.rect_stroke(bar, radius, Stroke::new(1.0, sx.border), StrokeKind::Inside);
         let y = bar.min.y + 8.0;
-        let search = ERect::from_min_size(pos2(bar.min.x + 8.0, y), vec2(250.0, 40.0));
+        let search = ERect::from_min_size(pos2(bar.min.x + 8.0, y), vec2(if self.images { 280.0 } else { 250.0 }, 40.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(search));
         let before = self.search.clone();
         let edit = egui::TextEdit::singleline(&mut self.search).hint_text("Search file names and tags").align(egui::Align2::LEFT_CENTER).margin(egui::Margin { left: 12, right: 38, top: 7, bottom: 7 }).font(theme::ui(13.0)).text_color(sx.text).frame(egui::Frame::NONE).min_size(search.size()).desired_width(search.width());
         p.rect_filled(search, CornerRadius::same(4), sx.control);
         p.rect_stroke(search, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
-        child.add_enabled(!self.advanced, edit);
+        let er = child.add_enabled(!self.advanced, edit);
+        if std::mem::take(&mut self.img.focus_search) {
+            er.request_focus();
+        }
         crate::icons::modern(&p, "search", ERect::from_center_size(pos2(search.max.x - 20.0, search.center().y), vec2(16.0, 16.0)), 16.0, sx.text_secondary);
-        if self.search != before && s.app_doc().bool("HistorySettings.RememberSearchText") {
-            s.app_mut().set("HistorySettings.SearchText", self.search.clone());
+        if self.search != before && s.app_doc().bool(&self.key("RememberSearchText")) {
+            let k = self.key("SearchText");
+            s.app_mut().set(&k, self.search.clone());
         }
         let mut x = search.max.x + 6.0;
         let buttons: [(&str, &str, bool); 5] = [("filter", "Advanced", self.advanced), ("star", "Favorites", self.favorites), ("bar-chart", "Stats", false), ("folder-search", "Import", false), ("settings", "Settings", false)];
         for (n, (icon, label, active)) in buttons.into_iter().enumerate() {
+            // Image history has no Advanced filters.
+            if self.images && n == 0 {
+                continue;
+            }
             let enabled = n != 3;
             let tw = p.layout_no_wrap(label.to_string(), theme::ui(13.0), Color32::WHITE).size().x;
             let r = ERect::from_min_size(pos2(x, y), vec2(20.0 + 13.0 + 8.0 + tw, 40.0));
@@ -421,6 +465,7 @@ impl HistoryWin {
                         self.save_layout(s);
                     }
                     2 => self.modal = Some(Modal::Stats(stats(&self.all))),
+                    4 if self.images => self.modal = Some(Modal::ImageSettings(self.image_settings(s))),
                     4 => {
                         let d = s.app_doc();
                         self.modal = Some(Modal::Settings { remember_search: d.bool("HistorySettings.RememberSearchText"), remember_window: d.bool("HistorySettings.RememberWindowState") });
@@ -673,12 +718,14 @@ impl HistoryWin {
         }
     }
 
-    /// The row menu (HistoryContextMenu): items hidden when they do not apply.
+    /// The item menu (HistoryContextMenu, or Image history's card menu): items hidden when they
+    /// do not apply.
     fn open_menu(&mut self, ui: &egui::Ui, at: Pos2) {
         let sel = self.selected_entries();
         if sel.is_empty() {
             return;
         }
+        let images = self.images;
         let single = sel.len() == 1;
         let first = sel[0];
         let file = first.path.clone().filter(|p| single && std::path::Path::new(p).is_file());
@@ -694,19 +741,35 @@ impl HistoryWin {
             (acts.len() - 1) as u32
         };
         let join = |v: &[String]| v.join("\r\n");
+        let item = |label: &str, shortcut: &str, action: u32| M::Item { icon: None, label: label.into(), shortcut: shortcut.into(), checked: None, enabled: true, action };
+        let grey = |icon: &'static str, label: &str| M::Item { icon: Some(icon), label: label.into(), shortcut: String::new(), checked: None, enabled: false, action: 0 };
+        let mut entries = Vec::new();
+        if images {
+            if let Some(f) = &image_file {
+                entries.push(M::Item { icon: Some("image"), label: "Open image".into(), shortcut: "Enter".into(), checked: None, enabled: true, action: add(Act::Open(f.clone())) });
+            }
+        }
         let mut open = Vec::new();
         if single && !urls.is_empty() {
-            open.push(M::Item { icon: None, label: "URL".into(), shortcut: "Enter".into(), checked: None, enabled: true, action: add(Act::Open(urls[0].clone())) });
+            open.push(item("URL", if images { "" } else { "Enter" }, add(Act::Open(urls[0].clone()))));
         }
         if let Some(f) = &file {
             if !open.is_empty() {
                 open.push(M::Sep);
             }
-            open.push(M::Item { icon: None, label: "File".into(), shortcut: "Ctrl+Enter".into(), checked: None, enabled: true, action: add(Act::Open(f.clone())) });
-            open.push(M::Item { icon: None, label: "Folder".into(), shortcut: "Shift+Enter".into(), checked: None, enabled: true, action: add(Act::Reveal(f.clone())) });
+            open.push(item("File", "Ctrl+Enter", add(Act::Open(f.clone()))));
+            open.push(item("Folder", "Shift+Enter", add(Act::Reveal(f.clone()))));
         }
+        let html: Vec<String> = urls.iter().map(|u| format!("<a href=\"{u}\">{u}</a>")).collect();
+        let html_img: Vec<String> = image_urls.iter().map(|u| format!("<img src=\"{u}\"/>")).collect();
+        let forum: Vec<String> = urls.iter().map(|u| format!("[url]{u}[/url]")).collect();
+        let forum_img: Vec<String> = image_urls.iter().map(|u| format!("[img]{u}[/img]")).collect();
+        let md: Vec<String> = sel.iter().filter_map(|e| e.url.as_ref().filter(|u| !u.trim().is_empty()).map(|u| format!("[{}]({u})", file_name(e)))).collect();
+        let md_img: Vec<String> = sel.iter().filter_map(|e| e.url.as_ref().filter(|u| has_ext(u, &IMAGE_EXTS)).map(|u| format!("![{}]({u})", file_name(e)))).collect();
+        let names: Vec<String> = paths.iter().map(|p| std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()).collect();
+        let full_names: Vec<String> = paths.iter().map(|p| std::path::Path::new(p).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()).collect();
+        let folders: Vec<String> = paths.iter().filter_map(|p| std::path::Path::new(p).parent().map(|d| d.to_string_lossy().into_owned())).collect();
         let mut copy: Vec<Vec<M>> = Vec::new();
-        let item = |label: &str, shortcut: &str, action: u32| M::Item { icon: None, label: label.into(), shortcut: shortcut.into(), checked: None, enabled: true, action };
         if !urls.is_empty() {
             copy.push(vec![item("URL", "Ctrl+C", add(Act::Copy(join(&urls))))]);
         }
@@ -723,36 +786,62 @@ impl HistoryWin {
             }
         }
         copy.push(g);
-        if !urls.is_empty() {
-            let html: Vec<String> = urls.iter().map(|u| format!("<a href=\"{u}\">{u}</a>")).collect();
-            let mut g = vec![item("HTML link", "", add(Act::Copy(join(&html))))];
-            if !image_urls.is_empty() {
-                g.push(item("HTML image", "", add(Act::Copy(join(&image_urls.iter().map(|u| format!("<img src=\"{u}\"/>")).collect::<Vec<_>>())))));
+        if images {
+            // IHW.axaml:254-300: HTML link with the path items, then the image formats.
+            let mut g = Vec::new();
+            if !urls.is_empty() {
+                g.push(item("HTML link", "", add(Act::Copy(join(&html)))));
+            }
+            if !paths.is_empty() {
+                g.push(item("File path", "", add(Act::Copy(join(&paths)))));
+                g.push(item("File name", "", add(Act::Copy(join(&names)))));
+                g.push(item("File name with extension", "", add(Act::Copy(join(&full_names)))));
+                g.push(item("Folder", "", add(Act::Copy(join(&folders)))));
             }
             copy.push(g);
-            let mut g = vec![item("Forum (BBCode) link", "", add(Act::Copy(join(&urls.iter().map(|u| format!("[url]{u}[/url]")).collect::<Vec<_>>()))))];
+            let mut g = Vec::new();
             if !image_urls.is_empty() {
-                g.push(item("Forum (BBCode) image", "", add(Act::Copy(join(&image_urls.iter().map(|u| format!("[img]{u}[/img]")).collect::<Vec<_>>())))));
+                g.push(item("HTML image", "", add(Act::Copy(join(&html_img)))));
+            }
+            if !urls.is_empty() {
+                g.push(item("Forum link", "", add(Act::Copy(join(&forum)))));
+            }
+            if !image_urls.is_empty() {
+                g.push(item("Forum image", "", add(Act::Copy(join(&forum_img)))));
+            }
+            if !urls.is_empty() {
+                g.push(item("Markdown link", "", add(Act::Copy(join(&md)))));
+            }
+            if !image_urls.is_empty() {
+                g.push(item("Markdown image", "", add(Act::Copy(join(&md_img)))));
             }
             copy.push(g);
-            let md: Vec<String> = sel.iter().filter_map(|e| e.url.as_ref().map(|u| format!("[{}]({u})", file_name(e)))).collect();
-            let mut g = vec![item("Markdown link", "", add(Act::Copy(join(&md))))];
-            if !image_urls.is_empty() {
-                let mdi: Vec<String> = sel.iter().filter_map(|e| e.url.as_ref().filter(|u| has_ext(u, &IMAGE_EXTS)).map(|u| format!("![{}]({u})", file_name(e)))).collect();
-                g.push(item("Markdown image", "", add(Act::Copy(join(&mdi)))));
+        } else {
+            if !urls.is_empty() {
+                let mut g = vec![item("HTML link", "", add(Act::Copy(join(&html))))];
+                if !image_urls.is_empty() {
+                    g.push(item("HTML image", "", add(Act::Copy(join(&html_img)))));
+                }
+                copy.push(g);
+                let mut g = vec![item("Forum (BBCode) link", "", add(Act::Copy(join(&forum))))];
+                if !image_urls.is_empty() {
+                    g.push(item("Forum (BBCode) image", "", add(Act::Copy(join(&forum_img)))));
+                }
+                copy.push(g);
+                let mut g = vec![item("Markdown link", "", add(Act::Copy(join(&md))))];
+                if !image_urls.is_empty() {
+                    g.push(item("Markdown image", "", add(Act::Copy(join(&md_img)))));
+                }
+                copy.push(g);
             }
-            copy.push(g);
-        }
-        if !paths.is_empty() {
-            let names: Vec<String> = paths.iter().map(|p| std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()).collect();
-            let full_names: Vec<String> = paths.iter().map(|p| std::path::Path::new(p).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()).collect();
-            let folders: Vec<String> = paths.iter().filter_map(|p| std::path::Path::new(p).parent().map(|d| d.to_string_lossy().into_owned())).collect();
-            copy.push(vec![
-                item("File path", "Ctrl+Shift+C", add(Act::Copy(join(&paths)))),
-                item("File name", "", add(Act::Copy(join(&names)))),
-                item("File name with extension", "", add(Act::Copy(join(&full_names)))),
-                item("Folder", "", add(Act::Copy(join(&folders)))),
-            ]);
+            if !paths.is_empty() {
+                copy.push(vec![
+                    item("File path", "Ctrl+Shift+C", add(Act::Copy(join(&paths)))),
+                    item("File name", "", add(Act::Copy(join(&names)))),
+                    item("File name with extension", "", add(Act::Copy(join(&full_names)))),
+                    item("Folder", "", add(Act::Copy(join(&folders)))),
+                ]);
+            }
         }
         let mut copy_items = Vec::new();
         for g in copy.into_iter().filter(|g| !g.is_empty()) {
@@ -761,7 +850,6 @@ impl HistoryWin {
             }
             copy_items.extend(g);
         }
-        let mut entries = Vec::new();
         if !open.is_empty() {
             entries.push(M::sub("external-link", "Open", open));
         }
@@ -769,10 +857,11 @@ impl HistoryWin {
             entries.push(M::sub("copy", "Copy", copy_items));
         }
         entries.push(M::Sep);
-        entries.push(M::item("star", if is_favorite(first) { "Unfavorite" } else { "Favorite" }, add(Act::Favorite)));
+        let favorite = if images { "Toggle favorite" } else if is_favorite(first) { "Unfavorite" } else { "Favorite" };
+        entries.push(M::item("star", favorite, add(Act::Favorite)));
         if single {
             entries.push(M::item("tag", "Edit tag...", add(Act::EditTag)));
-            entries.push(M::Item { icon: Some("edit"), label: "Edit item...".into(), shortcut: String::new(), checked: None, enabled: false, action: 0 });
+            entries.push(grey("edit", "Edit item..."));
         }
         if file.is_some() {
             entries.push(M::item("file-edit", "Rename file...", add(Act::Rename)));
@@ -781,17 +870,26 @@ impl HistoryWin {
         if !files.is_empty() {
             entries.push(M::Item { icon: Some("file-delete"), label: "Delete file and history item...".into(), shortcut: "Shift+Delete".into(), checked: None, enabled: true, action: add(Act::DeleteFiles) });
         }
-        if let Some(f) = &image_file {
+        if let Some(f) = &file {
             entries.push(M::Sep);
-            entries.push(M::item("eye", "Show image preview", add(Act::Preview)));
+            if image_file.is_some() && !images {
+                entries.push(M::item("eye", "Show image preview", add(Act::Preview)));
+            }
             entries.push(M::Item { icon: Some("upload"), label: "Upload file".into(), shortcut: "Ctrl+U".into(), checked: None, enabled: true, action: add(Act::Upload(f.clone())) });
-            entries.push(M::Item { icon: Some("image-editor"), label: "Edit image...".into(), shortcut: "Ctrl+E".into(), checked: None, enabled: true, action: add(Act::Edit(first.id)) });
-            entries.push(M::Item { icon: Some("layers"), label: "Edit in Photo editor...".into(), shortcut: String::new(), checked: None, enabled: false, action: 0 });
-            entries.push(M::Item { icon: Some("pin"), label: "Pin to screen".into(), shortcut: "Ctrl+P".into(), checked: None, enabled: true, action: add(Act::Pin(first.id)) });
-            entries.push(M::Item { icon: Some("inspect-window"), label: "Analyze image...".into(), shortcut: String::new(), checked: None, enabled: false, action: 0 });
-        } else if let Some(f) = &file {
-            entries.push(M::Sep);
-            entries.push(M::Item { icon: Some("upload"), label: "Upload file".into(), shortcut: "Ctrl+U".into(), checked: None, enabled: true, action: add(Act::Upload(f.clone())) });
+            if image_file.is_some() {
+                entries.push(M::Item { icon: Some("image-editor"), label: "Edit image...".into(), shortcut: "Ctrl+E".into(), checked: None, enabled: true, action: add(Act::Edit(first.id)) });
+                entries.push(grey("layers", "Edit in Photo editor..."));
+            }
+            if has_ext(f, &images::VIDEO_EXTS) {
+                entries.push(grey("scissors", "Trim video..."));
+            }
+            if has_ext(f, &["gif"]) {
+                entries.push(grey("scissors", "Trim animated GIF..."));
+            }
+            if image_file.is_some() {
+                entries.push(M::Item { icon: Some("pin"), label: "Pin to screen".into(), shortcut: "Ctrl+P".into(), checked: None, enabled: true, action: add(Act::Pin(first.id)) });
+                entries.push(grey("inspect-window", "Analyze image..."));
+            }
         }
         self.menu = Some((Popup::new(ui.scope_id().with("hist-menu"), at, entries), acts));
     }
@@ -901,6 +999,10 @@ impl HistoryWin {
         if f5 {
             self.reload();
         }
+        if self.menu.is_none() && self.cols_menu.is_none() && ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.requests.push(HistRequest::Close);
+            return;
+        }
         let Some(first) = self.first_selected().cloned() else { return };
         let path = first.path.clone().filter(|p| std::path::Path::new(p).is_file());
         if enter {
@@ -980,7 +1082,8 @@ impl HistoryWin {
             let (w, h): (f32, f32) = match &modal {
                 Modal::Stats(_) => (640.0, 540.0),
                 Modal::Settings { .. } => (440.0, 190.0),
-                Modal::Prompt { kind, .. } => (480.0, if matches!(kind, PromptKind::EditTag | PromptKind::Rename) { 210.0 } else { 160.0 }),
+                Modal::ImageSettings(_) => (480.0, 520.0),
+                Modal::Prompt { kind, .. } => (480.0, if matches!(kind, PromptKind::EditTag | PromptKind::Rename | PromptKind::OpenFile) { 210.0 } else { 160.0 }),
             };
             let panel = ERect::from_center_size(full.center(), vec2(w.min(full.width() - 20.0), h.min(full.height() - 20.0)));
             p.rect_filled(panel, CornerRadius::same(4), sx.bg_panel);
@@ -1026,6 +1129,42 @@ impl HistoryWin {
                         close = true;
                     }
                 }
+                Modal::ImageSettings(mut v) => {
+                    heading(&mut c, "Image history settings");
+                    let label = |c: &mut egui::Ui, t: &str| {
+                        let (r, _) = c.allocate_exact_size(vec2(170.0, 32.0), Sense::hover());
+                        c.painter().text(pos2(r.min.x, r.center().y), Align2::LEFT_CENTER, t, theme::ui(13.0), sx.text);
+                    };
+                    for (t, value, max, step) in [("Thumbnail width", &mut v.tw, 800.0, 10.0), ("Thumbnail height", &mut v.th, 800.0, 10.0)] {
+                        c.horizontal(|c| {
+                            label(c, t);
+                            crate::settingsui::number_box(c, sx, value, 32.0, max, step, 0, true);
+                        });
+                    }
+                    c.horizontal(|c| {
+                        label(c, "Thumbnail header");
+                        egui::ComboBox::from_id_salt("ih-header").width(160.0).selected_text(images::HEADERS[v.header.min(2)]).show_ui(c, |ui| {
+                            for (k, h) in images::HEADERS.iter().enumerate() {
+                                ui.selectable_value(&mut v.header, k, *h);
+                            }
+                        });
+                    });
+                    c.horizontal(|c| {
+                        label(c, "Items per batch");
+                        crate::settingsui::number_box(c, sx, &mut v.batch, 0.0, 100000.0, 50.0, 0, true);
+                    });
+                    images::toggle(&mut c, sx, "Load the next batch near the end", &mut v.auto_load);
+                    images::toggle(&mut c, sx, "Hide missing files", &mut v.filter_missing);
+                    images::toggle(&mut c, sx, "Show image and video files only", &mut v.image_only);
+                    images::toggle(&mut c, sx, "Remember search text", &mut v.remember_search);
+                    images::toggle(&mut c, sx, "Remember window size and position", &mut v.remember_window);
+                    let done = footer(&mut c, &["Done"]).is_some();
+                    if done {
+                        self.apply_image_settings(&v, s);
+                        close = true;
+                    }
+                    next = Some(Modal::ImageSettings(v));
+                }
                 Modal::Prompt { kind, ids, mut text, focus } => {
                     let count = ids.len();
                     let what = |one: &str, many: &str| if count == 1 { one.to_string() } else { format!("these {} {many}", group_thousands(count)) };
@@ -1034,6 +1173,9 @@ impl HistoryWin {
                         PromptKind::Rename => ("Rename file", "Enter a new file name.".to_string(), "Rename"),
                         PromptKind::Delete => ("Delete history items?", format!("Do you really want to delete {}? This action cannot be undone.", what("this item", "items")), "Delete"),
                         PromptKind::DeleteFiles => ("Delete files?", format!("Do you really want to delete {}? This action cannot be undone.", what("this file", "files")), "Delete"),
+                        PromptKind::OpenFile => ("Open file?", format!("Would you like to open this file?
+
+{text}"), "Open"),
                     };
                     heading(&mut c, title);
                     c.label(egui::RichText::new(message).font(theme::ui(13.0)).color(sx.text));
@@ -1085,6 +1227,7 @@ impl HistoryWin {
                 self.all.retain(|e| !ids.contains(&e.id));
                 self.filter_key = None;
             }
+            PromptKind::OpenFile => self.requests.push(HistRequest::OpenPath(text.to_string())),
             PromptKind::DeleteFiles => {
                 let files: Vec<(i64, String)> = self.all.iter().filter(|e| ids.contains(&e.id)).filter_map(|e| e.path.clone().map(|p| (e.id, p))).collect();
                 self.requests.push(HistRequest::DeleteFiles(files));

@@ -839,3 +839,71 @@ fn shots_history_window() {
     }
     rig.save("history-menu.png");
 }
+
+/// ShareX's Image history window: thumbnail cards, a favorite, a video, a selection, the menu
+/// and the settings dialog.
+#[test]
+#[ignore]
+fn shots_image_history_window() {
+    use crate::historywin::{HistRequest, HistoryWin};
+    let Some(mut rig) = Rig::new(1100.0, 720.0, true) else { return };
+    let mut s = settings();
+    let mut w = HistoryWin::new_images();
+    let now = 1_764_800_000_000i64;
+    let items: Vec<Entry> = (0..60)
+        .map(|i| Entry {
+            id: 200 - i,
+            created_ms: now - i * 3_600_000,
+            kind: if i % 7 == 3 { MediaKind::Video } else { MediaKind::Image },
+            path: Some(if i % 7 == 3 { format!(r"C:\Users\me\Videos\LawyerX\Recording_{i:02}.mp4") } else { format!(r"C:\Users\me\Documents\LawyerX\Screenshots\2026-12\Code_{i:02}.png") }),
+            width: 1920,
+            height: 1080,
+            bytes: 123_456,
+            app: "Code.exe".into(),
+            title: format!("Window {i}"),
+            text: String::new(),
+            url: None,
+            tags: if i % 5 == 1 { vec!["Favorite".into()] } else { vec![] },
+            pinned: false,
+        })
+        .collect();
+    w.set_items(items);
+    let feed = |w: &mut HistoryWin| {
+        let ids: Vec<i64> = w.requests.drain(..).filter_map(|r| if let HistRequest::Thumbnail(id) = r { Some(id) } else { None }).collect();
+        for id in ids {
+            // Leave one card loading.
+            if id == 196 {
+                continue;
+            }
+            let shade = (id * 37 % 200) as u8;
+            w.set_thumbnail(id, Some(fake_window(480, 270, [shade, 0x60, 0xC0 - shade / 2, 255])));
+        }
+    };
+    for _ in 0..4 {
+        rig.frame(vec![], |ui, gpu| w.show(ui, gpu, &mut s, true));
+        feed(&mut w);
+    }
+    // Select a card with a press (and keep the pointer down so it does not open).
+    let at = pos2(400.0, 200.0);
+    let press = |down| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: down, modifiers: egui::Modifiers::NONE };
+    for events in [vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![]] {
+        rig.frame(events, |ui, gpu| w.show(ui, gpu, &mut s, true));
+        feed(&mut w);
+    }
+    rig.save("image-history.png");
+    assert!(!w.requests.iter().any(|r| matches!(r, HistRequest::OpenPath(_))));
+    let right = |down| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: down, modifiers: egui::Modifiers::NONE };
+    for events in [vec![press(false), egui::Event::PointerMoved(at)], vec![right(true)], vec![right(false)], vec![], vec![]] {
+        rig.frame(events, |ui, gpu| w.show(ui, gpu, &mut s, true));
+        feed(&mut w);
+    }
+    rig.save("image-history-menu.png");
+    let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    rig.frame(vec![esc], |ui, gpu| w.show(ui, gpu, &mut s, true));
+    w.open_settings(&s);
+    for events in [vec![], vec![], vec![]] {
+        rig.frame(events, |ui, gpu| w.show(ui, gpu, &mut s, true));
+        feed(&mut w);
+    }
+    rig.save("image-history-settings.png");
+}

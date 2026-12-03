@@ -2354,6 +2354,13 @@ impl App {
                         self.dialogs.history_title = title;
                     }
                 }
+                if d == Dialog::ImageHistory {
+                    let title = self.dialogs.imagehistorywin.title();
+                    if self.dialogs.image_history_title != title {
+                        win.window.set_title(&title);
+                        self.dialogs.image_history_title = title;
+                    }
+                }
                 out
             }
             WinKind::Palette => {
