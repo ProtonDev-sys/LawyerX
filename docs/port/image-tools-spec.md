@@ -62,7 +62,8 @@ at least 40 high and stretched to their grid column; CheckBox and RadioButton te
 text in a `TextBlock FontWeight="Normal"`. A TextBlock without its own weight is SemiBold (`CS:74-79`).
 
 List boxes (`IC.axaml:49-69` and the same block in Resizer, Converter, Thumbnailer, Watermark):
-`SelectionMode="Multiple"` (click toggles, as Avalonia's Multiple mode), an item template of an `Image` icon (13, list
+`SelectionMode="Multiple"` (Avalonia's rules: a click selects that row only, Ctrl+click adds or removes a row,
+Shift+click selects the range from the last row clicked; `SelectedItem` is the first selected), an item template of an `Image` icon (13, list
 icon `Text.Secondary`, `CS:702-704`) then the full path, trimmed, 10 apart, margin 4,3. Selected rows: accent gradient
 fill, `Accent.Foreground` text and icon (`CS:714-730`). The Combiner's row text is Normal weight; the others inherit
 SemiBold.

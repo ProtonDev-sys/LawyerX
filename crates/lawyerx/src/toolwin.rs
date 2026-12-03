@@ -634,12 +634,16 @@ pub fn message(ui: &egui::Ui, sx: &Sx, at: Pos2, w: f32, text: &str) -> f32 {
 
 // ---- the image list ----
 
-/// The list of images (a ListBox with `SelectionMode="Multiple"`): a click toggles a row.
+/// The list of images (a ListBox with `SelectionMode="Multiple"`, Avalonia's rules): a click
+/// selects one row, Ctrl+click adds or removes a row, Shift+click selects the range from the
+/// last row clicked.
 #[derive(Default)]
 pub struct ImageList {
     pub items: Vec<PathBuf>,
     /// Selected rows, in the order they were selected; the first is `SelectedItem`.
     pub selected: Vec<usize>,
+    /// The row Shift+click ranges from.
+    anchor: Option<usize>,
 }
 
 /// Fluent ListBoxItem padding 12,9,12,12 around the template's 4,3 margin and a 17 px line.
@@ -672,11 +676,31 @@ impl ImageList {
             }
         }
         self.selected.clear();
+        self.anchor = None;
     }
 
     /// Selects one row only (the item ShareX sets as SelectedItem).
     pub fn select_only(&mut self, i: Option<usize>) {
         self.selected = i.filter(|i| *i < self.items.len()).into_iter().collect();
+        self.anchor = self.selected.first().copied();
+    }
+
+    /// A click on row `i` with these modifiers (Avalonia's SelectingItemsControl).
+    pub fn click(&mut self, i: usize, ctrl: bool, shift: bool) {
+        if shift {
+            let a = self.anchor.filter(|a| *a < self.items.len()).unwrap_or(i);
+            self.selected = if a <= i { (a..=i).collect() } else { (i..=a).rev().collect() };
+        } else if ctrl {
+            if self.selected.contains(&i) {
+                self.selected.retain(|s| *s != i);
+            } else {
+                self.selected.push(i);
+            }
+            self.anchor = Some(i);
+        } else {
+            self.selected = vec![i];
+            self.anchor = Some(i);
+        }
     }
 
     /// Moves the selected item by `by` (-1 up, 1 down), keeping it selected.
@@ -726,11 +750,8 @@ impl ImageList {
                 let tw = row.max.x - 12.0 - 4.0 - (x + 13.0 + 10.0);
                 p.text(pos2(x + 13.0 + 10.0, cy), Align2::LEFT_CENTER, crate::mainwin::truncate(p, &text, f.clone(), tw.max(1.0)), f, ink);
                 if resp.clicked() {
-                    if on {
-                        self.selected.retain(|s| *s != i);
-                    } else {
-                        self.selected.push(i);
-                    }
+                    let m = ui.input(|i| i.modifiers);
+                    self.click(i, m.command || m.ctrl, m.shift);
                     changed = true;
                 }
             }
@@ -898,7 +919,18 @@ mod tests {
 
     #[test]
     fn the_list_removes_and_moves_like_sharex() {
-        let mut l = ImageList { items: ["a", "b", "c", "d"].iter().map(PathBuf::from).collect(), selected: vec![] };
+        let mut l = ImageList { items: ["a", "b", "c", "d"].iter().map(PathBuf::from).collect(), ..Default::default() };
+        // A click selects one row; Ctrl adds; Shift ranges from the last click.
+        l.click(1, false, false);
+        l.click(3, false, false);
+        assert_eq!(l.selected, vec![3]);
+        l.click(0, true, false);
+        assert_eq!(l.selected, vec![3, 0]);
+        l.click(2, false, true);
+        assert_eq!(l.selected, vec![0, 1, 2]);
+        l.click(3, true, false);
+        l.click(3, true, false);
+        assert_eq!(l.selected, vec![0, 1, 2]);
         l.selected = vec![2, 0];
         assert_eq!(l.selected_item(), Some(2));
         assert!(l.move_selected(-1));

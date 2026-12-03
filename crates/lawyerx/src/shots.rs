@@ -1218,3 +1218,50 @@ fn shots_image_comparer() {
     rig.save("image-comparer-diff.png");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The converter's JPEG options with the background colour picker open.
+#[test]
+#[ignore]
+fn shots_image_converter_jpeg() {
+    use crate::toolwin::Tool;
+    let d = Dialog::Tool(Tool::ImageConverter);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    dl.tools.converter.opts.format = lx_core::imagetools::convert::Format::Jpeg;
+    for events in [vec![], vec![]].into_iter().chain(click(pos2(600.0, 250.0))).chain([vec![]]) {
+        rig.frame(events, |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    rig.save("image-converter-jpeg.png");
+}
+
+/// Real clicks: Browse asks for a picker, and a click on a row selects only that row.
+#[test]
+fn tool_windows_answer_clicks() {
+    use crate::toolwin::{Pick, Tool};
+    let d = Dialog::Tool(Tool::ImageSplitter);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut dl = Dialogs::new();
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    for events in click(pos2(620.0, 49.0)) {
+        rig.frame(events, |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    assert!(dl.requests.iter().any(|r| matches!(r, crate::mainwin::Request::ToolPick { tool: Tool::ImageSplitter, slot: 0, pick: Pick::Images { many: false, .. } })), "{:?}", dl.requests.len());
+
+    let d = Dialog::Tool(Tool::ImageResizer);
+    let (w, h) = dialogs::size(d);
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut dl = Dialogs::new();
+    let dir = tool_dir("clicks");
+    dl.tools.picked(Tool::ImageResizer, 0, vec![tool_image(&dir, "a.png", 20, 20), tool_image(&dir, "b.png", 20, 20)]);
+    assert_eq!(dl.tools.resizer.list.selected, vec![0]);
+    rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    for events in click(pos2(150.0, 78.0 + crate::toolwin::ROW_H * 1.5)) {
+        rig.frame(events, |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
+    }
+    assert_eq!(dl.tools.resizer.list.selected, vec![1]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
