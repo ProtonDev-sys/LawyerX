@@ -1,0 +1,125 @@
+//! ShareX's utility tool windows (ShareX.Tools): each is a dialog window
+//! (`Dialog::Tool(Tool)`), drawn by its own module and kept here so the shared dialog code
+//! needs one line per hook. Spec: docs/port/utility-tools-spec.md.
+
+use crate::commands::Dialog;
+use crate::mainwin::Request;
+use crate::settings::Settings;
+use std::path::PathBuf;
+
+/// The tool windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tool {
+    HashChecker,
+}
+
+impl Tool {
+    /// The window title (ShareX's, with LawyerX's name).
+    pub fn title(self) -> &'static str {
+        match self {
+            Tool::HashChecker => "LawyerX - Hash Checker",
+        }
+    }
+
+    /// Size in points when it opens.
+    pub fn size(self) -> (f32, f32) {
+        match self {
+            Tool::HashChecker => (700.0, crate::hashcheck::height(false)),
+        }
+    }
+
+    /// The smallest size it can be made.
+    pub fn min_size(self) -> (f32, f32) {
+        match self {
+            Tool::HashChecker => (700.0, crate::hashcheck::height(false)),
+        }
+    }
+}
+
+/// What a tool asks the system file dialogs for.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq)]
+pub enum PickKind {
+    Open,
+    Folder,
+    /// Save as: the file name offered and the default extension.
+    Save { name: String, ext: String },
+}
+
+/// A file or folder for a tool window; the answer comes back through `Tools::picked`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pick {
+    pub tool: Tool,
+    /// Which of the window's fields the answer is for.
+    pub slot: u32,
+    pub title: String,
+    pub kind: PickKind,
+    /// (name, pattern) pairs such as ("All files", "*.*").
+    pub filters: Vec<(String, String)>,
+    pub start: Option<PathBuf>,
+}
+
+impl Pick {
+    /// Shows the system dialog over `owner`; blocks until it is answered.
+    pub fn run(&self, owner: isize) -> Option<PathBuf> {
+        use lx_platform::os::{tools, wins};
+        let filters: Vec<(&str, &str)> = self.filters.iter().map(|(n, p)| (n.as_str(), p.as_str())).collect();
+        match &self.kind {
+            PickKind::Open => tools::pick_file_in(owner, &self.title, &filters, self.start.as_deref()),
+            PickKind::Folder => wins::pick_folder(owner, &self.title, self.start.as_deref()),
+            PickKind::Save { name, ext } => wins::save_file(owner, &self.title, name, self.start.as_deref(), &filters, 0, ext),
+        }
+    }
+}
+
+/// What a tool window asks of the app this frame.
+#[derive(Default)]
+pub struct Out {
+    pub requests: Vec<Request>,
+}
+
+impl Out {
+    pub fn pick(&mut self, p: Pick) {
+        self.requests.push(Request::Pick(p));
+    }
+
+    /// The window's content height changed (SizeToContent="Height").
+    pub fn fit(&mut self, tool: Tool, height: f32) {
+        self.requests.push(Request::FitDialog(Dialog::Tool(tool), height));
+    }
+
+    #[allow(dead_code)]
+    pub fn push(&mut self, r: Request) {
+        self.requests.push(r);
+    }
+}
+
+/// The state of every tool window; a window's state is dropped when it closes.
+#[derive(Default)]
+pub struct Tools {
+    hash: crate::hashcheck::HashWin,
+}
+
+impl Tools {
+    pub fn show(&mut self, tool: Tool, ui: &mut egui::Ui, _s: &mut Settings, dark: bool, requests: &mut Vec<Request>) {
+        let mut out = Out::default();
+        match tool {
+            Tool::HashChecker => self.hash.show(ui, dark, &mut out),
+        }
+        requests.append(&mut out.requests);
+    }
+
+    /// A tool window closed: the next one starts afresh, as ShareX makes a new window each time.
+    pub fn closed(&mut self, tool: Tool) {
+        match tool {
+            Tool::HashChecker => self.hash = Default::default(),
+        }
+    }
+
+    /// The answer to a `Pick`.
+    pub fn picked(&mut self, tool: Tool, slot: u32, path: PathBuf) {
+        match tool {
+            Tool::HashChecker => self.hash.picked(slot, path),
+        }
+    }
+}

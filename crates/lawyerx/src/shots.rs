@@ -947,3 +947,19 @@ fn shots_about_window() {
     }
     rig.save("about-clicker.png");
 }
+
+/// ShareX's Hash checker: a match, two files that differ, and a check under way.
+#[test]
+#[ignore]
+fn shots_hash_checker() {
+    for (name, compare, working, dark) in [("hash-checker.png", false, false, true), ("hash-checker-compare.png", true, false, true), ("hash-checker-working.png", false, true, true), ("hash-checker-light.png", true, false, false)] {
+        let h = crate::hashcheck::height(compare);
+        let Some(mut rig) = Rig::new(700.0, h, dark) else { return };
+        let mut w = crate::hashcheck::HashWin::sample(compare, working);
+        let mut out = crate::tools::Out::default();
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| w.show(ui, dark, &mut out));
+        }
+        rig.save(name);
+    }
+}

@@ -3161,7 +3161,7 @@ impl App {
         }
         self.dialogs.hotkey_errors = self.hotkey_errors.clone();
         let (w, h) = dialogs::size(d);
-        if let Some(id) = self.open_app_window(el, WinKind::Dialog(d), dialogs::title(d), (w, h), (w * 0.75, h * 0.75)) {
+        if let Some(id) = self.open_app_window(el, WinKind::Dialog(d), dialogs::title(d), (w, h), dialogs::min_size(d)) {
             self.show_new(id);
         }
     }
@@ -3242,6 +3242,22 @@ impl App {
                 R::CloseDialog(d) => {
                     if let Some(id) = self.dialog_window(d) {
                         self.close_window(id);
+                    }
+                }
+                R::Pick(pick) => {
+                    let owner = self.dialog_window(Dialog::Tool(pick.tool)).and_then(|id| self.wins.get(&id)).map(|w| hwnd_of(&w.window).0 as isize).unwrap_or(0);
+                    if let Some(path) = pick.run(owner) {
+                        self.dialogs.tools.picked(pick.tool, pick.slot, path);
+                        self.redraw_dialogs();
+                    }
+                }
+                R::FitDialog(d, height) => {
+                    if let Some(w) = self.dialog_window(d).and_then(|id| self.wins.get(&id)) {
+                        let scale = w.window.scale_factor();
+                        let width = w.window.inner_size().width;
+                        let (mw, mh) = dialogs::min_size(d);
+                        w.window.set_min_inner_size(Some(PhysicalSize::new((mw as f64 * scale) as u32, ((mh.min(height)) as f64 * scale) as u32)));
+                        let _ = w.window.request_inner_size(PhysicalSize::new(width, (height as f64 * scale) as u32));
                     }
                 }
                 R::SetAutostart(on) => {

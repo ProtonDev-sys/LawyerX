@@ -71,6 +71,10 @@ pub enum Request {
     WorkflowsReplaced,
     /// Close this dialog window (Escape in Hotkey settings, as ShareX).
     CloseDialog(crate::commands::Dialog),
+    /// A tool window asks for a file or folder (answered through `Tools::picked`).
+    Pick(crate::tools::Pick),
+    /// Make this dialog window this many points high (ShareX's SizeToContent="Height").
+    FitDialog(crate::commands::Dialog, f32),
 }
 
 /// What the main window's title bar and edges ask of its window.

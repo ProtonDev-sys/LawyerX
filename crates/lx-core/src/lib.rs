@@ -14,6 +14,7 @@ pub mod yuv;
 pub mod encode;
 pub mod geom;
 pub mod gifenc;
+pub mod hash;
 pub mod history;
 pub mod ocr;
 pub mod redact;

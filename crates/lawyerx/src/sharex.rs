@@ -267,7 +267,7 @@ pub(crate) mod tests {
                 {"HotkeyInfo":{"Hotkey":"PrintScreen, Shift, Control","Win":false},"TaskSettings":{"Job":"ScreenRecorderGIF"}},
                 {"HotkeyInfo":{"Hotkey":"T, Control, Alt","Win":false},"TaskSettings":{"Description":"Grab text","Job":"OCR"}},
                 {"HotkeyInfo":{"Hotkey":"R, Control, Shift","Win":false},"TaskSettings":{"Description":"Region, pin it","Job":"RectangleRegion","UseDefaultAfterCaptureJob":false,"AfterCaptureJob":"PinToScreen"}},
-                {"HotkeyInfo":{"Hotkey":"H, Control, Shift","Win":false},"TaskSettings":{"Job":"HashCheck"}},
+                {"HotkeyInfo":{"Hotkey":"H, Control, Shift","Win":false},"TaskSettings":{"Job":"ToggleActionsToolbar"}},
                 {"HotkeyInfo":{"Hotkey":"None","Win":false},"TaskSettings":{"Job":"ScrollingCapture"}}
             ],"ApplicationVersion":"17.0.0"}"#,
         )
@@ -308,7 +308,7 @@ pub(crate) mod tests {
         assert!(pin.custom() && steps.pin && !steps.copy_image);
         assert!(!row("Grab text").custom(), "a row on the defaults stays on them");
         // A ShareX task LawyerX cannot run yet comes over too, greyed out.
-        assert!(!by_label("Hash checker").usable() && by_label("Hash checker").selected);
+        assert!(!by_label("Toggle actions toolbar").usable() && by_label("Toggle actions toolbar").selected);
         assert_eq!(by_label("Start/Stop scrolling capture").keys, "", "no keys set in ShareX");
         assert_eq!(found.uploaders.len(), 1);
 
@@ -322,7 +322,7 @@ pub(crate) mod tests {
         assert_eq!(s.workflows.last(), Some(&mine), "the user's own workflow stays, after ShareX's rows");
         s.workflows.pop();
         let jobs: Vec<Job> = s.workflows.iter().map(|w| w.job).collect();
-        assert_eq!(jobs, [Job::RectangleRegion, Job::PrintScreen, Job::ActiveWindow, Job::ScreenRecorder, Job::ScreenRecorderGIF, Job::OCR, Job::RectangleRegion, Job::HashCheck, Job::ScrollingCapture, Job::CommandPalette]);
+        assert_eq!(jobs, [Job::RectangleRegion, Job::PrintScreen, Job::ActiveWindow, Job::ScreenRecorder, Job::ScreenRecorderGIF, Job::OCR, Job::RectangleRegion, Job::ToggleActionsToolbar, Job::ScrollingCapture, Job::CommandPalette]);
         assert_eq!(s.workflows[0].hotkey, "shift+super+KeyD");
         assert_eq!(Action::Region.hotkey(&s), "shift+super+KeyD");
         assert_eq!(Action::ActiveWindow.hotkey(&s), "alt+PrintScreen");

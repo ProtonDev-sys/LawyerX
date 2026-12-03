@@ -6,6 +6,7 @@
 use crate::app::Action;
 use crate::menus::Entry;
 use crate::settings::Settings;
+use crate::tools::Tool;
 use lx_platform::{MonitorInfo, WindowInfo};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -21,6 +22,8 @@ pub enum Dialog {
     DebugLog,
     /// Bring hotkeys, settings, uploaders and history over from ShareX.
     ImportShareX,
+    /// One of ShareX's utility tool windows (tools.rs).
+    Tool(crate::tools::Tool),
 }
 
 /// A flag in "After capture tasks" or "After upload tasks" (ShareX's flag name), or Capture >
@@ -253,7 +256,7 @@ impl Builder {
             ]),
             ("Data & text", vec![
                 Self::soon("robot", "Analyze image..."),
-                Self::soon("hash", "Hash checker..."),
+                self.item("hash", "Hash checker...", Cmd::Dialog(Dialog::Tool(Tool::HashChecker))),
                 Self::soon("folder-tree", "Index folder..."),
                 Self::soon("tag", "Metadata..."),
                 self.item("text-recognition", "OCR...", Cmd::OcrRegion),

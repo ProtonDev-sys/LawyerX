@@ -16,6 +16,7 @@ mod bind;
 mod colors;
 mod commands;
 mod debuglog;
+mod hashcheck;
 mod dialogs;
 mod editor;
 mod gfx;
@@ -44,6 +45,8 @@ mod sx;
 mod shots;
 mod theme;
 mod toast;
+mod tools;
+mod toolui;
 mod widgets;
 
 use std::time::Instant;

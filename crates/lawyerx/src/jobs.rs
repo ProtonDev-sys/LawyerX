@@ -176,6 +176,7 @@ impl Job {
             Job::OpenScreenshotsFolder => Cmd::ScreenshotsFolder,
             Job::OpenHistory => Cmd::Dialog(Dialog::History),
             Job::OpenImageHistory => Cmd::Dialog(Dialog::ImageHistory),
+            Job::HashCheck => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::HashChecker)),
             Job::ExitShareX => Cmd::Exit,
             _ => return None,
         })
@@ -549,7 +550,7 @@ mod tests {
         assert_eq!(Job::ScreenRecorder.run(true), Some(Run::Action(Action::Record)));
         assert_eq!(Job::OCR.run(false), Some(Run::Capture(CaptureKind::Ocr)));
         assert_eq!(Job::OpenHistory.run(false), Some(Run::Cmd(Cmd::Dialog(Dialog::History))));
-        assert_eq!(Job::HashCheck.run(false), None);
+        assert_eq!(Job::ToggleActionsToolbar.run(false), None);
         assert!(!Job::None.supported());
     }
 }

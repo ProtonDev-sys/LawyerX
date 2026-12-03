@@ -3,6 +3,7 @@
 pub mod capture;
 pub mod clipboard;
 pub mod dragdrop;
+pub mod tools;
 pub mod gfx;
 pub mod image;
 pub mod install;
