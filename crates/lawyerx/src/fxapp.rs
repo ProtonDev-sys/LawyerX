@@ -289,6 +289,12 @@ impl App {
     /// (Continue and Cancel both go on: ShareX never reads `Accepted`).
     pub(super) fn effects_closed(&mut self) {
         let Some(m) = self.dialogs.fx.finished.take() else { return };
+        // Its child windows go with it (they are owned by it).
+        for d in [FxDialog::Packager, FxDialog::Confirm] {
+            if let Some(id) = self.dialog_window(Dialog::Effects(d)) {
+                self.close_window(id);
+            }
+        }
         self.fx_store(m.row, &m.presets, m.preset);
         // An editor-mode capture goes on (Continue and Cancel alike).
         if let Some(p) = self.fx.pending.take() {

@@ -432,6 +432,8 @@ fn transparent_pixels_are_transparent_black_after_an_effect() {
     assert_eq!((big.width(), big.height()), (5, 5));
     let px = run(&fx(Kind::Pixelate, &[("Size", Val::Num(600_000_000.0)), ("BorderSize", Val::Num(1.0))]), gradient_img(8, 8));
     assert_eq!(px.width(), 8);
+    let both = run(&fx(Kind::Pixelate, &[("Size", Val::Num(600_000_000.0)), ("BorderSize", Val::Num(1e9))]), gradient_img(8, 8));
+    assert_eq!(both.width(), 8);
     assert!(Font::parse("Arial, 12€").is_none(), "no panic on odd text");
 }
 

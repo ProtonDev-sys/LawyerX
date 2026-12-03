@@ -2091,6 +2091,8 @@ impl App {
             }
             Delayed::Live(rect, row) => {
                 self.active_workflow = row;
+                // A transparent region capture counts as a region capture.
+                self.fx.region_next = true;
                 self.capture_direct(Some(rect));
                 self.active_workflow = None;
             }

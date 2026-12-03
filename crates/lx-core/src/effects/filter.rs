@@ -568,8 +568,8 @@ pub fn pixelate(mut b: Bitmap, size: i32, border: i32, bc: &Color) -> Bitmap {
     if border > 0 && bc.a > 0 {
         // A size x size tile with a stroked square (DrawRectangleProper), repeated from (0, 0).
         // Only the part that can show is made (a tile larger than the image).
-        let tile_n = size.min(w.max(b.height() as usize) + border as usize + 1);
-        let mut tile = ts::Pixmap::new(tile_n as u32, tile_n as u32).unwrap();
+        let tile_n = size.min(w.max(b.height() as usize) + 1);
+        let Some(mut tile) = ts::Pixmap::new(tile_n as u32, tile_n as u32) else { return b };
         let bw = border as f32;
         let inset = bw / 2.0;
         if let Some(r) = ts::Rect::from_xywh(inset, inset, (size as f32 - bw).max(0.0), (size as f32 - bw).max(0.0)) {

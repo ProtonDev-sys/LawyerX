@@ -983,17 +983,105 @@ impl Fx {
     pub fn closed(&mut self, d: FxDialog) {
         match d {
             FxDialog::Main => {
+                // The app closes the child windows with it.
                 self.finished = self.main.take();
                 self.shown_title.clear();
-                if self.packager.is_some() {
-                    self.requests.push(FxRequest::Close(FxDialog::Packager));
-                }
-                if self.confirm.is_some() {
-                    self.requests.push(FxRequest::Close(FxDialog::Confirm));
-                }
+                self.packager = None;
+                self.confirm = None;
             }
             FxDialog::Packager => self.packager = None,
             FxDialog::Confirm => self.confirm = None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lx_core::effects::{Effect, Kind};
+
+    fn names(w: &FxMain) -> Vec<Kind> {
+        w.effects().iter().filter_map(|e| e.kind).collect()
+    }
+
+    #[test]
+    fn preset_and_effect_commands_follow_sharex() {
+        let mut w = FxMain::new(None, vec![Preset::sharex_default()], 5, Mode::Presets, String::new(), true);
+        assert_eq!((w.preset, w.effect), (0, Some(0)), "index clamped, first effect selected");
+        // AddEffect goes after the selected effect and is selected.
+        w.add_effect(Effect::new(Kind::Blur, 0));
+        assert_eq!(names(&w), [Kind::Canvas, Kind::Blur, Kind::TextWatermark]);
+        assert_eq!(w.effect, Some(1));
+        w.duplicate_effect();
+        assert_eq!(names(&w), [Kind::Canvas, Kind::Blur, Kind::Blur, Kind::TextWatermark]);
+        w.move_effect(1);
+        assert_eq!((names(&w)[3], w.effect), (Kind::Blur, Some(3)));
+        w.move_effect(1);
+        assert_eq!(w.effect, Some(3), "already last");
+        // Remove selects the one now at that index, or the last.
+        w.remove_effect();
+        assert_eq!((names(&w).len(), w.effect), (3, Some(2)));
+        w.clear_effects();
+        assert_eq!((names(&w).len(), w.effect), (0, None));
+        // Presets: new, duplicate, move; removing the last one leaves a new empty one.
+        w.new_preset();
+        assert_eq!((w.presets.len(), w.preset), (2, 1));
+        w.duplicate_preset();
+        assert_eq!((w.presets.len(), w.preset), (3, 2));
+        w.move_preset(-1);
+        assert_eq!(w.preset, 1);
+        for _ in 0..3 {
+            w.remove_preset();
+        }
+        assert_eq!((w.presets.len(), w.preset), (1, 0));
+        // Packaging needs a name.
+        w.package_preset();
+        assert_eq!(w.error, "Enter a preset name before creating a package.");
+        w.presets[0].name = "Neon".into();
+        w.package_preset();
+        assert!(w.package.is_some() && matches!(w.requests.last(), Some(FxRequest::Open(FxDialog::Packager))));
+    }
+
+    #[test]
+    fn import_adds_a_preset_with_effects_only() {
+        let mut w = FxMain::new(None, vec![], 0, Mode::Presets, String::new(), true);
+        assert_eq!(w.presets.len(), 1, "an empty list gets one preset");
+        let folder = std::path::Path::new(r"C:\fx");
+        w.import(r#"{"Name":"Empty","Effects":[]}"#, folder);
+        assert_eq!(w.presets.len(), 1);
+        w.import(r#"{"Name":"Img","Effects":[{"$type":"ShareX.ImageEffectsLib.DrawImage, ShareX.ImageEffectsLib","ImageLocation":"D:\\elsewhere\\a.png"},{"$type":"ShareX.ImageEffectsLib.DrawImage, ShareX.ImageEffectsLib","ImageLocation":"C:\\fx\\Img\\b.png"}]}"#, folder);
+        assert_eq!((w.presets.len(), w.preset), (2, 1), "{}", w.error);
+        assert_eq!(w.effects()[0].text("ImageLocation"), "", "outside the effects folder: cleared");
+        assert_eq!(w.effects()[1].text("ImageLocation"), r"C:\fx\Img\b.png");
+    }
+
+    #[test]
+    fn the_task_the_hotkey_and_the_menus_are_wired() {
+        use crate::tasksettings::{TaskDoc, TaskView, AFTER_CAPTURE};
+        let mut doc = TaskDoc::default();
+        let v = TaskView::of(&doc);
+        assert!(!v.image_effects && !v.effects_window && !v.effects_region_only && !v.effects_random);
+        doc.set_flag("AfterCaptureJob", AFTER_CAPTURE, "AddImageEffects", true);
+        doc.set("ImageSettings.ShowImageEffectsWindowAfterCapture", true);
+        doc.set("ImageSettings.ImageEffectOnlyRegionCapture", true);
+        doc.set("ImageSettings.UseRandomImageEffect", true);
+        let v = TaskView::of(&doc);
+        assert!(v.image_effects && v.effects_window && v.effects_region_only && v.effects_random);
+        assert!(crate::tasksettings::honoured("ImageSettings.ImageEffectPresets"));
+        assert_eq!(crate::jobs::Job::ImageEffects.run(false), Some(crate::jobs::Run::Cmd(crate::commands::Cmd::Effects(FxCmd::Tool))));
+        assert_eq!(crate::app::command::parse("--image-effect"), Some(crate::app::command::IMAGE_EFFECT));
+        assert!(crate::app::command::takes_path(crate::app::command::IMAGE_EFFECT));
+        // After capture tasks: "Add image effects" is live, followed by the preset submenu.
+        let s = crate::settings::Settings::default();
+        let mut b = crate::commands::Builder::default();
+        let entries = b.after_capture(&s);
+        let i = entries.iter().position(|e| matches!(e, MenuEntry::Item { label, enabled: true, .. } if label == "Add image effects")).expect("live");
+        match &entries[i + 1] {
+            MenuEntry::Sub { label, entries, .. } => {
+                assert_eq!(label, "Image effect preset");
+                assert!(matches!(&entries[0], MenuEntry::Item { label, checked: Some(true), .. } if label == "Name"), "ShareX's default preset, selected");
+            }
+            _ => panic!("no preset submenu"),
         }
     }
 }
