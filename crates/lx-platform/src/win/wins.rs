@@ -953,3 +953,60 @@ pub fn make_tool_window(hwnd: isize, hide_from_capture: bool) {
         }
     }
 }
+
+/// NativeMethods.SearchWindow: a top-level window with exactly this title, else a visible
+/// one whose title contains it (any case). Minimised windows count.
+pub fn search_window(title: &str) -> Option<u64> {
+    if title.is_empty() {
+        return None;
+    }
+    let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let exact = unsafe { FindWindowW(windows::core::PCWSTR::null(), windows::core::PCWSTR(wide.as_ptr())) };
+    if let Ok(h) = exact {
+        if !h.is_invalid() {
+            return Some(h.0 as usize as u64);
+        }
+    }
+    let lower = title.to_lowercase();
+    // Process main windows, as ShareX: visible, unowned top-level windows with a title.
+    struct Find {
+        lower: String,
+        own_pid: u32,
+        found: Option<u64>,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> BOOL {
+        let f = &mut *(lp.0 as *mut Find);
+        if !IsWindowVisible(hwnd).as_bool() || GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.is_invalid()) {
+            return true.into();
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == f.own_pid {
+            return true.into();
+        }
+        let mut buf = [0u16; 512];
+        let n = GetWindowTextW(hwnd, &mut buf) as usize;
+        if n > 0 && String::from_utf16_lossy(&buf[..n]).to_lowercase().contains(&f.lower) {
+            f.found = Some(hwnd.0 as usize as u64);
+            return false.into();
+        }
+        true.into()
+    }
+    let mut f = Find { lower, own_pid: unsafe { GetCurrentProcessId() }, found: None };
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut f as *mut _ as isize));
+    }
+    f.found
+}
+
+/// Restores a minimised window (CaptureWindow: restore, then wait 250 ms).
+pub fn restore_if_minimized(hwnd: u64) -> bool {
+    let h = HWND(hwnd as usize as *mut _);
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+            return true;
+        }
+    }
+    false
+}

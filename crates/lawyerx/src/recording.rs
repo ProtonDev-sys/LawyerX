@@ -31,6 +31,15 @@ pub(super) struct SetupBar {
     pub(super) ui: crate::recsetup::RecSetup,
 }
 
+/// A recording waiting out its start delay, with the settings it records with.
+pub(super) struct PendingRecord {
+    capture: Capture,
+    gif: bool,
+    pub(super) at: Instant,
+    view: crate::tasksettings::TaskView,
+    pub(super) row: Option<usize>,
+}
+
 /// A finished recording, as reported back to the event loop.
 #[derive(Debug)]
 pub struct Recorded {
@@ -68,9 +77,9 @@ impl App {
             self.setup_action(el, crate::recsetup::SetupAction::Record);
             return;
         }
-        // A recording waiting out its start delay: the shortcut calls it off.
-        if self.pending_record_at.take().is_some() {
-            self.setup_passed = false;
+        // During the start delay the shortcut skips the wait (ScreenRecordWindow).
+        if self.pending_record_at.is_some() {
+            self.fire_pending_record(el);
             return;
         }
         if self.recording.is_some() {
@@ -86,6 +95,10 @@ impl App {
         use crate::commands::RecordArea;
         if self.rec_setup.is_some() {
             self.setup_action(el, crate::recsetup::SetupAction::Record);
+            return;
+        }
+        if self.pending_record_at.is_some() {
+            self.fire_pending_record(el);
             return;
         }
         if self.recording.is_some() {
@@ -120,7 +133,6 @@ impl App {
             return;
         }
         if self.pending_record_at.take().is_some() {
-            self.setup_passed = false;
             return;
         }
         let Some(mut active) = self.recording.take() else { return };
@@ -143,6 +155,11 @@ impl App {
 
     /// Called with the area picked in the overlay.
     pub(super) fn start_recording(&mut self, el: &ActiveEventLoop, capture: Capture, gif: bool) {
+        // Taken first, so no early return leaves them for the next recording.
+        let passed = std::mem::take(&mut self.setup_passed);
+        let delayed = std::mem::take(&mut self.delay_passed);
+        let row = self.record_row.take();
+        let view = self.record_view.take().unwrap_or_else(|| self.settings.task().clone());
         if self.recording.is_some() {
             log::warn!("a recording is already running; the new one was not started");
             return;
@@ -154,14 +171,16 @@ impl App {
         // holds most of it.
         let Some(monitor) = monitors.iter().max_by_key(|m| m.rect.intersect(&capture.rect).map(|r| r.area()).unwrap_or(0)).cloned() else { return };
         let Some(area) = capture.rect.intersect(&monitor.rect) else { return };
-        let view = self.record_view.take().unwrap_or_else(|| self.settings.task().clone());
         // ShareX's setup bar comes first, unless it was just confirmed.
-        if view.record_bar && !std::mem::take(&mut self.setup_passed) {
-            let row = self.record_row.take();
+        if view.record_bar && !passed {
             self.open_record_setup(el, Capture { rect: area, ..capture }, gif, row, &monitor);
             return;
         }
-        self.record_row = None;
+        // Then the start delay (ScreenRecordManager.cs:305-312), with or without the bar.
+        if let Some(d) = view.start_delay.filter(|_| !delayed) {
+            self.pending_record_at = Some(PendingRecord { capture: Capture { rect: area, ..capture }, gif, at: Instant::now() + Duration::from_secs_f32(d), view, row });
+            return;
+        }
         let now = chrono::Local::now();
         let stem = pipeline::file_name(now).trim_end_matches(".png").to_string();
         let path = if gif {
@@ -322,6 +341,10 @@ impl App {
     pub(super) fn stop_recording(&mut self) {
         if self.rec_setup.is_some() {
             self.setup_cancel();
+            return;
+        }
+        // Stop during the start delay calls the recording off.
+        if self.pending_record_at.take().is_some() {
             return;
         }
         let Some(mut active) = self.recording.take() else { return };
@@ -508,6 +531,8 @@ impl App {
         self.render(id);
         if let Some(w) = self.wins.get(&id) {
             w.window.set_visible(true);
+            // winit rewrites the extended style when showing; apply the tool style after.
+            wins::make_tool_window(hwnd_of(&w.window).0 as isize, std::env::var_os("LAWYERX_TEST_CAPTURABLE").is_none());
             w.window.focus_window();
             w.window.request_redraw();
         }
@@ -517,8 +542,17 @@ impl App {
     pub(super) fn setup_after_frame(&mut self, id: WindowId, action: Option<crate::recsetup::SetupAction>) {
         if let Some(s) = self.rec_setup.as_mut() {
             let (w, h) = s.ui.want;
-            let want = ((w * s.scale).round().max(1.0) as u32, (h * s.scale).round().max(1.0) as u32);
             if let Some(win) = self.wins.get(&id) {
+                if s.placed {
+                    // The screen the bar is on now (it may have been dragged), at its scale.
+                    s.scale = win.window.scale_factor() as f32;
+                    if let Ok(p) = win.window.outer_position() {
+                        if let Some(work) = wins::work_area_at(lx_core::Point::new(p.x, p.y)) {
+                            s.work = work;
+                        }
+                    }
+                }
+                let want = ((w * s.scale).round().max(1.0) as u32, (h * s.scale).round().max(1.0) as u32);
                 if want != s.size || !s.placed {
                     s.size = want;
                     let size = (want.0 as i32, want.1 as i32);
@@ -574,6 +608,24 @@ impl App {
         self.setup_commit();
     }
 
+    /// Hotkey rows were reordered or removed: the open bar no longer knows its row, so it
+    /// saves to the defaults.
+    pub(super) fn forget_setup_row(&mut self) {
+        if let Some(s) = self.rec_setup.as_mut() {
+            s.row = None;
+        }
+    }
+
+    /// Starts the delayed recording now (its delay ran out, or the shortcut skipped it).
+    pub(super) fn fire_pending_record(&mut self, el: &ActiveEventLoop) {
+        let Some(p) = self.pending_record_at.take() else { return };
+        self.record_view = Some(p.view);
+        self.record_row = p.row;
+        self.setup_passed = true;
+        self.delay_passed = true;
+        self.start_recording(el, p.capture, p.gif);
+    }
+
     pub(super) fn setup_action(&mut self, el: &ActiveEventLoop, action: crate::recsetup::SetupAction) {
         use crate::recsetup::SetupAction as A;
         match action {
@@ -581,17 +633,11 @@ impl App {
             A::Drag => {}
             A::Record => {
                 let Some(s) = self.setup_commit() else { return };
-                // Record with what was just saved.
-                let view = self.settings.view_for(s.row.and_then(|i| self.settings.workflows.get(i)));
-                let delay = view.start_delay;
-                self.record_view = Some(view);
+                // Record with what was just saved (the start delay, if on, follows).
+                self.record_view = Some(self.settings.view_for(s.row.and_then(|i| self.settings.workflows.get(i))));
+                self.record_row = s.row;
                 self.setup_passed = true;
-                match delay {
-                    Some(d) => {
-                        self.pending_record_at = Some((s.capture, s.gif, Instant::now() + Duration::from_secs_f32(d)));
-                    }
-                    None => self.start_recording(el, s.capture, s.gif),
-                }
+                self.start_recording(el, s.capture, s.gif);
             }
         }
     }

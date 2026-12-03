@@ -265,7 +265,9 @@ pub struct App {
     /// The setup bar was just confirmed: the next start records at once.
     setup_passed: bool,
     /// A recording waiting out its start delay.
-    pending_record_at: Option<(Capture, bool, Instant)>,
+    pending_record_at: Option<recording::PendingRecord>,
+    /// The pending start delay just ran out: the next start records at once.
+    delay_passed: bool,
     /// What the setup bar asked for, carried out on the next turn of the event loop.
     pending_setup_action: Option<crate::recsetup::SetupAction>,
     /// The settings a recording started from a hotkey with its own settings uses.
@@ -516,6 +518,7 @@ impl App {
             record_row: None,
             setup_passed: false,
             pending_record_at: None,
+            delay_passed: false,
             pending_setup_action: None,
             window_capture: false,
             record_view: None,
@@ -1047,6 +1050,7 @@ impl App {
                     CaptureKind::LastRegion => Cmd::Capture(Action::LastRegion),
                     CaptureKind::RegionTransparent => Cmd::RegionTransparent,
                     CaptureKind::CustomRegion => Cmd::CustomRegion,
+                    CaptureKind::CustomWindow => Cmd::CustomWindow,
                 };
                 self.run_cmd(el, cmd);
             }
@@ -1648,7 +1652,12 @@ impl App {
                 os::clipboard::set_text(text);
             }
             Outcome::Color(_) | Outcome::Text(_) => {}
-            Outcome::Cancelled => self.active_workflow = None,
+            Outcome::Cancelled => {
+                self.active_workflow = None;
+                // A recording's row settings must not reach the next one.
+                self.record_view = None;
+                self.record_row = None;
+            }
         }
         let completed = std::mem::take(&mut ov.session.completed);
         if let Some(c) = capture {
@@ -1825,7 +1834,7 @@ impl App {
             Some(crate::jobs::Run::Capture(k)) => k,
             Some(crate::jobs::Run::Action(a)) => {
                 // A recording hotkey with its own capture settings records with them.
-                if matches!(a, Action::Record | Action::RecordGif) && w.custom() && !self.recording_active() {
+                if matches!(a, Action::Record | Action::RecordGif) && w.custom() && !self.recording_active() && self.rec_setup.is_none() && self.pending_record_at.is_none() && self.overlay.is_none() {
                     self.record_view = Some(self.settings.view_for(Some(&w)));
                     self.record_row = Some(i);
                 }
@@ -1871,6 +1880,12 @@ impl App {
             self.pending_delayed = None;
         }
         self.active_workflow = None;
+        // Row numbers changed: what was saved for a row must not land in another.
+        self.record_row = None;
+        if let Some(p) = self.pending_record_at.as_mut() {
+            p.row = None;
+        }
+        self.forget_setup_row();
     }
 
     /// The settings of the capture under way: its hotkey row's, or the defaults.
@@ -1939,6 +1954,10 @@ impl App {
                 self.capture_custom_region();
                 return;
             }
+            CaptureKind::CustomWindow => {
+                self.capture_custom_window(el);
+                return;
+            }
             CaptureKind::UploadClipboard => {
                 self.active_workflow = None;
                 self.upload_clipboard(el);
@@ -1975,6 +1994,27 @@ impl App {
     }
 
     /// Captures the task settings' pre-configured region (CaptureCustomRegion).
+    /// CaptureCustomWindow: the window with the set title (exact, else one whose title holds
+    /// it), restored and brought forward, then captured.
+    fn capture_custom_window(&mut self, el: &ActiveEventLoop) {
+        let title = self.capture_view().custom_window;
+        if title.is_empty() {
+            self.active_workflow = None;
+            return;
+        }
+        match wins::search_window(&title) {
+            None => {
+                self.active_workflow = None;
+                self.show_notice(el, "Unable to find a window with specified window title.".into());
+            }
+            Some(id) => {
+                let restored = wins::restore_if_minimized(id);
+                wins::bring_to_front(id as isize);
+                self.schedule_capture(Cmd::CaptureWindow(id), Duration::from_millis(if restored { 350 } else { 100 }));
+            }
+        }
+    }
+
     fn capture_custom_region(&mut self) {
         let r = self.capture_view().custom_region;
         if r.w > 0 && r.h > 0 {
@@ -2002,6 +2042,7 @@ impl App {
                 self.settings.task_mut().set("CaptureSettings.ScreenshotDelay", d as f64);
                 self.settings_changed();
             }
+            Cmd::CustomWindow => self.capture_custom_window(el),
             Cmd::UploadFile => self.upload_file(el),
             Cmd::UploadClipboard => self.upload_clipboard(el),
             Cmd::QrFromClipboard => {
@@ -2143,7 +2184,10 @@ impl App {
                     self.window_capture = true;
                     self.capture_direct(Some(w.rect))
                 }
-                None => log::warn!("the window to capture has closed"),
+                None => {
+                    log::warn!("the window to capture has closed");
+                    self.active_workflow = None;
+                }
             },
             Cmd::PinRegion => self.begin_region(el, Purpose::Pin),
             Cmd::OcrRegion => self.begin_region(el, Purpose::Ocr),
@@ -2153,6 +2197,7 @@ impl App {
             Cmd::ScrollingCapture => self.begin_region(el, Purpose::Scroll),
             Cmd::RegionTransparent => self.begin_region(el, Purpose::Transparent),
             Cmd::CustomRegion => self.capture_custom_region(),
+            Cmd::CustomWindow => self.capture_custom_window(el),
             other => self.run_cmd(el, other),
         }
     }
@@ -4311,10 +4356,8 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(a) = self.pending_setup_action.take() {
                     self.setup_action(el, a);
                 }
-                if self.pending_record_at.as_ref().is_some_and(|(_, _, at)| Instant::now() >= *at) {
-                    if let Some((capture, gif, _)) = self.pending_record_at.take() {
-                        self.start_recording(el, capture, gif);
-                    }
+                if self.overlay.is_none() && self.pending_record_at.as_ref().is_some_and(|p| Instant::now() >= p.at) {
+                    self.fire_pending_record(el);
                 }
                 if let Some(command) = self.pending_command.take() {
                     self.run_palette_command(el, command);
@@ -4452,7 +4495,7 @@ impl ApplicationHandler<UserEvent> for App {
         if self.toast_next.is_some_and(|at| at <= now) {
             self.toast_tick();
         }
-        if self.pending_record_at.as_ref().is_some_and(|(_, _, at)| *at <= now) {
+        if self.pending_record_at.as_ref().is_some_and(|p| p.at <= now) {
             let _ = self.proxy.send_event(UserEvent::Wake);
         }
         // Recording a shortcut gives up after 20 s without a key; wake for that.
@@ -4539,7 +4582,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         // The toast's timers and a delayed recording start (merged last, so nothing above
         // replaces them).
-        for at in [self.toast_next, self.pending_record_at.as_ref().map(|(_, _, at)| *at).filter(|at| *at > now)].into_iter().flatten() {
+        for at in [self.toast_next, self.pending_record_at.as_ref().map(|p| p.at).filter(|at| *at > now)].into_iter().flatten() {
             next = Some(next.map_or(at, |n: Instant| n.min(at)));
         }
         el.set_control_flow(match next {

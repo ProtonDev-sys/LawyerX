@@ -138,6 +138,7 @@ impl Job {
             Job::LastRegion => CaptureKind::LastRegion,
             Job::RectangleTransparent => CaptureKind::RegionTransparent,
             Job::CustomRegion => CaptureKind::CustomRegion,
+            Job::CustomWindow => CaptureKind::CustomWindow,
             Job::ScrollingCapture => CaptureKind::ScrollingCapture,
             Job::OCR => CaptureKind::Ocr,
             Job::QRCodeScanRegion => CaptureKind::QrScan,

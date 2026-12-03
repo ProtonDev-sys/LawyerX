@@ -59,6 +59,8 @@ pub enum Cmd {
     RegionTransparent,
     /// The task settings' pre-configured region.
     CustomRegion,
+    /// The window with the task settings' window title.
+    CustomWindow,
     /// Measure on screen.
     Ruler,
     ScrollingCapture,

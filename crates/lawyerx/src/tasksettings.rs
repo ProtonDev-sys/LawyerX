@@ -255,6 +255,7 @@ pub const HONOURED: &[&str] = &[
     "CaptureSettings.ShowCursor",
     "CaptureSettings.ScreenshotDelay",
     "CaptureSettings.CaptureCustomRegion",
+    "CaptureSettings.CaptureCustomWindow",
     "ExternalPrograms",
     "AdvancedSettings.RegionCaptureDisableAnnotation",
     "CaptureSettings.ScreenRecordFPS",
@@ -342,6 +343,8 @@ pub struct TaskView {
     pub picker: crate::overlay::PickerOpts,
     /// The pre-configured region ("X, Y, Width, Height").
     pub custom_region: lx_core::Rect,
+    /// The pre-configured window's title (CaptureCustomWindow).
+    pub custom_window: String,
     /// "Save image to file as...".
     pub save_as: bool,
     /// "Perform actions": the active actions, run on the saved file in order.
@@ -381,7 +384,8 @@ impl TaskView {
             toast: crate::toast::ToastConfig::of(doc),
             record_bar: doc.bool("CaptureSettings.ScreenRecordShowBar"),
             start_delay: doc.bool("CaptureSettings.ScreenRecordStartDelayEnabled").then(|| doc.num("CaptureSettings.ScreenRecordStartDelay").clamp(0.0, 3600.0) as f32).filter(|d| *d > 0.0),
-            fixed_duration: doc.bool("CaptureSettings.ScreenRecordFixedDuration").then(|| doc.num("CaptureSettings.ScreenRecordDuration").clamp(0.1, 86400.0) as f32),
+            // ShareX: a duration of 0 means no limit.
+            fixed_duration: doc.bool("CaptureSettings.ScreenRecordFixedDuration").then(|| doc.num("CaptureSettings.ScreenRecordDuration").min(86400.0) as f32).filter(|d| *d > 0.0),
             bitrate_kbps: doc.num("CaptureSettings.ScreenRecordVideoBitrate").clamp(100.0, 200000.0) as u32,
             show_timer: doc.bool("CaptureSettings.ScreenRecordShowTimer"),
             jpeg: format.eq_ignore_ascii_case("JPEG"),
@@ -399,6 +403,7 @@ impl TaskView {
             region: crate::overlay::RegionOpts::of(doc),
             picker: crate::overlay::PickerOpts::of(doc),
             custom_region: parse_rect(doc.str("CaptureSettings.CaptureCustomRegion")),
+            custom_window: doc.str("CaptureSettings.CaptureCustomWindow").to_string(),
             save_as: has("SaveImageToFileWithDialog"),
             actions: if has("PerformActions") {
                 doc.get("ExternalPrograms").and_then(|v| v.as_array()).map(|a| a.iter().map(crate::pipeline::ExternalProgram::of).filter(|p| p.active).collect()).unwrap_or_default()

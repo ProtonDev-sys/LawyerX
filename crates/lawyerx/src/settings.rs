@@ -273,6 +273,8 @@ pub enum CaptureKind {
     RegionTransparent,
     /// The task settings' pre-configured region.
     CustomRegion,
+    /// The window with the task settings' window title.
+    CustomWindow,
     // Tools a hotkey can start, as in ShareX's hotkey task list. Their after-capture steps
     // are their own (copy the text, copy the colour, ...).
     ScrollingCapture,
@@ -287,7 +289,7 @@ pub enum CaptureKind {
 impl CaptureKind {
     /// A capture whose after-capture steps apply (the others are tools with their own result).
     pub fn is_capture(self) -> bool {
-        matches!(self, CaptureKind::Region | CaptureKind::Window | CaptureKind::Fullscreen | CaptureKind::LastRegion | CaptureKind::ActiveMonitor | CaptureKind::ScrollingCapture | CaptureKind::RegionTransparent | CaptureKind::CustomRegion)
+        matches!(self, CaptureKind::Region | CaptureKind::Window | CaptureKind::Fullscreen | CaptureKind::LastRegion | CaptureKind::ActiveMonitor | CaptureKind::ScrollingCapture | CaptureKind::RegionTransparent | CaptureKind::CustomRegion | CaptureKind::CustomWindow)
     }
 }
 
