@@ -32,6 +32,8 @@ pub struct SaveFormat {
     pub thumbnail: Option<ThumbSpec>,
     /// The sub folder of the screenshots folder (ShareX's pattern, "%y-%mo"; empty for none).
     pub sub_folder: String,
+    /// What to do when the file exists (ImageSettings.FileExistAction).
+    pub file_exist: String,
 }
 
 /// ShareX's thumbnail settings (TaskSettingsImage.Thumbnail*).
@@ -156,6 +158,12 @@ pub enum Reply {
     Recognized { tag: u64, result: Result<lx_core::ocr::OcrResult, String> },
     /// An upload finished: the link, or a message safe to show.
     Uploaded { seq: u64, destination: String, result: Result<String, String> },
+    /// The whole answer of an upload, sent just before `Uploaded` (Response, After upload).
+    UploadInfo(Box<crate::uploadwins::Record>),
+    /// The large file warning or Before upload stopped the upload: not a failure.
+    UploadCancelled { seq: u64 },
+    /// A background step of an upload window wants something done (crate::uploadwins).
+    Upload(crate::uploadwins::UpRequest),
     /// A ShareX history import finished: captures added, captures found, or why it failed.
     Imported { added: usize, found: usize, error: Option<String> },
 }
@@ -268,8 +276,9 @@ impl Services {
                                 // The clipboard's "PNG" format can take the bytes only if they are PNG.
                                 let generation = clipboard_generation.filter(|_| *ext == "png");
                                 let dir = pipeline::folder_from_pattern(&format.sub_folder, now, &capture.app, &capture.title).map(|sub| dir.join(sub)).unwrap_or(dir);
-                                match save(data, &dir, generation, name) {
-                                    Ok((p, n)) => {
+                                match save(data, &dir, generation, name, &format.file_exist) {
+                                    Ok(None) => log::info!("{name} exists and was not saved again"),
+                                    Ok(Some((p, n))) => {
                                         if let Some(t) = &format.thumbnail {
                                             if write_thumbnail(&capture.bitmap, &p, t).is_none() {
                                                 log::debug!("no thumbnail made for {}", p.display());
@@ -540,15 +549,18 @@ impl Services {
 }
 
 /// Writes an encoded capture. Returns the path and the file size.
-fn save(png: &Arc<Vec<u8>>, dir: &Path, clipboard_generation: Option<u64>, name: &str) -> Result<(PathBuf, u64), String> {
+/// When the file exists, `file_exist` decides (TaskHelpers.HandleExistsFile): `Ok(None)` is
+/// "do not save".
+fn save(png: &Arc<Vec<u8>>, dir: &Path, clipboard_generation: Option<u64>, name: &str, file_exist: &str) -> Result<Option<(PathBuf, u64)>, String> {
     if let Some(generation) = clipboard_generation {
         // A paste of the "PNG" clipboard format now costs nothing.
         lx_platform::os::clipboard::provide_png(generation, png.clone());
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let path = pipeline::unique_path(dir, name);
+    // A rare question (names are random or timed), asked on this thread as ShareX's task does.
+    let Some(path) = crate::fileexist::handle_exists(dir.join(name), file_exist) else { return Ok(None) };
     std::fs::write(&path, png.as_slice()).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok((path, png.len() as u64))
+    Ok(Some((path, png.len() as u64)))
 }
 
 /// Reads a saved capture: PNG through the PNG decoder, anything else (JPEG saves, files
@@ -655,9 +667,16 @@ fn mime_of(p: &Path) -> &'static str {
 
 fn spawn_upload(seq: u64, dest: Destination, name: String, png: Arc<Vec<u8>>, mime: &'static str, history_id: Option<i64>, store: Sender<Job>, proxy: EventLoopProxy<UserEvent>) {
     let _ = std::thread::Builder::new().name("lx-upload".into()).spawn(move || {
+        // The large file warning and Before upload, waited for as ShareX's DoUploadJob does.
+        let Some(dest) = crate::uploadwins::before_upload(seq, &name, &png, dest) else {
+            let _ = proxy.send_event(UserEvent::Service(Reply::UploadCancelled { seq }));
+            return;
+        };
         let t = Instant::now();
         let file = upload::File { name: &name, mime, bytes: &png };
-        let result = match upload::upload(&dest, &file, std::time::Duration::from_secs(60)) {
+        let outcome = upload::upload_with(&dest, &file, std::time::Duration::from_secs(60), &crate::uploadwins::upload_options());
+        let record = crate::uploadwins::Record::of(seq, &dest.name, &name, &outcome);
+        let result = match outcome {
             Ok(done) => {
                 log::info!("uploaded to {} in {:.0} ms", dest.name, t.elapsed().as_secs_f64() * 1000.0);
                 if let Some(id) = history_id {
@@ -671,6 +690,7 @@ fn spawn_upload(seq: u64, dest: Destination, name: String, png: Arc<Vec<u8>>, mi
                 Err(e.to_string())
             }
         };
+        let _ = proxy.send_event(UserEvent::Service(Reply::UploadInfo(Box::new(record))));
         let _ = proxy.send_event(UserEvent::Service(Reply::Uploaded { seq, destination: dest.name.clone(), result }));
     });
 }
@@ -716,7 +736,7 @@ mod format_tests {
 
     #[test]
     fn auto_keeps_png_for_screens_and_switches_for_photos() {
-        let f = |format| SaveFormat { pattern: String::new(), format, jpeg_quality: 85, auto_jpeg_kb: 64, thumbnail: None, sub_folder: String::new() };
+        let f = |format| SaveFormat { pattern: String::new(), format, jpeg_quality: 85, auto_jpeg_kb: 64, thumbnail: None, sub_folder: String::new(), file_exist: "UniqueName".into() };
         let flat = Bitmap::filled(400, 300, [240, 240, 240, 255]);
         let mut noisy = Bitmap::new(400, 300);
         let mut seed = 1u32;

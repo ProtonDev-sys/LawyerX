@@ -50,7 +50,6 @@ pub enum Request {
     /// Add or remove Explorer's right-click entries.
     SetExplorerMenu(bool),
     ThemeChanged,
-    ImportDestination,
     WorkflowRemoved(usize),
     DragOut(String),
     /// Give this hotkey a shortcut no program has taken.
@@ -71,6 +70,8 @@ pub enum Request {
     WorkflowsReplaced,
     /// Close this dialog window (Escape in Hotkey settings, as ShareX).
     CloseDialog(crate::commands::Dialog),
+    /// What an upload window asks for (crate::uploadwins).
+    Upload(crate::uploadwins::UpRequest),
 }
 
 /// What the main window's title bar and edges ask of its window.
@@ -233,7 +234,7 @@ fn nav_items() -> Vec<NavItem> {
         n("settings", "Application settings...", Nav::Run(Cmd::Dialog(Dialog::ApplicationSettings))),
         n("sliders", "Task settings...", Nav::Run(Cmd::Dialog(Dialog::TaskSettings))),
         n("keyboard", "Hotkey settings...", Nav::Run(Cmd::Dialog(Dialog::HotkeySettings))),
-        n("destination-settings", "Destination settings...", Nav::NotYet),
+        n("destination-settings", "Destination settings...", Nav::Run(Cmd::Dialog(Dialog::Upload(crate::uploadwins::Win::Destinations)))),
         n("custom-uploader-settings", "Custom uploader settings...", Nav::Run(Cmd::Dialog(Dialog::CustomUploaders))),
         n("screenshots-folder", "Screenshots folder...", Nav::Run(Cmd::ScreenshotsFolder)),
         n("history", "History...", Nav::Run(Cmd::Dialog(Dialog::History))),

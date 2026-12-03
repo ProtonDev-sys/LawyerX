@@ -67,7 +67,11 @@ pub enum UserEvent {
     TextResult(Box<Capture>, Result<String, String>),
     /// A recording was finalised (or failed).
     Recorded(Box<Capture>, Result<recording::Recorded, String>),
+    /// A worker thread waits for an answer (crate::prompt).
+    Ask(Box<crate::prompt::Pending>),
 }
+
+mod uploads;
 
 /// Command codes shared by the command line and the control channel.
 pub mod command {
@@ -571,6 +575,7 @@ impl App {
         self.fonts = Some(theme::Fonts::load());
         let t_fonts = t.elapsed();
         self.services = Some(Services::start(&crate::settings::home(), self.proxy.clone()));
+        self.install_prompts();
         self.register_hotkeys();
         let t_other = t.elapsed();
         let ready = match self.gfx_init.wait() {
@@ -1752,6 +1757,7 @@ impl App {
         );
         let upload = tasks.upload.as_ref().and_then(|name| self.settings.destinations.iter().find(|d| &d.name == name)).cloned();
         self.upload_tasks = Some((seq, tasks.copy_link, tasks.open_link));
+        self.note_upload_task(seq, workflow.as_ref());
         let saved = tasks.save || tasks.save_as;
         if saved && (tasks.copy_file || tasks.copy_path || tasks.copy_folder || tasks.show_in_folder || tasks.delete_file) {
             self.file_tasks.insert(seq, tasks.clone());
@@ -2041,6 +2047,7 @@ impl App {
                 wins::shell_open(&dir);
             }
             Cmd::DebugLog => self.open_dialog(el, Dialog::DebugLog),
+            Cmd::Upload(c) => self.upload_cmd(el, c),
             Cmd::ToggleHotkeys => {
                 let off = self.settings.app().hotkeys_enabled;
                 self.settings.app_mut().set("DisableHotkeys", off);
@@ -3053,7 +3060,12 @@ impl App {
 
     /// Creates a normal, decorated app window (main window or a dialog), drawn before it shows.
     fn open_app_window(&mut self, el: &ActiveEventLoop, kind: WinKind, title: &str, size_pt: (f32, f32), min_pt: (f32, f32)) -> Option<WindowId> {
-        let no_focus = std::env::var_os("LAWYERX_TEST_NOFOCUS").is_some();
+        self.open_app_window_with(el, kind, title, size_pt, min_pt, true)
+    }
+
+    /// `active`: take the focus when shown (ShareX's ShowActivated).
+    fn open_app_window_with(&mut self, el: &ActiveEventLoop, kind: WinKind, title: &str, size_pt: (f32, f32), min_pt: (f32, f32), active: bool) -> Option<WindowId> {
+        let no_focus = !active || std::env::var_os("LAWYERX_TEST_NOFOCUS").is_some();
         let gfx = self.gfx.as_ref()?;
         let monitors = gfx.monitors();
         // Open where the pointer is: that is the screen the user is looking at.
@@ -3146,6 +3158,9 @@ impl App {
     pub fn open_dialog(&mut self, el: &ActiveEventLoop, d: Dialog) {
         if d == Dialog::TaskSettings {
             return self.open_task_settings(el, None);
+        }
+        if let Dialog::Upload(w) = d {
+            return self.open_upload_window(el, w);
         }
         if self.raise(self.dialog_window(d)) {
             return;
@@ -3244,6 +3259,7 @@ impl App {
                         self.close_window(id);
                     }
                 }
+                R::Upload(r) => self.upload_request(r),
                 R::SetAutostart(on) => {
                     if !wins::set_autostart(on) {
                         log::warn!("could not change the start-with-Windows setting");
@@ -3304,7 +3320,6 @@ impl App {
                     }
                     self.redraw_main();
                 }
-                R::ImportDestination => self.import_destination(),
                 R::ImportShareXHistory(db) => self.service(Job::ImportShareXHistory { db }),
                 R::WorkflowRemoved(i) => {
                     self.close_row_task_settings();
@@ -3331,31 +3346,6 @@ impl App {
         if !tags.is_empty() {
             self.service(Job::SetTags { items: tags });
         }
-    }
-
-    /// Lets the user pick a ShareX custom uploader file and adds it as a destination.
-    fn import_destination(&mut self) {
-        let owner = self.owner_hwnd();
-        let Some(path) = wins::pick_file(owner, "Import a ShareX uploader", "ShareX custom uploader", "*.sxcu;*.json") else { return };
-        let notice = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|text| lx_core::upload::import_sxcu(&text).map_err(|e| e.to_string())) {
-            Ok((mut dest, warnings)) => {
-                if dest.name.trim().is_empty() {
-                    dest.name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Uploader".into());
-                }
-                let name = dest.name.clone();
-                self.settings.destinations.retain(|d| d.name != name);
-                self.settings.destinations.push(dest);
-                self.settings_changed();
-                if warnings.is_empty() {
-                    format!("Added “{name}”.")
-                } else {
-                    format!("Added “{name}”. Not everything in the file is supported: {}", warnings.join("; "))
-                }
-            }
-            Err(e) => format!("That file could not be imported: {e}"),
-        };
-        self.dialogs.notice = Some(notice);
-        self.redraw_dialogs();
     }
     /// Opens the editor on the most recent capture, from memory or from its file.
     fn edit_last(&mut self, el: &ActiveEventLoop) {
@@ -3567,7 +3557,11 @@ impl App {
                         w.window.request_redraw();
                     }
                 }
+                self.upload_finished(el, seq, ok);
             }
+            Reply::UploadInfo(record) => self.dialogs.up.record(*record),
+            Reply::UploadCancelled { seq } => self.upload_cancelled(seq),
+            Reply::Upload(r) => self.upload_reply(el, r),
             Reply::Recognized { tag: COPY_TEXT_TAG, result } => {
                 let shown = match result {
                     Ok(ocr) if !ocr.text().trim().is_empty() => {
@@ -3909,6 +3903,9 @@ impl App {
             }
             if let WinKind::Dialog(d) = win.kind {
                 self.dialogs.closed(d);
+                if let Dialog::Upload(w) = d {
+                    self.upload_closed(w);
+                }
             }
             if win.kind == WinKind::Main {
                 self.main = None;
@@ -3962,6 +3959,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::TextResult(capture, result) => self.show_text_toast(el, *capture, result),
             UserEvent::CommandPath(code, path) => self.file_command(el, code, path),
             UserEvent::Service(reply) => self.service_reply(el, reply),
+            UserEvent::Ask(p) => self.on_ask(el, *p),
             UserEvent::Command(code) => match code {
                 command::SHOW => self.open_main(el),
                 command::SETTINGS => self.open_dialog(el, Dialog::ApplicationSettings),
@@ -4044,6 +4042,7 @@ impl ApplicationHandler<UserEvent> for App {
                 for cmd in std::mem::take(&mut self.pending_cmds) {
                     self.run_cmd(el, cmd);
                 }
+                self.open_upload_windows(el);
                 if self.pending_tray_click.is_some_and(|at| Instant::now() >= at) {
                     self.pending_tray_click = None;
                     let job = self.settings.app().tray_click;
@@ -4100,6 +4099,16 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
             WindowEvent::Resized(_) => win.window.request_redraw(),
+            WindowEvent::DroppedFile(path) => {
+                let path = path.clone();
+                self.dropped_file(id, path);
+                return;
+            }
+            WindowEvent::HoveredFile(_) | WindowEvent::HoveredFileCancelled => {
+                let over = matches!(event, WindowEvent::HoveredFile(_));
+                self.drag_hover(id, over);
+                return;
+            }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::ThemeChanged(t) => {
                 let dark = *t == winit::window::Theme::Dark;

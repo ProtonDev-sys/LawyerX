@@ -215,8 +215,8 @@ Text boxes min width 300 / min height 32 / padding 8,4; combos min width 250; nu
 padding 10,4. The pages are generated from `UploadersConfig` by reflection: account cards (OAuth, log in, API key),
 album and folder pickers, list editors (FTP accounts) and a "Settings" card of every simple field.
 
-**LawyerX**: none of the 66 services can upload yet, so every page shows its title and a "Settings" card greyed with
-the tooltip "Not in LawyerX yet". The navigation and search work.
+**LawyerX**: none of the 48 pages' services can upload yet, so every page shows its title (with its category's
+icon, as ShareX) and a greyed "Settings" card saying "Not in LawyerX yet". The navigation and search work.
 
 ## 3. Text upload
 
@@ -429,4 +429,4 @@ not resizable, topmost, centred.
 | URL upload, Clipboard (files), Drag and drop (files), Multi upload | a file destination: custom file uploader (images: image uploader) |
 | Before upload | every image, text, file destination and shortener that validates |
 | After upload | none (shows a finished result) |
-| Destination settings | all 66 built-in services (none ported yet) |
+| Destination settings | the 48 pages of built-in services (none ported yet) |

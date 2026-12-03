@@ -227,6 +227,10 @@ pub struct Settings {
     pub destinations: Vec<lx_core::upload::Destination>,
     /// The custom uploader captures go to when "Upload image to host" is on.
     pub upload_to: Option<String>,
+    /// The custom uploaders chosen for text, files, URL shortening and URL sharing (ShareX's
+    /// Custom*Selected); unset ones use `upload_to`.
+    #[serde(default)]
+    pub custom_selected: crate::customuploaders::Selected,
     pub recording: RecordingSettings,
     /// The first-run welcome has been dismissed.
     pub welcomed: bool,
@@ -446,7 +450,7 @@ impl Default for RecordingSettings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { app: fresh_app(), app_view: AppCache::default(), default_task: TaskDoc::default(), view: ViewCache::default(), destinations: Vec::new(), upload_to: None, recording: RecordingSettings::default(), welcomed: false, workflows: default_hotkeys(), beautify_padding: 64, beautify_radius: 12, beautify_shadow: true, beautify_background: 0, auto_capture_area: CaptureKind::Fullscreen, auto_capture_interval_s: 60, auto_capture_running: false, last_record_region: None }
+        Self { app: fresh_app(), app_view: AppCache::default(), default_task: TaskDoc::default(), view: ViewCache::default(), destinations: Vec::new(), upload_to: None, custom_selected: Default::default(), recording: RecordingSettings::default(), welcomed: false, workflows: default_hotkeys(), beautify_padding: 64, beautify_radius: 12, beautify_shadow: true, beautify_background: 0, auto_capture_area: CaptureKind::Fullscreen, auto_capture_interval_s: 60, auto_capture_running: false, last_record_region: None }
     }
 }
 
@@ -601,7 +605,7 @@ impl Settings {
     pub fn format_of(&self, v: &TaskView) -> crate::services::SaveFormat {
         let format = if v.jpeg { ImageFormat::Jpeg } else if v.auto_jpeg { ImageFormat::Auto } else { ImageFormat::Png };
         let thumbnail = v.save_thumbnail.then(|| v.thumbnail.clone());
-        crate::services::SaveFormat { pattern: v.name_pattern.clone(), format, jpeg_quality: v.jpeg_quality.clamp(1, 100), auto_jpeg_kb: v.auto_jpeg_kb.max(1), thumbnail, sub_folder: self.app().sub_folder.clone() }
+        crate::services::SaveFormat { pattern: v.name_pattern.clone(), format, jpeg_quality: v.jpeg_quality.clamp(1, 100), auto_jpeg_kb: v.auto_jpeg_kb.max(1), thumbnail, sub_folder: self.app().sub_folder.clone(), file_exist: v.file_exist.clone() }
     }
 
     /// The custom uploader uploads go to (the After capture task "Upload image to host"

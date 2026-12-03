@@ -21,6 +21,8 @@ pub enum Dialog {
     DebugLog,
     /// Bring hotkeys, settings, uploaders and history over from ShareX.
     ImportShareX,
+    /// One of ShareX's upload windows (crate::uploadwins).
+    Upload(crate::uploadwins::Win),
 }
 
 /// A flag in "After capture tasks" or "After upload tasks" (ShareX's flag name), or Capture >
@@ -91,6 +93,8 @@ pub enum Cmd {
     /// Task settings for this hotkey row.
     EditTask(usize),
     Exit,
+    /// Open one of ShareX's upload windows or run its upload (crate::uploadwins).
+    Upload(crate::uploadwins::UpCmd),
 }
 
 /// Builds menus: entries refer to commands by index into `cmds`.
@@ -173,12 +177,12 @@ impl Builder {
     pub fn upload(&mut self) -> Vec<Entry> {
         vec![
             self.item("file-upload", "Upload file...", Cmd::UploadFile),
-            Self::soon("folder-upload", "Upload folder..."),
-            self.item("upload-clipboard", "Upload clipboard...", Cmd::UploadClipboard),
-            Self::soon("file-text", "Upload text..."),
-            Self::soon("link", "Upload URL..."),
-            Self::soon("drag-drop-upload", "Drag and drop upload..."),
-            Self::soon("short-link", "Shorten URL..."),
+            self.item("folder-upload", "Upload folder...", Cmd::Upload(crate::uploadwins::UpCmd::Folder)),
+            self.item("upload-clipboard", "Upload clipboard...", Cmd::Upload(crate::uploadwins::UpCmd::ClipboardMain)),
+            self.item("file-text", "Upload text...", Cmd::Upload(crate::uploadwins::UpCmd::Text)),
+            self.item("link", "Upload URL...", Cmd::Upload(crate::uploadwins::UpCmd::Url)),
+            self.item("drag-drop-upload", "Drag and drop upload...", Cmd::Upload(crate::uploadwins::UpCmd::DragDrop)),
+            self.item("short-link", "Shorten URL...", Cmd::Upload(crate::uploadwins::UpCmd::Shorten)),
         ]
     }
 
@@ -372,7 +376,7 @@ impl Builder {
             self.item("sliders", "Task settings...", Cmd::Dialog(Dialog::TaskSettings)),
             self.item("keyboard", "Hotkey settings...", Cmd::Dialog(Dialog::HotkeySettings)),
             self.item(if hotkeys_on { "keyboard-off" } else { "keyboard" }, if hotkeys_on { "Disable hotkeys" } else { "Enable hotkeys" }, Cmd::ToggleHotkeys),
-            Self::soon("destination-settings", "Destination settings..."),
+            self.item("destination-settings", "Destination settings...", Cmd::Dialog(Dialog::Upload(crate::uploadwins::Win::Destinations))),
             self.item("custom-uploader-settings", "Custom uploader settings...", Cmd::Dialog(Dialog::CustomUploaders)),
             Entry::Sep,
             self.item("screenshots-folder", "Screenshots folder...", Cmd::ScreenshotsFolder),
