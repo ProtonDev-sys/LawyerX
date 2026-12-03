@@ -196,11 +196,16 @@ pub fn gdi_compose(monitors: &[MonitorInfo], area: Rect) -> Option<Bitmap> {
     if parts.is_empty() {
         return None;
     }
+    // A monitor that cannot be read stays transparent, as long as one could be.
     let mut out = Bitmap::new(area.w as u32, area.h as u32);
+    let mut any = false;
     for p in parts {
-        out.blit(&gdi_capture(p)?, p.x - area.x, p.y - area.y);
+        if let Some(piece) = gdi_capture(p) {
+            out.blit(&piece, p.x - area.x, p.y - area.y);
+            any = true;
+        }
     }
-    Some(out)
+    any.then_some(out)
 }
 
 fn gdi_frame(gfx: &Gfx, out: &Output) -> Option<Frame> {

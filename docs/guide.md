@@ -154,8 +154,10 @@ attaches it in chat and mail. It is also saved to `Videos\LawyerX\<year-month>`.
 ## Command line
 
 `lx.exe` captures without any window: `lx capture region X,Y,W,H -o file.png`,
-`lx capture monitor 1`, `lx capture window`. `lx ocr file.png` prints the text in an image. Any
-app command, such as `lx record`, goes to the running LawyerX. See `lx --help`.
+`lx capture monitor 1`, `lx capture window`. It reads the screen with GDI, which is quickest for a
+one-off; if a full-screen game comes out black, add `--gpu` to capture the way the app does.
+`lx ocr file.png` prints the text in an image. Any app command, such as `lx record`, goes to the
+running LawyerX. See `lx --help`.
 
 ## Explorer
 

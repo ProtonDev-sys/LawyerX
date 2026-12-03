@@ -15,7 +15,11 @@ use std::time::Instant;
 const HELP: &str = "lx - LawyerX on the command line
 
 USAGE
-  lx capture <what> [-o FILE] [--time]   capture straight to a PNG file, no window
+  lx capture <what> [-o FILE] [--time] [--gpu]
+                                         capture straight to a PNG file, no window
+                                         (--gpu: desktop duplication, as the app captures;
+                                         slower to start, but reads some full-screen games
+                                         that the default GDI capture shows black)
   lx ocr <FILE.png | what>              print the text in an image or on screen
   lx monitors                            list monitors and their coordinates
   lx <command>                           ask the running LawyerX to do something
@@ -85,8 +89,22 @@ mod imp {
     /// Captured with GDI, one thread per monitor. The app uses desktop duplication on a
     /// device it keeps; a one-shot process would spend longer creating that device than
     /// GDI takes for the whole capture (docs/benchmarks.md).
-    pub fn capture(area: Option<Rect>) -> Result<(Bitmap, f64), String> {
+    pub fn capture(area: Option<Rect>, gpu: bool) -> Result<(Bitmap, f64), String> {
         let t = Instant::now();
+        if gpu {
+            // Desktop duplication, as the app captures: slower here (it needs a device), but
+            // it reads what GDI cannot, such as some full-screen games.
+            let mut gfx = os::Gfx::new().map_err(|e| e.to_string())?;
+            let frames = os::capture_area(&mut gfx, area);
+            let desktop = gfx.virtual_desktop();
+            let area = match area {
+                Some(r) => r.intersect(&desktop).ok_or("that area is not on any monitor")?,
+                None => desktop,
+            };
+            let refs: Vec<&os::Frame> = frames.iter().collect();
+            let bitmap = os::compose(&gfx, &refs, area).map_err(|e| e.to_string())?;
+            return Ok((bitmap, t.elapsed().as_secs_f64() * 1000.0));
+        }
         let list = monitors()?;
         let desktop = list.iter().fold(Rect::default(), |acc, m| acc.union(&m.rect));
         let area = match area {
@@ -160,13 +178,14 @@ fn main() -> ExitCode {
             let rest = &args[1..];
             let out_at = rest.iter().position(|a| a == "-o" || a == "--out");
             let time = rest.iter().any(|a| a == "--time");
-            let what: Vec<String> = rest.iter().enumerate().filter(|(i, a)| Some(*i) != out_at && Some(i.wrapping_sub(1)) != out_at && *a != "--time").map(|(_, a)| a.clone()).collect();
+            let gpu = rest.iter().any(|a| a == "--gpu");
+            let what: Vec<String> = rest.iter().enumerate().filter(|(i, a)| Some(*i) != out_at && Some(i.wrapping_sub(1)) != out_at && *a != "--time" && *a != "--gpu").map(|(_, a)| a.clone()).collect();
             let t0 = Instant::now();
             let area = match imp::target(&what) {
                 Ok(a) => a,
                 Err(e) => return fail(e),
             };
-            let (bitmap, capture_ms) = match imp::capture(area) {
+            let (bitmap, capture_ms) = match imp::capture(area, gpu) {
                 Ok(b) => b,
                 Err(e) => return fail(e),
             };
@@ -196,7 +215,7 @@ fn main() -> ExitCode {
                     Ok(b) => b,
                     Err(e) => return fail(format!("{p}: {e}")),
                 },
-                _ => match imp::target(rest).and_then(imp::capture) {
+                _ => match imp::target(rest).and_then(|a| imp::capture(a, false)) {
                     Ok((b, _)) => b,
                     Err(e) => return fail(e),
                 },
