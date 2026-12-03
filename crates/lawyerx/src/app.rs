@@ -400,6 +400,10 @@ impl App {
         }
     }
     fn create_tray(&mut self) {
+        // Benchmarks and headless tests leave the notification area alone.
+        if std::env::var_os("LAWYERX_TEST_NOTRAY").is_some() {
+            return;
+        }
         let menu = Menu::new();
         let item = |id: &str, label: &str| MenuItem::with_id(id, label, true, None);
         let _ = menu.append_items(&[

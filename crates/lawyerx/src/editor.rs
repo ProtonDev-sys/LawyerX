@@ -589,7 +589,7 @@ impl Editor {
     }
 
     fn icon_button(&self, ui: &mut egui::Ui, rect: ERect, icon: Icon, tip: &str, active: bool, enabled: bool, p: &Palette) -> bool {
-        let resp = ui.interact(rect, ui.id().with(("ib", rect.min.x as i32, rect.min.y as i32)), if enabled { Sense::click() } else { Sense::hover() });
+        let resp = ui.interact(rect, ui.scope_id().with(("ib", rect.min.x as i32, rect.min.y as i32)), if enabled { Sense::click() } else { Sense::hover() });
         let bg = if active {
             Some(p.bg3)
         } else if resp.hovered() && enabled {
@@ -641,7 +641,7 @@ impl Editor {
         let mut rx = bar.max.x - 8.0;
         let copy_w = 86.0;
         let copy = ERect::from_min_size(pos2(rx - copy_w, y), vec2(copy_w, size));
-        let resp = ui.interact(copy, ui.id().with("copy"), Sense::click());
+        let resp = ui.interact(copy, ui.scope_id().with("copy"), Sense::click());
         ui.painter().rect_filled(copy, CornerRadius::same(theme::RADIUS), if resp.hovered() { p.accent.gamma_multiply(0.92) } else { p.accent });
         ui.painter().text(pos2(copy.min.x + 12.0, copy.center().y), Align2::LEFT_CENTER, theme::icon(Icon::Copy), theme::ui(15.0), p.on_accent);
         ui.painter().text(pos2(copy.min.x + 34.0, copy.center().y), Align2::LEFT_CENTER, "Copy", theme::semibold(13.0), p.on_accent);
@@ -697,7 +697,7 @@ impl Editor {
         for (n, c) in COLORS.iter().enumerate() {
             let centre = pos2(x + 7.0, y);
             let r = ERect::from_center_size(centre, vec2(20.0, bar.height() - 6.0));
-            let resp = ui.interact(r, ui.id().with(("col", n)), Sense::click());
+            let resp = ui.interact(r, ui.scope_id().with(("col", n)), Sense::click());
             if self.style.rgb == *c {
                 ui.painter().circle_stroke(centre, 9.0, Stroke::new(1.5, p.text));
             }
@@ -722,7 +722,7 @@ impl Editor {
         let mut width = None;
         for (n, w) in WIDTHS.iter().enumerate() {
             let r = ERect::from_min_size(pos2(x, bar.min.y + 4.0), vec2(24.0, bar.height() - 8.0));
-            let resp = ui.interact(r, ui.id().with(("wd", n)), Sense::click());
+            let resp = ui.interact(r, ui.scope_id().with(("wd", n)), Sense::click());
             let on = (self.style.width - w).abs() < 0.5;
             if on {
                 ui.painter().rect_filled(r, CornerRadius::same(5), p.bg3);
@@ -778,7 +778,7 @@ impl Editor {
             self.pan = Vec2::ZERO;
         }
 
-        let resp = ui.interact(canvas, ui.id().with("canvas"), Sense::click_and_drag());
+        let resp = ui.interact(canvas, ui.scope_id().with("canvas"), Sense::click_and_drag());
         let hover = resp.hover_pos();
 
         // Zoom about the pointer; scroll pans.
@@ -881,7 +881,7 @@ impl Editor {
                     let sr = xf.rect(r.inflate(2));
                     painter.rect_filled(sr, CornerRadius::same(2), theme::ACCENT.gamma_multiply(0.22));
                     painter.rect_stroke(sr, CornerRadius::same(2), Stroke::new(1.5, theme::ACCENT), StrokeKind::Outside);
-                    let hit = ui.interact(sr.intersect(canvas), ui.id().with(("finding", n, r.x, r.y)), Sense::click());
+                    let hit = ui.interact(sr.intersect(canvas), ui.scope_id().with(("finding", n, r.x, r.y)), Sense::click());
                     if hit.clicked() {
                         redact_one = Some(n);
                     }
@@ -904,11 +904,11 @@ impl Editor {
                 painter.rect_stroke(banner, CornerRadius::same(9), Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.6)), StrokeKind::Inside);
                 painter.galley(pos2(banner.min.x + 14.0, banner.center().y - tg.size().y / 2.0), tg, Color32::WHITE);
                 let all = ERect::from_min_size(pos2(banner.max.x - 8.0 - 70.0 - 6.0 - 92.0, banner.min.y + 5.0), vec2(92.0, 28.0));
-                let all_resp = ui.interact(all, ui.id().with("redact-all"), Sense::click());
+                let all_resp = ui.interact(all, ui.scope_id().with("redact-all"), Sense::click());
                 painter.rect_filled(all, CornerRadius::same(theme::RADIUS), if all_resp.hovered() { theme::ACCENT.gamma_multiply(0.92) } else { theme::ACCENT });
                 painter.text(all.center(), Align2::CENTER_CENTER, "Redact all", theme::semibold(12.5), Color32::from_rgb(0x17, 0x14, 0x08));
                 let no = ERect::from_min_size(pos2(banner.max.x - 8.0 - 70.0, banner.min.y + 5.0), vec2(70.0, 28.0));
-                let no_resp = ui.interact(no, ui.id().with("redact-dismiss"), Sense::click());
+                let no_resp = ui.interact(no, ui.scope_id().with("redact-dismiss"), Sense::click());
                 if no_resp.hovered() {
                     painter.rect_filled(no, CornerRadius::same(theme::RADIUS), Color32::from_white_alpha(24));
                 }

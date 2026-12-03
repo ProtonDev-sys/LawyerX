@@ -37,7 +37,7 @@ pub fn format_elapsed(d: Duration) -> String {
 }
 
 fn button(ui: &mut egui::Ui, rect: ERect, icon: Icon, tip: &str, ink: Color32, p: &Palette) -> bool {
-    let resp = ui.interact(rect, ui.id().with(("recbar", rect.min.x as i32)), Sense::click());
+    let resp = ui.interact(rect, ui.scope_id().with(("recbar", rect.min.x as i32)), Sense::click());
     if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), p.bg3);
     }

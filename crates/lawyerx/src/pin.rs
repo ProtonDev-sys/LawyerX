@@ -45,7 +45,7 @@ impl Pin {
             self.tex = gpu.upload_pair(&self.capture.bitmap);
         }
         let full = ui.max_rect();
-        let resp = ui.interact(full, ui.id().with("pin"), Sense::click_and_drag());
+        let resp = ui.interact(full, ui.scope_id().with("pin"), Sense::click_and_drag());
         if let Some([linear, nearest]) = self.tex {
             // At 100% and above, show true pixels; below, smooth.
             let tex = if self.zoom >= 1.0 { nearest } else { linear };
@@ -63,7 +63,7 @@ impl Pin {
             ui.painter().rect_filled(strip, CornerRadius::same(7), Color32::from_rgba_unmultiplied(14, 15, 17, 235));
             for (n, (icon, tip, a)) in actions.iter().enumerate() {
                 let r = ERect::from_min_size(pos2(strip.min.x + 2.0 + n as f32 * size, strip.min.y + 2.0), vec2(size, size));
-                let b = ui.interact(r, ui.id().with(("pin-act", n)), Sense::click());
+                let b = ui.interact(r, ui.scope_id().with(("pin-act", n)), Sense::click());
                 if b.hovered() {
                     ui.painter().rect_filled(r, CornerRadius::same(5), Color32::from_white_alpha(28));
                 }

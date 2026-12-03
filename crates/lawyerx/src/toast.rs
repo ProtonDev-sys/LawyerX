@@ -57,7 +57,7 @@ pub fn height(capture: &Capture) -> f32 {
 }
 
 fn footer_button(ui: &mut egui::Ui, rect: ERect, icon: Icon, tip: &str, p: &Palette) -> bool {
-    let resp = ui.interact(rect, ui.id().with(("toast-btn", rect.min.x as i32)), Sense::click());
+    let resp = ui.interact(rect, ui.scope_id().with(("toast-btn", rect.min.x as i32)), Sense::click());
     if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), p.bg3);
     }
@@ -81,7 +81,7 @@ pub fn ui(ui: &mut egui::Ui, toast: &mut Toast, gpu: &mut Gpu, dark: bool) -> Op
 
     let mut action = None;
     let area = ERect::from_min_size(full.min + vec2(PAD, PAD), vec2(WIDTH - PAD * 2.0, thumb_height(&toast.capture)));
-    let resp = ui.interact(area, ui.id().with("toast-thumb"), Sense::click());
+    let resp = ui.interact(area, ui.scope_id().with("toast-thumb"), Sense::click());
     ui.painter().rect_filled(area, CornerRadius::same(5), p.bg0);
     if let Some(tex) = toast.tex {
         let (w, h) = (toast.capture.bitmap.width() as f32, toast.capture.bitmap.height() as f32);

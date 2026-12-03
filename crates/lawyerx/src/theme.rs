@@ -90,11 +90,7 @@ impl Palette {
 }
 
 /// Spacing follows a 4-point grid.
-pub const S1: f32 = 4.0;
 pub const S2: f32 = 8.0;
-pub const S3: f32 = 12.0;
-pub const S4: f32 = 16.0;
-pub const S6: f32 = 24.0;
 pub const RADIUS: u8 = 6;
 pub const RADIUS_LG: u8 = 10;
 

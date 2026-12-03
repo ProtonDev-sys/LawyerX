@@ -236,7 +236,7 @@ impl MainWin {
         y += 14.0;
         for (action, icon, label, keys) in captures {
             let row = ERect::from_min_size(pos2(side.min.x + 8.0, y), vec2(side.width() - 16.0, 32.0));
-            let resp = ui.interact(row, ui.id().with(("cap", label)), Sense::click());
+            let resp = ui.interact(row, ui.scope_id().with(("cap", label)), Sense::click());
             if resp.hovered() {
                 ui.painter().rect_filled(row, CornerRadius::same(theme::RADIUS), p.bg2);
             }
@@ -259,7 +259,7 @@ impl MainWin {
         let nav = [(Page::History, Icon::History, "History"), (Page::AfterCapture, Icon::Workflow, "After capture"), (Page::Destinations, Icon::Upload, "Destinations"), (Page::Shortcuts, Icon::Keyboard, "Shortcuts"), (Page::Settings, Icon::Settings, "Settings")];
         for (page, icon, label) in nav {
             let row = ERect::from_min_size(pos2(side.min.x + 8.0, y), vec2(side.width() - 16.0, 32.0));
-            let resp = ui.interact(row, ui.id().with(("nav", label)), Sense::click());
+            let resp = ui.interact(row, ui.scope_id().with(("nav", label)), Sense::click());
             let on = self.page == page;
             if on {
                 ui.painter().rect_filled(row, CornerRadius::same(theme::RADIUS), p.bg3);
@@ -436,7 +436,7 @@ impl MainWin {
 
     fn card(&mut self, ui: &mut egui::Ui, p: &Palette, e: &Entry, rect: ERect, thumb_h: f32) {
         let thumb = ERect::from_min_size(rect.min, vec2(rect.width(), thumb_h));
-        let resp = ui.interact(rect, ui.id().with(("card", e.id)), Sense::click());
+        let resp = ui.interact(rect, ui.scope_id().with(("card", e.id)), Sense::click());
         let hovered = ui.rect_contains_pointer(rect);
         let selected = self.selected == Some(e.id);
         ui.painter().rect_filled(thumb, CornerRadius::same(8), p.bg1);
@@ -471,7 +471,7 @@ impl MainWin {
             ui.painter().rect_filled(strip, CornerRadius::same(7), Color32::from_rgba_unmultiplied(14, 15, 17, 235));
             for (n, (icon, tip, code)) in actions.iter().enumerate() {
                 let r = ERect::from_min_size(pos2(strip.min.x + 2.0 + n as f32 * size, strip.min.y + 2.0), vec2(size, size));
-                let b = ui.interact(r, ui.id().with(("card-act", e.id, n)), Sense::click());
+                let b = ui.interact(r, ui.scope_id().with(("card-act", e.id, n)), Sense::click());
                 if b.hovered() {
                     ui.painter().rect_filled(r, CornerRadius::same(5), Color32::from_white_alpha(28));
                 }

@@ -204,7 +204,28 @@ impl Gfx {
         for d in &self.devices {
             unsafe {
                 d.ctx.ClearState();
+                // Released resources are destroyed only once the GPU has finished with
+                // them. Wait for that (briefly) so the trim below can return their memory.
+                let mut query = None;
+                let desc = D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 };
+                if d.device.CreateQuery(&desc, Some(&mut query)).is_ok() {
+                    if let Some(q) = query {
+                        d.ctx.End(&q);
+                        d.ctx.Flush();
+                        let until = std::time::Instant::now() + std::time::Duration::from_millis(50);
+                        let mut done = 0u32;
+                        // Not-ready is a success code too; the query writes TRUE once the GPU is done.
+                        while d.ctx.GetData(&q, Some(&mut done as *mut u32 as *mut _), 4, 0).is_ok() && done == 0 && std::time::Instant::now() < until {
+                            std::thread::yield_now();
+                        }
+                    }
+                }
                 d.ctx.Flush();
+                // The driver pools freed allocations for reuse and keeps them charged to
+                // us. Trim hands them back: the right call for a tray app going idle.
+                if let Ok(dxgi) = d.device.cast::<IDXGIDevice3>() {
+                    dxgi.Trim();
+                }
             }
         }
     }
@@ -215,7 +236,12 @@ impl Gfx {
     }
 }
 
-/// Creates an immutable-ish BGRA texture from CPU pixels, usable as a shader resource.
+/// Creates a BGRA texture from CPU pixels, usable as a shader resource.
+///
+/// The pixels go through a temporary staging texture rather than as initial data.
+/// Measured on the AMD driver: memory behind a texture created with initial data stays
+/// charged to the process after the texture is released, even after a trim (about
+/// 15-30 MB per full-screen image). The staging path's memory is returned by `Gfx::release_unused`.
 pub fn texture_from_bgra(device: &ID3D11Device, width: u32, height: u32, bgra: &[u8]) -> Result<ID3D11Texture2D> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: width,
@@ -229,12 +255,23 @@ pub fn texture_from_bgra(device: &ID3D11Device, width: u32, height: u32, bgra: &
         CPUAccessFlags: 0,
         MiscFlags: 0,
     };
-    let init = D3D11_SUBRESOURCE_DATA {
-        pSysMem: bgra.as_ptr() as *const _,
-        SysMemPitch: width * 4,
-        SysMemSlicePitch: 0,
-    };
-    let mut tex = None;
-    unsafe { device.CreateTexture2D(&desc, Some(&init), Some(&mut tex))? };
-    Ok(tex.unwrap())
+    let staging_desc = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32, ..desc };
+    unsafe {
+        let mut tex = None;
+        device.CreateTexture2D(&desc, None, Some(&mut tex))?;
+        let tex = tex.unwrap();
+        let mut staging = None;
+        device.CreateTexture2D(&staging_desc, None, Some(&mut staging))?;
+        let staging = staging.unwrap();
+        let ctx = device.GetImmediateContext()?;
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        ctx.Map(&staging, 0, D3D11_MAP_WRITE, 0, Some(&mut mapped))?;
+        let row = width as usize * 4;
+        for y in 0..height as usize {
+            std::ptr::copy_nonoverlapping(bgra.as_ptr().add(y * row), (mapped.pData as *mut u8).add(y * mapped.RowPitch as usize), row);
+        }
+        ctx.Unmap(&staging, 0);
+        ctx.CopyResource(&tex, &staging);
+        Ok(tex)
+    }
 }

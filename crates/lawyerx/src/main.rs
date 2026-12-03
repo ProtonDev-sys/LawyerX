@@ -9,6 +9,7 @@ mod editor;
 mod gfx;
 mod logger;
 mod logo;
+mod memprobe;
 mod mainwin;
 mod overlay;
 mod palette;

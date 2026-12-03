@@ -328,7 +328,7 @@ impl CommandPalette {
         let search = ERect::from_min_max(full.min, pos2(full.max.x, full.min.y + SEARCH_H));
         ui.painter().text(pos2(search.min.x + 20.0, search.center().y), Align2::LEFT_CENTER, theme::icon(Icon::Search), theme::ui(18.0), p.faint);
         let field = ERect::from_min_max(pos2(search.min.x + 50.0, search.min.y), pos2(search.max.x - 16.0, search.max.y));
-        let id = ui.id().with("palette-search");
+        let id = ui.scope_id().with("palette-search");
         let before = self.query.clone();
         let edit_widget = egui::TextEdit::singleline(&mut self.query)
             .id(id)
@@ -338,7 +338,7 @@ impl CommandPalette {
             .text_color(p.text)
             .font(theme::ui(17.0))
             .desired_width(field.width())
-            .vertical_align(egui::Align::Center);
+            .align(egui::Align2::LEFT_CENTER);
         let resp = ui.put(field, edit_widget);
         // The search box always has the keyboard: arrows and Enter act on the list.
         if self.focus || !resp.has_focus() {
@@ -535,7 +535,7 @@ impl CommandPalette {
             ui.painter().rect_stroke(panel, CornerRadius::same(10), Stroke::new(1.0, p.line_strong), StrokeKind::Inside);
             for (n, a) in CAPTURE_ACTIONS.iter().enumerate() {
                 let r = ERect::from_min_size(pos2(panel.min.x + 6.0, panel.min.y + 6.0 + n as f32 * 36.0), vec2(w - 12.0, 36.0));
-                let resp = ui.interact(r, ui.id().with(("palette-action", n)), Sense::click());
+                let resp = ui.interact(r, ui.scope_id().with(("palette-action", n)), Sense::click());
                 if n == self.action_selected || resp.hovered() {
                     ui.painter().rect_filled(r, CornerRadius::same(7), p.bg3);
                 }

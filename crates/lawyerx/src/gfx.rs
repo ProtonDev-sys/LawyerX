@@ -62,7 +62,6 @@ struct Tex {
     srv: ID3D11ShaderResourceView,
     nearest: bool,
     opaque: bool,
-    size: [u32; 2],
 }
 
 /// Per-device rendering state, shared by every window on that device.
@@ -205,10 +204,6 @@ impl Painter {
         }
     }
 
-    pub fn device(&self) -> &ID3D11Device {
-        &self.device
-    }
-
     pub fn create_surface(&self, hwnd: HWND, width: u32, height: u32) -> Result<Surface> {
         let desc = DXGI_SWAP_CHAIN_DESC1 {
             Width: width.max(1),
@@ -349,7 +344,7 @@ impl Painter {
             let tex = tex.unwrap();
             let mut srv = None;
             self.device.CreateShaderResourceView(&tex, None, Some(&mut srv))?;
-            surface.textures.insert(id, Tex { _tex: tex, srv: srv.unwrap(), nearest, opaque: false, size: [w, h] });
+            surface.textures.insert(id, Tex { _tex: tex, srv: srv.unwrap(), nearest, opaque: false });
         }
         Ok(())
     }
@@ -365,7 +360,7 @@ impl Painter {
         }
         let id = TextureId::User(surface.next_user);
         surface.next_user += 1;
-        surface.textures.insert(id, Tex { _tex: texture.clone(), srv: srv.unwrap(), nearest, opaque, size: [desc.Width, desc.Height] });
+        surface.textures.insert(id, Tex { _tex: texture.clone(), srv: srv.unwrap(), nearest, opaque });
         Ok(id)
     }
 
@@ -533,15 +528,8 @@ impl Painter {
 }
 
 impl Surface {
-    pub fn size(&self) -> [u32; 2] {
-        self.size
-    }
-
     pub fn free_texture(&mut self, id: TextureId) {
         self.textures.remove(&id);
     }
 
-    pub fn texture_size(&self, id: TextureId) -> Option<[u32; 2]> {
-        self.textures.get(&id).map(|t| t.size)
-    }
 }

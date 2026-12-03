@@ -55,7 +55,7 @@ pub enum Reply {
     Added { seq: u64, id: Option<i64>, path: Option<PathBuf>, error: Option<String>, ms: f64 },
     Results { serial: u64, entries: Vec<Entry>, total: u64, apps: Vec<(String, u64)> },
     Thumbnail { id: i64, bitmap: Option<Bitmap> },
-    Loaded { id: i64, purpose: LoadPurpose, capture: Option<Capture>, error: Option<String> },
+    Loaded { purpose: LoadPurpose, capture: Option<Capture>, error: Option<String> },
     /// The index changed (text recognised, entry deleted); open views should refresh.
     Changed,
     Recognized { tag: u64, result: Result<lx_core::ocr::OcrResult, String> },
@@ -244,8 +244,8 @@ impl Services {
                                 },
                             };
                             match result {
-                                Ok(capture) => reply(Reply::Loaded { id, purpose, capture: Some(capture), error: None }),
-                                Err(error) => reply(Reply::Loaded { id, purpose, capture: None, error: Some(error) }),
+                                Ok(capture) => reply(Reply::Loaded { purpose, capture: Some(capture), error: None }),
+                                Err(error) => reply(Reply::Loaded { purpose, capture: None, error: Some(error) }),
                             }
                         }
                         Job::Delete { id } => {
