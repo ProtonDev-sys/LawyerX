@@ -102,8 +102,8 @@ pub enum Out {
     PrintSettings(PrintSettings),
     /// Show the print preview of this image.
     PrintPreview(std::sync::Arc<lx_core::Bitmap>, PrintSettings),
-    /// Print this image; from this preview window (which closes once printed).
-    Print(std::sync::Arc<lx_core::Bitmap>, PrintSettings, Option<u64>),
+    /// Print this image, asked by this window (a preview closes once printed).
+    Print(std::sync::Arc<lx_core::Bitmap>, PrintSettings, u64),
 }
 
 /// How a dialog's window is made.
@@ -136,8 +136,11 @@ pub struct Boxes {
     /// Waiting for a window.
     pub to_open: Vec<u64>,
     pub out: Vec<Out>,
-    /// The colour picker waiting for a colour from the screen, and when to start picking.
+    /// The colour picker waiting for a colour from the screen, and when to start picking
+    /// (`None` once its screen colour picker is up).
     pub picking: Option<(u64, Option<std::time::Instant>)>,
+    /// A capture for the "Print image" after capture task, waiting for the overlay to go.
+    pub pending_print: Option<std::sync::Arc<lx_core::Bitmap>>,
 }
 
 impl Boxes {
@@ -238,14 +241,14 @@ impl Boxes {
                     self.out.push(match o {
                         PrintOut::Settings(s) => Out::PrintSettings(s),
                         PrintOut::Preview => Out::PrintPreview(w.image.clone(), w.s.clone()),
-                        PrintOut::Print => Out::Print(w.image.clone(), w.s.clone(), None),
+                        PrintOut::Print => Out::Print(w.image.clone(), w.s.clone(), id),
                     });
                 }
             }
             Kind::PrintPreview(v) => {
                 v.ui(ui, gpu, dark);
                 if std::mem::take(&mut v.print) {
-                    self.out.push(Out::Print(v.image.clone(), v.s.clone(), Some(id)));
+                    self.out.push(Out::Print(v.image.clone(), v.s.clone(), id));
                 }
             }
         }

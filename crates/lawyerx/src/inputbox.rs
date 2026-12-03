@@ -32,6 +32,7 @@ impl InputBox {
         format!("LawyerX - {}", self.title)
     }
 
+    #[cfg(test)]
     pub fn close(&mut self) {
         if self.result.is_none() {
             self.result = Some(None);

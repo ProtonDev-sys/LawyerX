@@ -44,6 +44,11 @@ fn proper(name: &str) -> String {
     out
 }
 
+/// A known colour by its .NET name ("Red", "AliceBlue"), as 0xRRGGBB.
+pub fn by_name(name: &str) -> Option<u32> {
+    KNOWN.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| *v)
+}
+
 /// The closest known colour's name. Ties keep the earlier colour, starting from black.
 pub fn name_of(r: u8, g: u8, b: u8) -> &'static str {
     static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();

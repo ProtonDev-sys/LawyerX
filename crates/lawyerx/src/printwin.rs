@@ -114,13 +114,16 @@ pub fn render_page(image: &Bitmap, page: (u32, u32), s: &PrintSettings) -> Bitma
             let xh = (xl + 1).min(src.width() - 1);
             let (a, b, c, d) = (src.pixel(xl, yl), src.pixel(xh, yl), src.pixel(xl, yh), src.pixel(xh, yh));
             let i = py as usize * stride + px as usize * 4;
+            // Premultiplied, so see-through pixels add no colour at the edges.
+            let lerp = |ch: usize, pre: bool| {
+                let v = |p: [u8; 4]| if pre { p[ch] as f32 * p[3] as f32 / 255.0 } else { p[ch] as f32 };
+                let top = v(a) + (v(b) - v(a)) * fx;
+                let bottom = v(c) + (v(d) - v(c)) * fx;
+                top + (bottom - top) * fy
+            };
+            let alpha = lerp(3, false) / 255.0;
             for ch in 0..3 {
-                let top = a[ch] as f32 + (b[ch] as f32 - a[ch] as f32) * fx;
-                let bottom = c[ch] as f32 + (d[ch] as f32 - c[ch] as f32) * fx;
-                let v = top + (bottom - top) * fy;
-                // Over white, by the pixel's alpha.
-                let alpha = (a[3] as f32 + (b[3] as f32 - a[3] as f32) * fx) / 255.0;
-                data[i + ch] = (v * alpha + 255.0 * (1.0 - alpha)).round().clamp(0.0, 255.0) as u8;
+                data[i + ch] = (lerp(ch, true) + 255.0 * (1.0 - alpha)).round().clamp(0.0, 255.0) as u8;
             }
             data[i + 3] = 255;
         }

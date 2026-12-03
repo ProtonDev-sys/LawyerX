@@ -1651,7 +1651,7 @@ impl App {
         let Some(mut ov) = self.overlay.take() else { return };
         // A colour for the colour picker window goes there, not to the clipboard.
         let outcome = match outcome {
-            o if ov.session.purpose == Purpose::ColorPicker && self.boxes.picking.is_some() => {
+            o if ov.session.purpose == Purpose::ColorPicker && matches!(self.boxes.picking, Some((_, None))) => {
                 self.screen_color_picked(if let Outcome::Color(t) = &o { Some(t.clone()) } else { None });
                 if matches!(o, Outcome::Color(_)) { Outcome::Color(String::new()) } else { o }
             }
@@ -1921,7 +1921,9 @@ impl App {
             self.pending_pin = Some(capture.clone());
         }
         if tasks.print {
-            self.print_after_capture(capture.bitmap.clone());
+            // After the frozen screen is gone (as Pin and the editor wait).
+            self.boxes.pending_print = Some(capture.bitmap.clone());
+            let _ = self.proxy.send_event(UserEvent::Wake);
         }
         if tasks.open_editor {
             self.pending_edit = Some(capture.clone());

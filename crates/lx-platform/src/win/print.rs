@@ -141,11 +141,13 @@ impl Printer {
             SetStretchBltMode(self.dc, HALFTONE);
             // The device's origin is the printable area's corner: move the sheet back by it.
             let drawn = StretchDIBits(self.dc, -ox, -oy, w, h, 0, 0, page.width() as i32, page.height() as i32, Some(page.bgra().as_ptr() as *const _), &bmi, DIB_RGB_COLORS, SRCCOPY);
-            EndPage(self.dc);
-            EndDoc(self.dc);
             if drawn == 0 {
+                // No blank sheet.
+                AbortDoc(self.dc);
                 return Err("The page could not be drawn for the printer.".into());
             }
+            EndPage(self.dc);
+            EndDoc(self.dc);
         }
         Ok(())
     }

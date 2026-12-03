@@ -146,21 +146,32 @@ pub fn parse_color(text: &str) -> Option<Rgba> {
     if let Some(c) = parse_hex(t, false) {
         return Some(c);
     }
+    // ^(?:rgb\()?N(?:\s|,)+N(?:\s|,)+N\)?$, N = [1]?[0-9]?[0-9]|2[0-4][0-9]|25[0-5].
     let inner = t.strip_prefix("rgb(").unwrap_or(t);
     let inner = inner.strip_suffix(')').unwrap_or(inner);
-    let parts: Vec<&str> = inner.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()).collect();
-    if parts.len() != 3 {
+    let number = |n: &str| -> Option<u8> {
+        let b = n.as_bytes();
+        let ok = match b.len() {
+            1 | 2 => true,
+            3 => b[0] == b'1' || (b[0] == b'2' && (b[1] <= b'4' || (b[1] == b'5' && b[2] <= b'5'))),
+            _ => false,
+        };
+        (ok && b.iter().all(u8::is_ascii_digit)).then(|| n.parse::<u8>().ok()).flatten()
+    };
+    let is_sep = |c: char| c == ',' || c.is_whitespace();
+    if inner.starts_with(is_sep) || inner.ends_with(is_sep) {
         return None;
     }
-    let mut out = [0u8; 4];
-    for (i, p) in parts.iter().enumerate() {
-        if p.len() > 3 || !p.chars().all(|c| c.is_ascii_digit()) {
-            return None;
-        }
-        out[i] = p.parse::<u16>().ok().filter(|v| *v <= 255)? as u8;
+    let parts: Vec<&str> = inner.split(is_sep).filter(|s| !s.is_empty()).collect();
+    match parts[..] {
+        [r, g, b] => Some([number(r)?, number(g)?, number(b)?, 255]),
+        _ => None,
     }
-    out[3] = 255;
-    Some(out)
+}
+
+/// One decimal as .NET's "0.0" writes it (halves away from zero).
+fn one(v: f64) -> String {
+    format!("{:.1}", (v * 10.0).round() / 10.0)
 }
 
 /// MyColor.ToString: "Copy all details".
@@ -170,10 +181,10 @@ pub fn details(c: Rgba) -> String {
     let rgba_dec = (c[0] as u32) << 24 | (c[1] as u32) << 16 | (c[2] as u32) << 8 | c[3] as u32;
     let argb_dec = (c[3] as u32) << 24 | (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32;
     format!(
-        "RGBA (Red, Green, Blue, Alpha) = {}, {}, {}, {}\r\nHSB (Hue, Saturation, Brightness) = {:.1}°, {:.1}%, {:.1}%\r\nCMYK (Cyan, Magenta, Yellow, Key) = {:.1}%, {:.1}%, {:.1}%, {:.1}%\r\nHex (RGB, RGBA, ARGB) = #{}, #{}, #{}\r\nDecimal (RGB, RGBA, ARGB) = {}, {}, {}",
+        "RGBA (Red, Green, Blue, Alpha) = {}, {}, {}, {}\r\nHSB (Hue, Saturation, Brightness) = {}°, {}%, {}%\r\nCMYK (Cyan, Magenta, Yellow, Key) = {}%, {}%, {}%, {}%\r\nHex (RGB, RGBA, ARGB) = #{}, #{}, #{}\r\nDecimal (RGB, RGBA, ARGB) = {}, {}, {}",
         c[0], c[1], c[2], c[3],
-        h * 360.0, s * 100.0, b * 100.0,
-        cy * 100.0, m * 100.0, y * 100.0, k * 100.0,
+        one(h * 360.0), one(s * 100.0), one(b * 100.0),
+        one(cy * 100.0), one(m * 100.0), one(y * 100.0), one(k * 100.0),
         hex(c), hex_rgba(c), hex_argb(c),
         decimal(c), rgba_dec as i32, argb_dec as i32,
     )
@@ -193,6 +204,10 @@ pub fn color_to_setting(c: Rgba) -> String {
 }
 
 pub fn color_from_setting(s: &str) -> Option<Rgba> {
+    // A known colour is kept by its name ("Red").
+    if let Some(v) = crate::colors::by_name(s.trim()) {
+        return Some([(v >> 16) as u8, (v >> 8) as u8, v as u8, 255]);
+    }
     let v: Vec<u8> = s.split(',').map(|p| p.trim().parse::<u8>()).collect::<Result<_, _>>().ok()?;
     match v[..] {
         [r, g, b] => Some([r, g, b, 255]),
@@ -363,6 +378,7 @@ impl ColorPicker {
         p
     }
 
+    #[cfg(test)]
     pub fn previous(&self) -> Option<Rgba> {
         self.previous
     }
@@ -639,8 +655,8 @@ impl ColorPicker {
             0 => details(c),
             1 => format!("{}, {}, {}", c[0], c[1], c[2]),
             2 => format!("#{}", hex(c)),
-            3 => format!("{:.1}°, {:.1}%, {:.1}%", h * 360.0, s * 100.0, b * 100.0),
-            4 => format!("{:.1}%, {:.1}%, {:.1}%, {:.1}%", cy * 100.0, m * 100.0, y * 100.0, k * 100.0),
+            3 => format!("{}°, {}%, {}%", one(h * 360.0), one(s * 100.0), one(b * 100.0)),
+            4 => format!("{}%, {}%, {}%, {}%", one(cy * 100.0), one(m * 100.0), one(y * 100.0), one(k * 100.0)),
             _ => decimal(c).to_string(),
         };
         self.remember();
@@ -672,8 +688,9 @@ impl ColorPicker {
                 }
                 lx_core::Bitmap::from_bgra(w, h, bgra).and_then(|b| gpu.upload(&b, false))
             };
-            if let (Some(a), Some(b)) = (make(bx, false), make(sl, true)) {
-                self.tex = Some(([a, b], key));
+            match (make(bx, false), make(sl, true)) {
+                (Some(a), Some(b)) => self.tex = Some(([a, b], key)),
+                (a, b) => a.into_iter().chain(b).for_each(|t| gpu.free(t)),
             }
         }
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -695,9 +712,10 @@ impl ColorPicker {
 
         // A press in either starts a drag that follows the pointer (ACP.cs:88-117).
         let resp = ui.interact(r, Id::NULL.with("cp-picker"), if modal { Sense::hover() } else { Sense::click_and_drag() });
-        let pointer = ui.input(|i| i.pointer.interact_pos());
-        if resp.is_pointer_button_down_on() && self.drag.is_none() {
-            if let Some(at) = pointer.filter(|a| bx.contains(*a) || sl.contains(*a)) {
+        let (pointer, pressed) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_pressed().then(|| i.pointer.press_origin()).flatten()));
+        // Only a left press inside the box or the slider starts picking (ACP.cs:88-97).
+        if self.drag.is_none() && resp.hovered() {
+            if let Some(at) = pressed.filter(|a| bx.contains(*a) || sl.contains(*a)) {
                 self.drag = Some(sl.contains(at));
             }
         }
@@ -794,8 +812,26 @@ mod tests {
         assert_eq!(parse_color("rgb(10, 20, 30)"), Some([10, 20, 30, 255]));
         assert_eq!(parse_color("10 20 30"), Some([10, 20, 30, 255]));
         assert_eq!(parse_color("10, 20, 256"), None);
+        assert_eq!(parse_color("01, 2, 199"), Some([1, 2, 199, 255]));
+        assert_eq!(parse_color("001, 2, 3"), None, "three digits must start with 1 or 2");
+        assert_eq!(parse_color(",1,2,3"), None);
+        assert_eq!(parse_color("rgb( 1 2 3 )"), None);
         assert_eq!(parse_color("not a colour at all"), None);
         assert_eq!(parse_color("#FF8000                 x"), None, "over 20 characters");
+    }
+
+    #[test]
+    fn one_decimal_rounds_halves_away_from_zero() {
+        assert_eq!(one(236.25), "236.3");
+        assert_eq!(one(0.25), "0.3");
+        assert_eq!(copy_text([0, 5, 80, 255], 3), "236.3°, 100.0%, 31.4%");
+    }
+
+    fn copy_text(c: Rgba, which: u32) -> String {
+        let mut p = ColorPicker::new(vec![], true, None);
+        p.set(c);
+        p.copy(which);
+        p.out.into_iter().find_map(|o| if let PickerOut::CopyText(t) = o { Some(t) } else { None }).unwrap()
     }
 
     #[test]
@@ -818,7 +854,8 @@ mod tests {
         assert_eq!(color_to_setting([1, 2, 3, 255]), "1, 2, 3");
         assert_eq!(color_to_setting([1, 2, 3, 4]), "4, 1, 2, 3");
         assert_eq!(color_from_setting("4, 1, 2, 3"), Some([1, 2, 3, 4]));
-        assert_eq!(color_from_setting("Red"), None);
+        assert_eq!(color_from_setting("Red"), Some([255, 0, 0, 255]));
+        assert_eq!(color_from_setting("Not a colour"), None);
     }
 
     #[test]

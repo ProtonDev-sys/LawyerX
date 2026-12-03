@@ -97,6 +97,8 @@ impl MsgBox {
         Self { text: text.into(), caption: caption.into(), buttons, icon, default: 0, check: None, result: None, focus: 0, keyboard: false }
     }
 
+    /// MessageBoxDefaultButton (callers on other branches use it).
+    #[allow(dead_code)]
     pub fn default_button(mut self, i: usize) -> Self {
         self.default = i.min(self.buttons.list().len() - 1);
         self.focus = self.default;

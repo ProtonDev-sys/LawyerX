@@ -8,6 +8,11 @@ impl App {
     /// Makes windows for the dialogs queued since the last turn.
     pub(super) fn open_boxes(&mut self, el: &ActiveEventLoop) {
         self.pick_screen_color(el);
+        if self.overlay.is_none() {
+            if let Some(image) = self.boxes.pending_print.take() {
+                self.print_after_capture(image);
+            }
+        }
         for bid in std::mem::take(&mut self.boxes.to_open) {
             let Some(spec) = self.boxes.spec(bid) else { continue };
             // A message box with no LawyerX window active to sit over is topmost (MB.cs:223-233).
@@ -115,8 +120,11 @@ impl App {
     /// the print options window, or straight to the printer when it is not to be shown.
     pub(super) fn print_after_capture(&mut self, image: Arc<lx_core::Bitmap>) {
         let s = crate::printwin::PrintSettings::of(self.settings.app_doc());
-        if self.settings.app_doc().bool("DontShowPrintSettingsDialog") {
-            self.print_image(image, s);
+        // The Windows print dialog needs a window to belong to: with none open, the print
+        // options window is shown anyway.
+        let owner = self.owner_hwnd();
+        if self.settings.app_doc().bool("DontShowPrintSettingsDialog") && (owner != 0 || !s.show_dialog) {
+            self.print_image(image, s, owner);
         } else {
             self.boxes.show(crate::boxes::Kind::Print(crate::printwin::PrintWin::new(image, s, false)), Then::Nothing);
         }
@@ -124,8 +132,8 @@ impl App {
 
     /// PrintHelper.Print: the Windows print dialog (when set) or the printer override or the
     /// default printer, then the page, rendered and sent off the event loop. True once sent.
-    fn print_image(&mut self, image: Arc<lx_core::Bitmap>, s: crate::printwin::PrintSettings) -> bool {
-        match os::print::choose(self.owner_hwnd(), s.show_dialog, if s.show_dialog { "" } else { &s.printer }) {
+    fn print_image(&mut self, image: Arc<lx_core::Bitmap>, s: crate::printwin::PrintSettings, owner: isize) -> bool {
+        match os::print::choose(owner, s.show_dialog, if s.show_dialog { "" } else { &s.printer }) {
             Ok((Some(printer), missing)) => {
                 if missing {
                     // PrintHelper.cs:113-126.
@@ -151,13 +159,14 @@ impl App {
     /// after 250 ms the screen colour picker starts; its colour goes back to the window.
     fn pick_screen_color(&mut self, el: &ActiveEventLoop) {
         let Some((bid, Some(at))) = self.boxes.picking else { return };
-        if Instant::now() < at {
+        // Not over another capture: wait for it to finish.
+        if Instant::now() < at || self.overlay.is_some() {
             return;
         }
-        self.boxes.picking = Some((bid, None));
         self.begin_region(el, Purpose::ColorPicker);
         match self.overlay.as_mut() {
             Some(ov) => {
+                self.boxes.picking = Some((bid, None));
                 // The colour comes back as text this window reads, whatever the task's format.
                 ov.session.picker.format = "$r255, $g255, $b255".into();
                 ov.session.picker.format_ctrl = "$r255, $g255, $b255".into();
@@ -182,6 +191,8 @@ impl App {
 
     /// After a dialog's frame: close it if answered, keep a message box as tall as its text.
     pub(super) fn box_after_frame(&mut self, id: WindowId, bid: u64) {
+        // What it asked for first, while its window is still there (the print dialog belongs to it).
+        self.box_outputs();
         if self.boxes.finished(bid) {
             self.close_window(id);
         } else if let Some(win) = self.wins.get(&id) {
@@ -234,10 +245,13 @@ impl App {
                     let page = os::print::default_page().unwrap_or((850, 1100));
                     self.boxes.show(crate::boxes::Kind::PrintPreview(crate::printwin::PrintPreview::new(image, s, page)), Then::Nothing);
                 }
-                Out::Print(image, s, preview) => {
-                    if self.print_image(image, s) {
-                        if let Some(id) = preview {
-                            self.boxes.printed(id);
+                Out::Print(image, s, from) => {
+                    let win = self.wins.values().find(|w| w.kind == WinKind::Box(from));
+                    let owner = win.map(|w| hwnd_of(&w.window).0 as isize).filter(|h| *h != 0).unwrap_or_else(|| self.owner_hwnd());
+                    if self.print_image(image, s, owner) {
+                        self.boxes.printed(from);
+                        if let Some(w) = self.wins.values().find(|w| w.kind == WinKind::Box(from)) {
+                            w.window.request_redraw();
                         }
                     }
                 }
