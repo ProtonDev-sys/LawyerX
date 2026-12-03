@@ -267,7 +267,9 @@ fn run(path: &Path, volume: f64, muted: bool, rx: Receiver<Cmd>, state: &Mutex<S
     let result = (|| -> Result<(), String> {
         loop {
             // Commands.
-            let wait = if duration > 0.0 { Duration::from_millis(5) } else { Duration::from_millis(20) };
+            // Often while playing or busy; when paused, commands still wake it at once.
+            let active = play_when_ready || seeking || stepping || pending_seek.is_some() || pending_steps != 0 || force_frame;
+            let wait = Duration::from_millis(if duration > 0.0 && active { 5 } else { 30 });
             match rx.recv_timeout(wait) {
                 Ok(Cmd::Quit) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
                 Ok(cmd) => {
