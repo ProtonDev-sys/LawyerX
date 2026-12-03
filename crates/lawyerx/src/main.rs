@@ -41,6 +41,7 @@ mod overlay;
 mod palette;
 mod pin;
 mod pipeline;
+mod qrwin;
 mod recbar;
 mod services;
 mod settings;

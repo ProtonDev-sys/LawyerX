@@ -10,6 +10,7 @@ pub mod bitmap;
 pub mod fastpng;
 pub mod qr;
 pub mod stitch;
+pub mod textlinks;
 pub mod yuv;
 pub mod encode;
 pub mod geom;

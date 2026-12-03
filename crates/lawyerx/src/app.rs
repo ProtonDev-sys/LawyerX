@@ -63,8 +63,6 @@ pub enum UserEvent {
     TrayMiddleClick,
     /// The pointer moved onto the tray icon; the menu is refreshed before it can open.
     TrayHover,
-    /// Text read from a selected area (QR codes), or why there was none.
-    TextResult(Box<Capture>, Result<String, String>),
     /// A recording was finalised (or failed).
     Recorded(Box<Capture>, Result<recording::Recorded, String>),
 }
@@ -1623,7 +1621,13 @@ impl App {
                 os::clipboard::set_text(text);
             }
             Outcome::Color(_) | Outcome::Text(_) => {}
-            Outcome::Cancelled => self.active_workflow = None,
+            Outcome::Cancelled => {
+                self.active_workflow = None;
+                if ov.session.purpose == Purpose::QrCode {
+                    self.dialogs.tools.set_waker(self.tool_waker());
+                    self.dialogs.tools.qr.region_result(None);
+                }
+            }
         }
         let completed = std::mem::take(&mut ov.session.completed);
         if let Some(c) = capture {
@@ -1637,13 +1641,10 @@ impl App {
                     self.pending_ocr = Some(c.clone());
                     self.service(Job::Recognize { tag: COPY_TEXT_TAG, bitmap: c.bitmap.clone() });
                 }
+                // The QR code window reads the area and shows what it found.
                 Purpose::QrCode => {
-                    let proxy = self.proxy.clone();
-                    let _ = std::thread::Builder::new().name("lx-qr".into()).spawn(move || {
-                        let found = lx_core::qr::decode(&c.bitmap);
-                        let result = if found.is_empty() { Err("No QR code found in the area".to_string()) } else { Ok(found.join("\n")) };
-                        let _ = proxy.send_event(UserEvent::TextResult(Box::new(c), result));
-                    });
+                    self.dialogs.tools.set_waker(self.tool_waker());
+                    self.dialogs.tools.qr.region_result(Some(c.bitmap.clone()));
                 }
                 Purpose::Screenshot => {
                     self.last_region = Some(c.rect);
@@ -1978,20 +1979,17 @@ impl App {
             }
             Cmd::UploadFile => self.upload_file(el),
             Cmd::UploadClipboard => self.upload_clipboard(el),
+            // TaskHelpers.OpenQRCode: the QR code window, with the clipboard's text if it fits.
             Cmd::QrFromClipboard => {
-                let text = os::clipboard::get_text().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
-                let code = text.as_deref().and_then(|t| lx_core::qr::encode(t, 8));
-                match (text, code) {
-                    (Some(text), Some(qr)) => {
-                        let rect = Rect::new(i32::MIN, i32::MIN, qr.width() as i32, qr.height() as i32);
-                        self.open_pin(el, Capture { bitmap: Arc::new(qr), rect, app: String::new(), title: text });
-                    }
-                    (text, _) => {
-                        let why = if text.is_none() { "The clipboard has no text to turn into a QR code" } else { "The text is too long for a QR code" };
-                        let blank = Capture { bitmap: Arc::new(lx_core::Bitmap::filled(180, 100, [32, 32, 32, 255])), rect: Rect::new(0, 0, 180, 100), app: String::new(), title: String::new() };
-                        self.show_text_toast(el, blank, Err(why.into()));
-                    }
+                if let Some(t) = os::clipboard::get_text().filter(|t| lx_core::qr::content_ok(t)) {
+                    self.dialogs.tools.qr.start(crate::qrwin::Start::Text(t));
                 }
+                self.open_dialog(el, Dialog::Tool(crate::tools::Tool::QrCode));
+            }
+            // OpenQRCodeScanScreen.
+            Cmd::QrScanScreen => {
+                self.dialogs.tools.qr.start(crate::qrwin::Start::Screen);
+                self.open_dialog(el, Dialog::Tool(crate::tools::Tool::QrCode));
             }
             Cmd::OpenImageEditor => self.open_image_file(el, false),
             Cmd::PinFile => self.open_image_file(el, true),
@@ -3210,6 +3208,9 @@ impl App {
             self.dialogs.refresh();
         }
         self.dialogs.hotkey_errors = self.hotkey_errors.clone();
+        if let Dialog::Tool(_) = d {
+            self.dialogs.tools.set_waker(self.tool_waker());
+        }
         if let (Dialog::Tool(t), Some(gfx)) = (d, self.gfx.as_ref()) {
             self.dialogs.tools.opening(t, &gfx.monitors(), &self.settings);
         }
@@ -3257,6 +3258,14 @@ impl App {
             return;
         }
         self.dialogs.tools.inspect.start_pick(overlay, top_level);
+    }
+
+    /// Wakes the app from a tool's worker (its window may be hidden, so it cannot repaint).
+    fn tool_waker(&self) -> crate::qrwin::Waker {
+        let proxy = self.proxy.clone();
+        Arc::new(move || {
+            let _ = proxy.send_event(UserEvent::Wake);
+        })
     }
 
     /// Makes a window borderless, topmost and out of the taskbar over its whole monitor, or over
@@ -4097,7 +4106,6 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::TrayHover => self.refresh_tray(),
             UserEvent::Recorded(capture, result) => self.recorded(el, *capture, result),
-            UserEvent::TextResult(capture, result) => self.show_text_toast(el, *capture, result),
             UserEvent::CommandPath(code, path) => self.file_command(el, code, path),
             UserEvent::Service(reply) => self.service_reply(el, reply),
             UserEvent::Command(code) => match code {

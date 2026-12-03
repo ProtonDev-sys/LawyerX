@@ -295,7 +295,8 @@ pub fn toggle_row(ui: &mut Ui, sx: &Sx, row: Rect, id: Id, text: &str, value: &m
 }
 
 /// A NumericUpDown (40 high, the value centred, spinner buttons 18 wide at the right).
-pub fn number(ui: &mut Ui, sx: &Sx, r: Rect, id: Id, value: &mut f64, min: f64, max: f64, enabled: bool) -> bool {
+#[allow(clippy::too_many_arguments)]
+pub fn number(ui: &mut Ui, sx: &Sx, r: Rect, id: Id, value: &mut f64, min: f64, max: f64, step: f64, enabled: bool) -> bool {
     let p = ui.painter().clone();
     p.rect_filled(r, CornerRadius::same(4), sx.control);
     p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
@@ -321,7 +322,7 @@ pub fn number(ui: &mut Ui, sx: &Sx, r: Rect, id: Id, value: &mut f64, min: f64, 
         }
         icons::modern(&p, icon, b, 10.0, if enabled { sx.text } else { dim(sx.text) });
         if resp.clicked() {
-            *value = (*value + dir).clamp(min, max);
+            *value = (*value + dir * step).clamp(min, max);
         }
     }
     (*value - before).abs() > f64::EPSILON

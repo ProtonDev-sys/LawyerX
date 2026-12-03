@@ -19,6 +19,7 @@ pub enum Tool {
     BorderlessWindow,
     ClassicRuler,
     Metadata,
+    QrCode,
 }
 
 /// What a borderless, topmost tool window covers.
@@ -51,6 +52,7 @@ impl Tool {
             Tool::BorderlessWindow => "LawyerX - Borderless Window",
             Tool::ClassicRuler => "LawyerX - Ruler",
             Tool::Metadata => "LawyerX - Metadata",
+            Tool::QrCode => "LawyerX - QR Code",
         }
     }
 
@@ -66,6 +68,7 @@ impl Tool {
             Tool::BorderlessWindow => (580.0, crate::borderless::height(0.0)),
             Tool::ClassicRuler => (800.0, 600.0),
             Tool::Metadata => (900.0, 650.0),
+            Tool::QrCode => (940.0, 610.0),
         }
     }
 
@@ -81,6 +84,7 @@ impl Tool {
             Tool::BorderlessWindow => (580.0, crate::borderless::height(0.0)),
             Tool::ClassicRuler => (100.0, 100.0),
             Tool::Metadata => (700.0, 500.0),
+            Tool::QrCode => (760.0, 520.0),
         }
     }
 }
@@ -156,6 +160,8 @@ pub struct Tools {
     borderless: crate::borderless::BorderlessWin,
     ruler: crate::classicruler::ClassicRulerWin,
     metadata: crate::metawin::MetaWin,
+    /// The QR code window (the app hands it region captures and starts it scanning).
+    pub qr: crate::qrwin::QrWin,
 }
 
 impl Tools {
@@ -171,6 +177,7 @@ impl Tools {
             Tool::BorderlessWindow => self.borderless.show(ui, s, dark, &mut out),
             Tool::ClassicRuler => self.ruler.show(ui, dark, &mut out),
             Tool::Metadata => self.metadata.show(ui, dark, &mut out),
+            Tool::QrCode => self.qr.show(ui, dark, &mut out),
         }
         requests.append(&mut out.requests);
     }
@@ -189,6 +196,11 @@ impl Tools {
             Tool::Metadata => {
                 self.metadata = Default::default();
                 self.titles.remove(&Tool::Metadata);
+            }
+            Tool::QrCode => {
+                let waker = self.qr.waker.take();
+                self.qr = Default::default();
+                self.qr.waker = waker;
             }
         }
     }
@@ -228,7 +240,14 @@ impl Tools {
     /// Work that ends while a tool window is hidden (the Inspect window's pick): what it asks
     /// of the app. `ctx` is the hidden window's.
     pub fn background(&mut self, ctx: Option<&egui::Context>) -> Vec<Request> {
-        self.inspect.finish_pick(ctx)
+        let mut r = self.inspect.finish_pick(ctx);
+        r.extend(self.qr.background());
+        r
+    }
+
+    /// How a tool's worker wakes the app when its window is hidden or not open.
+    pub fn set_waker(&mut self, waker: crate::qrwin::Waker) {
+        self.qr.waker = Some(waker);
     }
 
     /// The answer to a `Pick`.
@@ -237,6 +256,7 @@ impl Tools {
             Tool::HashChecker => self.hash.picked(slot, path),
             Tool::DirectoryIndexer => self.dirindex.picked(slot, path),
             Tool::Metadata => self.metadata.picked(slot, path),
+            Tool::QrCode => self.qr.picked(slot, path),
             _ => {}
         }
     }

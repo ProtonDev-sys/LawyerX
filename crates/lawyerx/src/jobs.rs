@@ -185,6 +185,7 @@ impl Job {
             Job::BorderlessWindow => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::BorderlessWindow)),
             Job::ClassicRuler => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::ClassicRuler)),
             Job::Metadata => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::Metadata)),
+            Job::QRCodeDecodeFromScreen => Cmd::QrScanScreen,
             Job::StripMetadata => Cmd::StripMetadata,
             Job::ActiveWindowBorderless => Cmd::ActiveWindowBorderless,
             Job::ExitShareX => Cmd::Exit,

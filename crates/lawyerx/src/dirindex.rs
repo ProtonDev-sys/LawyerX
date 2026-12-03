@@ -327,7 +327,7 @@ impl DirIndexWin {
             y += CONTROL_H + 8.0;
             tu::row_label(&p, x0, y + CONTROL_H / 2.0, "Maximum depth", sx);
             let mut depth = o.max_depth as f64;
-            if tu::number(ui, sx, Rect::from_min_max(pos2(x0 + 125.0, y), pos2(x1, y + CONTROL_H)), id.with("depth"), &mut depth, 0.0, 1000.0, true) {
+            if tu::number(ui, sx, Rect::from_min_max(pos2(x0 + 125.0, y), pos2(x1, y + CONTROL_H)), id.with("depth"), &mut depth, 0.0, 1000.0, 1.0, true) {
                 o.max_depth = depth as u32;
                 changed = true;
             }

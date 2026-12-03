@@ -553,3 +553,48 @@ DetectWindows / DetectControls for the window outlines.
 - The window is a tool dialog made borderless, topmost and out of the taskbar over every monitor; the screen is
   captured with GDI before it opens. Windows are found with the region capture's window list (`snap_rects`).
 - The magnifier is drawn pixel by pixel on the CPU (as Avalonia draws it with its pixel grid), the rest with egui.
+
+## 10. QR code
+
+Files: `QRCode/QRCodeWindow.axaml` (`QRW.axaml`), `.axaml.cs` (`QRW.cs`), `QRCodeViewModel.cs` (`QRVM`),
+`QRCodeContracts.cs`; the services are in `ShareX/TaskHelpers.cs:1846-1965` and `GenerateQRCode` / `BarcodeScan` /
+`CheckQRCodeContent` (`TaskHelpers.cs:2852-2933`).
+
+Ways in: the `QRCode` hotkey task and Tools > QR code... (`OpenQRCode`: the clipboard's text when it can be a QR
+code); `QRCodeDecodeFromScreen` (the window, scanning the screen); `QRCodeScanRegion` (the window, scanning a region).
+
+### 10.1 Window
+
+- Title "ShareX - QR Code"; 940 x 610, min 760 x 520, centred. Margin 16, rows `Auto,*,Auto`, spacing 12.
+- Row 0, left aligned, spacing 8: "Scan screen" (`qr-scan`), "Scan region..." (`scan-line`), "Scan image..."
+  (`file-search`), disabled while scanning.
+- Row 1, grid `430,*` spacing 12:
+  - `tool-panel` (padding 16), rows `Auto,*,Auto` spacing 10: "Content"; a wrapping multi-line text box (placeholder
+    "Enter text or a URL to encode", at most 2952 characters) whose web addresses are underlined in `Link` and open
+    on Ctrl+click (`TextBoxLinkHighlighter`); "QR code size" (Normal), a 120 wide NumericUpDown 0-2048 step 64, "px".
+  - `tool-panel` (padding 16): with a code, a white box (radius 2, padding 8) with the code scaled to fit without
+    smoothing; else `qr-code` 48 over "Enter content to generate a QR code".
+- Row 2, right aligned, spacing 8: "Copy image" (`copy`), "Save..." (`save`), "Upload" (`upload`), enabled with a
+  code. Escape closes. The status text is set but not shown.
+
+### 10.2 Behaviour
+
+- Content can be a code when it is not empty and at most 2952 UTF-8 bytes.
+- The size used is the QR code size, or with 0 the preview's room (the panel less 48, at least 64); never under 64.
+- The code (`GenerateQRCode`): ZXing's QR writer, UTF-8, error correction L, one module of margin, `size` square;
+  the modules are scaled by a whole number and centred.
+- Copy image copies the code; Save asks for a file ("Save QR code", name from the first 80 characters, PNG, JPEG,
+  Bitmap or SVG; SVG uses ZXing's SVG writer with its default margin); Upload uploads it as an image.
+- Scanning: Scan screen hides the window, waits 250 ms and reads the whole screen; Scan region hides it and uses
+  region capture; Scan image reads a chosen image file. The window shows again with every value found, a blank line
+  apart (or empty), and plays the action sound.
+
+### 10.3 LawyerX
+
+- Codes are made with the `qrcode` crate driven as ZXing drives its encoder (one mode, UTF-8 ECI for bytes, level L,
+  smallest version), so the same text gives the same symbol size; the mask choice is the crate's own.
+- Reading uses `rqrr`, which reads QR codes only. ShareX's `BarcodeScan` also reads other barcode formats (1D codes,
+  Data Matrix, ...); those are not found by LawyerX yet.
+- The SVG is LawyerX's own markup of the same modules (one rectangle per dark run).
+- LawyerX's earlier QR features change to this window: "QR code from clipboard text" opens it with the text, "Scan
+  QR code" scans a region into it.

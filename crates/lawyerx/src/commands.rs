@@ -55,8 +55,10 @@ pub enum Cmd {
     PinRegion,
     OcrRegion,
     QrScan,
-    /// A QR code of the clipboard's text, pinned to the screen.
+    /// The QR code window, with the clipboard's text (TaskHelpers.OpenQRCode).
     QrFromClipboard,
+    /// The QR code window, scanning the screen (OpenQRCodeScanScreen).
+    QrScanScreen,
     ScreenColorPicker,
     /// Region capture over the live screen (ShareX's transparent region window).
     RegionTransparent,
@@ -266,7 +268,7 @@ impl Builder {
                 self.item("folder-tree", "Index folder...", Cmd::Dialog(Dialog::Tool(Tool::DirectoryIndexer))),
                 self.item("tag", "Metadata...", Cmd::Dialog(Dialog::Tool(Tool::Metadata))),
                 self.item("text-recognition", "OCR...", Cmd::OcrRegion),
-                self.item("qr-code", "QR code...", Cmd::QrScan),
+                self.item("qr-code", "QR code...", Cmd::QrFromClipboard),
                 Self::soon("remote-storage-browser", "Remote storage browser..."),
             ]),
             ("System", vec![

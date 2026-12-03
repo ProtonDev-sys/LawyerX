@@ -1167,3 +1167,18 @@ fn shots_metadata_window() {
         rig.save(name);
     }
 }
+
+/// ShareX's QR code window: a code for a link, and empty.
+#[test]
+#[ignore]
+fn shots_qr_code_window() {
+    for (name, text, dark) in [("qr-code.png", "https://github.com/ShareX/ShareX\nScanned on 2026-12-04", true), ("qr-code-empty.png", "", false)] {
+        let Some(mut rig) = Rig::new(940.0, 610.0, dark) else { return };
+        let mut w = crate::qrwin::QrWin::sample(text);
+        let mut out = crate::tools::Out::default();
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| w.show(ui, dark, &mut out));
+        }
+        rig.save(name);
+    }
+}
