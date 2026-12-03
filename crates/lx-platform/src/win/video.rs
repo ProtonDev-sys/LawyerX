@@ -39,9 +39,11 @@ unsafe fn layout(reader: &IMFSourceReader, nv12: bool) -> Result<(u32, u32, i32)
     Ok((w, h, stride))
 }
 
-/// A decoded frame: kept as NV12 until something needs its pixels.
+/// A decoded frame: the decoder's own NV12 buffer, held (not copied) until something
+/// needs its pixels.
 struct Picture {
-    raw: Vec<u8>,
+    buffer: Option<IMFMediaBuffer>,
+    needed: usize,
     pitch: usize,
     y_len: usize,
     w: usize,
@@ -51,10 +53,22 @@ struct Picture {
 
 impl Picture {
     fn bitmap(&mut self, matrix: lx_core::yuv::Matrix) -> &Bitmap {
-        let (raw, pitch, y_len, w, h) = (&self.raw, self.pitch, self.y_len, self.w, self.h);
+        let (buffer, needed, pitch, y_len, w, h) = (&self.buffer, self.needed, self.pitch, self.y_len, self.w, self.h);
         self.bmp.get_or_insert_with(|| {
             let mut b = Bitmap::new(w as u32, h as u32);
-            lx_core::yuv::nv12_to_bgra(&raw[..y_len], &raw[y_len..], pitch, w, h, matrix, b.bgra_mut());
+            if let Some(buf) = buffer {
+                unsafe {
+                    let mut ptr = std::ptr::null_mut();
+                    let mut len = 0u32;
+                    if buf.Lock(&mut ptr, None, Some(&mut len)).is_ok() {
+                        if len as usize >= needed {
+                            let data = std::slice::from_raw_parts(ptr, needed);
+                            lx_core::yuv::nv12_to_bgra(&data[..y_len], &data[y_len..], pitch, w, h, matrix, b.bgra_mut());
+                        }
+                        let _ = buf.Unlock();
+                    }
+                }
+            }
             b
         })
     }
@@ -133,15 +147,16 @@ pub fn decode(path: &Path, fps: u32, width: u32, height: u32, mut frame: impl Fn
             let mut len = 0u32;
             buffer.Lock(&mut ptr, None, Some(&mut len)).map_err(e("lock frame"))?;
             let pitch = stride.unsigned_abs() as usize;
-            let mut cur = Picture { raw: Vec::new(), pitch, y_len: 0, w: w as usize, h: h as usize, bmp: None };
+            let mut cur = Picture { buffer: None, needed: 0, pitch, y_len: 0, w: w as usize, h: h as usize, bmp: None };
             if nv12 {
-                // Keep the NV12 bytes (a plain copy); convert only if this frame is shown.
+                // Keep the decoder's buffer; convert only if this frame is shown.
                 // Y plane of `coded_h` rows, then interleaved chroma at half height.
                 let (wu, hu) = (w as usize, h as usize);
                 let y_len = pitch * coded_h as usize;
                 let needed = y_len + pitch * (hu.div_ceil(2) - 1) + wu.div_ceil(2) * 2;
                 if pitch >= wu && (len as usize) >= needed {
-                    cur.raw = std::slice::from_raw_parts(ptr, needed).to_vec();
+                    cur.buffer = Some(buffer.clone());
+                    cur.needed = needed;
                     cur.y_len = y_len;
                 } else {
                     cur.bmp = Some(Bitmap::new(w, h));
