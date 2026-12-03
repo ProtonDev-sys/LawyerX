@@ -60,6 +60,9 @@ pub enum Tool {
     Pixelate,
     Redact,
     Crop,
+    Magnify,
+    SmartEraser,
+    Spotlight,
 }
 
 /// Height kept free at the top for the toolbar and its options row, and at the bottom for
@@ -216,6 +219,8 @@ pub struct Editor {
     fit: bool,
     base_tex: Option<[TextureId; 2]>,
     effects: HashMap<u64, EffectTex>,
+    /// The whole image blurred for spotlights, and the blur it was made with.
+    spot_blur: Option<(u32, TextureId)>,
     text: Option<TextEditing>,
     pub requests: Vec<Request>,
     pub dark: bool,
@@ -274,6 +279,8 @@ fn effect_code(shape: &Shape) -> Option<u8> {
         Shape::Highlight { .. } => Some(0),
         Shape::Blur { .. } => Some(1),
         Shape::Pixelate { .. } => Some(2),
+        Shape::Magnify { .. } => Some(3),
+        Shape::SmartEraser { .. } => Some(4),
         _ => None,
     }
 }
@@ -287,6 +294,9 @@ fn effect_bitmap(base: &Bitmap, item: &Item) -> Option<(Rect, Bitmap)> {
         Shape::Highlight { .. } => annotate::highlight(base, rect, item.style.rgb),
         Shape::Blur { .. } => annotate::blur(base, rect, strength),
         Shape::Pixelate { .. } => annotate::pixelate(base, rect, strength),
+        Shape::Magnify { .. } => annotate::magnify(base, rect, item.style.strength.max(1.0)),
+        // Sampled at the corner the box was drawn from.
+        Shape::SmartEraser { a, .. } => annotate::smart_erase(base, rect, a),
         _ => return None,
     };
     Some((rect, bmp))
@@ -574,6 +584,84 @@ fn paint_shape(painter: &egui::Painter, item: &Item, xf: &Xf, effect: Option<(Te
         Shape::Redact { a, b } => {
             painter.rect_filled(ERect::from_two_pos(xf.p(*a), xf.p(*b)), 0.0, Color32::from_rgb(0x0B, 0x0B, 0x0C));
         }
+        Shape::SmartEraser { .. } => {
+            if let Some((tex, rect)) = effect {
+                painter.image(tex, xf.rect(rect), ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            }
+        }
+        // MagnifyAnnotation: the zoomed pixels over the box (clipped to an ellipse when set),
+        // and a border inside the bounds when its colour is not transparent.
+        Shape::Magnify { a, b } => {
+            let r = ERect::from_two_pos(xf.p(*a), xf.p(*b));
+            if let Some((tex, _)) = effect {
+                if st.ellipse {
+                    textured_ellipse(painter, tex, r, ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
+                } else {
+                    painter.image(tex, r, ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                }
+            }
+            if color.a() > 0 && w > 0.0 {
+                let inner = r.shrink(w / 2.0);
+                let pts: Vec<Pos2> = if st.ellipse { ellipse_points(inner) } else { vec![inner.left_top(), inner.right_top(), inner.right_bottom(), inner.left_bottom()] };
+                stroke_path(painter, &pts, true, Stroke::new(w, color), st.dash, false);
+            }
+        }
+        // Spotlights share one overlay (paint_spotlights); their own item draws nothing.
+        Shape::Spotlight { .. } => {}
+    }
+}
+
+/// A texture drawn into the ellipse inscribed in `r`, `uv` covering `r`'s bounds.
+fn textured_ellipse(painter: &egui::Painter, tex: TextureId, r: ERect, uv: ERect) {
+    let pts = ellipse_points(r);
+    if pts.len() < 3 {
+        return;
+    }
+    let mut mesh = egui::Mesh::with_texture(tex);
+    let uv_of = |p: Pos2| pos2(uv.min.x + (p.x - r.min.x) / r.width().max(0.001) * uv.width(), uv.min.y + (p.y - r.min.y) / r.height().max(0.001) * uv.height());
+    let c = r.center();
+    mesh.vertices.push(egui::epaint::Vertex { pos: c, uv: uv_of(c), color: Color32::WHITE });
+    for p in &pts {
+        mesh.vertices.push(egui::epaint::Vertex { pos: *p, uv: uv_of(*p), color: Color32::WHITE });
+    }
+    let n = pts.len() as u32;
+    for i in 0..n {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+    }
+    painter.add(mesh);
+}
+
+/// SpotlightOverlayControl: over the whole image, the blur (the largest of all spotlights,
+/// when any), then black at the largest darkness, with each spotlight's box or ellipse
+/// showing the image itself. `base` covers `base_rect` (image pixels).
+fn paint_spotlights(painter: &egui::Painter, items: &[Item], xf: &Xf, base: TextureId, base_rect: Rect, blurred: Option<TextureId>) {
+    let spots: Vec<&Item> = items.iter().filter(|i| matches!(i.shape, Shape::Spotlight { .. })).collect();
+    if spots.is_empty() {
+        return;
+    }
+    let full = xf.rect(base_rect);
+    let whole = ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    if let Some(t) = blurred {
+        painter.image(t, full, whole, Color32::WHITE);
+    }
+    let darkness = spots.iter().map(|s| (s.style.strength.clamp(0.0, 100.0) / 100.0 * 255.0) as u8).max().unwrap_or(0);
+    painter.rect_filled(full, 0.0, Color32::from_black_alpha(darkness));
+    for s in spots {
+        let Some((a, b)) = s.shape.ends() else { continue };
+        let (mn, mx) = (Pt::new(a.x.min(b.x), a.y.min(b.y)), Pt::new(a.x.max(b.x), a.y.max(b.y)));
+        let r = ERect::from_min_max(xf.p(mn), xf.p(mx)).intersect(full);
+        if r.width() <= 0.0 || r.height() <= 0.0 {
+            continue;
+        }
+        let uv = |p: Pos2| pos2((p.x - full.min.x) / full.width().max(0.001), (p.y - full.min.y) / full.height().max(0.001));
+        let sub = ERect::from_min_max(uv(r.min), uv(r.max));
+        if s.style.ellipse {
+            // The ellipse of the spotlight's own box (clipped to the image above).
+            let box_r = ERect::from_min_max(xf.p(mn), xf.p(mx));
+            textured_ellipse(&painter.with_clip_rect(full), base, box_r, ERect::from_min_max(uv(box_r.min), uv(box_r.max)));
+        } else {
+            painter.image(base, r, sub, Color32::WHITE);
+        }
     }
 }
 
@@ -587,7 +675,7 @@ enum Handles {
 fn handles(item: &Item) -> Handles {
     match &item.shape {
         Shape::Arrow { from, to } | Shape::Line { from, to } => Handles::Ends(*from, *to),
-        Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } => {
+        Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } => {
             Handles::Box(Pt::new(a.x.min(b.x), a.y.min(b.y)), Pt::new(a.x.max(b.x), a.y.max(b.y)))
         }
         _ => Handles::None,
@@ -645,6 +733,7 @@ impl Editor {
             fit: true,
             base_tex: None,
             effects: HashMap::new(),
+            spot_blur: None,
             text: None,
             requests: Vec::new(),
             dark,
@@ -742,11 +831,31 @@ impl Editor {
                 gpu.free(e.tex);
             }
         }
+        // Spotlights: the image blurred by the largest blur of them.
+        let blur = self.doc.items().iter().filter(|i| matches!(i.shape, Shape::Spotlight { .. })).map(|i| i.style.blur.max(0.0).round() as u32).max().unwrap_or(0);
+        if self.spot_blur.map(|s| s.0) != Some(blur).filter(|b| *b > 0) {
+            if let Some((_, t)) = self.spot_blur.take() {
+                gpu.free(t);
+            }
+            if blur > 0 {
+                let all = Rect::new(0, 0, self.base.width() as i32, self.base.height() as i32);
+                if let Some(t) = gpu.upload(&annotate::blur(&self.base, all, blur), false) {
+                    self.spot_blur = Some((blur, t));
+                }
+            }
+        }
         for item in self.doc.items() {
             let Some(code) = effect_code(&item.shape) else { continue };
             let Some((a, b)) = item.shape.ends() else { continue };
             let Some(rect) = annotate::pixel_rect(a, b, self.base.width(), self.base.height()) else { continue };
-            let key = (rect, code, if code == 0 { item.style.rgb } else { [0; 3] });
+            // Also the colour (highlight), the zoom (magnify) or the sampled corner (smart eraser).
+            let extra = match &item.shape {
+                Shape::Highlight { .. } => item.style.rgb,
+                Shape::Magnify { .. } => [item.style.strength.clamp(0.0, 255.0) as u8, 0, 0],
+                Shape::SmartEraser { a, .. } => [(a.x.round() as i32 & 0xFF) as u8, (a.y.round() as i32 & 0xFF) as u8, ((a.x.round() as i32 >> 8) ^ (a.y.round() as i32 >> 8)) as u8],
+                _ => [0; 3],
+            };
+            let key = (rect, code, extra);
             if self.effects.get(&item.id).map(|e| e.key == key).unwrap_or(false) {
                 continue;
             }
@@ -991,6 +1100,10 @@ impl Editor {
             // Nearest sampling when magnified shows true pixels; linear when reduced avoids shimmer.
             let tex = if self.zoom >= 1.0 { nearest } else { linear };
             painter.image(tex, image_rect, ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        if let Some([linear, nearest]) = self.base_tex {
+            let tex = if self.zoom >= 1.0 { nearest } else { linear };
+            paint_spotlights(&painter, self.doc.items(), &xf, tex, Rect::new(0, 0, self.base.width() as i32, self.base.height() as i32), self.spot_blur.map(|s| s.1));
         }
         let editing_id = self.text.as_ref().and_then(|t| t.id);
         for pass_effects in [true, false] {
@@ -1259,6 +1372,9 @@ impl Editor {
                     Tool::Blur => Shape::Blur { a: at, b: at },
                     Tool::Pixelate => Shape::Pixelate { a: at, b: at },
                     Tool::Redact => Shape::Redact { a: at, b: at },
+                    Tool::Magnify => Shape::Magnify { a: at, b: at },
+                    Tool::SmartEraser => Shape::SmartEraser { a: at, b: at },
+                    Tool::Spotlight => Shape::Spotlight { a: at, b: at },
                     _ => return,
                 };
                 self.doc.checkpoint();
@@ -1412,6 +1528,13 @@ impl Editor {
         let cropped = self.base.crop(out);
         let base_tex = painter.upload_bgra(&mut surface, cropped.width(), cropped.height(), cropped.bgra(), true).ok()?;
         let mut effects: HashMap<u64, (TextureId, Rect)> = HashMap::new();
+        let blur = self.doc.items().iter().filter(|i| matches!(i.shape, Shape::Spotlight { .. })).map(|i| i.style.blur.max(0.0).round() as u32).max().unwrap_or(0);
+        let spot_blur = if blur > 0 {
+            let b = annotate::blur(&self.base, out, blur).crop(Rect::new(0, 0, out.w, out.h));
+            painter.upload_bgra(&mut surface, b.width(), b.height(), b.bgra(), true).ok()
+        } else {
+            None
+        };
         for item in self.doc.items() {
             if let Some((rect, bmp)) = effect_bitmap(&self.base, item) {
                 if let Ok(tex) = painter.upload_bgra(&mut surface, bmp.width(), bmp.height(), bmp.bgra(), true) {
@@ -1428,6 +1551,7 @@ impl Editor {
         let mut output = ctx.run_ui(input, |ui| {
             let painter = ui.painter().with_clip_rect(screen);
             painter.image(base_tex, screen, ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            paint_spotlights(&painter, self.doc.items(), &xf, base_tex, out, spot_blur);
             for pass_effects in [true, false] {
                 for item in self.doc.items() {
                     if item.shape.is_effect() == pass_effects {

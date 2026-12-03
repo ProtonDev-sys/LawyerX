@@ -72,11 +72,11 @@ pub(super) const ITEMS: &[ItemInfo] = &[
     info(Item::Emoji, "Emoji", "image-editor.emoji", &[Key::J], "J", false, None),
     info(Item::Cursor, "Cursor", "image-editor.cursor", &[Key::K], "K", false, None),
     info(Item::Highlight, "Highlight", "image-editor.highlight", &[Key::H], "H", false, Some(Tool::Highlight)),
-    info(Item::SmartEraser, "Smart Eraser", "image-editor.smart-eraser", &[Key::W], "W", false, None),
+    info(Item::SmartEraser, "Smart Eraser", "image-editor.smart-eraser", &[Key::W], "W", false, Some(Tool::SmartEraser)),
     info(Item::Blur, "Blur", "image-editor.blur", &[Key::B, Key::Num8], "B, NumPad8", false, Some(Tool::Blur)),
     info(Item::Pixelate, "Pixelate", "image-editor.pixelate", &[Key::P, Key::Num9], "P, NumPad9", false, Some(Tool::Pixelate)),
-    info(Item::Magnify, "Magnify", "image-editor.magnify", &[Key::M], "M", false, None),
-    info(Item::Spotlight, "Spotlight", "image-editor.spotlight", &[Key::S], "S", false, None),
+    info(Item::Magnify, "Magnify", "image-editor.magnify", &[Key::M], "M", false, Some(Tool::Magnify)),
+    info(Item::Spotlight, "Spotlight", "image-editor.spotlight", &[Key::S], "S", false, Some(Tool::Spotlight)),
     info(Item::Crop, "Crop", "image-editor.crop", &[Key::C], "C", true, Some(Tool::Crop)),
     info(Item::CutOut, "Cut Out", "image-editor.cut-out", &[Key::U], "U", false, None),
     info(Item::CanvasSize, "Canvas size", "expand", &[Key::X], "X", false, None),
@@ -162,6 +162,10 @@ enum Opt {
     FreehandArrow,
     Tail,
     Shadow,
+    /// Spotlight: the blur amount (indicator and slider).
+    SpotBlur,
+    /// Magnify and Spotlight: "Toggle ellipse shape".
+    EllipseShape,
 }
 
 impl Opt {
@@ -186,6 +190,8 @@ impl Opt {
             Opt::FreehandArrow => "Freehand arrow",
             Opt::Tail => "Toggle tail",
             Opt::Shadow => "Toggle shadow\nShadow options (Right click)",
+            Opt::SpotBlur => "Blur amount",
+            Opt::EllipseShape => "Toggle ellipse shape",
         }
     }
 }
@@ -204,7 +210,9 @@ fn options_of(tool: Tool) -> Vec<(Opt, bool)> {
         Tool::Step => vec![(BorderColor, true), (FillColor, true), (TextColor, true), (Thickness, true), (FontSize, true), (Bold, true), (StepType, false), (StartNumber, false), (Tail, false), (Shadow, true)],
         Tool::Highlight => vec![(FillColor, true)],
         Tool::Blur | Tool::Pixelate => vec![(Strength, false)],
-        Tool::Select | Tool::Crop | Tool::Redact => Vec::new(),
+        Tool::Magnify => vec![(Strength, true), (BorderColor, true), (Thickness, true), (BorderStyle, true), (EllipseShape, true)],
+        Tool::Spotlight => vec![(Strength, true), (SpotBlur, true), (EllipseShape, true)],
+        Tool::Select | Tool::Crop | Tool::Redact | Tool::SmartEraser => Vec::new(),
     }
 }
 
@@ -492,6 +500,7 @@ impl Editor {
             Opt::Font => 180.0,
             Opt::Align => 58.0,
             Opt::Strength => 150.0,
+            Opt::SpotBlur => 40.0 + 4.0 + 150.0,
             _ => 40.0,
         };
         // The active tool indicator comes first.
@@ -521,7 +530,8 @@ impl Editor {
             x += gap;
             let r = ERect::from_min_size(pos2(x, y), vec2(width_of(*o), 40.0));
             x += width_of(*o);
-            let resp = ui.interact(r, ui.scope_id().with(("opt", *o as u8)), if *on { Sense::click() } else { Sense::hover() });
+            let slider = matches!(o, Opt::Strength | Opt::SpotBlur);
+            let resp = ui.interact(r, ui.scope_id().with(("opt", *o as u8)), if !*on { Sense::hover() } else if slider { Sense::click_and_drag() } else { Sense::click() });
             let hover = *on && resp.hovered();
             let open = self.chrome.option_popup.is_some_and(|(p, _)| p == *o);
             painter.rect_filled(r, CornerRadius::same(4), if hover || open { sx.control_hover } else { sx.control });
@@ -531,6 +541,7 @@ impl Editor {
                 Opt::Rounded => self.style.rounded,
                 Opt::FreehandArrow => self.style.freehand_arrow,
                 Opt::Shadow => self.style.shadow,
+                Opt::EllipseShape => self.style.ellipse,
                 _ => false,
             } && *on;
             if toggled {
@@ -564,10 +575,35 @@ impl Editor {
                     let v = if *on { format!("{:.0}", self.style.size) } else { "-".into() };
                     painter.text(pos2(content.min.x, r.center().y), Align2::LEFT_CENTER, v, theme::ui(13.0), ink);
                 }
-                Opt::Strength => {
-                    painter.text(pos2(r.min.x + 8.0, r.center().y), Align2::LEFT_CENTER, "-", theme::ui(12.0), ink);
-                    painter.line_segment([pos2(r.min.x + 30.0, r.center().y), pos2(r.max.x - 8.0, r.center().y)], Stroke::new(2.0, ink));
+                Opt::Strength | Opt::SpotBlur => {
+                    // (Blur amount: the indicator, then the slider.)
+                    let s = if *o == Opt::SpotBlur {
+                        let ind = ERect::from_min_size(r.min, vec2(40.0, 40.0));
+                        crate::icons::modern(&painter, "image-editor.blur", ind, 20.0, sx.text_secondary);
+                        ERect::from_min_max(pos2(r.min.x + 44.0, r.min.y), r.max)
+                    } else {
+                        r
+                    };
+                    let (lo, hi) = self.strength_range(*o);
+                    let v = if *o == Opt::SpotBlur { self.style.blur } else { self.style.strength };
+                    painter.text(pos2(s.min.x + 8.0, s.center().y), Align2::LEFT_CENTER, if *on { format!("{v:.0}") } else { "-".into() }, theme::ui(12.0), ink);
+                    let track = ERect::from_min_max(pos2(s.min.x + 36.0, s.center().y - 2.0), pos2(s.max.x - 10.0, s.center().y + 2.0));
+                    painter.rect_filled(track, CornerRadius::same(2), dim(sx.text));
+                    let t = if hi > lo { ((v - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 0.0 };
+                    painter.rect_filled(ERect::from_min_max(track.min, pos2(track.min.x + track.width() * t, track.max.y)), CornerRadius::same(2), if *on { sx.accent } else { ink });
+                    painter.circle_filled(pos2(track.min.x + track.width() * t, track.center().y), 7.0, if *on { sx.accent } else { ink });
+                    if *on && (resp.dragged() || resp.clicked()) {
+                        if let Some(p) = resp.interact_pointer_pos() {
+                            let nv = (lo + (p.x - track.min.x) / track.width() * (hi - lo)).round().clamp(lo, hi);
+                            if *o == Opt::SpotBlur {
+                                self.apply_style(|st| st.blur = nv);
+                            } else {
+                                self.apply_style(|st| st.strength = nv);
+                            }
+                        }
+                    }
                 }
+                Opt::EllipseShape => crate::icons::modern(&painter, "image-editor.ellipse", r, 20.0, ink),
                 Opt::Bold => crate::icons::modern(&painter, "bold", r, 20.0, ink),
                 Opt::Italic => crate::icons::modern(&painter, "italic", r, 20.0, ink),
                 Opt::Align => crate::icons::modern(&painter, "align-left", content, 20.0, ink),
@@ -606,6 +642,8 @@ impl Editor {
                     Opt::Rounded => self.apply_style(|s| s.rounded = !s.rounded),
                     Opt::FreehandArrow => self.apply_style(|s| s.freehand_arrow = !s.freehand_arrow),
                     Opt::Shadow => self.apply_style(|s| s.shadow = !s.shadow),
+                    Opt::EllipseShape => self.apply_style(|s| s.ellipse = !s.ellipse),
+                    Opt::Strength | Opt::SpotBlur => {}
                     _ => self.chrome.option_popup = if open { None } else { Some((*o, r)) },
                 }
             }
@@ -633,6 +671,18 @@ impl Editor {
                 s.rgb = [c[0], c[1], c[2]];
                 s.alpha = c[3];
             }),
+        }
+    }
+
+    /// The effect strength slider's range (MVM.TO:506-519), or the spotlight blur's.
+    fn strength_range(&self, o: Opt) -> (f32, f32) {
+        if o == Opt::SpotBlur {
+            return (0.0, 200.0);
+        }
+        match self.current_tool() {
+            Tool::Magnify => (1.0, 10.0),
+            Tool::Spotlight => (1.0, 100.0),
+            _ => (1.0, 200.0),
         }
     }
 
@@ -1184,6 +1234,9 @@ pub(super) fn tool_of(shape: &Shape) -> Tool {
         Shape::Blur { .. } => Tool::Blur,
         Shape::Pixelate { .. } => Tool::Pixelate,
         Shape::Redact { .. } => Tool::Redact,
+        Shape::Magnify { .. } => Tool::Magnify,
+        Shape::SmartEraser { .. } => Tool::SmartEraser,
+        Shape::Spotlight { .. } => Tool::Spotlight,
     }
 }
 

@@ -145,6 +145,9 @@ fn tool_of(s: &Shape) -> Tool {
         Shape::Blur { .. } => Tool::Blur,
         Shape::Pixelate { .. } => Tool::Pixelate,
         Shape::Redact { .. } => Tool::Redact,
+        Shape::Magnify { .. } => Tool::Magnify,
+        Shape::SmartEraser { .. } => Tool::SmartEraser,
+        Shape::Spotlight { .. } => Tool::Spotlight,
     }
 }
 

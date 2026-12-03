@@ -29,13 +29,17 @@ pub(super) struct ToolStyles {
     pub text: Style,
     pub step: Style,
     pub highlight: [u8; 3],
+    /// Magnify: zoom, border, thickness, border style, ellipse.
+    pub magnify: Style,
+    /// Spotlight: darkness, blur, ellipse.
+    pub spotlight: Style,
     /// The tool the editor opens with (LastUsedAnnotationTool).
     pub last_tool: Tool,
     /// Something changed that should be written back.
     pub changed: bool,
 }
 
-const TOOL_NAMES: [(Tool, &str); 10] = [
+const TOOL_NAMES: [(Tool, &str); 13] = [
     (Tool::Rect, "Rectangle"),
     (Tool::Ellipse, "Ellipse"),
     (Tool::Line, "Line"),
@@ -46,6 +50,9 @@ const TOOL_NAMES: [(Tool, &str); 10] = [
     (Tool::Highlight, "Highlight"),
     (Tool::Blur, "Blur"),
     (Tool::Pixelate, "Pixelate"),
+    (Tool::SmartEraser, "SmartEraser"),
+    (Tool::Magnify, "Magnify"),
+    (Tool::Spotlight, "Spotlight"),
 ];
 
 impl Default for ToolStyles {
@@ -84,6 +91,9 @@ impl ToolStyles {
             italic: false,
             shadow,
             freehand_arrow: flag("FreehandArrow", false),
+            strength: 0.0,
+            blur: 0.0,
+            ellipse: false,
         };
         let tb = colour("TextBorderColorHex", red);
         let text_style = Style {
@@ -101,6 +111,9 @@ impl ToolStyles {
             italic: flag("TextItalic", false),
             shadow,
             freehand_arrow: false,
+            strength: 0.0,
+            blur: 0.0,
+            ellipse: false,
         };
         let sb = colour("StepBorderColorHex", clear);
         let step = Style {
@@ -118,11 +131,26 @@ impl ToolStyles {
             italic: false,
             shadow,
             freehand_arrow: false,
+            strength: 0.0,
+            blur: 0.0,
+            ellipse: false,
         };
+        let mb = colour("MagnifierBorderColorHex", clear);
+        let magnify = Style {
+            rgb: [mb[0], mb[1], mb[2]],
+            alpha: mb[3],
+            width: num("MagnifierThickness", 4.0),
+            dash: annotate::Dash::ALL.into_iter().find(|d| d.name() == text("MagnifierBorderStyle", "Solid")).unwrap_or_default(),
+            strength: num("MagnifierStrength", 2.0).clamp(1.0, 10.0),
+            ellipse: flag("MagnifierEllipse", false),
+            shadow: false,
+            ..shape
+        };
+        let spotlight = Style { strength: num("SpotlightStrength", 30.0).clamp(1.0, 100.0), blur: num("SpotlightBlur", 0.0).clamp(0.0, 200.0), ellipse: flag("SpotlightEllipse", false), shadow: false, ..shape };
         let hl = colour("HighlightFillColorHex", [0xFF, 0xFF, 0x00, 0xFF]);
         let last = text("LastUsedAnnotationTool", "Rectangle");
         let last_tool = TOOL_NAMES.iter().find(|(_, n)| *n == last).map(|(t, _)| *t).unwrap_or(Tool::Rect);
-        Self { shape, text: text_style, step, highlight: [hl[0], hl[1], hl[2]], last_tool, changed: false }
+        Self { shape, text: text_style, step, highlight: [hl[0], hl[1], hl[2]], magnify, spotlight, last_tool, changed: false }
     }
 
     /// Writes the fields back into ImageEditorOptions (other fields are kept).
@@ -157,6 +185,16 @@ impl ToolStyles {
         o.insert("StepTextBold".into(), json!(st.bold));
         let h = self.highlight;
         o.insert("HighlightFillColorHex".into(), json!(hex([h[0], h[1], h[2], 255])));
+        let m = &self.magnify;
+        o.insert("MagnifierStrength".into(), json!(m.strength.round() as i64));
+        o.insert("MagnifierEllipse".into(), json!(m.ellipse));
+        o.insert("MagnifierBorderColorHex".into(), json!(border(m)));
+        o.insert("MagnifierThickness".into(), json!(m.width.round() as i64));
+        o.insert("MagnifierBorderStyle".into(), json!(m.dash.name()));
+        let sp = &self.spotlight;
+        o.insert("SpotlightStrength".into(), json!(sp.strength.round() as i64));
+        o.insert("SpotlightBlur".into(), json!(sp.blur.round() as i64));
+        o.insert("SpotlightEllipse".into(), json!(sp.ellipse));
         if let Some((_, n)) = TOOL_NAMES.iter().find(|(t, _)| *t == self.last_tool) {
             o.insert("LastUsedAnnotationTool".into(), json!(n));
         }
@@ -168,6 +206,8 @@ impl ToolStyles {
             Tool::Text => self.text,
             Tool::Step => self.step,
             Tool::Highlight => Style { rgb: self.highlight, ..self.shape },
+            Tool::Magnify => self.magnify,
+            Tool::Spotlight => self.spotlight,
             _ => self.shape,
         }
     }
@@ -179,6 +219,8 @@ impl ToolStyles {
             Tool::Text => self.text = *st,
             Tool::Step => self.step = *st,
             Tool::Highlight => self.highlight = st.rgb,
+            Tool::Magnify => self.magnify = Style { shadow: false, ..*st },
+            Tool::Spotlight => self.spotlight = Style { shadow: false, ..*st },
             Tool::Rect | Tool::Ellipse | Tool::Line | Tool::Arrow | Tool::Pen => self.shape = *st,
             _ => {}
         }

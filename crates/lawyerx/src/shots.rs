@@ -1104,3 +1104,25 @@ fn shots_actions_toolbar() {
     rig.save("actions-toolbar-editor.png");
 }
 
+/// The image editor's Magnify (rectangle with a border, and ellipse), Smart eraser and
+/// Spotlight (two, one ellipse, with blur) over a busy image.
+#[test]
+#[ignore]
+fn shots_editor_effects() {
+    use crate::editor::Editor;
+    use lx_core::annotate::{Pt, Shape, Style};
+    let Some(mut rig) = Rig::new(1280.0, 720.0, true) else { return };
+    let mut ed = Editor::new(std::sync::Arc::new(fake_window(1000, 560, [0x30, 0x8C, 0xF2, 255])), "test".into(), true);
+    let base = Style::default();
+    let d = &mut ed.doc;
+    d.add(Shape::Magnify { a: Pt::new(60.0, 70.0), b: Pt::new(300.0, 200.0) }, Style { strength: 2.0, rgb: [0x30, 0x30, 0x30], alpha: 255, width: 4.0, ..base });
+    d.add(Shape::Magnify { a: Pt::new(340.0, 60.0), b: Pt::new(520.0, 220.0) }, Style { strength: 3.0, alpha: 0, ellipse: true, ..base });
+    d.add(Shape::SmartEraser { a: Pt::new(100.0, 300.0), b: Pt::new(400.0, 330.0) }, base);
+    d.add(Shape::Spotlight { a: Pt::new(600.0, 120.0), b: Pt::new(880.0, 300.0) }, Style { strength: 60.0, blur: 6.0, ..base });
+    d.add(Shape::Spotlight { a: Pt::new(560.0, 360.0), b: Pt::new(760.0, 500.0) }, Style { strength: 30.0, ellipse: true, ..base });
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    }
+    rig.save("editor-effects.png");
+}
+

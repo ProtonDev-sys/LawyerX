@@ -41,6 +41,12 @@ pub enum Shape {
     Pixelate { a: Pt, b: Pt },
     /// Opaque box. The only effect that cannot be reversed; used for secrets.
     Redact { a: Pt, b: Pt },
+    /// ShareX's Magnify: the middle of the box, zoomed by `Style::strength`.
+    Magnify { a: Pt, b: Pt },
+    /// ShareX's Smart eraser: the box filled from its own edges.
+    SmartEraser { a: Pt, b: Pt },
+    /// ShareX's Spotlight: everything else is darkened (one overlay for all of them).
+    Spotlight { a: Pt, b: Pt },
 }
 
 /// ShareX's border styles (BorderStyleDashHelper): dash lengths in stroke widths.
@@ -142,6 +148,15 @@ pub struct Style {
     pub shadow: bool,
     #[serde(default)]
     pub freehand_arrow: bool,
+    /// Magnify: the zoom (1..10). Spotlight: the darkness (1..100).
+    #[serde(default)]
+    pub strength: f32,
+    /// Spotlight: blur of the rest of the image (0..200).
+    #[serde(default)]
+    pub blur: f32,
+    /// Magnify and Spotlight: an ellipse rather than a rectangle.
+    #[serde(default)]
+    pub ellipse: bool,
 }
 
 fn white_text() -> [u8; 4] {
@@ -155,7 +170,7 @@ fn opaque() -> u8 {
 impl Default for Style {
     /// ShareX's rectangle defaults: border #F23C3C, thickness 4, corner radius 4.
     fn default() -> Self {
-        Self { rgb: [0xF2, 0x3C, 0x3C], width: 4.0, size: 48.0, fill: [0, 0, 0, 0], text: white_text(), alpha: 255, radius: 4.0, dash: Dash::Solid, arrow: ArrowHead::Classic, rounded: true, bold: true, italic: false, shadow: false, freehand_arrow: false }
+        Self { rgb: [0xF2, 0x3C, 0x3C], width: 4.0, size: 48.0, fill: [0, 0, 0, 0], text: white_text(), alpha: 255, radius: 4.0, dash: Dash::Solid, arrow: ArrowHead::Classic, rounded: true, bold: true, italic: false, shadow: false, freehand_arrow: false, strength: 0.0, blur: 0.0, ellipse: false }
     }
 }
 
@@ -273,14 +288,14 @@ pub fn arrow_shape(from: Pt, to: Pt, width: f32, style: ArrowHead) -> ArrowShape
 
 impl Shape {
     pub fn is_effect(&self) -> bool {
-        matches!(self, Shape::Highlight { .. } | Shape::Blur { .. } | Shape::Pixelate { .. } | Shape::Redact { .. })
+        matches!(self, Shape::Highlight { .. } | Shape::Blur { .. } | Shape::Pixelate { .. } | Shape::Redact { .. } | Shape::Magnify { .. } | Shape::SmartEraser { .. } | Shape::Spotlight { .. })
     }
 
     /// The two defining points, for shapes that have exactly two.
     pub fn ends(&self) -> Option<(Pt, Pt)> {
         match self {
             Shape::Arrow { from, to } | Shape::Line { from, to } => Some((*from, *to)),
-            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } => Some((*a, *b)),
+            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } => Some((*a, *b)),
             _ => None,
         }
     }
@@ -291,7 +306,7 @@ impl Shape {
                 *from = p;
                 *to = q;
             }
-            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } => {
+            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } => {
                 *a = p;
                 *b = q;
             }
@@ -309,7 +324,7 @@ impl Shape {
                 mv(from);
                 mv(to);
             }
-            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } => {
+            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } => {
                 mv(a);
                 mv(b);
             }
@@ -330,7 +345,7 @@ impl Item {
             Shape::Arrow { from, to } => grow(norm(*from, *to), self.style.width * 3.3),
             Shape::Line { from, to } => grow(norm(*from, *to), half),
             Shape::Rect { a, b } | Shape::Ellipse { a, b } => grow(norm(*a, *b), half),
-            Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } => norm(*a, *b),
+            Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } => norm(*a, *b),
             Shape::Pen { points } => {
                 let mut mn = Pt::new(f32::MAX, f32::MAX);
                 let mut mx = Pt::new(f32::MIN, f32::MIN);
@@ -390,7 +405,7 @@ impl Item {
                 1 => p.dist(points[0]) <= half,
                 _ => points.windows(2).any(|w| seg_dist(p, w[0], w[1]) <= half),
             },
-            Shape::Text { .. } | Shape::Step { .. } | Shape::Highlight { .. } | Shape::Blur { .. } | Shape::Pixelate { .. } | Shape::Redact { .. } => inside(self.bounds(text_size), tol),
+            Shape::Text { .. } | Shape::Step { .. } | Shape::Highlight { .. } | Shape::Blur { .. } | Shape::Pixelate { .. } | Shape::Redact { .. } | Shape::Magnify { .. } | Shape::SmartEraser { .. } | Shape::Spotlight { .. } => inside(self.bounds(text_size), tol),
         }
     }
 }
@@ -675,6 +690,71 @@ pub fn highlight(base: &Bitmap, rect: Rect, rgb: [u8; 3]) -> Bitmap {
 
 /// Block size and blur radius scale with the region, so a small box over one word and
 /// a large box over a paragraph both end up unreadable.
+/// MagnifyAnnotation.cs:67-175: the middle `1/zoom` of the box drawn over the whole box.
+pub fn magnify(base: &Bitmap, rect: Rect, zoom: f32) -> Bitmap {
+    let zoom = zoom.max(1.0);
+    let (w, h) = (rect.w.max(1) as u32, rect.h.max(1) as u32);
+    let mut out = Bitmap::new(w, h);
+    let sw = rect.w as f32 / zoom;
+    let sh = rect.h as f32 / zoom;
+    let sx0 = rect.x as f32 + (rect.w as f32 - sw) / 2.0;
+    let sy0 = rect.y as f32 + (rect.h as f32 - sh) / 2.0;
+    let (bw, bh) = (base.width() as i32, base.height() as i32);
+    let src = base.bgra();
+    let px = |x: i32, y: i32| -> [f32; 4] {
+        let i = ((y.clamp(0, bh - 1) * bw + x.clamp(0, bw - 1)) * 4) as usize;
+        [src[i] as f32, src[i + 1] as f32, src[i + 2] as f32, src[i + 3] as f32]
+    };
+    let dst = out.bgra_mut();
+    for y in 0..h {
+        for x in 0..w {
+            // Bilinear from the source rectangle, centre-aligned samples.
+            let fx = sx0 + (x as f32 + 0.5) / zoom - 0.5;
+            let fy = sy0 + (y as f32 + 0.5) / zoom - 0.5;
+            let (x0, y0) = (fx.floor() as i32, fy.floor() as i32);
+            let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+            let (a, b, c, d) = (px(x0, y0), px(x0 + 1, y0), px(x0, y0 + 1), px(x0 + 1, y0 + 1));
+            let i = ((y * w + x) * 4) as usize;
+            for k in 0..4 {
+                let top = a[k] + (b[k] - a[k]) * tx;
+                let bot = c[k] + (d[k] - c[k]) * tx;
+                dst[i + k] = (top + (bot - top) * ty).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// SmartEraserAnnotation.cs:67-125: when the left and right edge columns match, the left
+/// column stretched across; else when the top and bottom rows match, the top row stretched
+/// down; else the colour at `sample` (opaque).
+pub fn smart_erase(base: &Bitmap, rect: Rect, sample: Pt) -> Bitmap {
+    let (w, h) = (rect.w.max(1) as u32, rect.h.max(1) as u32);
+    let (bw, bh) = (base.width() as i32, base.height() as i32);
+    let src = base.bgra();
+    let at = |x: i32, y: i32| -> [u8; 4] {
+        let i = ((y.clamp(0, bh - 1) * bw + x.clamp(0, bw - 1)) * 4) as usize;
+        [src[i], src[i + 1], src[i + 2], src[i + 3]]
+    };
+    let (l, t) = (rect.x, rect.y);
+    let (r, b) = (rect.x + rect.w - 1, rect.y + rect.h - 1);
+    let cols_match = (t..=b).all(|y| at(l, y) == at(r, y));
+    let rows_match = !cols_match && (l..=r).all(|x| at(x, t) == at(x, b));
+    let (sx, sy) = (sample.x.round() as i32, sample.y.round() as i32);
+    let mut colour = if sx >= 0 && sy >= 0 && sx < bw && sy < bh { at(sx, sy) } else { at(0, 0) };
+    colour[3] = 255;
+    let mut out = Bitmap::new(w, h);
+    let dst = out.bgra_mut();
+    for y in 0..h as i32 {
+        for x in 0..w as i32 {
+            let c = if cols_match { at(l, t + y) } else if rows_match { at(l + x, t) } else { colour };
+            let i = ((y as u32 * w + x as u32) * 4) as usize;
+            dst[i..i + 4].copy_from_slice(&c);
+        }
+    }
+    out
+}
+
 pub fn effect_strength(rect: Rect) -> u32 {
     ((rect.w.min(rect.h) as f32 / 9.0).round() as u32).clamp(6, 28)
 }
@@ -810,4 +890,31 @@ mod tests {
         assert_eq!(poly[3], Pt::new(100.0, 0.0));
         assert!(arrow_polygon(Pt::new(5.0, 5.0), Pt::new(5.0, 5.0), 4.0).is_empty());
     }
+
+    #[test]
+    fn magnify_and_smart_eraser_as_sharex() {
+        // A 4 x 4 image: left half black, right half white.
+        let mut b = Bitmap::filled(4, 4, [255, 255, 255, 255]);
+        for y in 0..4 {
+            for x in 0..2 {
+                b.set_pixel(x, y, [0, 0, 0, 255]);
+            }
+        }
+        let m = magnify(&b, Rect::new(0, 0, 4, 4), 2.0);
+        assert_eq!((m.width(), m.height()), (4, 4));
+        // The middle half (columns 1..3) fills the box: the outer columns keep their colours.
+        assert_eq!(&m.bgra()[0..4], &[0, 0, 0, 255]);
+        assert_eq!(&m.bgra()[12..16], &[255, 255, 255, 255]);
+        // Top and bottom rows match: the top row is stretched down.
+        let e = smart_erase(&b, Rect::new(0, 0, 4, 4), Pt::new(3.0, 3.0));
+        assert_eq!(&e.bgra()[(3 * 4) * 4..(3 * 4) * 4 + 4], &[0, 0, 0, 255]);
+        assert_eq!(&e.bgra()[(3 * 4 + 3) * 4..(3 * 4 + 3) * 4 + 4], &[255, 255, 255, 255]);
+        // Nothing matches: the sampled colour.
+        let mut c = b.clone();
+        c.set_pixel(0, 0, [9, 9, 9, 255]);
+        c.set_pixel(3, 3, [7, 7, 7, 255]);
+        let f = smart_erase(&c, Rect::new(0, 0, 4, 4), Pt::new(3.0, 3.0));
+        assert_eq!(&f.bgra()[0..4], &[7, 7, 7, 255]);
+    }
 }
+
