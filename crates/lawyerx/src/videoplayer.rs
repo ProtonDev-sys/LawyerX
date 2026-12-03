@@ -183,7 +183,7 @@ impl VideoPlayerWin {
             if let Some(b) = p.peek(|s| s.frame.clone()) {
                 let img = egui::ColorImage::from_rgba_unmultiplied([b.width() as usize, b.height() as usize], &b.to_rgba());
                 match &mut self.texture {
-                    Some(t) if t.size() == [b.width() as usize, b.height() as usize] => t.set(img, egui::TextureOptions::LINEAR),
+                    Some(t) if t.resolution() == [b.width() as usize, b.height() as usize] => t.set(img, egui::TextureOptions::LINEAR),
                     _ => self.texture = Some(ctx.load_texture("video-player-frame", img, egui::TextureOptions::LINEAR)),
                 }
             }
@@ -211,7 +211,7 @@ impl VideoPlayerWin {
         // The video, letter-boxed (click toggles play, as ShareX's VideoClicked).
         let video = ui.interact(full, ui.scope_id().with("vp-video"), Sense::click());
         if let Some(t) = &self.texture {
-            let s = t.size_vec2();
+            let s = t.resolution_vec2();
             let scale = (full.width() / s.x).min(full.height() / s.y);
             let r = ERect::from_center_size(full.center(), s * scale);
             p.image(t.id(), r, ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);

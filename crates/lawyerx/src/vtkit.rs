@@ -57,11 +57,6 @@ pub fn label(ui: &Ui, r: ERect, text: &str, font: FontId, color: Color32) {
     p.text(pos2(r.min.x, r.center().y), Align2::LEFT_CENTER, shown, font, color);
 }
 
-/// Text centred in `r`.
-pub fn label_centred(ui: &Ui, r: ERect, text: &str, font: FontId, color: Color32) {
-    ui.painter().text(r.center(), Align2::CENTER_CENTER, text, font, color);
-}
-
 /// Wrapped text from the top-left of `r`; returns its height.
 pub fn wrapped(ui: &Ui, r: ERect, text: &str, font: FontId, color: Color32) -> f32 {
     let g = ui.painter().layout(text.to_string(), font, color, r.width().max(1.0));
@@ -153,10 +148,6 @@ impl Dropdowns {
         self.open = Some((Popup::new(Id::NULL.with(("vt-dropdown", tag)), r.left_bottom(), entries), tag));
     }
 
-    pub fn is_open(&self) -> bool {
-        self.open.is_some()
-    }
-
     /// Shows the open list; returns the tag and the index chosen.
     pub fn show(&mut self, ctx: &egui::Context, dark: bool) -> Option<(&'static str, usize)> {
         let (popup, tag) = self.open.as_mut()?;
@@ -172,10 +163,6 @@ impl Dropdowns {
                 Some((tag, a as usize))
             }
         }
-    }
-
-    pub fn close(&mut self) {
-        self.open = None;
     }
 }
 

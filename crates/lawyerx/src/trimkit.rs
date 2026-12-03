@@ -112,7 +112,7 @@ pub fn timeline(ui: &mut egui::Ui, sx: &Sx, r: ERect, id: &str, drag: &mut Drag,
         let clip = p.with_clip_rect(track.intersect(p.clip_rect()));
         let cell = tw / 12.0;
         for t in thumbs {
-            let size = t.texture.size_vec2();
+            let size = t.texture.resolution_vec2();
             let crop_w = size.x.min(size.y * cell / TRACK_H);
             let crop_h = size.y.min(size.x * TRACK_H / cell);
             let uv = ERect::from_min_size(pos2((size.x - crop_w) / 2.0 / size.x, (size.y - crop_h) / 2.0 / size.y), vec2(crop_w / size.x, crop_h / size.y));

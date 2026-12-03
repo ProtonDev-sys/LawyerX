@@ -308,7 +308,7 @@ impl VideoTrimmerWin {
             if let Some(b) = p.peek(|s| s.frame.clone()) {
                 let img = egui::ColorImage::from_rgba_unmultiplied([b.width() as usize, b.height() as usize], &b.to_rgba());
                 match &mut self.texture {
-                    Some(t) if t.size() == [b.width() as usize, b.height() as usize] => t.set(img, egui::TextureOptions::LINEAR),
+                    Some(t) if t.resolution() == [b.width() as usize, b.height() as usize] => t.set(img, egui::TextureOptions::LINEAR),
                     _ => self.texture = Some(ctx.load_texture("video-trimmer-frame", img, egui::TextureOptions::LINEAR)),
                 }
             }
@@ -489,7 +489,7 @@ impl VideoTrimmerWin {
         let pv = ERect::from_min_max(m.min, pos2(m.max.x, tr.min.y - 4.0 - 8.0));
         p.rect_filled(pv, CornerRadius::same(4), if self.has_video() { Color32::BLACK } else { sx.bg_main });
         if let (Some(t), true) = (&self.texture, self.has_video()) {
-            let sz = t.size_vec2();
+            let sz = t.resolution_vec2();
             let sc = (pv.width() / sz.x).min(pv.height() / sz.y);
             let r = ERect::from_center_size(pv.center(), sz * sc);
             p.with_clip_rect(pv).image(t.id(), r, ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
