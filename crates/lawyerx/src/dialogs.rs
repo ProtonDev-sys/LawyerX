@@ -66,6 +66,8 @@ pub struct Dialogs {
     pub hotkey_errors: HashMap<Action, String>,
     pub recording: Option<Action>,
     pub autostart: bool,
+    /// Explorer's right-click entries are installed.
+    pub explorer_menu: bool,
     pub notice: Option<String>,
     selected_row: Option<usize>,
     expanded: Option<usize>,
@@ -159,6 +161,7 @@ impl Dialogs {
             hotkey_errors: HashMap::new(),
             recording: None,
             autostart: false,
+            explorer_menu: false,
             notice: None,
             selected_row: None,
             expanded: None,
@@ -438,7 +441,7 @@ impl Dialogs {
     // ---- Application settings ----
 
     fn application(&mut self, ui: &mut egui::Ui, full: ERect, s: &mut Settings, p: &Palette) {
-        let tabs = ["General", "Theme", "Paths", "History", "Advanced"];
+        let tabs = ["General", "Theme", "Integration", "Paths", "History", "Advanced"];
         let side = ERect::from_min_size(full.min, vec2(160.0, full.height()));
         tab_list(ui, p, side, &tabs, &mut self.app_tab);
         let area = ERect::from_min_max(pos2(side.max.x + 14.0, full.min.y + 10.0), pos2(full.max.x - 14.0, full.max.y - 10.0));
@@ -479,6 +482,20 @@ impl Dialogs {
                 });
             }
             2 => {
+                group(ui, p, "Windows Explorer", |ui| {
+                    let mut on = self.explorer_menu;
+                    if ui.checkbox(&mut on, "Show \"Edit with LawyerX\", \"Upload with LawyerX\" and \"Pin with LawyerX\" when right-clicking an image").changed() {
+                        self.explorer_menu = on;
+                        self.requests.push(Request::SetExplorerMenu(on));
+                    }
+                    ui.label(RichText::new("Added for your Windows account only. On Windows 11 they are under \"Show more options\".").color(p.dim));
+                });
+                group(ui, p, "Command line", |ui| {
+                    ui.label(RichText::new("lawyerx region | window | fullscreen | palette | record | gif | pin | edit | show | settings | quit").font(theme::mono(12.0)));
+                    ui.label(RichText::new("lawyerx --edit-file <image> | --upload-file <file> | --pin-file <image>").font(theme::mono(12.0)));
+                });
+            }
+            3 => {
                 group(ui, p, "Screenshots folder", |ui| {
                     ui.label(RichText::new(s.save_dir().display().to_string()).color(p.dim));
                     ui.horizontal(|ui| {
@@ -492,7 +509,7 @@ impl Dialogs {
                 });
                 ui.label(RichText::new("Both are set in settings.json (save_dir, recording.dir). Files are sorted into one folder per month.").color(p.dim));
             }
-            3 => {
+            4 => {
                 changed |= ui.checkbox(&mut s.history, "Keep history of captures (on this computer only)").changed();
                 changed |= ui.checkbox(&mut s.index_text, "Make the text inside captures searchable (read locally by Windows)").changed();
                 ui.add_space(12.0);

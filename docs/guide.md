@@ -138,6 +138,12 @@ attaches it in chat and mail. It is also saved to `Videos\LawyerX\<year-month>`.
 `lx capture monitor 1`, `lx capture window`. `lx ocr file.png` prints the text in an image. Any
 app command, such as `lx record`, goes to the running LawyerX. See `lx --help`.
 
+## Explorer
+
+Application settings > Integration adds "Edit with LawyerX", "Upload with LawyerX" and "Pin with LawyerX"
+to the right-click menu of image files (for your Windows account only). The same works from a
+terminal: `lawyerx --edit-file <image>`, `--upload-file <file>`, `--pin-file <image>`.
+
 ## Files
 
 | What | Where |

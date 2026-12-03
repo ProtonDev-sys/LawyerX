@@ -48,6 +48,8 @@ pub enum UserEvent {
     Menu(String),
     /// A command from the command line or another instance; see `Command`.
     Command(u32),
+    /// A command that carries a file path (`--edit-file`, `--upload-file`, `--pin-file`).
+    CommandPath(u32, std::path::PathBuf),
     Repaint(WindowId, Duration),
     /// Something queued work that needs the event loop (creating a window).
     Wake,
@@ -77,6 +79,14 @@ pub mod command {
     pub const RECORD: u32 = 10;
     pub const RECORD_GIF: u32 = 11;
     pub const PIN: u32 = 12;
+    /// These three carry a file path (`lawyerx --edit-file <file>`), as Explorer's menu sends.
+    pub const EDIT_FILE: u32 = 13;
+    pub const UPLOAD_FILE: u32 = 14;
+    pub const PIN_FILE: u32 = 15;
+
+    pub fn takes_path(code: u32) -> bool {
+        matches!(code, EDIT_FILE | UPLOAD_FILE | PIN_FILE)
+    }
 
     pub fn parse(arg: &str) -> Option<u32> {
         Some(match arg.trim_start_matches('-') {
@@ -92,6 +102,9 @@ pub mod command {
             "record" => RECORD,
             "gif" | "record-gif" => RECORD_GIF,
             "pin" => PIN,
+            "edit-file" | "edit-image" | "e" => EDIT_FILE,
+            "upload-file" | "upload" | "u" => UPLOAD_FILE,
+            "pin-file" | "p" => PIN_FILE,
             _ => return None,
         })
     }
@@ -441,8 +454,11 @@ impl App {
         let t = Instant::now();
         os::clipboard::init();
         let proxy = self.proxy.clone();
-        os::ipc::listen(Box::new(move |code| {
-            let _ = proxy.send_event(UserEvent::Command(code));
+        os::ipc::listen(Box::new(move |code, text| {
+            let _ = proxy.send_event(match text {
+                Some(t) if command::takes_path(code) => UserEvent::CommandPath(code, std::path::PathBuf::from(t)),
+                _ => UserEvent::Command(code),
+            });
         }));
         // Everything that does not need the device happens while it is still being made.
         self.fonts = Some(theme::Fonts::load());
@@ -1468,6 +1484,35 @@ impl App {
         }
     }
 
+    /// Edit, upload or pin a file named on the command line (Explorer's right-click menu).
+    fn file_command(&mut self, el: &ActiveEventLoop, code: u32, path: std::path::PathBuf) {
+        if !path.is_file() {
+            log::warn!("no such file: {}", path.display());
+            return;
+        }
+        if code == command::UPLOAD_FILE {
+            match self.settings.upload_destination().cloned() {
+                Some(dest) => self.upload_path(dest, path),
+                None => self.open_dialog(el, Dialog::CustomUploaders),
+            }
+            return;
+        }
+        match os::image::load(&path) {
+            Ok(bitmap) => {
+                let pin = code == command::PIN_FILE;
+                let rect = if pin { Rect::new(i32::MIN, i32::MIN, bitmap.width() as i32, bitmap.height() as i32) } else { Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32) };
+                let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let capture = Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title };
+                if pin {
+                    self.open_pin(el, capture);
+                } else {
+                    self.open_editor(el, &capture);
+                }
+            }
+            Err(e) => log::warn!("could not open {}: {e}", path.display()),
+        }
+    }
+
     /// "Image editor..." and "Pin image file to screen...".
     fn open_image_file(&mut self, el: &ActiveEventLoop, pin: bool) {
         let title = if pin { "Pin image file to screen" } else { "Open image in editor" };
@@ -2208,6 +2253,7 @@ impl App {
         }
         if d == Dialog::ApplicationSettings {
             self.dialogs.autostart = wins::autostart_enabled();
+            self.dialogs.explorer_menu = wins::explorer_menu_enabled();
         }
         if matches!(d, Dialog::History | Dialog::ImageHistory) {
             self.dialogs.refresh();
@@ -2267,6 +2313,12 @@ impl App {
                     if !wins::set_autostart(on) {
                         log::warn!("could not change the start-with-Windows setting");
                     }
+                }
+                R::SetExplorerMenu(on) => {
+                    if !wins::set_explorer_menu(on) {
+                        log::warn!("could not change Explorer's right-click entries");
+                    }
+                    self.dialogs.explorer_menu = wins::explorer_menu_enabled();
                 }
                 R::ThemeChanged => self.apply_theme(None),
                 R::ImportDestination => self.import_destination(),
@@ -2767,6 +2819,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::TrayHover => self.refresh_tray(),
             UserEvent::Recorded(capture, result) => self.recorded(el, *capture, result),
             UserEvent::TextResult(capture, result) => self.show_text_toast(el, *capture, result),
+            UserEvent::CommandPath(code, path) => self.file_command(el, code, path),
             UserEvent::Service(reply) => self.service_reply(el, reply),
             UserEvent::Command(code) => match code {
                 command::SHOW => self.open_main(el),

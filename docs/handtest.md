@@ -56,6 +56,12 @@ Note anything that is not as described, with the line number.
     text. Copy a URL, then Tools > QR code from clipboard text; point a phone at the pinned code;
     then Tools > Scan QR code over it: the URL comes back.
 
+## Explorer
+
+16c. Application settings > Integration: tick the Explorer option. Right-click a PNG in Explorer
+    (Show more options on Windows 11): Edit with LawyerX opens it in the editor, Pin with LawyerX
+    pins it. Untick the option: the entries are gone.
+
 ## Scrolling capture
 
 16b. Open a long web page. Capture > Scrolling capture, click the page. Keep your hands off the

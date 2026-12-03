@@ -33,6 +33,8 @@ pub enum Request {
     ClearHistory,
     OpenFolder,
     SetAutostart(bool),
+    /// Add or remove Explorer's right-click entries.
+    SetExplorerMenu(bool),
     ThemeChanged,
     ImportDestination,
     OpenWindowsKeyboardSettings,

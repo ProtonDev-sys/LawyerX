@@ -12,7 +12,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 const WM_COMMAND_MSG: u32 = WM_APP + 0x4C58; // "LX"
 
-type Handler = Box<dyn Fn(u32) + Send + Sync>;
+/// Called with a command code and, for commands that carry one, its text (a file path).
+type Handler = Box<dyn Fn(u32, Option<String>) + Send + Sync>;
 static HANDLER: OnceLock<Handler> = OnceLock::new();
 /// Window class and mutex names. They include a hash of the settings folder, so an
 /// installed copy and a development copy (different folders) never talk to each other.
@@ -61,7 +62,19 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     }
     if msg == WM_COMMAND_MSG {
         if let Some(h) = HANDLER.get() {
-            h(wparam.0 as u32);
+            h(wparam.0 as u32, None);
+        }
+        return LRESULT(0);
+    }
+    if msg == WM_COPYDATA {
+        // A command with text: dwData is the code, the data UTF-16 without a terminator.
+        let cds = &*(lparam.0 as *const windows::Win32::System::DataExchange::COPYDATASTRUCT);
+        if cds.cbData as usize <= 64 * 1024 && cds.cbData.is_multiple_of(2) && !cds.lpData.is_null() {
+            let text = String::from_utf16_lossy(std::slice::from_raw_parts(cds.lpData as *const u16, cds.cbData as usize / 2));
+            if let Some(h) = HANDLER.get() {
+                h(cds.dwData as u32, Some(text));
+            }
+            return LRESULT(1);
         }
         return LRESULT(0);
     }
@@ -98,5 +111,19 @@ pub fn send(command: u32) -> bool {
             PostMessageW(Some(hwnd), WM_COMMAND_MSG, WPARAM(command as usize), LPARAM(0)).is_ok()
         },
         None => false,
+    }
+}
+
+/// Sends a command with text (a file path) to the running instance and waits briefly for
+/// it to be taken. Returns false if none is running or it did not answer.
+pub fn send_text(command: u32, text: &str) -> bool {
+    use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+    let Some(hwnd) = find() else { return false };
+    let utf16: Vec<u16> = text.encode_utf16().collect();
+    let cds = COPYDATASTRUCT { dwData: command as usize, cbData: (utf16.len() * 2) as u32, lpData: utf16.as_ptr() as *mut _ };
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        let mut result = 0usize;
+        SendMessageTimeoutW(hwnd, WM_COPYDATA, WPARAM(0), LPARAM(&cds as *const _ as isize), SMTO_ABORTIFHUNG, 3000, Some(&mut result)).0 != 0 && result == 1
     }
 }

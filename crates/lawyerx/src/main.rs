@@ -44,6 +44,8 @@ fn main() {
         return;
     }
     let command = std::env::args().nth(1).and_then(|a| app::command::parse(&a));
+    // `lawyerx --edit-file <file>` and friends carry a path.
+    let path = command.filter(|c| app::command::takes_path(*c)).and_then(|_| std::env::args_os().nth(2)).map(std::path::PathBuf::from);
     lx_platform::os::init_process();
     // One resident instance per settings folder. The mutex decides who that is, so two
     // launches at the same moment cannot both win.
@@ -52,7 +54,11 @@ fn main() {
         // Already resident (or just starting): hand the command over and leave.
         if let Some(code) = command {
             for _ in 0..60 {
-                if lx_platform::os::ipc::send(code) {
+                let sent = match &path {
+                    Some(p) => lx_platform::os::ipc::send_text(code, &p.to_string_lossy()),
+                    None => lx_platform::os::ipc::send(code),
+                };
+                if sent {
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
@@ -76,7 +82,10 @@ fn main() {
     let proxy = event_loop.create_proxy();
     if let Some(code) = command {
         // Runs as soon as the app is ready.
-        let _ = proxy.send_event(app::UserEvent::Command(code));
+        let _ = proxy.send_event(match path {
+            Some(p) => app::UserEvent::CommandPath(code, p),
+            None => app::UserEvent::Command(code),
+        });
     }
     let mut app = app::App::new(proxy, start, gfx_init);
     if let Err(e) = event_loop.run_app(&mut app) {

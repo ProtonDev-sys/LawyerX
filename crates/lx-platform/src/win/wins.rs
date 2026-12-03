@@ -308,3 +308,78 @@ pub fn open_keyboard_settings() {
 pub fn bring_to_front(hwnd: isize) -> bool {
     unsafe { SetForegroundWindow(HWND(hwnd as *mut _)).as_bool() }
 }
+
+/// Explorer's right-click entries for image files, as ShareX offers: (key, label, flag).
+const EXPLORER_VERBS: [(&str, &str, &str); 3] = [
+    ("LawyerX.Edit", "Edit with LawyerX", "--edit-file"),
+    ("LawyerX.Upload", "Upload with LawyerX", "--upload-file"),
+    ("LawyerX.Pin", "Pin with LawyerX", "--pin-file"),
+];
+/// Under the current user only; applies to every image type Windows knows.
+const EXPLORER_MENU_ROOT: &str = r"Software\Classes\SystemFileAssociations\image\shell";
+
+/// The command line Explorer runs for one entry.
+pub fn explorer_command(exe: &std::path::Path, flag: &str) -> String {
+    format!("\"{}\" {flag} \"%1\"", exe.display())
+}
+
+pub fn explorer_menu_enabled() -> bool {
+    use windows::Win32::System::Registry::{RegCloseKey, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ};
+    let path = super::wide(&format!(r"{EXPLORER_MENU_ROOT}\{}\command", EXPLORER_VERBS[0].0));
+    let mut key = HKEY::default();
+    unsafe {
+        let ok = RegOpenKeyExW(HKEY_CURRENT_USER, windows::core::PCWSTR(path.as_ptr()), Some(0), KEY_READ, &mut key).is_ok();
+        if ok {
+            let _ = RegCloseKey(key);
+        }
+        ok
+    }
+}
+
+/// Adds or removes the right-click entries. Returns true if every change was made.
+pub fn set_explorer_menu(enabled: bool) -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ};
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let set = |path: &str, name: Option<&str>, value: &str| -> bool {
+        let p = super::wide(path);
+        let mut key = HKEY::default();
+        unsafe {
+            if RegCreateKeyExW(HKEY_CURRENT_USER, PCWSTR(p.as_ptr()), Some(0), PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_WRITE, None, &mut key, None).is_err() {
+                return false;
+            }
+            let v = super::wide(value);
+            let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 2);
+            let n = name.map(super::wide);
+            let ok = RegSetValueExW(key, n.as_ref().map(|n| PCWSTR(n.as_ptr())).unwrap_or(PCWSTR::null()), Some(0), REG_SZ, Some(bytes)).is_ok();
+            let _ = RegCloseKey(key);
+            ok
+        }
+    };
+    let mut all = true;
+    for (key, label, flag) in EXPLORER_VERBS {
+        let verb = format!(r"{EXPLORER_MENU_ROOT}\{key}");
+        if enabled {
+            all &= set(&verb, Some("MUIVerb"), label);
+            all &= set(&verb, Some("Icon"), &format!("\"{}\",0", exe.display()));
+            all &= set(&format!(r"{verb}\command"), None, &explorer_command(&exe, flag));
+        } else {
+            let p = super::wide(&verb);
+            unsafe {
+                let r = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(p.as_ptr()));
+                // Already absent counts as done.
+                all &= r.is_ok() || r == windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+            }
+        }
+    }
+    all
+}
+
+#[cfg(test)]
+mod explorer_tests {
+    #[test]
+    fn the_explorer_command_quotes_the_program_and_the_file() {
+        let c = super::explorer_command(std::path::Path::new(r"C:\Program Files\LawyerX\lawyerx.exe"), "--edit-file");
+        assert_eq!(c, r#""C:\Program Files\LawyerX\lawyerx.exe" --edit-file "%1""#);
+    }
+}
