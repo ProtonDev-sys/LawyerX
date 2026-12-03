@@ -17,6 +17,7 @@ mod commands;
 mod dialogs;
 mod editor;
 mod gfx;
+mod historywin;
 mod hotkeys;
 mod icons;
 mod jobs;

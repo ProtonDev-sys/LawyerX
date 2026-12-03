@@ -2343,10 +2343,19 @@ impl App {
                 let settings = &mut self.settings;
                 let dark = self.dark;
                 let d = *d;
-                win.egui.run_ui(raw, |ui| {
+                let out = win.egui.run_ui(raw, |ui| {
                     let mut gpu = Gpu { painter, surface: &mut *surface };
                     dialogs.ui(d, ui, &mut gpu, settings, dark);
-                })
+                });
+                // ShareX's "History (N items)" title follows the filter.
+                if d == Dialog::History {
+                    let title = self.dialogs.historywin.title();
+                    if self.dialogs.history_title != title {
+                        win.window.set_title(&title);
+                        self.dialogs.history_title = title;
+                    }
+                }
+                out
             }
             WinKind::Palette => {
                 let painter = &self.painters[win.device];
@@ -3172,6 +3181,15 @@ impl App {
                 R::Thumbnail(id) => self.service(Job::Thumbnail { id }),
                 R::Open(id, purpose) => self.service(Job::Load { id, purpose }),
                 R::Delete(id) => self.service(Job::Delete { id }),
+                R::SetTags(id, tags) => self.service(Job::SetTags { id, tags }),
+                R::SetPath(id, path) => {
+                    let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                    self.service(Job::SetPath { id, path: Some(std::path::PathBuf::from(path)), bytes });
+                }
+                R::UploadPath(path) => match self.settings.upload_destination().cloned() {
+                    Some(dest) => self.upload_path(dest, std::path::PathBuf::from(path)),
+                    None => log::warn!("no upload destination is set"),
+                },
                 R::Reveal(path) => wins::reveal_in_folder(std::path::Path::new(&path)),
                 R::OpenPath(path) => wins::shell_open(std::path::Path::new(&path)),
                 R::CopyText(text) => {
@@ -3557,6 +3575,10 @@ impl App {
                     }
                 }
             }
+            Reply::Loaded { purpose: LoadPurpose::Preview(id), capture, .. } => {
+                self.dialogs.historywin.set_preview(id, capture.map(|c| (*c.bitmap).clone()));
+                self.redraw_dialogs();
+            }
             Reply::Loaded { purpose, capture, error, .. } => {
                 if let Some(e) = error {
                     log::warn!("could not load the capture: {e}");
@@ -3569,6 +3591,7 @@ impl App {
                         LoadPurpose::Copy => {
                             os::clipboard::set_image(capture.bitmap.clone());
                         }
+                        LoadPurpose::Preview(_) => {}
                         LoadPurpose::Pin => {
                             // Back where it was taken if this is the last capture; else under the pointer.
                             let rect = self.pin_rect_pending.take().filter(|r| r.w == capture.rect.w && r.h == capture.rect.h).unwrap_or(Rect::new(i32::MIN, i32::MIN, capture.rect.w, capture.rect.h));

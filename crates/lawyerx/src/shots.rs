@@ -801,3 +801,41 @@ fn shots_editor_shapes() {
     }
     rig.save("editor-shapes-sharex.png");
 }
+
+/// ShareX's History window with a few items, one selected, and its right-click menu.
+#[test]
+#[ignore]
+fn shots_history_window() {
+    use crate::historywin::HistoryWin;
+    let Some(mut rig) = Rig::new(1300.0, 700.0, true) else { return };
+    let mut s = settings();
+    let mut w = HistoryWin::new();
+    let now = 1_764_800_000_000i64;
+    let items: Vec<Entry> = (0..40)
+        .map(|i| Entry {
+            id: 100 - i,
+            created_ms: now - i * 3_600_000,
+            kind: if i % 7 == 3 { MediaKind::Video } else { MediaKind::Image },
+            path: Some(format!(r"C:\Users\me\Documents\LawyerX\Screenshots\2026-12\Code_{i:02}.png")),
+            width: 1920,
+            height: 1080,
+            bytes: 123_456,
+            app: "Code.exe".into(),
+            title: format!("Window {i}"),
+            text: String::new(),
+            url: (i % 3 == 0).then(|| format!("https://i.example.com/{i}.png")),
+            tags: if i % 5 == 1 { vec!["Favorite".into()] } else { vec![] },
+            pinned: false,
+        })
+        .collect();
+    w.set_items(items);
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, gpu| w.show(ui, gpu, &mut s, true));
+    }
+    rig.save("history.png");
+    let right = |down| egui::Event::PointerButton { pos: pos2(300.0, 220.0), button: egui::PointerButton::Secondary, pressed: down, modifiers: egui::Modifiers::NONE };
+    for events in [vec![egui::Event::PointerMoved(pos2(300.0, 220.0))], vec![right(true)], vec![right(false)], vec![], vec![]] {
+        rig.frame(events, |ui, gpu| w.show(ui, gpu, &mut s, true));
+    }
+    rig.save("history-menu.png");
+}

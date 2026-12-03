@@ -103,6 +103,11 @@ fn checkerboard(painter: &egui::Painter, rect: ERect, dark: bool) {
     painter.add(EShape::mesh(mesh));
 }
 
+/// The checkered board under transparent pixels, for other windows' previews.
+pub fn checkerboard_rect(painter: &egui::Painter, rect: ERect, dark: bool) {
+    checkerboard(painter, rect, dark);
+}
+
 /// Annotation colours. Chosen to stay distinct from each other and readable on both
 /// light and dark screenshots.
 pub const COLORS: &[[u8; 3]] = &[

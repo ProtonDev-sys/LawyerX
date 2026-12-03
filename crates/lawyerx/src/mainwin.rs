@@ -41,6 +41,10 @@ pub enum Request {
     SelectCustomRegion(Option<usize>),
     /// Choose the program of the action being edited in Task settings.
     BrowseActionProgram,
+    /// A history item's tags, file and upload (History window).
+    SetTags(i64, Vec<String>),
+    SetPath(i64, String),
+    UploadPath(String),
     /// Add or remove Explorer's right-click entries.
     SetExplorerMenu(bool),
     ThemeChanged,

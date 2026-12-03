@@ -100,6 +100,8 @@ pub enum Job {
     /// `save_as` asks where to save it as well (Save image to file as...), owned by that window.
     Add { seq: u64, capture: Capture, save_dir: Option<PathBuf>, clipboard_generation: Option<u64>, remember: bool, index_text: bool, upload: Option<Destination>, format: SaveFormat, actions: Vec<crate::pipeline::ExternalProgram>, save_as: Option<(isize, PathBuf)> },
     SetUrl { id: i64, url: String },
+    /// A history entry's tags (ShareX's Favorite and Tag).
+    SetTags { id: i64, tags: Vec<String> },
     /// The file a history entry ended up as (after Save as or actions).
     SetPath { id: i64, path: Option<PathBuf>, bytes: u64 },
     /// Record a finished screen recording (already on disk).
@@ -135,6 +137,8 @@ pub enum LoadPurpose {
     Edit,
     Copy,
     Pin,
+    /// The History window's preview of this item.
+    Preview(i64),
 }
 
 #[derive(Debug)]
@@ -412,6 +416,12 @@ impl Services {
                             if id.is_some() {
                                 reply(Reply::Changed);
                             }
+                        }
+                        Job::SetTags { id, tags } => {
+                            if let Some(h) = history.as_ref() {
+                                let _ = h.set_tags(id, &tags);
+                            }
+                            reply(Reply::Changed);
                         }
                         Job::SetPath { id, path, bytes } => {
                             if let Some(h) = history.as_ref() {

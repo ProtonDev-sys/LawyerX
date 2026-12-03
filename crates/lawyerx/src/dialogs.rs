@@ -42,7 +42,7 @@ pub fn size(d: Dialog) -> (f32, f32) {
         Dialog::ApplicationSettings => crate::appwin::SIZE,
         Dialog::TaskSettings => crate::taskwin::SIZE,
         Dialog::CustomUploaders => (680.0, 420.0),
-        Dialog::History => (900.0, 560.0),
+        Dialog::History => (1300.0, 700.0),
         Dialog::ImageHistory => (960.0, 620.0),
         Dialog::About => (460.0, 340.0),
         Dialog::ImportShareX => (640.0, 600.0),
@@ -97,6 +97,9 @@ pub struct Dialogs {
     confirm_reset: bool,
     history: Search,
     image_history: Search,
+    /// ShareX's History window, and the title its window shows.
+    pub historywin: crate::historywin::HistoryWin,
+    pub history_title: String,
     thumbs: HashMap<i64, Thumb>,
     pending_thumbs: Vec<(i64, Option<Bitmap>)>,
     selected_uploader: Option<usize>,
@@ -182,6 +185,8 @@ impl Dialogs {
             confirm_reset: false,
             history: Search { focus: true, ..Default::default() },
             image_history: Search { focus: true, ..Default::default() },
+            historywin: crate::historywin::HistoryWin::new(),
+            history_title: String::new(),
             thumbs: HashMap::new(),
             pending_thumbs: Vec::new(),
             selected_uploader: None,
@@ -192,10 +197,15 @@ impl Dialogs {
     pub fn refresh(&mut self) {
         self.history.sent = None;
         self.image_history.sent = None;
+        self.historywin.reload();
     }
 
     /// Routes a search reply; returns false if it was not for a dialog.
     pub fn set_results(&mut self, serial: u64, entries: Vec<Entry>, total: u64) -> bool {
+        if (HISTORY_SERIAL..IMAGE_HISTORY_SERIAL).contains(&serial) {
+            self.historywin.set_items(entries);
+            return true;
+        }
         let (s, base) = if serial >= IMAGE_HISTORY_SERIAL { (&mut self.image_history, IMAGE_HISTORY_SERIAL) } else if serial >= HISTORY_SERIAL { (&mut self.history, HISTORY_SERIAL) } else { return false };
         if serial - base == s.serial {
             s.entries = entries;
@@ -223,7 +233,12 @@ impl Dialogs {
                 self.pending_thumbs.clear();
                 self.image_history = Search { focus: true, ..Default::default() };
             }
-            Dialog::History => self.history = Search { focus: true, ..Default::default() },
+            Dialog::History => {
+                self.history = Search { focus: true, ..Default::default() };
+                // A new window each time, as ShareX.
+                self.historywin = crate::historywin::HistoryWin::new();
+                self.history_title.clear();
+            }
             Dialog::CustomUploaders => self.notice = None,
             Dialog::ImportShareX => {
                 self.sharex = None;
@@ -279,7 +294,46 @@ impl Dialogs {
                 }
             }
             Dialog::CustomUploaders => self.uploaders(ui, full, s, &p),
-            Dialog::History => self.history(ui, full, &p, false),
+            Dialog::History => {
+                self.historywin.show(ui, gpu, s, dark);
+                for r in std::mem::take(&mut self.historywin.requests) {
+                    use crate::historywin::HistRequest as H;
+                    match r {
+                        H::LoadAll => self.requests.push(Request::Search { query: Query { limit: 0, ..Default::default() }, serial: HISTORY_SERIAL + 1 }),
+                        H::Preview(id) => self.requests.push(Request::Open(id, LoadPurpose::Preview(id))),
+                        H::OpenPath(p) => self.requests.push(Request::OpenPath(p)),
+                        H::Reveal(p) => self.requests.push(Request::Reveal(p)),
+                        H::CopyText(t) => self.requests.push(Request::CopyText(t)),
+                        H::CopyFiles(f) => self.requests.push(Request::CopyFiles(f)),
+                        H::CopyImage(id) => self.requests.push(Request::Open(id, LoadPurpose::Copy)),
+                        H::Edit(id) => self.requests.push(Request::Open(id, LoadPurpose::Edit)),
+                        H::Pin(id) => self.requests.push(Request::Open(id, LoadPurpose::Pin)),
+                        H::Upload(p) => self.requests.push(Request::UploadPath(p)),
+                        H::Delete(ids) => self.requests.extend(ids.into_iter().map(Request::Delete)),
+                        H::DeleteFiles(files) => {
+                            // Deleted for good, as ShareX's File.Delete.
+                            for (id, path) in files {
+                                if let Err(e) = std::fs::remove_file(&path) {
+                                    log::warn!("could not delete {path}: {e}");
+                                }
+                                self.requests.push(Request::Delete(id));
+                            }
+                        }
+                        H::SetTags(id, tags) => self.requests.push(Request::SetTags(id, tags)),
+                        H::Rename(id, name) => {
+                            if let Some(old) = self.historywin.path_of(id) {
+                                let p = std::path::Path::new(&old);
+                                let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+                                let new = p.with_file_name(format!("{name}{ext}"));
+                                if new != p && std::fs::rename(p, &new).is_ok() {
+                                    self.requests.push(Request::SetPath(id, new.to_string_lossy().into_owned()));
+                                }
+                            }
+                        }
+                        H::SaveSettings => self.requests.push(Request::SaveSettings),
+                    }
+                }
+            }
             Dialog::ImageHistory => self.history(ui, full, &p, true),
             Dialog::About => self.about(ui, full, &p),
             Dialog::ImportShareX => self.import_sharex(ui, full, s, &p),
