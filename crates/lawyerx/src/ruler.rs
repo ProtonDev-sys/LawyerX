@@ -196,7 +196,8 @@ impl Ruler {
 
     /// round(percent x 255 / 100) (ROC ColorTolerance).
     pub fn color_tolerance(&self) -> i32 {
-        (self.tolerance as f64 * 255.0 / 100.0).round() as i32
+        // C#'s Math.Round: halves to even.
+        (self.tolerance as f64 * 255.0 / 100.0).round_ties_even() as i32
     }
 
     fn line_at(&self, p: Point, axis: Option<Axis>) -> Option<Measurement> {
@@ -357,10 +358,11 @@ impl Ruler {
             let at = view.point(p);
             let size = label_size(painter, &text);
             let mut c = pos2(at.x + 16.0 + size.x / 2.0, at.y + 16.0 + size.y / 2.0);
-            if c.x + size.x / 2.0 > view.size.x - 6.0 {
+            let d = view.rect(view.desktop);
+            if c.x + size.x / 2.0 > d.max.x - 6.0 {
                 c.x = at.x - 16.0 - size.x / 2.0;
             }
-            if c.y + size.y / 2.0 > view.size.y - 6.0 {
+            if c.y + size.y / 2.0 > d.max.y - 6.0 {
                 c.y = at.y - 16.0 - size.y / 2.0;
             }
             label(painter, view, &text, c, accent);
@@ -398,8 +400,8 @@ pub struct View {
     /// The monitor, in screen pixels.
     pub monitor: Rect,
     pub ppp: f32,
-    /// The window in points.
-    pub size: egui::Vec2,
+    /// The whole virtual screen (ShareX's one window over every monitor), in screen pixels.
+    pub desktop: Rect,
 }
 
 impl View {
@@ -408,7 +410,8 @@ impl View {
     }
 
     pub fn screen(&self, p: Pos2) -> Point {
-        Point::new(self.monitor.x + (p.x * self.ppp).floor() as i32, self.monitor.y + (p.y * self.ppp).floor() as i32)
+        // Pointer positions are whole physical pixels; egui divided them by the scale.
+        Point::new(self.monitor.x + (p.x * self.ppp).round() as i32, self.monitor.y + (p.y * self.ppp).round() as i32)
     }
 
     pub fn rect(&self, r: Rect) -> ERect {
@@ -430,7 +433,7 @@ impl View {
         match m.kind {
             Kind::Rectangle => {
                 let r = self.rect(m.bounds);
-                let y = if r.max.y + 10.0 + size.y <= self.size.y { r.max.y + 10.0 + size.y / 2.0 } else { r.min.y - 10.0 - size.y / 2.0 };
+                let y = if r.max.y + 10.0 + size.y <= self.bottom() { r.max.y + 10.0 + size.y / 2.0 } else { r.min.y - 10.0 - size.y / 2.0 };
                 pos2(r.center().x, y)
             }
             Kind::Line => {
@@ -448,7 +451,7 @@ impl View {
                     let off = gap + size.y / 2.0;
                     (a.y.max(b.y) + off, a.y.min(b.y) - off)
                 };
-                pos2(c.x, if below + size.y / 2.0 <= self.size.y - 6.0 { below } else { above })
+                pos2(c.x, if below + size.y / 2.0 <= self.bottom() - 6.0 { below } else { above })
             }
         }
     }
@@ -458,9 +461,17 @@ impl View {
         self.keep_inside(ERect::from_center_size(self.label_center(m, size), size))
     }
 
+    /// The desktop's bottom edge in this window's points.
+    fn bottom(&self) -> f32 {
+        self.rect(self.desktop).max.y
+    }
+
+    /// Kept 6 inside the whole virtual screen, as ShareX's one window keeps them, so a label
+    /// shows only on the monitor it is on.
     fn keep_inside(&self, r: ERect) -> ERect {
-        let x = r.min.x.clamp(6.0, (self.size.x - 6.0 - r.width()).max(6.0));
-        let y = r.min.y.clamp(6.0, (self.size.y - 6.0 - r.height()).max(6.0));
+        let d = self.rect(self.desktop);
+        let x = r.min.x.clamp(d.min.x + 6.0, (d.max.x - 6.0 - r.width()).max(d.min.x + 6.0));
+        let y = r.min.y.clamp(d.min.y + 6.0, (d.max.y - 6.0 - r.height()).max(d.min.y + 6.0));
         ERect::from_min_size(pos2(x, y), r.size())
     }
 }
@@ -555,7 +566,7 @@ impl Session {
         if let Some(t) = self.tex[i] {
             p.image(t, full, ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
-        let view = View { monitor, ppp: ui.ctx().pixels_per_point(), size: full.size() };
+        let view = View { monitor, ppp: ui.ctx().pixels_per_point(), desktop: self.ruler.screen.bounds };
         let _ = ui.interact(full, ui.scope_id().with("ruler"), egui::Sense::click_and_drag());
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         let r = &mut self.ruler;
@@ -676,6 +687,26 @@ mod tests {
         assert!(r.measurements.is_empty());
         r.wheel(Point::new(0, 12), 1);
         assert_eq!(r.status().as_deref(), Some("Tolerance: 1%"));
+    }
+
+    #[test]
+    fn labels_stay_on_their_monitor_and_rounding_is_sharex() {
+        // Two 100 px monitors side by side; a line on the right one.
+        let desktop = Rect::new(0, 0, 200, 60);
+        let left = View { monitor: Rect::new(0, 0, 100, 60), ppp: 1.0, desktop };
+        let m = Measurement { kind: Kind::Line, bounds: Rect::new(150, 30, 40, 1), axis: Axis::Horizontal, sample: Point::new(160, 30), source: Rect::new(0, 0, 0, 0) };
+        // In the left window's points the label is past its right edge, so it is not drawn there.
+        assert!(left.label_rect(&m).min.x >= 100.0, "{:?}", left.label_rect(&m));
+        // 1.75x: a whole pixel comes back as itself.
+        let v = View { monitor: Rect::new(0, 0, 4000, 60), ppp: 1.75, desktop };
+        for x in [31, 63, 1999] {
+            assert_eq!(v.screen(v.point(Point::new(x, 0))).x, x);
+        }
+        let mut r = Ruler::new(screen());
+        r.tolerance = 30;
+        assert_eq!(r.color_tolerance(), 76);
+        r.tolerance = 70;
+        assert_eq!(r.color_tolerance(), 178);
     }
 
     #[test]

@@ -327,6 +327,10 @@ pub struct App {
     pending_pin_at: Option<lx_core::Point>,
     /// The Pin to screen window is waiting on its "Select region..." capture.
     pin_start_region: bool,
+    /// The hotkey row whose Tools settings the next pin uses (ShareX's ToolsSettingsReference).
+    pin_row: Option<usize>,
+    /// The same for the Pin to screen window that is open.
+    pin_start_row: Option<usize>,
     /// Pin to screen window choices, run where the event loop is at hand.
     pending_pin_start: Vec<crate::pinstart::StartRequest>,
     /// The Measure windows (the Ruler hotkey).
@@ -590,6 +594,8 @@ impl App {
             pending_pin: None,
             pending_pin_at: None,
             pin_start_region: false,
+            pin_row: None,
+            pin_start_row: None,
             pending_pin_start: Vec::new(),
             ruler: None,
             pending_ocr: None,
@@ -1851,6 +1857,11 @@ impl App {
             }
             Outcome::Color(_) | Outcome::Text(_) => {}
             Outcome::Cancelled => {
+                if ov.session.purpose == Purpose::PickCustomRegion {
+                    // A cancelled pick must not reach the next one (Auto capture's or a task's).
+                    self.pick_for_auto = false;
+                    self.custom_region_for = None;
+                }
                 self.active_workflow = None;
                 // A recording's row settings must not reach the next one.
                 self.record_view = None;
@@ -1877,6 +1888,7 @@ impl App {
             match ov.session.purpose {
                 Purpose::Pin => {
                     if std::mem::take(&mut self.pin_start_region) {
+                        self.pin_row = self.pin_start_row;
                         // The Pin to screen window's job is done.
                         if let Some(id) = self.dialog_window(Dialog::PinToScreen) {
                             self.close_window(id);
@@ -2056,6 +2068,7 @@ impl App {
             }
         }
         if tasks.pin {
+            self.pin_row = self.options_owner(row);
             self.pending_pin = Some(capture.clone());
         }
         if tasks.open_editor {
@@ -2140,7 +2153,12 @@ impl App {
         match w.job.run(w.custom()) {
             Some(crate::jobs::Run::Action(a)) => self.run_action_now(el, a),
             Some(crate::jobs::Run::Capture(_)) => self.capture_for_workflow(el, i),
-            Some(crate::jobs::Run::Cmd(c)) => self.run_cmd(el, c),
+            Some(crate::jobs::Run::Cmd(c)) => {
+                // Pin to screen from the clipboard, a file or its window: this row's pin options.
+                self.pin_row = self.options_owner(Some(i));
+                self.run_cmd(el, c);
+                self.pin_row = None;
+            }
             None => {}
         }
     }
@@ -2187,6 +2205,7 @@ impl App {
                 self.open_ruler(el);
             }
             CaptureKind::PinRegion => {
+                self.pin_row = self.options_owner(Some(i));
                 self.active_workflow = None;
                 self.begin_region(el, Purpose::Pin);
             }
@@ -2274,7 +2293,9 @@ impl App {
         match cmd {
             Cmd::Capture(a @ (Action::Region | Action::Fullscreen | Action::ActiveWindow | Action::LastRegion)) => self.schedule_capture(Cmd::Capture(a), Duration::ZERO),
             Cmd::Capture(a) => self.run_action(el, a),
-            Cmd::CaptureMonitor(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::RegionTransparent | Cmd::CustomRegion => self.schedule_capture(cmd, Duration::ZERO),
+            Cmd::CaptureMonitor(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::RegionTransparent | Cmd::CustomRegion => self.schedule_capture(cmd, Duration::ZERO),
+            // Measure opens at once, as ShareX's (no screenshot delay).
+            Cmd::Ruler => self.open_ruler(el),
             // The Scrolling capture window minimises itself and selects (SCW.cs SelectWindowAsync).
             Cmd::ScrollingCapture => self.scroll_hotkey(el),
             Cmd::CaptureWindow(id) => {
@@ -2442,7 +2463,18 @@ impl App {
                     self.active_workflow = None;
                 }
             },
-            Cmd::PinRegion => self.begin_region(el, Purpose::Pin),
+            Cmd::PinRegion => {
+                self.begin_region(el, Purpose::Pin);
+                if self.overlay.is_none() && std::mem::take(&mut self.pin_start_region) {
+                    // The region capture could not start: the Pin to screen window comes back.
+                    self.dialogs.pinstart.busy = false;
+                    self.dialogs.pinstart.error = crate::pinstart::NO_REGION.into();
+                    if let Some(w) = self.dialog_window(Dialog::PinToScreen).and_then(|id| self.wins.get(&id)) {
+                        w.window.set_visible(true);
+                    }
+                    self.fit_pin_start();
+                }
+            }
             Cmd::OcrRegion => self.begin_region(el, Purpose::Ocr),
             Cmd::QrScan => self.begin_region(el, Purpose::QrCode),
             Cmd::ScreenColorPicker => self.begin_region(el, Purpose::ColorPicker),
@@ -3316,8 +3348,9 @@ impl App {
         if self.ruler.is_some() {
             if let Some(w) = self.wins.values().find(|w| matches!(w.kind, WinKind::Ruler(_))) {
                 focus(&w.window);
+                return;
             }
-            return;
+            self.ruler = None;
         }
         self.sync_painters();
         let Some(monitors) = self.gfx.as_ref().map(|g| g.monitors().to_vec()) else { return };
@@ -3382,6 +3415,10 @@ impl App {
                 first = Some(id);
             }
         }
+        if first.is_none() {
+            self.ruler = None;
+            return;
+        }
         if let Some(w) = first.and_then(|id| self.wins.get(&id)) {
             if std::env::var_os("LAWYERX_TEST_NOFOCUS").is_none() {
                 focus(&w.window);
@@ -3400,8 +3437,8 @@ impl App {
 
     /// The hotkey row whose own Tools settings hold the pin options, else the defaults
     /// (ShareX's ToolsSettingsReference.PinToScreenOptions).
-    fn pin_options(&self) -> (pin::PinOptions, Option<String>) {
-        let row = self.options_owner(self.active_workflow);
+    fn pin_options(&mut self) -> (pin::PinOptions, Option<String>) {
+        let row = self.pin_row.take().filter(|i| *i < self.settings.workflows.len());
         let v = match row {
             Some(i) => self.settings.workflows[i].task.get(pin::PATH).cloned(),
             None => self.settings.task_doc().get(pin::PATH).cloned(),
@@ -3463,6 +3500,8 @@ impl App {
         let alpha = pin.alpha();
         let id = window.id();
         let (egui, input) = self.new_egui(&window, id);
+        // Ctrl + / Ctrl - change the pin's opacity, not egui's zoom.
+        egui.options_mut(|o| o.zoom_with_keyboard = false);
         let pid = self.next_pin;
         self.next_pin += 1;
         self.pins.insert(pid, pin);
@@ -3763,6 +3802,8 @@ impl App {
     fn raise(&self, id: Option<WindowId>) -> bool {
         let Some(w) = id.and_then(|id| self.wins.get(&id)) else { return false };
         w.window.set_minimized(false);
+        // A window hidden while it waits on a capture (Pin to screen) comes back too.
+        w.window.set_visible(true);
         if std::env::var_os("LAWYERX_TEST_NOFOCUS").is_none() {
             focus(&w.window);
         }
@@ -3878,8 +3919,16 @@ impl App {
         if matches!(d, Dialog::History | Dialog::ImageHistory) {
             self.dialogs.refresh();
         }
+        if d == Dialog::PinToScreen {
+            self.pin_start_row = self.pin_row.take();
+            self.pin_start_region = false;
+        }
         if let Dialog::PinOptions(pid) = d {
-            // A modal of its pin (PTW.cs:360-368): a copy of the pin's options.
+            // A modal of its pin (PTW.cs:360-368): a copy of the pin's options. One at a time.
+            let others: Vec<WindowId> = self.wins.iter().filter(|(_, w)| matches!(w.kind, WinKind::Dialog(Dialog::PinOptions(p)) if p != pid)).map(|(id, _)| *id).collect();
+            for id in others {
+                self.close_window(id);
+            }
             let Some(options) = self.pins.get(&pid).map(|p| p.options.clone()) else { return };
             self.dialogs.pinopts = Some((pid, crate::pinopts::PinOptsWin::new(options)));
         }
@@ -3929,6 +3978,9 @@ impl App {
                 return;
             }
             S::Region => {
+                if self.overlay.is_some() || self.scrolling.is_some() || self.pin_start_region {
+                    return;
+                }
                 // The window hides, and the region capture starts 200 ms later.
                 self.dialogs.pinstart.error.clear();
                 self.dialogs.pinstart.busy = true;
@@ -3968,6 +4020,7 @@ impl App {
                 if let Some(id) = win {
                     self.close_window(id);
                 }
+                self.pin_row = self.pin_start_row;
                 self.open_pin(el, capture, None);
             }
             None => self.fit_pin_start(),
@@ -3987,7 +4040,7 @@ impl App {
                     if let Some(w) = self.main_window().and_then(|id| self.wins.get(&id)) {
                         w.window.set_minimized(true);
                     }
-                    let screenshot = !matches!(cmd, Cmd::Capture(Action::Record | Action::RecordGif));
+                    let screenshot = !matches!(cmd, Cmd::Capture(Action::Record | Action::RecordGif) | Cmd::Ruler);
                     let delay = if screenshot { Duration::from_secs_f32(self.settings.task().delay_s) } else { Duration::ZERO };
                     if let Cmd::CaptureWindow(id) = cmd {
                         wins::bring_to_front(id as isize);
@@ -4073,7 +4126,10 @@ impl App {
                         self.close_window(id);
                     }
                 }
-                R::PinStart(r) => self.pending_pin_start.push(r),
+                R::PinStart(r) => {
+                    self.pending_pin_start.push(r);
+                    let _ = self.proxy.send_event(UserEvent::Wake);
+                }
                 R::Scroll(r) => {
                     use crate::scrollwin::ScrollRequest as S;
                     match r {
@@ -4814,6 +4870,10 @@ impl App {
             }
             if let WinKind::Pin(pid) = win.kind {
                 self.pins.remove(&pid);
+                // Its options window goes with it (a modal of the pin in ShareX).
+                if let Some(opts) = self.dialog_window(Dialog::PinOptions(pid)) {
+                    self.close_window(opts);
+                }
             }
             // Release the swap chain before its window goes away.
             let Win { surface, window, .. } = win;
@@ -5024,6 +5084,10 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Focused(true) if win.kind == WinKind::Dialog(Dialog::ScrollingCapture) && self.scrolling.as_ref().is_some_and(|s| !s.stop) => {
                 self.scroll_start_stop();
             }
+            WindowEvent::CloseRequested if matches!(win.kind, WinKind::Ruler(_)) => {
+                self.close_ruler();
+                return;
+            }
             WindowEvent::CloseRequested => {
                 if matches!(win.kind, WinKind::Overlay(_)) {
                     if self.overlay.is_some() {
@@ -5077,9 +5141,13 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(gfx) = self.gfx.as_mut() {
                     gfx.invalidate_outputs();
                 }
-                // A pin stays pixel for pixel on a monitor with another scale (PTW.cs:122-131).
-                if let Some(WinKind::Pin(pid)) = self.wins.get(&id).map(|w| w.kind.clone()) {
-                    self.pin_resize(id, pid, false);
+                // A pin stays pixel for pixel on a monitor with another scale (PTW.cs:122-131):
+                // its size goes through winit's writer, which would otherwise scale it.
+                if let (WindowEvent::ScaleFactorChanged { scale_factor, inner_size_writer }, WinKind::Pin(pid)) = (&event, &win.kind) {
+                    if let Some(pin) = self.pins.get(pid) {
+                        let (w, h) = pin.window_px(*scale_factor as f32);
+                        let _ = inner_size_writer.clone().request_inner_size(PhysicalSize::new(w, h));
+                    }
                 }
             }
             _ => {}

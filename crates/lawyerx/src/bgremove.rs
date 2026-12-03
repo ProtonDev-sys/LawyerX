@@ -231,7 +231,16 @@ impl BgRemoverWin {
         }
         // A finished run.
         if let Some((_, rx)) = &self.worker {
-            if let Ok(out) = rx.try_recv() {
+            let got = match rx.try_recv() {
+                Ok(out) => Some(out),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                // The worker ended (it panicked): start a new one next time.
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.worker = None;
+                    self.processing.then(|| Err("The background removal stopped unexpectedly.".to_string()))
+                }
+            };
+            if let Some(out) = got {
                 self.processing = false;
                 match out {
                     Ok(d) => {

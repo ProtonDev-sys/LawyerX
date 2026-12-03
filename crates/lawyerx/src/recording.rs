@@ -148,7 +148,10 @@ impl App {
         let now = chrono::Local::now();
         let stem = pipeline::file_name(now).trim_end_matches(".png").to_string();
         if gif {
-            return Some(std::env::temp_dir().join(format!("{stem} {} {}.mp4", std::process::id(), self.capture_seq)));
+            // A restart within the same second must not reuse the file being thrown away.
+            static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return Some(std::env::temp_dir().join(format!("{stem} {} {} {n}.mp4", std::process::id(), self.capture_seq)));
         }
         let dir = self.settings.video_dir().join(now.format("%Y-%m").to_string());
         if let Err(e) = std::fs::create_dir_all(&dir) {
