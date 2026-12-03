@@ -323,7 +323,8 @@ fn to_gif(done: &os::record::Finished, settings: &crate::settings::RecordingSett
     let result = (|| -> Result<(u64, (u32, u32)), String> {
         let mut encoder = GifEncoder::new(file, done.width, done.height, options).map_err(|e| e.to_string())?;
         let mut error = None;
-        let frames = os::video::decode(&done.path, fps, done.width, done.height, |bitmap, _| match encoder.frame(bitmap) {
+        // Decoding runs on its own thread, ahead of the encoder, instead of taking turns.
+        let frames = os::video::decode_overlapped(&done.path, fps, done.width, done.height, 8, |bitmap, _| match encoder.frame(&bitmap) {
             Ok(()) => true,
             Err(e) => {
                 error = Some(e.to_string());

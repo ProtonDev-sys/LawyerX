@@ -145,6 +145,17 @@ running on the machine.
 | Decoding alone, same clip | 844-924 ms | 326-385 ms |
 | GIF encoding, 60 frames 1280x720 mostly full-frame changes (`clip_speed_one_core_vs_all`) | 1592 ms on one core | 385 ms on all cores (4.1x), byte-identical |
 
+Second round (`gif_conversion`, `gif_frame_steps`, `clip_speed_one_core_vs_all`; same 5 s clip, 76
+GIF frames at 960 wide; the machine was busier, so the in-turn baseline measured 652-926 ms):
+
+| Change | Effect |
+|---|---|
+| Decoding on its own thread, frames handed over through a short queue (`decode_overlapped`) | Encoder and decoder no longer take turns; the GIF is byte-identical. Queue depth 2-32 made no difference |
+| NeuQuant sample factor 10 -> 20 | Palette learning 38-50 -> 17-24 ms per 1280x720 frame, for 0.3 dB less colour accuracy (35.56 -> 35.21 dB screen content, 32.33 -> 32.05 dB photo) |
+| Runs of one colour skip the colour lookup | Palette + mapping for a frame 54 -> 32 ms in all |
+| Shrinking frames (1280 -> 960 wide) split across cores | 3.1 -> 1.4-1.8 ms per frame; it ran in order for every frame |
+| **Decode + GIF, the app's path** | **478-493 ms** (one 597 ms outlier), against 652-926 ms in turn: the encoder now spends 330 ms and waits about 130 ms for frames, so decoding (about 350 ms) is the limit |
+
 Where decode time went (`decode_formats`): reading the clip as the decoder's own NV12 took 93-117
 ms; Media Foundation's RGB32 conversion added 520-670 ms. LawyerX now converts NV12 itself (0.78
 ms per 720p frame across cores, `yuv_speed`), only for frames the GIF uses. GIF frames are

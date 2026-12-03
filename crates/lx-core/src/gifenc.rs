@@ -20,6 +20,7 @@ use crate::bitmap::Bitmap;
 use std::collections::HashMap;
 use std::io::Write;
 
+#[derive(Clone, Copy, Debug)]
 pub struct GifOptions {
     /// Capture rate of the frames passed to `frame`. 1..=100.
     pub fps: u32,
@@ -335,27 +336,49 @@ fn downscale(b: &Bitmap, ow: u32, oh: u32) -> Vec<u32> {
         (a, b)
     };
     let xs: Vec<(usize, usize)> = (0..ow).map(|x| span(x, iw, ow)).collect();
-    let mut out = Vec::with_capacity(ow * oh);
-    let mut acc = vec![[0u32; 3]; ow];
-    for y in 0..oh {
-        let (y0, y1) = span(y, ih, oh);
-        acc.iter_mut().for_each(|a| *a = [0; 3]);
-        for sy in y0..y1 {
-            let row = &src[sy * iw * 4..(sy + 1) * iw * 4];
-            for (a, &(x0, x1)) in acc.iter_mut().zip(&xs) {
-                for p in row[x0 * 4..x1 * 4].chunks_exact(4) {
-                    a[0] += p[0] as u32;
-                    a[1] += p[1] as u32;
-                    a[2] += p[2] as u32;
+    let mut out = vec![0u32; ow * oh];
+    // Output rows are independent; this ran in order for every frame (3.1 ms for 1280x720
+    // to 960x540, `gif_frame_steps`), so large frames are split across cores.
+    let rows = |first: usize, out: &mut [u32]| {
+        let mut acc = vec![[0u32; 3]; ow];
+        for (k, line) in out.chunks_exact_mut(ow).enumerate() {
+            let (y0, y1) = span(first + k, ih, oh);
+            acc.iter_mut().for_each(|a| *a = [0; 3]);
+            for sy in y0..y1 {
+                let row = &src[sy * iw * 4..(sy + 1) * iw * 4];
+                for (a, &(x0, x1)) in acc.iter_mut().zip(&xs) {
+                    for p in row[x0 * 4..x1 * 4].chunks_exact(4) {
+                        a[0] += p[0] as u32;
+                        a[1] += p[1] as u32;
+                        a[2] += p[2] as u32;
+                    }
                 }
             }
+            for ((o, a), &(x0, x1)) in line.iter_mut().zip(&acc).zip(&xs) {
+                let n = ((x1 - x0) * (y1 - y0)) as u32;
+                let avg = |v: u32| (v + n / 2) / n;
+                *o = avg(a[2]) << 16 | avg(a[1]) << 8 | avg(a[0]);
+            }
         }
-        for (a, &(x0, x1)) in acc.iter().zip(&xs) {
-            let n = ((x1 - x0) * (y1 - y0)) as u32;
-            let avg = |v: u32| (v + n / 2) / n;
-            out.push(avg(a[2]) << 16 | avg(a[1]) << 8 | avg(a[0]));
+    };
+    let parts = if iw * ih < 500_000 { 1 } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(4) };
+    let per = oh.div_ceil(parts).max(1);
+    std::thread::scope(|s| {
+        let rows = &rows;
+        let mut rest = out.as_mut_slice();
+        let mut first = 0;
+        while first < oh {
+            let n = per.min(oh - first);
+            let (mine, tail) = rest.split_at_mut(n * ow);
+            rest = tail;
+            if first + n == oh {
+                rows(first, mine);
+            } else {
+                s.spawn(move || rows(first, mine));
+            }
+            first += n;
         }
-    }
+    });
     out
 }
 
@@ -408,10 +431,14 @@ fn index_pixels(px: &[u32], same: &[bool]) -> (Vec<u8>, Vec<u8>, Option<u8>) {
     // transparency).
     let mut exact = ColorMap::default();
     let mut fits = true;
+    // Screen content comes in long runs of one colour: a pixel equal to the one before it
+    // needs no lookup (here and when mapping below).
+    let mut prev = None;
     for (&p, &s) in px.iter().zip(same) {
-        if s || exact.contains_key(&p) {
+        if s || prev == Some(p) || exact.contains_key(&p) {
             continue;
         }
+        prev = Some(p);
         if exact.len() == 255 {
             fits = false;
             break;
@@ -434,9 +461,11 @@ fn index_pixels(px: &[u32], same: &[bool]) -> (Vec<u8>, Vec<u8>, Option<u8>) {
             .filter(|(_, &s)| !s)
             .flat_map(|(&c, _)| [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255])
             .collect();
-        // Sample factor 10: about 10x faster than the best setting with no visible loss on
-        // screen content, where colours repeat heavily.
-        let nq = color_quant::NeuQuant::new(10, 255, &rgba);
+        // Sample factor 20: learning takes time in proportion to the pixels it samples, and
+        // was most of a frame's cost. Measured (`gif_frame_steps`, 1280x720): factor 10
+        // learned in 38-50 ms, 20 in 17-24 ms, for 0.3 dB less colour accuracy (35.56 to
+        // 35.21 dB on screen content, 32.33 to 32.05 dB on a photo), which does not show.
+        let nq = color_quant::NeuQuant::new(20, 255, &rgba);
         palette = nq.color_map_rgb();
         // Screen content repeats colours; caching the nearest-colour search is a large win.
         let mut cache = ColorMap::default();
@@ -451,10 +480,23 @@ fn index_pixels(px: &[u32], same: &[bool]) -> (Vec<u8>, Vec<u8>, Option<u8>) {
         palette.extend_from_slice(&[0, 0, 0]);
         t
     });
+    let mut last = None;
     let indices = px
         .iter()
         .zip(same)
-        .map(|(&p, &s)| if s { transparent.unwrap_or(0) } else { map(p) })
+        .map(|(&p, &s)| {
+            if s {
+                return transparent.unwrap_or(0);
+            }
+            match last {
+                Some((q, i)) if q == p => i,
+                _ => {
+                    let i = map(p);
+                    last = Some((p, i));
+                    i
+                }
+            }
+        })
         .collect();
     (palette, indices, transparent)
 }
@@ -759,6 +801,86 @@ mod tests {
             n,
             out.len()
         );
+    }
+
+    /// Where one frame's compression time goes, step by step, for a 1280x720 frame of screen
+    /// content with a photo-like area (more than 255 colours, so NeuQuant runs).
+    /// `cargo test -p lx-core --release gif_frame_steps -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn gif_frame_steps() {
+        let bg = screen(1280, 720);
+        let mut f = Bitmap::new(1280, 720);
+        f.blit(&bg, 0, -21);
+        for y in 200..420u32 {
+            for x in 100..500u32 {
+                f.set_pixel(x, y, [(x * 3 + y) as u8, (y * 5) as u8, (x ^ y) as u8, 255]);
+            }
+        }
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+        for _ in 0..3 {
+            let t = Instant::now();
+            std::hint::black_box(downscale(&f, 960, 540));
+            let small = ms(t);
+            let t = Instant::now();
+            std::hint::black_box(downscale(&f, 1280, 720));
+            println!("downscale 1280x720 to 960x540 {small:.2} ms; same-size repack {:.2} ms", ms(t));
+        }
+        let px = downscale(&f, 1280, 720);
+        let same = vec![false; px.len()];
+        for _ in 0..3 {
+            let t = Instant::now();
+            let rgba: Vec<u8> = px.iter().flat_map(|&c| [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255]).collect();
+            let a = ms(t);
+            let t = Instant::now();
+            let nq = color_quant::NeuQuant::new(10, 255, &rgba);
+            let b = ms(t);
+            let t = Instant::now();
+            let mut cache = ColorMap::default();
+            let idx: Vec<u8> = px.iter().map(|&p| *cache.entry(p).or_insert_with(|| nq.index_of(&[(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]) as u8)).collect();
+            let c = ms(t);
+            let t = Instant::now();
+            let (palette, buffer, transparent) = index_pixels(&px, &same);
+            let whole = ms(t);
+            let t = Instant::now();
+            let mut frame = gif::Frame { width: 1280, height: 720, palette: Some(palette), buffer: buffer.into(), transparent, ..Default::default() };
+            frame.make_lzw_pre_encoded();
+            let d = ms(t);
+            println!("RGBA copy {a:.1} ms, NeuQuant learn {b:.1} ms, map {c:.1} ms ({} colours); index_pixels in all {whole:.1} ms; LZW {d:.1} ms", cache.len());
+            std::hint::black_box(idx);
+        }
+        // Speed against colour error for NeuQuant's sample factor, on this frame and on a
+        // smooth photo-like frame.
+        let mut photo = Bitmap::new(1280, 720);
+        for y in 0..720u32 {
+            for x in 0..1280u32 {
+                let r = (128.0 + 100.0 * ((x as f32) / 97.0).sin() * ((y as f32) / 53.0).cos()) as u8;
+                let g = (128.0 + 90.0 * ((x as f32 + y as f32) / 141.0).sin()) as u8;
+                let b = ((x * 255 / 1280 + y * 255 / 720) / 2) as u8;
+                photo.set_pixel(x, y, [b, g, r, 255]);
+            }
+        }
+        for (name, img) in [("screen + photo area", &f), ("smooth photo", &photo)] {
+            let px = downscale(img, 1280, 720);
+            let rgba: Vec<u8> = px.iter().flat_map(|&c| [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255]).collect();
+            for factor in [10, 15, 20, 30] {
+                let t = Instant::now();
+                let nq = color_quant::NeuQuant::new(factor, 255, &rgba);
+                let learn = ms(t);
+                let pal = nq.color_map_rgb();
+                let mut cache = ColorMap::default();
+                let mut err = 0f64;
+                for &p in &px {
+                    let i = *cache.entry(p).or_insert_with(|| nq.index_of(&[(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]) as u8) as usize * 3;
+                    for (k, sh) in [16, 8, 0].iter().enumerate() {
+                        let d = ((p >> sh) & 255) as f64 - pal[i + k] as f64;
+                        err += d * d;
+                    }
+                }
+                let mse = err / (px.len() * 3) as f64;
+                println!("{name}: sample factor {factor}: learn {learn:.1} ms, PSNR {:.2} dB", 10.0 * (255.0f64 * 255.0 / mse).log10());
+            }
+        }
     }
 
     /// A whole clip, one core against all: 60 frames of 1280x720 where most frames change

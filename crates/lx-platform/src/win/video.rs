@@ -205,6 +205,28 @@ pub fn decode(path: &Path, fps: u32, width: u32, height: u32, mut frame: impl Fn
     }
 }
 
+/// `decode` on its own thread, handing each frame over as it is made, so decoding the next
+/// frames overlaps whatever `frame` does with this one (GIF encoding) instead of taking
+/// turns with it. At most `ahead` frames wait in between (each is a full-size copy).
+/// Returns how many frames `frame` accepted; returning `false` from it stops decoding.
+pub fn decode_overlapped(path: &Path, fps: u32, width: u32, height: u32, ahead: usize, mut frame: impl FnMut(Bitmap, Duration) -> bool) -> Result<u64, String> {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<(Bitmap, Duration)>(ahead.max(1));
+    std::thread::scope(|s| {
+        let decoder = s.spawn(move || decode(path, fps, width, height, |b, t| tx.send((b.clone(), t)).is_ok()));
+        let mut accepted = 0u64;
+        while let Ok((b, t)) = rx.recv() {
+            if !frame(b, t) {
+                break;
+            }
+            accepted += 1;
+        }
+        // Dropping the receiver makes the decoder's next hand-over fail, which stops it.
+        drop(rx);
+        decoder.join().map_err(|_| "the video decoder stopped unexpectedly".to_string())??;
+        Ok(accepted)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,7 +330,41 @@ mod tests {
             eprintln!("skipped: ffmpeg not available");
             return;
         }
-        for _ in 0..2 {
+        let mut by_depth: Vec<(usize, Vec<f64>)> = [2usize, 4, 8, 16, 32].iter().map(|&d| (d, Vec::new())).collect();
+        for _ in 0..5 {
+            let opts = lx_core::gifenc::GifOptions { fps: 15, max_width: Some(960), repeat: true };
+            for (depth, times) in by_depth.iter_mut() {
+                let t = std::time::Instant::now();
+                let mut enc = lx_core::gifenc::GifEncoder::new(Vec::new(), 1280, 720, opts).unwrap();
+                decode_overlapped(&clip, 15, 1280, 720, *depth, |b, _| enc.frame(&b).is_ok()).unwrap();
+                enc.finish().unwrap();
+                times.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+        for (depth, mut times) in by_depth {
+            times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            println!("overlapped, {depth} frames ahead: median {:.0} ms (min {:.0}, max {:.0})", times[2], times[0], times[4]);
+        }
+        // Where the overlapped time goes: inside the encoder against waiting for frames.
+        for _ in 0..3 {
+            let opts = lx_core::gifenc::GifOptions { fps: 15, max_width: Some(960), repeat: true };
+            let t = std::time::Instant::now();
+            let mut enc = lx_core::gifenc::GifEncoder::new(Vec::new(), 1280, 720, opts).unwrap();
+            let mut inside = std::time::Duration::ZERO;
+            decode_overlapped(&clip, 15, 1280, 720, 8, |b, _| {
+                let s = std::time::Instant::now();
+                let ok = enc.frame(&b).is_ok();
+                inside += s.elapsed();
+                ok
+            })
+            .unwrap();
+            let s = std::time::Instant::now();
+            enc.finish().unwrap();
+            let finish = s.elapsed();
+            let total = t.elapsed();
+            println!("overlapped: total {:.0} ms = encoder.frame {:.0} + finish {:.0} + waiting for frames {:.0}", total.as_secs_f64() * 1e3, inside.as_secs_f64() * 1e3, finish.as_secs_f64() * 1e3, (total - inside - finish).as_secs_f64() * 1e3);
+        }
+        for _ in 0..3 {
             let t = std::time::Instant::now();
             let n = decode(&clip, 15, 1280, 720, |_, _| true).unwrap();
             let decode_ms = t.elapsed().as_secs_f64() * 1000.0;
@@ -317,7 +373,17 @@ mod tests {
             let mut enc = lx_core::gifenc::GifEncoder::new(Vec::new(), 1280, 720, opts).unwrap();
             decode(&clip, 15, 1280, 720, |b, _| enc.frame(b).is_ok()).unwrap();
             let gif = enc.finish().unwrap();
-            println!("5 s 1280x720 clip at 15 fps: {n} frames; decode only {decode_ms:.0} ms; decode + GIF (960 wide) {:.0} ms, {} KB", t.elapsed().as_secs_f64() * 1000.0, gif.len() / 1024);
+            let in_turn = t.elapsed().as_secs_f64() * 1000.0;
+            let t = std::time::Instant::now();
+            let mut enc = lx_core::gifenc::GifEncoder::new(Vec::new(), 1280, 720, opts).unwrap();
+            let accepted = decode_overlapped(&clip, 15, 1280, 720, 4, |b, _| enc.frame(&b).is_ok()).unwrap();
+            let overlapped = enc.finish().unwrap();
+            println!(
+                "5 s 1280x720 clip at 15 fps: {n} frames; decode only {decode_ms:.0} ms; decode + GIF (960 wide) in turn {in_turn:.0} ms, {} KB; overlapped {:.0} ms ({accepted} frames), same bytes: {}",
+                gif.len() / 1024,
+                t.elapsed().as_secs_f64() * 1000.0,
+                gif == overlapped
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
