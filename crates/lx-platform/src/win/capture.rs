@@ -83,6 +83,20 @@ impl Frame {
         let Some(r) = local.intersect(&bounds) else {
             return Ok(Bitmap::new(0, 0));
         };
+        let row = r.w as usize * 4;
+        let mut data = Vec::<u8>::with_capacity(row * r.h as usize);
+        // Written straight into the reserved space (no zero-fill first); the length is set
+        // once every byte is written.
+        unsafe {
+            self.copy_out(gfx, r, data.spare_capacity_mut().as_mut_ptr() as *mut u8, row)?;
+            data.set_len(row * r.h as usize);
+        }
+        Ok(Bitmap::from_bgra(r.w as u32, r.h as u32, data).expect("size matches"))
+    }
+
+    /// Copies the part of the frame inside `r` (monitor-relative, within the frame) to `dst`,
+    /// rows `dst_pitch` bytes apart, opaque. `dst` must have room for `r.h` such rows.
+    unsafe fn copy_out(&self, gfx: &Gfx, r: Rect, dst: *mut u8, dst_pitch: usize) -> Result<()> {
         let dev = gfx.device(self.device_index);
         // With a prepared copy, map it and take the rows; otherwise copy just the region.
         let (tex, origin) = match &self.staging {
@@ -90,32 +104,30 @@ impl Frame {
             None => {
                 let staging = staging_texture(&dev.device, r.w as u32, r.h as u32)?;
                 let src_box = D3D11_BOX { left: r.x as u32, top: r.y as u32, front: 0, right: r.right() as u32, bottom: r.bottom() as u32, back: 1 };
-                unsafe { dev.ctx.CopySubresourceRegion(&staging, 0, 0, 0, 0, &self.texture, 0, Some(&src_box)) };
+                dev.ctx.CopySubresourceRegion(&staging, 0, 0, 0, 0, &self.texture, 0, Some(&src_box));
                 (staging, (0, 0))
             }
         };
         let row = r.w as usize * 4;
-        let mut data = Vec::<u8>::with_capacity(row * r.h as usize);
-        unsafe {
+        {
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             dev.ctx.Map(&tex, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
             let pitch = mapped.RowPitch as usize;
             let base = (mapped.pData as *const u8).add(origin.1 * pitch + origin.0 * 4);
-            // Each row is written once, opaque, straight from the mapped memory: no
-            // zero-fill of the destination and no second pass for alpha. This is the
-            // release-to-clipboard path, so a large selection is copied by a few cores.
-            let out = data.spare_capacity_mut().as_mut_ptr() as *mut u8;
+            // Each row is written once, opaque, straight from the mapped memory: no second
+            // pass for alpha. This is the release-to-clipboard path, so a large selection
+            // is copied by a few cores.
             let rows = r.h as usize;
             // Raw pointers are not Send; the addresses are, and each thread writes only its
             // own rows.
-            let (src_at, dst_at) = (base as usize, out as usize);
+            let (src_at, dst_at) = (base as usize, dst as usize);
             let copy = move |from: usize, to: usize| {
                 for y in from..to {
-                    // Copy the row into the reserved space, then fix its alpha while it is
-                    // in cache; the slice is only formed once its bytes are written.
-                    let dst = (dst_at as *mut u8).add(y * row);
-                    std::ptr::copy_nonoverlapping((src_at as *const u8).add(y * pitch), dst, row);
-                    lx_core::bitmap::set_opaque(std::slice::from_raw_parts_mut(dst, row));
+                    // Copy the row, then fix its alpha while it is in cache; the slice is
+                    // only formed once its bytes are written.
+                    let d = (dst_at as *mut u8).add(y * dst_pitch);
+                    std::ptr::copy_nonoverlapping((src_at as *const u8).add(y * pitch), d, row);
+                    lx_core::bitmap::set_opaque(std::slice::from_raw_parts_mut(d, row));
                 }
             };
             let parts = if row * rows < 4 << 20 { 1 } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(4) };
@@ -132,10 +144,9 @@ impl Frame {
                     from = to;
                 }
             });
-            data.set_len(row * rows);
             dev.ctx.Unmap(&tex, 0);
         }
-        Ok(Bitmap::from_bgra(r.w as u32, r.h as u32, data).expect("size matches"))
+        Ok(())
     }
 }
 
@@ -574,14 +585,51 @@ pub fn compose(gfx: &Gfx, frames: &[&Frame], area: Rect) -> Result<Bitmap> {
     if let Some(f) = frames.iter().find(|f| f.monitor.rect.contains_rect(&area)) {
         return f.read(gfx, area.translate(-f.monitor.rect.x, -f.monitor.rect.y));
     }
+    // Each monitor's part is written straight into its place in the result, rather than
+    // read into an image of its own and copied again (`compose_all`: 7680x1440).
     let mut out = Bitmap::new(area.w as u32, area.h as u32);
+    let stride = out.stride();
     for f in frames {
         if let Some(part) = area.intersect(&f.monitor.rect) {
-            let piece = f.read(gfx, part.translate(-f.monitor.rect.x, -f.monitor.rect.y))?;
-            out.blit(&piece, part.x - area.x, part.y - area.y);
+            let offset = (part.y - area.y) as usize * stride + (part.x - area.x) as usize * 4;
+            // In bounds: `part` lies inside both `area` (the result) and the monitor.
+            unsafe { f.copy_out(gfx, part.translate(-f.monitor.rect.x, -f.monitor.rect.y), out.bgra_mut().as_mut_ptr().add(offset), stride)? };
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod compose_tests {
+    use super::*;
+
+    /// Writing each monitor straight into the result gives what reading each one and
+    /// pasting the pieces gave. Reads the screen (frozen frames); shows nothing.
+    #[test]
+    fn compose_matches_reading_each_monitor() {
+        super::super::init_process();
+        let Ok(mut gfx) = Gfx::new() else { return };
+        let mut frames = capture_all(&mut gfx);
+        if frames.is_empty() {
+            return;
+        }
+        // One frame staged, the others read by region copy: both paths.
+        let _ = frames[0].prepare_readback(&gfx);
+        let refs: Vec<&Frame> = frames.iter().collect();
+        let desktop = frames.iter().fold(Rect::default(), |a, f| a.union(&f.monitor.rect));
+        let first = frames[0].monitor.rect;
+        for area in [desktop, Rect::new(desktop.x - 50, desktop.y + 10, desktop.w / 2 + 100, desktop.h - 20), Rect::new(first.x + 7, first.y + 3, 301, 97)] {
+            let got = compose(&gfx, &refs, area).unwrap();
+            let mut want = Bitmap::new(area.w as u32, area.h as u32);
+            for f in &frames {
+                if let Some(part) = area.intersect(&f.monitor.rect) {
+                    let piece = f.read(&gfx, part.translate(-f.monitor.rect.x, -f.monitor.rect.y)).unwrap();
+                    want.blit(&piece, part.x - area.x, part.y - area.y);
+                }
+            }
+            assert!(got == want, "{area:?}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -648,6 +696,31 @@ mod rotation_tests {
 mod bench {
     use super::*;
     use std::time::{Duration, Instant};
+
+    /// Building one image of every monitor from staged frames, as "capture all screens"
+    /// does on release. Reads the screen only.
+    /// `cargo test -p lx-platform --release compose_all -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn compose_all() {
+        super::super::init_process();
+        let mut gfx = Gfx::new().expect("graphics device");
+        let mut frames = capture_all(&mut gfx);
+        for f in frames.iter_mut() {
+            f.prepare_readback(&gfx).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        let refs: Vec<&Frame> = frames.iter().collect();
+        let desktop = frames.iter().fold(Rect::default(), |a, f| a.union(&f.monitor.rect));
+        let mut v = Vec::new();
+        for _ in 0..15 {
+            let t = Instant::now();
+            let b = compose(&gfx, &refs, desktop).unwrap();
+            v.push(t.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!((b.width() as i32, b.height() as i32), (desktop.w, desktop.h));
+        }
+        stats(&format!("compose every monitor ({}x{})", desktop.w, desktop.h), v);
+    }
 
     /// The device-free path `lx` uses, by step. Reads the screen only.
     /// `cargo test -p lx-platform --release gdi_paths -- --ignored --nocapture`

@@ -106,6 +106,7 @@ not touched.
 | Read back a half-size region | 2.25 ms median, 4.79 p95 | 0.99 ms median, 1.22 p95; then 0.80 ms |
 | Staging the frame, once per overlay | | 0.29 ms of CPU, after every monitor is shown |
 | Magnifier colour per pointer move | a 1x1 texture and a GPU wait | 0.00 ms (memory read) |
+| All three monitors into one 7680x1440 image (`compose_all`, staged frames) | 20.87 ms (each monitor read into its own image, then pasted) | 6.51 ms (written straight into place) |
 | Building CF_DIB for the clipboard | 3.44 ms on release | 0 on release: promised, then made real on the next turn of the event loop, where it now takes 1.45 ms (rows flipped by four cores; was 3.05 ms) |
 
 Correction: a first run of this benchmark reported 1.93 ms for the staged full monitor. The test
