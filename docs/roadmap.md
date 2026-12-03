@@ -36,7 +36,7 @@ Updated 2026-12-03.
 
 ## How it has been checked
 
-- 110+ automated tests. The editor and palette tests drive the real interface with synthetic
+- 142 automated tests (35 more ignored ones need a screen or run as measurements). The editor and palette tests drive the real interface with synthetic
   input against a real Direct3D device, rendering offscreen, and assert on exported pixels.
 - Every window has been looked at on the left monitor of the reference machine, started through
   `tools/dev.ps1` so it took no focus and no real input.
@@ -54,10 +54,12 @@ Updated 2026-12-03.
 ## Next, in order
 
 1. Run `bench/compare.ps1 -Run` (head-to-head with ShareX) when every screen can be used.
-2. Colour picker mode, ruler, capture delay.
-5. HDR capture path (FP16 duplication, tone-map with the display's SDR white level).
-6. Installer, executable icon, update check that is off by default.
-7. macOS and Linux backends (see platforms.md).
+2. Share one interface context across windows (about 15-20 MB less memory).
+3. HDR capture path (FP16 duplication, tone-map with the display's SDR white level). Needs an HDR
+   display turned on to verify.
+4. Ruler and measuring tools in the overlay; scrolling capture.
+5. Installer (MSIX or WiX) and signed releases; an update check that is off by default.
+6. macOS and Linux backends (see platforms.md). Neither can be verified on this machine.
 ## Known gaps and debts
 
 - Each window has its own interface context (fonts, glyph atlas): about 20 MB for seven windows.
