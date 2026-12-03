@@ -45,6 +45,12 @@ mod shots;
 mod theme;
 mod toast;
 mod widgets;
+mod ffmpeg;
+mod gditext;
+mod videothumb;
+mod videoconv;
+mod videotools;
+mod vtkit;
 
 use std::time::Instant;
 use winit::event_loop::EventLoop;

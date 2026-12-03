@@ -947,3 +947,51 @@ fn shots_about_window() {
     }
     rig.save("about-clicker.png");
 }
+
+/// ShareX's Video converter: empty, then with an input, VP9 quality and a result.
+#[test]
+#[ignore]
+fn shots_video_converter() {
+    use crate::videoconv::{Choice, Codec, OutputInfo, VideoConverterWin};
+    for dark in [true, false] {
+        let Some(mut rig) = Rig::new(850.0, 550.0, dark) else { return };
+        let mut s = Settings::default();
+        let mut w = VideoConverterWin::default();
+        w.set_for_test(Choice { input: String::new(), folder: String::new(), name: String::new(), codec: Codec::X264, use_bitrate: false, quality: 23.0, bitrate: 3000.0, auto_open: true }, "Choose a video or animation to get started.", None);
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| w.show(ui, &mut s, dark));
+        }
+        rig.save(if dark { "video-converter-empty.png" } else { "video-converter-empty-light.png" });
+    }
+    let Some(mut rig) = Rig::new(850.0, 550.0, true) else { return };
+    let mut s = Settings::default();
+    let mut w = VideoConverterWin::default();
+    let dir = r"C:\Users\me\Videos\LawyerX";
+    w.set_for_test(
+        Choice { input: format!(r"{dir}\Code_2026-12-03_10-12-44.mp4"), folder: dir.into(), name: "Code_2026-12-03_10-12-44-output".into(), codec: Codec::Vp9, use_bitrate: false, quality: 31.0, bitrate: 3000.0, auto_open: true },
+        &format!(r"Conversion complete: {dir}\Code_2026-12-03_10-12-44-output.webm"),
+        Some(OutputInfo { size: 4_820_113, bitrate: Some(1284.0), resolution: Some((1920, 1080)) }),
+    );
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.show(ui, &mut s, true));
+    }
+    rig.save("video-converter-result.png");
+}
+
+/// ShareX's Video thumbnailer with a video chosen (dark), and with its error (light).
+#[test]
+#[ignore]
+fn shots_video_thumbnailer() {
+    use crate::videothumb::VideoThumbnailerWin;
+    for dark in [true, false] {
+        let Some(mut rig) = Rig::new(900.0, 650.0, dark) else { return };
+        let mut s = Settings::default();
+        let mut w = VideoThumbnailerWin::default();
+        let error = if dark { "" } else { "No thumbnails were created. Check that the video is valid and FFmpeg can read it." };
+        w.set_for_test(&s, r"C:\Users\me\Videos\LawyerX\Code_2026-12-03_10-12-44.mp4", error);
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| w.show(ui, &mut s, dark));
+        }
+        rig.save(if dark { "video-thumbnailer.png" } else { "video-thumbnailer-light.png" });
+    }
+}

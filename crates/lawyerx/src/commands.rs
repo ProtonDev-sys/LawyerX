@@ -21,6 +21,14 @@ pub enum Dialog {
     DebugLog,
     /// Bring hotkeys, settings, uploaders and history over from ShareX.
     ImportShareX,
+    /// ShareX's video tools (videotools.rs).
+    VideoConverter,
+    VideoThumbnailer,
+    FFmpegOptions,
+    GifMaker,
+    GifTrimmer,
+    VideoPlayer,
+    VideoTrimmer,
 }
 
 /// A flag in "After capture tasks" or "After upload tasks" (ShareX's flag name), or Capture >
@@ -244,12 +252,12 @@ impl Builder {
                 Self::soon("stamp", "Image watermark..."),
             ]),
             ("Video", vec![
-                Self::soon("animated-gif-maker", "Animated GIF maker..."),
-                Self::soon("scissors-frame", "Animated GIF trimmer..."),
-                Self::soon("video-converter", "Video converter..."),
-                Self::soon("circle-play", "Video player..."),
-                Self::soon("clapperboard", "Video thumbnailer..."),
-                Self::soon("scissors", "Video trimmer..."),
+                self.item("animated-gif-maker", "Animated GIF maker...", Cmd::Dialog(Dialog::GifMaker)),
+                self.item("scissors-frame", "Animated GIF trimmer...", Cmd::Dialog(Dialog::GifTrimmer)),
+                self.item("video-converter", "Video converter...", Cmd::Dialog(Dialog::VideoConverter)),
+                self.item("circle-play", "Video player...", Cmd::Dialog(Dialog::VideoPlayer)),
+                self.item("clapperboard", "Video thumbnailer...", Cmd::Dialog(Dialog::VideoThumbnailer)),
+                self.item("scissors", "Video trimmer...", Cmd::Dialog(Dialog::VideoTrimmer)),
             ]),
             ("Data & text", vec![
                 Self::soon("robot", "Analyze image..."),

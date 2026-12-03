@@ -176,6 +176,8 @@ impl Job {
             Job::OpenScreenshotsFolder => Cmd::ScreenshotsFolder,
             Job::OpenHistory => Cmd::Dialog(Dialog::History),
             Job::OpenImageHistory => Cmd::Dialog(Dialog::ImageHistory),
+            Job::VideoConverter => Cmd::Dialog(Dialog::VideoConverter),
+            Job::VideoThumbnailer => Cmd::Dialog(Dialog::VideoThumbnailer),
             Job::ExitShareX => Cmd::Exit,
             _ => return None,
         })

@@ -1,0 +1,93 @@
+//! The seven video tool windows ported from ShareX (docs/port/video-tools-spec.md), held in one
+//! place so the shared dialog code only needs a line or two for all of them.
+
+use crate::commands::Dialog;
+use crate::mainwin::Request;
+use crate::settings::Settings;
+use crate::vtkit::VtRequest;
+use std::path::PathBuf;
+
+/// The windows this module owns.
+pub fn owns(d: Dialog) -> bool {
+    matches!(d, Dialog::VideoConverter | Dialog::VideoThumbnailer | Dialog::FFmpegOptions | Dialog::GifMaker | Dialog::GifTrimmer | Dialog::VideoPlayer | Dialog::VideoTrimmer)
+}
+
+pub fn title(d: Dialog) -> &'static str {
+    match d {
+        Dialog::VideoConverter => "LawyerX - Video Converter",
+        Dialog::VideoThumbnailer => "LawyerX - Video Thumbnailer",
+        Dialog::FFmpegOptions => "LawyerX - Screen recording options",
+        Dialog::GifMaker => "LawyerX - Animated GIF maker",
+        Dialog::GifTrimmer => "LawyerX - Animated GIF trimmer",
+        Dialog::VideoPlayer => "LawyerX - Video player",
+        Dialog::VideoTrimmer => "LawyerX - Video trimmer",
+        _ => "LawyerX",
+    }
+}
+
+/// ShareX's window sizes.
+pub fn size(d: Dialog) -> (f32, f32) {
+    match d {
+        Dialog::VideoConverter => (850.0, 550.0),
+        Dialog::VideoThumbnailer => (900.0, 650.0),
+        Dialog::FFmpegOptions => (940.0, 720.0),
+        Dialog::GifMaker => (1120.0, 650.0),
+        Dialog::GifTrimmer | Dialog::VideoTrimmer => (900.0, 720.0),
+        Dialog::VideoPlayer => (960.0, 600.0),
+        _ => (800.0, 600.0),
+    }
+}
+
+#[derive(Default)]
+pub struct Tools {
+    pub converter: crate::videoconv::VideoConverterWin,
+    pub thumbnailer: crate::videothumb::VideoThumbnailerWin,
+}
+
+impl Tools {
+    pub fn ui(&mut self, d: Dialog, ui: &mut egui::Ui, s: &mut Settings, dark: bool, out: &mut Vec<Request>) {
+        let requests = match d {
+            Dialog::VideoConverter => {
+                self.converter.show(ui, s, dark);
+                std::mem::take(&mut self.converter.requests)
+            }
+            Dialog::VideoThumbnailer => {
+                self.thumbnailer.show(ui, s, dark);
+                std::mem::take(&mut self.thumbnailer.requests)
+            }
+            _ => Vec::new(),
+        };
+        for r in requests {
+            out.push(match r {
+                VtRequest::Pick(p) => Request::Pick(p),
+                VtRequest::Reveal(p) => Request::Reveal(p.to_string_lossy().into_owned()),
+                VtRequest::Upload(p) => Request::UploadPath(p.to_string_lossy().into_owned()),
+                VtRequest::Save => Request::SaveSettings,
+                VtRequest::Close => Request::CloseDialog(d),
+            });
+        }
+    }
+
+    /// The window closed: the next one starts fresh, as ShareX opens a new window each time.
+    pub fn closed(&mut self, d: Dialog) {
+        match d {
+            Dialog::VideoConverter => self.converter = Default::default(),
+            Dialog::VideoThumbnailer => self.thumbnailer = Default::default(),
+            _ => {}
+        }
+    }
+
+    /// The answer to a file dialog a window asked for.
+    pub fn picked(&mut self, d: Dialog, slot: &str, paths: Vec<PathBuf>) {
+        match d {
+            Dialog::VideoConverter => self.converter.picked(slot, paths),
+            Dialog::VideoThumbnailer => self.thumbnailer.picked(slot, paths),
+            _ => {}
+        }
+    }
+
+    /// The window's title when it has changed since it was last set.
+    pub fn title_change(&mut self, _d: Dialog) -> Option<String> {
+        None
+    }
+}

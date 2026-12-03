@@ -2357,6 +2357,9 @@ impl App {
                         self.dialogs.history_title = title;
                     }
                 }
+                if let Some(title) = self.dialogs.video.title_change(d) {
+                    win.window.set_title(&title);
+                }
                 if d == Dialog::ImageHistory {
                     let title = self.dialogs.imagehistorywin.title();
                     if self.dialogs.image_history_title != title {
@@ -3238,6 +3241,11 @@ impl App {
                 R::EditTask(i) => {
                     self.pending_cmds.push(Cmd::EditTask(i));
                     let _ = self.proxy.send_event(UserEvent::Wake);
+                }
+                R::Pick(pick) => {
+                    let paths = crate::vtkit::run_pick(self.owner_hwnd(), &pick);
+                    self.dialogs.video.picked(pick.dialog, pick.slot, paths);
+                    self.redraw_dialogs();
                 }
                 R::CloseDialog(d) => {
                     if let Some(id) = self.dialog_window(d) {

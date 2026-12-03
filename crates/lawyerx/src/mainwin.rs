@@ -71,6 +71,8 @@ pub enum Request {
     WorkflowsReplaced,
     /// Close this dialog window (Escape in Hotkey settings, as ShareX).
     CloseDialog(crate::commands::Dialog),
+    /// A file or folder dialog for a video tool window.
+    Pick(crate::vtkit::Pick),
 }
 
 /// What the main window's title bar and edges ask of its window.

@@ -33,6 +33,7 @@ pub fn title(d: Dialog) -> &'static str {
         Dialog::About => "LawyerX - About",
         Dialog::DebugLog => "LawyerX - Debug log",
         Dialog::ImportShareX => "LawyerX - Import from ShareX",
+        d => crate::videotools::title(d),
     }
 }
 
@@ -48,6 +49,7 @@ pub fn size(d: Dialog) -> (f32, f32) {
         Dialog::About => (920.0, 540.0),
         Dialog::DebugLog => (850.0, 600.0),
         Dialog::ImportShareX => (640.0, 600.0),
+        d => crate::videotools::size(d),
     }
 }
 
@@ -87,6 +89,8 @@ pub struct Dialogs {
     pub image_history_title: String,
     debuglog: crate::debuglog::DebugLogWin,
     aboutwin: crate::about::AboutWin,
+    /// ShareX's video tools.
+    pub video: crate::videotools::Tools,
     selected_uploader: Option<usize>,
 }
 
@@ -159,6 +163,7 @@ impl Dialogs {
             imagehistorywin: crate::historywin::HistoryWin::new_images(),
             debuglog: Default::default(),
             aboutwin: Default::default(),
+            video: Default::default(),
             image_history_title: String::new(),
             selected_uploader: None,
         }
@@ -210,6 +215,7 @@ impl Dialogs {
                 self.history_title.clear();
             }
             Dialog::CustomUploaders => self.notice = None,
+            d if crate::videotools::owns(d) => self.video.closed(d),
             Dialog::ImportShareX => {
                 self.sharex = None;
                 self.sharex_loaded = false;
@@ -285,6 +291,7 @@ impl Dialogs {
                 }
             }
             Dialog::ImportShareX => self.import_sharex(ui, full, s, &p),
+            d => self.video.ui(d, ui, s, dark, &mut self.requests),
         }
     }
 

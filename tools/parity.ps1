@@ -28,9 +28,11 @@ $windows = @{
     'RegionCaptureWindow' = 'Old'
     'EditorWindow' = 'Old'
     'ScrollingCaptureWindow' = 'Old'
+    'VideoConverterWindow' = 'Ported'
+    'VideoThumbnailerWindow' = 'Ported'
 }
 # Hotkey tasks LawyerX can run (HotkeyType names; jobs.rs Job::supported).
-$jobs = 'FileUpload','ClipboardUpload','PrintScreen','ActiveWindow','ActiveMonitor','RectangleRegion','RectangleTransparent','CustomRegion','LastRegion','ScrollingCapture','AutoCapture','ScreenRecorder','ScreenRecorderGIF','ScreenColorPicker','Ruler','PinToScreenFromScreen','PinToScreenFromFile','ImageEditor','StartAutoCapture','StopAutoCapture','ScreenRecorderActiveWindow','ScreenRecorderCustomRegion','StartScreenRecorder','ScreenRecorderGIFActiveWindow','ScreenRecorderGIFCustomRegion','StartScreenRecorderGIF','StopScreenRecording','PauseScreenRecording','AbortScreenRecording','PinToScreenFromClipboard','PinToScreenCloseAll','ActiveWindowTopMost','OCR','QRCode','QRCodeScanRegion','DisableHotkeys','OpenMainWindow','OpenScreenshotsFolder','OpenHistory','OpenImageHistory','ExitShareX'
+$jobs = 'FileUpload','ClipboardUpload','PrintScreen','ActiveWindow','ActiveMonitor','RectangleRegion','RectangleTransparent','CustomRegion','LastRegion','ScrollingCapture','AutoCapture','ScreenRecorder','ScreenRecorderGIF','ScreenColorPicker','Ruler','PinToScreenFromScreen','PinToScreenFromFile','ImageEditor','StartAutoCapture','StopAutoCapture','ScreenRecorderActiveWindow','ScreenRecorderCustomRegion','StartScreenRecorder','ScreenRecorderGIFActiveWindow','ScreenRecorderGIFCustomRegion','StartScreenRecorderGIF','StopScreenRecording','PauseScreenRecording','AbortScreenRecording','PinToScreenFromClipboard','PinToScreenCloseAll','ActiveWindowTopMost','OCR','QRCode','QRCodeScanRegion','DisableHotkeys','OpenMainWindow','OpenScreenshotsFolder','OpenHistory','OpenImageHistory','ExitShareX','VideoConverter','VideoThumbnailer'
 $after_capture = 'BeautifyImage','AnnotateImage','CopyImageToClipboard','PinToScreen','SaveImageToFile','SaveImageToFileWithDialog','SaveThumbnailImageToFile','PerformActions','CopyFileToClipboard','CopyFilePathToClipboard','CopyFolderPathToClipboard','ShowInExplorer','DoOCR','UploadImageToHost','DeleteFile'
 $after_upload = 'CopyURLToClipboard','OpenURL'
 $destinations = 'CustomImageUploader','CustomTextUploader','CustomFileUploader'
