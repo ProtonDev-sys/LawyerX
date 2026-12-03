@@ -102,16 +102,37 @@ impl Frame {
             let pitch = mapped.RowPitch as usize;
             let base = (mapped.pData as *const u8).add(origin.1 * pitch + origin.0 * 4);
             // Each row is written once, opaque, straight from the mapped memory: no
-            // zero-fill of the destination and no second pass for alpha.
+            // zero-fill of the destination and no second pass for alpha. This is the
+            // release-to-clipboard path, so a large selection is copied by a few cores.
             let out = data.spare_capacity_mut().as_mut_ptr() as *mut u8;
-            for y in 0..r.h as usize {
-                // Copy the row into the reserved space, then fix its alpha while it is in
-                // cache; the slice is only formed once its bytes are written.
-                let dst = out.add(y * row);
-                std::ptr::copy_nonoverlapping(base.add(y * pitch), dst, row);
-                lx_core::bitmap::set_opaque(std::slice::from_raw_parts_mut(dst, row));
-            }
-            data.set_len(row * r.h as usize);
+            let rows = r.h as usize;
+            // Raw pointers are not Send; the addresses are, and each thread writes only its
+            // own rows.
+            let (src_at, dst_at) = (base as usize, out as usize);
+            let copy = move |from: usize, to: usize| {
+                for y in from..to {
+                    // Copy the row into the reserved space, then fix its alpha while it is
+                    // in cache; the slice is only formed once its bytes are written.
+                    let dst = (dst_at as *mut u8).add(y * row);
+                    std::ptr::copy_nonoverlapping((src_at as *const u8).add(y * pitch), dst, row);
+                    lx_core::bitmap::set_opaque(std::slice::from_raw_parts_mut(dst, row));
+                }
+            };
+            let parts = if row * rows < 4 << 20 { 1 } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(4) };
+            let per = rows.div_ceil(parts).max(1);
+            std::thread::scope(|s| {
+                let mut from = 0;
+                while from < rows {
+                    let to = (from + per).min(rows);
+                    if to == rows {
+                        copy(from, to);
+                    } else {
+                        s.spawn(move || copy(from, to));
+                    }
+                    from = to;
+                }
+            });
+            data.set_len(row * rows);
             dev.ctx.Unmap(&tex, 0);
         }
         Ok(Bitmap::from_bgra(r.w as u32, r.h as u32, data).expect("size matches"))

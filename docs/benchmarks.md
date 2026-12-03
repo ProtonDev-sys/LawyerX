@@ -102,8 +102,8 @@ not touched.
 
 | Stage | Before | After |
 |---|---|---|
-| Read back a full monitor on release | 7.19 ms median, 9.32 p95 | 3.89 ms median, 4.31 p95 (staged while selecting) |
-| Read back a half-size region | 2.25 ms median, 4.79 p95 | 0.99 ms median, 1.22 p95 |
+| Read back a full monitor on release | 7.19 ms median, 9.32 p95 | 3.89 ms median, 4.31 p95 (staged while selecting); then 1.54 ms median, 1.70 p95 (rows copied by four cores) |
+| Read back a half-size region | 2.25 ms median, 4.79 p95 | 0.99 ms median, 1.22 p95; then 0.80 ms |
 | Staging the frame, once per overlay | | 0.29 ms of CPU, after every monitor is shown |
 | Magnifier colour per pointer move | a 1x1 texture and a GPU wait | 0.00 ms (memory read) |
 | Building CF_DIB for the clipboard | 3.44 ms on release | 0 on release: promised, then made real on the next turn of the event loop, where it now takes 1.45 ms (rows flipped by four cores; was 3.05 ms) |
