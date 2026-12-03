@@ -470,9 +470,75 @@ pub fn draw_cursor(bitmap: &mut lx_core::Bitmap, ox: i32, oy: i32, c: &CursorSho
     }
 }
 
+/// A Windows system cursor (a `LoadCursor` id such as 32512 for the arrow) drawn into a
+/// bitmap of its own size (32 x 32 if unknown), premultiplied BGRA. Monochrome cursors, which
+/// leave the alpha empty, are drawn on black and on white to recover their mask
+/// (ShareX's WindowsCursorBitmapRenderer).
+pub fn system_cursor_bitmap(id: u16) -> Option<lx_core::Bitmap> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Graphics::Gdi::*;
+    let cursor = unsafe { LoadCursorW(None, PCWSTR(id as usize as *const u16)) }.ok()?;
+    let (w, h) = CursorShot::of(cursor, 0, 0).map(|s| (s.w, s.h)).filter(|(w, h)| *w > 0 && *h > 0).unwrap_or((32, 32));
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        let mut bi = BITMAPINFO::default();
+        bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -h;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        let mut bits = std::ptr::null_mut();
+        let Ok(dib) = CreateDIBSection(Some(dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(dc);
+            return None;
+        };
+        let old = SelectObject(dc, dib.into());
+        let n = (w * h * 4) as usize;
+        let cells = std::slice::from_raw_parts_mut(bits as *mut u8, n);
+        let draw = |fill: u8, cells: &mut [u8]| {
+            cells.fill(fill);
+            let ok = DrawIconEx(dc, 0, 0, HICON(cursor.0), w, h, 0, None, DI_NORMAL).is_ok();
+            let _ = GdiFlush();
+            ok
+        };
+        let mut out = None;
+        if draw(0, cells) {
+            let dark = cells.to_vec();
+            if dark.chunks_exact(4).any(|p| p[3] != 0) {
+                out = Some(dark);
+            } else if draw(255, cells) {
+                let mut px = vec![0u8; n];
+                for (i, (d, l)) in dark.chunks_exact(4).zip(cells.chunks_exact(4)).enumerate() {
+                    let diff = (0..3).map(|c| l[c] as i32 - d[c] as i32).max().unwrap_or(0).clamp(0, 255);
+                    let a = 255 - diff;
+                    if a > 0 {
+                        // Premultiplied: the colour on black is already colour x alpha.
+                        px[i * 4..i * 4 + 3].copy_from_slice(&[d[0].min(a as u8), d[1].min(a as u8), d[2].min(a as u8)]);
+                        px[i * 4 + 3] = a as u8;
+                    }
+                }
+                out = Some(px);
+            }
+        }
+        SelectObject(dc, old);
+        let _ = DeleteObject(dib.into());
+        let _ = DeleteDC(dc);
+        lx_core::Bitmap::from_bgra(w as u32, h as u32, out?)
+    }
+}
+
 #[cfg(test)]
 mod cursor_tests {
     use super::*;
+
+    #[test]
+    fn system_cursors_draw_with_a_mask() {
+        for id in [32512u16, 32513, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648, 32649, 32650, 32651] {
+            let b = system_cursor_bitmap(id).unwrap_or_else(|| panic!("cursor {id}"));
+            let opaque = (0..b.height()).flat_map(|y| (0..b.width()).map(move |x| (x, y))).filter(|&(x, y)| b.pixel(x, y)[3] > 0).count();
+            assert!(opaque > 10 && opaque < (b.width() * b.height()) as usize, "cursor {id}: {opaque} visible pixels");
+        }
+    }
 
     #[test]
     fn the_arrow_cursor_is_drawn_where_it_was() {

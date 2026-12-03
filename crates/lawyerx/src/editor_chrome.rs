@@ -70,7 +70,7 @@ pub(super) const ITEMS: &[ItemInfo] = &[
     info(Item::Image, "Image", "image-editor.image", &[Key::I], "I", false, None),
     info(Item::Clone, "Clone", "image-editor.clone", &[Key::D], "D", false, Some(Tool::Clone)),
     info(Item::Emoji, "Emoji", "image-editor.emoji", &[Key::J], "J", false, None),
-    info(Item::Cursor, "Cursor", "image-editor.cursor", &[Key::K], "K", false, None),
+    info(Item::Cursor, "Cursor", "image-editor.cursor", &[Key::K], "K", false, Some(Tool::Cursor)),
     info(Item::Highlight, "Highlight", "image-editor.highlight", &[Key::H], "H", false, Some(Tool::Highlight)),
     info(Item::SmartEraser, "Smart Eraser", "image-editor.smart-eraser", &[Key::W], "W", false, Some(Tool::SmartEraser)),
     info(Item::Blur, "Blur", "image-editor.blur", &[Key::B, Key::Num8], "B, NumPad8", false, Some(Tool::Blur)),
@@ -166,6 +166,7 @@ enum Opt {
     SpotBlur,
     /// Magnify and Spotlight: "Toggle ellipse shape".
     EllipseShape,
+    CursorType,
 }
 
 impl Opt {
@@ -192,6 +193,7 @@ impl Opt {
             Opt::Shadow => "Toggle shadow\nShadow options (Right click)",
             Opt::SpotBlur => "Blur amount",
             Opt::EllipseShape => "Toggle ellipse shape",
+            Opt::CursorType => "Cursor type",
         }
     }
 }
@@ -212,6 +214,7 @@ fn options_of(tool: Tool) -> Vec<(Opt, bool)> {
         Tool::Blur | Tool::Pixelate => vec![(Strength, false)],
         Tool::Magnify => vec![(Strength, true), (BorderColor, true), (Thickness, true), (BorderStyle, true), (EllipseShape, true)],
         Tool::Spotlight => vec![(Strength, true), (SpotBlur, true), (EllipseShape, true)],
+        Tool::Cursor => vec![(CursorType, true)],
         Tool::Select | Tool::Crop | Tool::Redact | Tool::SmartEraser | Tool::CutOut | Tool::Clone => Vec::new(),
     }
 }
@@ -501,6 +504,7 @@ impl Editor {
             Opt::Align => 58.0,
             Opt::Strength => 150.0,
             Opt::SpotBlur => 40.0 + 4.0 + 150.0,
+            Opt::CursorType => 150.0,
             _ => 40.0,
         };
         // The active tool indicator comes first.
@@ -549,8 +553,16 @@ impl Editor {
             }
             let ink = if toggled { sx.on_accent } else if *on { sx.text } else { dim(sx.text) };
             let content = ERect::from_min_max(r.min + vec2(8.0, 0.0), r.max - vec2(22.0, 0.0));
-            let dropdown = matches!(o, Opt::BorderColor | Opt::FillColor | Opt::TextColor | Opt::Thickness | Opt::CornerRadius | Opt::FontSize | Opt::BorderStyle | Opt::ArrowStyle | Opt::StepType | Opt::Font | Opt::Align | Opt::StartNumber);
+            let dropdown = matches!(o, Opt::BorderColor | Opt::FillColor | Opt::TextColor | Opt::Thickness | Opt::CornerRadius | Opt::FontSize | Opt::BorderStyle | Opt::ArrowStyle | Opt::StepType | Opt::Font | Opt::Align | Opt::StartNumber | Opt::CursorType);
             match o {
+                Opt::CursorType => {
+                    // CursorTypePickerDropdown: the name (12, secondary), then a 24 x 24 preview.
+                    let kind = self.cursor_kind();
+                    let pv = ERect::from_min_size(pos2(content.max.x - 24.0, r.center().y - 12.0), vec2(24.0, 24.0));
+                    let name = annotate::CURSOR_TYPES.get(kind as usize).map_or("", |c| c.1);
+                    painter.with_clip_rect(ERect::from_min_max(content.min, pos2(pv.min.x - 6.0, content.max.y))).text(pos2(content.min.x, r.center().y), Align2::LEFT_CENTER, name, theme::ui(12.0), sx.text_secondary);
+                    self.cursor_preview(&painter, pv, kind);
+                }
                 Opt::BorderColor | Opt::FillColor | Opt::TextColor => {
                     let sw = ERect::from_min_size(pos2(content.min.x, r.center().y - 12.0), vec2(24.0, 24.0));
                     checkerboard(&painter.with_clip_rect(sw), sw, self.dark);
@@ -691,7 +703,7 @@ impl Editor {
     }
 
     /// The tool whose options the row shows: the selected shape's with Select.
-    fn current_tool(&self) -> Tool {
+    pub(super) fn current_tool(&self) -> Tool {
         if self.tool == Tool::Select {
             if let Some(i) = self.selected.and_then(|id| self.doc.get(id)) {
                 return tool_of(&i.shape);
@@ -700,9 +712,79 @@ impl Editor {
         self.tool
     }
 
+    /// The cursor type the picker shows: a selected cursor's, else the remembered one.
+    fn cursor_kind(&self) -> u8 {
+        match self.selected.and_then(|id| self.doc.get(id)).map(|i| &i.shape) {
+            Some(Shape::Picture { kind: annotate::PictureKind::Cursor(k), .. }) => *k,
+            _ => self.styles.cursor,
+        }
+    }
+
+    /// A cursor type's preview fitted into `r` less 2 on each side, centred (CursorTypePreviewBitmap).
+    fn cursor_preview(&self, painter: &egui::Painter, r: ERect, kind: u8) {
+        if let Some((tex, size)) = self.cursor_previews.get(&kind) {
+            let s = ((r.width() - 4.0) / size.x).min((r.height() - 4.0) / size.y);
+            painter.image(*tex, ERect::from_center_size(r.center(), *size * s), ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+    }
+
+    /// The cursor type list: rows of 32 (the name in 14, the preview on the right), scrolling
+    /// when it does not fit below the button.
+    fn cursor_type_popup(&mut self, ui: &mut egui::Ui, sx: &Sx, anchor: ERect) {
+        let (w, row) = (180.0, 32.0);
+        let n = annotate::CURSOR_TYPES.len();
+        let room = (ui.ctx().content_rect().max.y - anchor.max.y - 12.0).max(4.0 * row);
+        let h = (n as f32 * row + 12.0).min(room);
+        let panel = ERect::from_min_size(pos2(anchor.min.x, anchor.max.y + 4.0), vec2(w, h));
+        let current = self.cursor_kind();
+        let mut chosen = None;
+        egui::Area::new(ui.scope_id().with("cursor-popup")).order(egui::Order::Foreground).fixed_pos(panel.min).fade_in(false).constrain(false).show(ui.ctx(), |ui| {
+            let painter = ui.painter().clone();
+            let shadow = egui::epaint::Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(0x40) };
+            painter.add(shadow.as_shape(panel, CornerRadius::same(4)));
+            painter.rect_filled(panel, CornerRadius::same(4), sx.control);
+            painter.rect_stroke(panel, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+            ui.set_clip_rect(panel.shrink(1.0));
+            ui.set_min_size(panel.size());
+            let inner = panel.shrink(6.0);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+                egui::ScrollArea::vertical().max_height(inner.height()).auto_shrink([false, false]).show(ui, |ui| {
+                    for k in 0..n {
+                        let (r, resp) = ui.allocate_exact_size(vec2(inner.width(), row), Sense::click());
+                        let p = ui.painter();
+                        if resp.hovered() {
+                            p.rect_filled(r, CornerRadius::same(4), sx.control_hover);
+                        }
+                        if k as u8 == current {
+                            p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, sx.accent), StrokeKind::Inside);
+                        }
+                        let name = annotate::CURSOR_TYPES[k].1;
+                        p.text(pos2(r.min.x + 8.0, r.center().y), Align2::LEFT_CENTER, name, theme::ui(14.0), sx.text);
+                        self.cursor_preview(p, ERect::from_min_size(pos2(r.max.x - 8.0 - 24.0, r.center().y - 12.0), vec2(24.0, 24.0)), k as u8);
+                        if resp.clicked() {
+                            chosen = Some(k as u8);
+                        }
+                        resp.on_hover_text(name);
+                    }
+                });
+            });
+        });
+        if let Some(k) = chosen {
+            self.set_cursor_type(k);
+            self.chrome.option_popup = None;
+        }
+        let (escape, outside) = ui.input(|i| (i.key_pressed(Key::Escape), i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !panel.contains(p) && !anchor.contains(p))));
+        if escape || outside {
+            self.chrome.option_popup = None;
+        }
+    }
+
     /// The open tool option popup: colours, thickness or font size (popup-border, below, 4 apart).
     fn option_popups(&mut self, ui: &mut egui::Ui, sx: &Sx) {
         let Some((opt, anchor)) = self.chrome.option_popup else { return };
+        if opt == Opt::CursorType {
+            return self.cursor_type_popup(ui, sx, anchor);
+        }
         let (cols, cell, n) = match opt {
             Opt::Thickness => (5, 32.0, THICKNESSES.len()),
             Opt::CornerRadius => (5, 36.0, RADII.len()),
@@ -1242,6 +1324,7 @@ pub(super) fn tool_of(shape: &Shape) -> Tool {
         Shape::SmartEraser { .. } => Tool::SmartEraser,
         Shape::Spotlight { .. } => Tool::Spotlight,
         Shape::Picture { kind: annotate::PictureKind::Clone, .. } => Tool::Clone,
+        Shape::Picture { kind: annotate::PictureKind::Cursor(_), .. } => Tool::Cursor,
         // Images and emoji are picked up with Select (they have no tool of their own).
         Shape::Picture { .. } => Tool::Select,
     }

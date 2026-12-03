@@ -368,6 +368,81 @@ impl Shape {
     }
 }
 
+/// ShareX's CursorType in its picker order: the setting name and the name shown.
+pub const CURSOR_TYPES: [(&str, &str); 28] = [
+    ("AppStarting", "App starting"),
+    ("Arrow", "Arrow"),
+    ("Cross", "Cross"),
+    ("Default", "Default"),
+    ("Hand", "Hand"),
+    ("Help", "Help"),
+    ("HSplit", "H split"),
+    ("IBeam", "I-beam"),
+    ("No", "No"),
+    ("NoMove2D", "No move 2D"),
+    ("NoMoveHoriz", "No move horiz"),
+    ("NoMoveVert", "No move vert"),
+    ("PanEast", "Pan east"),
+    ("PanNE", "Pan NE"),
+    ("PanNorth", "Pan north"),
+    ("PanNW", "Pan NW"),
+    ("PanSE", "Pan SE"),
+    ("PanSouth", "Pan south"),
+    ("PanSW", "Pan SW"),
+    ("PanWest", "Pan west"),
+    ("SizeAll", "Size all"),
+    ("SizeNESW", "Size NESW"),
+    ("SizeNS", "Size NS"),
+    ("SizeNWSE", "Size NWSE"),
+    ("SizeWE", "Size WE"),
+    ("UpArrow", "Up arrow"),
+    ("VSplit", "V split"),
+    ("WaitCursor", "Wait cursor"),
+];
+
+/// `CursorType.Default`.
+pub const DEFAULT_CURSOR: u8 = 3;
+
+/// The first image of a 1-bit `.cur` file, premultiplied BGRA: the AND mask makes a pixel
+/// transparent, else it takes its palette colour (as Skia decodes ShareX's bundled cursors).
+pub fn mono_cur(data: &[u8]) -> Option<Bitmap> {
+    let u16_at = |i: usize| data.get(i..i + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let u32_at = |i: usize| data.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    if u16_at(2)? != 2 || u16_at(4)? == 0 {
+        return None;
+    }
+    let off = u32_at(18)? as usize;
+    let w = u32_at(off + 4)? as i32;
+    let h2 = u32_at(off + 8)? as i32;
+    if u16_at(off + 14)? != 1 || w <= 0 || h2 <= 0 || w > 256 || h2 > 512 {
+        return None;
+    }
+    let h = h2 / 2;
+    let header = u32_at(off)? as usize;
+    let palette = off + header;
+    let colour = |k: usize| data.get(palette + k * 4..palette + k * 4 + 3).map(|c| [c[0], c[1], c[2]]);
+    let (c0, c1) = (colour(0)?, colour(1)?);
+    let stride = (w as usize).div_ceil(32) * 4;
+    let xor = palette + 8;
+    let and = xor + stride * h as usize;
+    data.get(and..and + stride * h as usize)?;
+    let bit = |base: usize, x: i32, row: i32| {
+        // Rows are stored bottom-up.
+        let byte = data[base + (h - 1 - row) as usize * stride + x as usize / 8];
+        byte >> (7 - x % 8) & 1 == 1
+    };
+    let mut out = Bitmap::new(w as u32, h as u32);
+    for y in 0..h {
+        for x in 0..w {
+            if !bit(and, x, y) {
+                let c = if bit(xor, x, y) { c1 } else { c0 };
+                out.set_pixel(x as u32, y as u32, [c[0], c[1], c[2], 255]);
+            }
+        }
+    }
+    Some(out)
+}
+
 /// The pixels of `rect` (rounded out: floor left/top, ceil right/bottom), for Clone.
 pub fn clone_rect(base: &Bitmap, a: Pt, b: Pt) -> Option<(Rect, Bitmap)> {
     let (l, t) = (a.x.min(b.x).floor() as i32, a.y.min(b.y).floor() as i32);
@@ -564,6 +639,17 @@ impl Document {
         let key = self.next_picture;
         self.next_picture += 1;
         self.pictures.insert(key, std::sync::Arc::new(bitmap));
+        key
+    }
+
+    /// Keeps a shared picture (a cursor), once however many times it is placed.
+    pub fn add_shared_picture(&mut self, bitmap: std::sync::Arc<Bitmap>) -> u64 {
+        if let Some((key, _)) = self.pictures.iter().find(|(_, b)| std::sync::Arc::ptr_eq(b, &bitmap)) {
+            return *key;
+        }
+        let key = self.next_picture;
+        self.next_picture += 1;
+        self.pictures.insert(key, bitmap);
         key
     }
 
@@ -881,6 +967,18 @@ pub fn effect_strength(rect: Rect) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_cursor_files_decode() {
+        let east = mono_cur(include_bytes!("../../lawyerx/res/cursors/east.cur")).unwrap();
+        assert_eq!((east.width(), east.height()), (32, 32));
+        let px: Vec<[u8; 4]> = (0..32).flat_map(|y| (0..32).map(move |x| (x, y))).map(|(x, y)| east.pixel(x, y)).collect();
+        assert!(px.iter().any(|p| p[3] == 0), "has transparent pixels");
+        assert!(px.iter().any(|p| p[3] == 255 && p[0] < 40), "has black pixels");
+        assert!(px.iter().any(|p| p[3] == 255 && p[0] > 215), "has white pixels");
+        assert!(mono_cur(b"not a cursor").is_none());
+        assert_eq!(CURSOR_TYPES[DEFAULT_CURSOR as usize].0, "Default");
+    }
 
     fn style() -> Style {
         Style::default()

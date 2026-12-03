@@ -65,6 +65,48 @@ pub enum Tool {
     Spotlight,
     CutOut,
     Clone,
+    Cursor,
+}
+
+/// A cursor type's picture (ShareX's WindowsCursorBitmapRenderer), made once per type: the
+/// bundled `.cur` for the split, no-move and pan cursors, else the Windows system cursor.
+pub(crate) fn cursor_picture(kind: u8) -> Option<Arc<Bitmap>> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<u8, Option<Arc<Bitmap>>>>> = OnceLock::new();
+    const BUNDLED: [(u8, &[u8]); 13] = [
+        (6, include_bytes!("../res/cursors/hsplit.cur")),
+        (9, include_bytes!("../res/cursors/nomove2d.cur")),
+        (10, include_bytes!("../res/cursors/nomoveh.cur")),
+        (11, include_bytes!("../res/cursors/nomovev.cur")),
+        (12, include_bytes!("../res/cursors/east.cur")),
+        (13, include_bytes!("../res/cursors/ne.cur")),
+        (14, include_bytes!("../res/cursors/north.cur")),
+        (15, include_bytes!("../res/cursors/nw.cur")),
+        (16, include_bytes!("../res/cursors/se.cur")),
+        (17, include_bytes!("../res/cursors/south.cur")),
+        (18, include_bytes!("../res/cursors/sw.cur")),
+        (19, include_bytes!("../res/cursors/west.cur")),
+        (26, include_bytes!("../res/cursors/vsplit.cur")),
+    ];
+    // LoadCursor ids by CursorType (0 for the bundled ones).
+    const SYSTEM: [u16; 28] = [32650, 32512, 32515, 32512, 32649, 32651, 0, 32513, 32648, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32646, 32643, 32645, 32642, 32644, 32516, 0, 32514];
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    cache
+        .entry(kind)
+        .or_insert_with(|| {
+            let bmp = match BUNDLED.iter().find(|(k, _)| *k == kind) {
+                Some((_, data)) => annotate::mono_cur(data),
+                None => SYSTEM.get(kind as usize).filter(|id| **id != 0).and_then(|id| lx_platform::os::wins::system_cursor_bitmap(*id)),
+            };
+            bmp.map(Arc::new)
+        })
+        .clone()
+}
+
+/// A picture drawn at exactly its own pixel size.
+fn at_own_size(p: &Bitmap, a: Pt, b: Pt) -> bool {
+    ((a.x - b.x).abs() - p.width() as f32).abs() < 0.01 && ((a.y - b.y).abs() - p.height() as f32).abs() < 0.01
 }
 
 /// Height kept free at the top for the toolbar and its options row, and at the bottom for
@@ -227,8 +269,10 @@ pub struct Editor {
     effects: HashMap<u64, EffectTex>,
     /// The whole image blurred for spotlights, and the blur it was made with.
     spot_blur: Option<(u32, TextureId)>,
-    /// Picture annotations' textures, by picture key.
-    pictures: HashMap<u64, TextureId>,
+    /// Picture annotations' textures, by picture key: [smooth, nearest].
+    pictures: HashMap<u64, [TextureId; 2]>,
+    /// The cursor type picker's previews, by cursor type.
+    cursor_previews: HashMap<u8, (TextureId, Vec2)>,
     text: Option<TextEditing>,
     pub requests: Vec<Request>,
     pub dark: bool,
@@ -693,6 +737,8 @@ enum Handles {
 fn handles(item: &Item) -> Handles {
     match &item.shape {
         Shape::Arrow { from, to } | Shape::Line { from, to } => Handles::Ends(*from, *to),
+        // Cursors only move (EIC: no handles, no rotation).
+        Shape::Picture { kind: annotate::PictureKind::Cursor(_), .. } => Handles::None,
         Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } | Shape::Picture { a, b, .. } => {
             Handles::Box(Pt::new(a.x.min(b.x), a.y.min(b.y)), Pt::new(a.x.max(b.x), a.y.max(b.y)))
         }
@@ -753,6 +799,7 @@ impl Editor {
             effects: HashMap::new(),
             spot_blur: None,
             pictures: HashMap::new(),
+            cursor_previews: HashMap::new(),
             text: None,
             requests: Vec::new(),
             dark,
@@ -866,7 +913,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
         self.retired.extend(self.effects.drain().map(|(_, e)| e.tex));
         // The spotlight blur was made from the old image.
         self.retired.extend(self.spot_blur.take().map(|s| s.1));
-        self.retired.extend(self.pictures.drain().map(|(_, t)| t));
+        self.retired.extend(self.pictures.drain().flat_map(|(_, t)| t));
         self.selected = None;
         self.drag = None;
         self.findings.clear();
@@ -888,11 +935,29 @@ Size: {w}x{h}"), "image-editor.cut-out");
                 gpu.free(e.tex);
             }
         }
+        // The cursor type picker's previews, while it can show.
+        if self.current_tool() == Tool::Cursor && self.cursor_previews.is_empty() {
+            for k in 0..annotate::CURSOR_TYPES.len() as u8 {
+                if let Some(b) = cursor_picture(k) {
+                    if let Some(t) = gpu.upload(&b, false) {
+                        self.cursor_previews.insert(k, (t, vec2(b.width() as f32, b.height() as f32)));
+                    }
+                }
+            }
+        }
         // Pictures: their textures, once each.
+        // Pictures: their textures, once each; freed once no item shows them (undo uploads
+        // them again).
         let keys: Vec<u64> = self.doc.items().iter().filter_map(|i| if let Shape::Picture { key, .. } = i.shape { Some(key) } else { None }).collect();
+        let unused: Vec<u64> = self.pictures.keys().copied().filter(|k| !keys.contains(k)).collect();
+        for k in unused {
+            for t in self.pictures.remove(&k).into_iter().flatten() {
+                gpu.free(t);
+            }
+        }
         for key in keys {
             if !self.pictures.contains_key(&key) {
-                if let Some(t) = self.doc.picture(key).and_then(|b| gpu.upload(b, false)) {
+                if let Some(t) = self.doc.picture(key).and_then(|b| gpu.upload_pair(b)) {
                     self.pictures.insert(key, t);
                 }
             }
@@ -1004,6 +1069,22 @@ Size: {w}x{h}"), "image-editor.cut-out");
             // The tool's remembered options (ImageEditorOptions).
             self.style = self.styles.style_for(tool);
             self.styles.used(tool);
+        }
+    }
+
+    /// The cursor type picker: remembered for the Cursor tool, and a selected cursor takes it.
+    fn set_cursor_type(&mut self, kind: u8) {
+        self.styles.set_cursor(kind);
+        let Some(id) = self.selected else { return };
+        let Some(Shape::Picture { a, kind: annotate::PictureKind::Cursor(old), .. }) = self.doc.get(id).map(|i| i.shape.clone()) else { return };
+        if old == kind {
+            return;
+        }
+        if let Some(bmp) = cursor_picture(kind) {
+            self.doc.checkpoint();
+            let (w, h) = (bmp.width() as f32, bmp.height() as f32);
+            let key = self.doc.add_shared_picture(bmp);
+            self.doc.edit(id, |i| i.shape = Shape::Picture { a, b: Pt::new(a.x + w, a.y + h), key, kind: annotate::PictureKind::Cursor(kind) });
         }
     }
 
@@ -1195,7 +1276,11 @@ Size: {w}x{h}"), "image-editor.cut-out");
                     continue;
                 }
                 let effect = match item.shape {
-                    Shape::Picture { key, .. } => self.pictures.get(&key).map(|t| (*t, Rect::default())),
+                    // Pixel for pixel when drawn at its own size and zoomed in, as the image.
+                    Shape::Picture { key, a, b, .. } => self.pictures.get(&key).map(|[smooth, sharp]| {
+                        let own = self.doc.picture(key).is_some_and(|p| at_own_size(p, a, b));
+                        (if own && self.zoom >= 1.0 { *sharp } else { *smooth }, Rect::default())
+                    }),
                     _ => self.effects.get(&item.id).map(|e| (e.tex, e.key.0)),
                 };
                 paint_item(&painter, item, &xf, effect);
@@ -1424,6 +1509,10 @@ Size: {w}x{h}"), "image-editor.cut-out");
             self.selected = Some(id);
             if let Some(item) = self.doc.get(id) {
                 self.style = item.style;
+                // Picking a cursor makes its type the one remembered (MVM.TO:479-498).
+                if let Shape::Picture { kind: annotate::PictureKind::Cursor(k), .. } = item.shape {
+                    self.styles.set_cursor(k);
+                }
             }
             if !click_only {
                 self.doc.checkpoint();
@@ -1460,8 +1549,25 @@ Size: {w}x{h}"), "image-editor.cut-out");
                     self.drag = Some(Drag::Move { id, last: at });
                 }
             }
+            // A click without a drag never ends one: these only start on a press that may drag.
+            Tool::Crop | Tool::CutOut | Tool::Clone if click_only => {}
             Tool::Crop => {
                 self.drag = Some(Drag::Crop { from: at, to: at });
+            }
+            // Cursor (EIC:398-425): the picture's top-left at the pointer, its own size, selected;
+            // dragging before release moves it.
+            Tool::Cursor => {
+                let kind = self.styles.cursor;
+                if let Some(bmp) = cursor_picture(kind) {
+                    self.doc.checkpoint();
+                    let (w, h) = (bmp.width() as f32, bmp.height() as f32);
+                    let key = self.doc.add_shared_picture(bmp);
+                    let id = self.doc.add(Shape::Picture { a: at, b: Pt::new(at.x + w, at.y + h), key, kind: annotate::PictureKind::Cursor(kind) }, self.style);
+                    self.selected = Some(id);
+                    if !click_only {
+                        self.drag = Some(Drag::Move { id, last: at });
+                    }
+                }
             }
             Tool::CutOut => {
                 let at = Pt::new(at.x.clamp(0.0, self.base.width() as f32), at.y.clamp(0.0, self.base.height() as f32));
@@ -1598,6 +1704,14 @@ Size: {w}x{h}"), "image-editor.cut-out");
 
     fn end_drag(&mut self) {
         match self.drag.take() {
+            // A picture lands on whole pixels, so it stays sharp.
+            Some(Drag::Move { id, .. }) => self.doc.edit(id, |i| {
+                if let Shape::Picture { a, b, .. } = &mut i.shape {
+                    let (dx, dy) = (a.x.round() - a.x, a.y.round() - a.y);
+                    *a = Pt::new(a.x + dx, a.y + dy);
+                    *b = Pt::new(b.x + dx, b.y + dy);
+                }
+            }),
             Some(Drag::Create { id, .. }) => {
                 // ShareX throws a shape away when it is under 5 px both ways (a click is not a
                 // shape; a 2 x 300 line is). Freehand keeps even one point.
@@ -1659,12 +1773,16 @@ Size: {w}x{h}"), "image-editor.cut-out");
         let cropped = self.base.crop(out);
         let base_tex = painter.upload_bgra(&mut surface, cropped.width(), cropped.height(), cropped.bgra(), true).ok()?;
         let mut effects: HashMap<u64, (TextureId, Rect)> = HashMap::new();
-        let mut pictures: HashMap<u64, TextureId> = HashMap::new();
+        // Pictures at their own size are copied pixel for pixel; stretched ones are smoothed.
+        let mut pictures: HashMap<(u64, bool), TextureId> = HashMap::new();
         for item in self.doc.items() {
-            if let Shape::Picture { key, .. } = item.shape {
-                if let Some(b) = self.doc.picture(key).filter(|_| !pictures.contains_key(&key)) {
-                    if let Ok(t) = painter.upload_bgra(&mut surface, b.width(), b.height(), b.bgra(), false) {
-                        pictures.insert(key, t);
+            if let Shape::Picture { key, a, b, .. } = item.shape {
+                if let Some(p) = self.doc.picture(key) {
+                    let own = at_own_size(p, a, b);
+                    if let std::collections::hash_map::Entry::Vacant(e) = pictures.entry((key, own)) {
+                        if let Ok(t) = painter.upload_bgra(&mut surface, p.width(), p.height(), p.bgra(), own) {
+                            e.insert(t);
+                        }
                     }
                 }
             }
@@ -1697,7 +1815,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
                 for item in self.doc.items() {
                     if item.shape.is_effect() == pass_effects {
                         let effect = match item.shape {
-                            Shape::Picture { key, .. } => pictures.get(&key).map(|t| (*t, Rect::default())),
+                            Shape::Picture { key, a, b, .. } => self.doc.picture(key).and_then(|p| pictures.get(&(key, at_own_size(p, a, b)))).map(|t| (*t, Rect::default())),
                             _ => effects.get(&item.id).copied(),
                         };
                         paint_item(&painter, item, &xf, effect);
@@ -1850,6 +1968,48 @@ mod tests {
         rig.editor.undo();
         rig.editor.undo();
         assert!(rig.editor.doc.items().is_empty());
+    }
+
+    #[test]
+    fn cursor_places_its_picture_at_the_pointer_and_swaps_type() {
+        let mut rig = rig!(white());
+        rig.editor.set_tool(Tool::Cursor);
+        assert_eq!(rig.editor.styles.cursor, annotate::DEFAULT_CURSOR);
+        rig.click(screen(100.0, 80.0));
+        assert_eq!(rig.editor.doc.items().len(), 1);
+        let Shape::Picture { a, b, kind, .. } = rig.editor.doc.items()[0].shape else { panic!("a picture") };
+        assert_eq!(a, Pt::new(100.0, 80.0), "top-left at the pointer");
+        assert_eq!(kind, annotate::PictureKind::Cursor(annotate::DEFAULT_CURSOR));
+        assert!(b.x - a.x >= 16.0 && b.y - a.y >= 16.0, "its own size");
+        assert!(rig.editor.selected.is_some());
+        // The picker changes the selected cursor and is remembered.
+        rig.editor.set_cursor_type(12);
+        let Shape::Picture { a: a2, b: b2, kind, .. } = rig.editor.doc.items()[0].shape else { panic!() };
+        assert_eq!((a2, kind), (a, annotate::PictureKind::Cursor(12)));
+        assert_eq!((b2.x - a2.x, b2.y - a2.y), (32.0, 32.0), "Pan east is a 32 x 32 .cur");
+        assert_eq!(rig.editor.styles.cursor, 12);
+        let out = rig.export();
+        let dark = (80..112).flat_map(|y| (100..132).map(move |x| (x, y))).filter(|&(x, y)| out.pixel(x, y)[0] < 60).count();
+        assert!(dark > 10, "the cursor is in the export ({dark} dark pixels)");
+        // Pressing elsewhere places another; dragging it moves it there.
+        rig.drag(screen(250.0, 150.0), screen(300.0, 200.0));
+        assert_eq!(rig.editor.doc.items().len(), 2);
+        let Shape::Picture { a, .. } = rig.editor.doc.items()[1].shape else { panic!() };
+        assert_eq!(a, Pt::new(300.0, 200.0));
+        rig.editor.undo();
+        assert_eq!(rig.editor.doc.items().len(), 1);
+    }
+
+    #[test]
+    fn a_click_with_clone_leaves_no_drag_and_still_picks() {
+        let mut rig = rig!(white());
+        rig.editor.set_tool(Tool::Clone);
+        rig.click(screen(50.0, 50.0));
+        assert!(rig.editor.drag.is_none());
+        rig.drag(screen(20.0, 20.0), screen(60.0, 60.0));
+        rig.editor.selected = None;
+        rig.click(screen(40.0, 40.0));
+        assert_eq!(rig.editor.selected, Some(rig.editor.doc.items()[0].id), "a click picks the clone");
     }
 
     #[test]

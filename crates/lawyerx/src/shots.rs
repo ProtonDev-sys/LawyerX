@@ -1144,3 +1144,31 @@ fn shots_editor_clone() {
     rig.save("editor-clone.png");
 }
 
+#[test]
+#[ignore]
+fn shots_editor_cursor() {
+    use crate::editor::{cursor_picture, Editor};
+    use lx_core::annotate::{PictureKind, Pt, Shape, Style};
+    let Some(mut rig) = Rig::new(1280.0, 720.0, true) else { return };
+    let mut ed = Editor::new(std::sync::Arc::new(fake_window(1000, 560, [0x30, 0x8C, 0xF2, 255])), "test".into(), true);
+    for (n, kind) in [1u8, 4, 7, 12, 20, 27].into_iter().enumerate() {
+        let bmp = cursor_picture(kind).unwrap();
+        let (w, h) = (bmp.width() as f32, bmp.height() as f32);
+        let key = ed.doc.add_shared_picture(bmp);
+        let at = Pt::new(120.0 + n as f32 * 60.0, 420.0);
+        ed.doc.add(Shape::Picture { a: at, b: Pt::new(at.x + w, at.y + h), key, kind: PictureKind::Cursor(kind) }, Style::default());
+    }
+    let key = |pressed| vec![egui::Event::Key { key: egui::Key::K, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE }];
+    rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    rig.frame(key(true), |ui, gpu| ed.ui(ui, gpu));
+    rig.frame(key(false), |ui, gpu| ed.ui(ui, gpu));
+    rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    for ev in click(egui::pos2(660.0, 68.0)) {
+        rig.frame(ev, |ui, gpu| ed.ui(ui, gpu));
+    }
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    }
+    rig.save("editor-cursor.png");
+}
+
