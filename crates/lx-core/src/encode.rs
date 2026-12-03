@@ -84,6 +84,20 @@ pub fn png_single_core<W: Write>(bitmap: &Bitmap, out: W) -> Result<(), EncodeEr
     Ok(())
 }
 
+/// Encodes to JPEG at `quality` (1-100). Alpha is dropped (JPEG has none).
+pub fn jpeg_bytes(bitmap: &Bitmap, quality: u8) -> Result<Vec<u8>, EncodeError> {
+    if bitmap.width() == 0 || bitmap.height() == 0 {
+        return Err(EncodeError::Empty);
+    }
+    if bitmap.width() > u16::MAX as u32 || bitmap.height() > u16::MAX as u32 {
+        return Err(EncodeError::Io(std::io::Error::other("too large for JPEG (65535 px per side)")));
+    }
+    let mut out = Vec::with_capacity(bitmap.bgra().len() / 10 + 1024);
+    let enc = jpeg_encoder::Encoder::new(&mut out, quality.clamp(1, 100));
+    enc.encode(bitmap.bgra(), bitmap.width() as u16, bitmap.height() as u16, jpeg_encoder::ColorType::Bgra).map_err(|e| EncodeError::Io(std::io::Error::other(e.to_string())))?;
+    Ok(out)
+}
+
 pub fn png_bytes(bitmap: &Bitmap, effort: PngEffort) -> Result<Vec<u8>, EncodeError> {
     // Screenshots compress to roughly a tenth of their raw size; reserve for that.
     let mut out = Vec::with_capacity(bitmap.bgra().len() / 8 + 1024);
@@ -136,6 +150,20 @@ mod tests {
         }
         let bytes = png_bytes(&b, PngEffort::Fast).unwrap();
         assert_eq!(decode_png(&bytes).unwrap(), b);
+    }
+
+    #[test]
+    fn jpeg_is_a_jpeg_and_smaller_for_photos() {
+        let mut b = Bitmap::new(320, 200);
+        for y in 0..200 {
+            for x in 0..320 {
+                b.set_pixel(x, y, [(x * 7 + y) as u8, (y * 3) as u8, ((x * y) / 50) as u8, 255]);
+            }
+        }
+        let j = jpeg_bytes(&b, 85).unwrap();
+        assert_eq!(&j[..3], &[0xFF, 0xD8, 0xFF], "JPEG start of image");
+        assert!(j.len() < png_bytes(&b, PngEffort::Fast).unwrap().len());
+        assert!(jpeg_bytes(&Bitmap::new(0, 0), 85).is_err());
     }
 
     #[test]

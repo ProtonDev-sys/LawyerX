@@ -589,6 +589,50 @@ impl Dialogs {
                     ui.label("Screenshot delay:");
                     changed |= ui.add(egui::DragValue::new(&mut s.capture_delay_s).range(0..=10).suffix(" s")).changed();
                 });
+                ui.add_space(6.0);
+                group(ui, p, "Image", |ui| {
+                    use crate::settings::ImageFormat;
+                    let label = |f: ImageFormat| match f {
+                        ImageFormat::Png => "PNG (lossless)",
+                        ImageFormat::Jpeg => "JPEG",
+                        ImageFormat::Auto => "PNG, or JPEG when the PNG is large",
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label("Format:");
+                        egui::ComboBox::from_id_salt("image-format").selected_text(label(s.image_format)).show_ui(ui, |ui| {
+                            for f in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Auto] {
+                                changed |= ui.selectable_value(&mut s.image_format, f, label(f)).changed();
+                            }
+                        });
+                    });
+                    if s.image_format != ImageFormat::Png {
+                        ui.horizontal(|ui| {
+                            ui.label("JPEG quality:");
+                            changed |= ui.add(egui::Slider::new(&mut s.jpeg_quality, 50..=100)).changed();
+                        });
+                    }
+                    if s.image_format == ImageFormat::Auto {
+                        ui.horizontal(|ui| {
+                            ui.label("Use JPEG when the PNG is larger than");
+                            changed |= ui.add(egui::DragValue::new(&mut s.auto_jpeg_kb).range(100..=50_000).speed(50).suffix(" KB")).changed();
+                        });
+                    }
+                    ui.label(RichText::new("Screenshots of text and windows are smallest and sharpest as PNG; photos and video frames as JPEG.").color(p.dim));
+                });
+                group(ui, p, "File naming", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Pattern:");
+                        changed |= ui.add(egui::TextEdit::singleline(&mut s.name_pattern).desired_width(320.0)).changed();
+                        if ui.button("Default").clicked() {
+                            s.name_pattern = crate::pipeline::DEFAULT_PATTERN.into();
+                            changed = true;
+                        }
+                    });
+                    let ext = if s.image_format == crate::settings::ImageFormat::Jpeg { "jpg" } else { "png" };
+                    let example = crate::pipeline::name_from_pattern(&s.name_pattern, chrono::Local::now(), "Code.exe", "Build failed - Visual Studio Code", ext);
+                    ui.label(RichText::new(format!("Example: {example}")).color(p.dim));
+                    ui.label(RichText::new("%y year  %yy  %mo month  %d day  %h hour  %mi minute  %s second  %ms  %pn process  %t window title  %rn random").font(theme::mono(11.5)).color(p.dim));
+                });
             }
             4 => {
                 let r = &mut s.recording;

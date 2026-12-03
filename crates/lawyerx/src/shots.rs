@@ -196,8 +196,8 @@ fn shots_dialogs() {
             dl.set_thumbnail(e.id, Some(fake_window(e.width / 4, e.height / 4, [0xF2, 0x8C, 0x30, 255])));
         }
         if d == Dialog::TaskSettings {
-            // The After capture page.
-            for events in click(pos2(60.0, 47.0)) {
+            // The Capture page (image format and naming).
+            for events in click(pos2(60.0, 103.0)) {
                 rig.frame(events, |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
             }
         }

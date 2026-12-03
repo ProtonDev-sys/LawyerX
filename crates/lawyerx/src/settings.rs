@@ -83,6 +83,22 @@ pub struct Settings {
     pub hotkeys_enabled: bool,
     /// What a left click on the tray icon does (ShareX: capture region).
     pub tray_left_click: TrayClick,
+    /// File name pattern for saved captures (ShareX tokens, see `pipeline::name_from_pattern`).
+    pub name_pattern: String,
+    pub image_format: ImageFormat,
+    pub jpeg_quality: u8,
+    /// With `ImageFormat::Auto`: PNG, unless the PNG would be larger than this many KB.
+    pub auto_jpeg_kb: u32,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageFormat {
+    #[default]
+    Png,
+    Jpeg,
+    /// PNG for screenshots of text and UI, JPEG when the PNG would be large (photos).
+    Auto,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -182,7 +198,7 @@ impl Default for RecordingSettings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { hotkeys: Hotkeys::default(), theme: ThemePref::System, save_dir: None, copy_to_clipboard: true, save_to_disk: true, show_card: true, card_seconds: 5.0, history: true, index_text: true, destinations: Vec::new(), upload_to: None, copy_link: true, recording: RecordingSettings::default(), welcomed: false, workflows: Vec::new(), capture_delay_s: 0, after_open_editor: false, after_pin: false, after_copy_file: false, after_copy_path: false, after_show_in_folder: false, after_ocr: false, open_link: false, hotkeys_enabled: true, tray_left_click: TrayClick::Region }
+        Self { hotkeys: Hotkeys::default(), theme: ThemePref::System, save_dir: None, copy_to_clipboard: true, save_to_disk: true, show_card: true, card_seconds: 5.0, history: true, index_text: true, destinations: Vec::new(), upload_to: None, copy_link: true, recording: RecordingSettings::default(), welcomed: false, workflows: Vec::new(), capture_delay_s: 0, after_open_editor: false, after_pin: false, after_copy_file: false, after_copy_path: false, after_show_in_folder: false, after_ocr: false, open_link: false, hotkeys_enabled: true, tray_left_click: TrayClick::Region, name_pattern: crate::pipeline::DEFAULT_PATTERN.into(), image_format: ImageFormat::Png, jpeg_quality: 90, auto_jpeg_kb: 2048 }
     }
 }
 
@@ -251,6 +267,11 @@ impl Settings {
                 show_in_folder: self.after_show_in_folder,
             },
         }
+    }
+
+    /// How saved and uploaded captures are named and encoded.
+    pub fn save_format(&self) -> crate::services::SaveFormat {
+        crate::services::SaveFormat { pattern: self.name_pattern.clone(), format: self.image_format, jpeg_quality: self.jpeg_quality.clamp(1, 100), auto_jpeg_kb: self.auto_jpeg_kb.max(1) }
     }
 
     /// The destination captures are uploaded to, when uploading is switched on.

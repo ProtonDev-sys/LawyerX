@@ -21,9 +21,35 @@ use std::sync::Arc;
 use std::time::Instant;
 use winit::event_loop::EventLoopProxy;
 
+/// How a capture is named and encoded when it is saved or uploaded.
+#[derive(Clone, Debug)]
+pub struct SaveFormat {
+    pub pattern: String,
+    pub format: crate::settings::ImageFormat,
+    pub jpeg_quality: u8,
+    pub auto_jpeg_kb: u32,
+}
+
+impl SaveFormat {
+    /// The encoded image, its extension and its MIME type.
+    pub fn encode(&self, b: &Bitmap) -> Option<(Vec<u8>, &'static str, &'static str)> {
+        use crate::settings::ImageFormat;
+        let png = || encode::png_bytes(b, encode::PngEffort::Fast).ok().map(|v| (v, "png", "image/png"));
+        let jpeg = || encode::jpeg_bytes(b, self.jpeg_quality).ok().map(|v| (v, "jpg", "image/jpeg"));
+        match self.format {
+            ImageFormat::Png => png(),
+            ImageFormat::Jpeg => jpeg().or_else(png),
+            ImageFormat::Auto => match png() {
+                Some(p) if p.0.len() as u64 > self.auto_jpeg_kb as u64 * 1024 => jpeg().or(Some(p)),
+                other => other,
+            },
+        }
+    }
+}
+
 pub enum Job {
     /// Record a new capture: optionally save it, add it to history, index its text.
-    Add { seq: u64, capture: Capture, save_dir: Option<PathBuf>, clipboard_generation: Option<u64>, remember: bool, index_text: bool, upload: Option<Destination> },
+    Add { seq: u64, capture: Capture, save_dir: Option<PathBuf>, clipboard_generation: Option<u64>, remember: bool, index_text: bool, upload: Option<Destination>, format: SaveFormat },
     SetUrl { id: i64, url: String },
     /// Record a finished screen recording (already on disk).
     /// A file that already exists (a recording, or an image chosen with Upload file): kept in
@@ -131,15 +157,19 @@ impl Services {
                 };
                 for job in rx {
                     match job {
-                        Job::Add { seq, capture, save_dir, clipboard_generation, remember, index_text, upload } => {
+                        Job::Add { seq, capture, save_dir, clipboard_generation, remember, index_text, upload, format } => {
                             let t = Instant::now();
                             let mut path = None;
                             let mut error = None;
                             let mut bytes = 0u64;
                             // Encode once; the file, the clipboard and the upload share the bytes.
-                            let png = if save_dir.is_some() || upload.is_some() { encode::png_bytes(&capture.bitmap, encode::PngEffort::Fast).ok().map(Arc::new) } else { None };
-                            if let (Some(dir), Some(png)) = (save_dir, png.as_ref()) {
-                                match save(png, &dir, clipboard_generation) {
+                            let encoded = if save_dir.is_some() || upload.is_some() { format.encode(&capture.bitmap).map(|(v, ext, mime)| (Arc::new(v), ext, mime)) } else { None };
+                            let now = chrono::Local::now();
+                            let name = encoded.as_ref().map(|(_, ext, _)| pipeline::name_from_pattern(&format.pattern, now, &capture.app, &capture.title, ext));
+                            if let (Some(dir), Some((data, ext, _)), Some(name)) = (save_dir, encoded.as_ref(), name.as_ref()) {
+                                // The clipboard's "PNG" format can take the bytes only if they are PNG.
+                                let generation = clipboard_generation.filter(|_| *ext == "png");
+                                match save(data, &dir, generation, now, name) {
                                     Ok((p, n)) => {
                                         path = Some(p);
                                         bytes = n;
@@ -173,9 +203,9 @@ impl Services {
                                     Err(e) => log::error!("could not add capture to history: {e}"),
                                 }
                             }
-                            if let (Some(dest), Some(png)) = (upload, png) {
-                                let name = path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| pipeline::file_name(chrono::Local::now()));
-                                spawn_upload(seq, dest, name, png, "image/png", id, upload_tx.clone(), proxy.clone());
+                            if let (Some(dest), Some((data, _, mime))) = (upload, encoded) {
+                                let name = path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).or(name).unwrap_or_else(|| pipeline::file_name(now));
+                                spawn_upload(seq, dest, name, data, mime, id, upload_tx.clone(), proxy.clone());
                             }
                             reply(Reply::Added { seq, id, path, error, ms: t.elapsed().as_secs_f64() * 1000.0 });
                             if id.is_some() {
@@ -278,15 +308,14 @@ impl Services {
 }
 
 /// Writes an encoded capture. Returns the path and the file size.
-fn save(png: &Arc<Vec<u8>>, dir: &Path, clipboard_generation: Option<u64>) -> Result<(PathBuf, u64), String> {
+fn save(png: &Arc<Vec<u8>>, dir: &Path, clipboard_generation: Option<u64>, now: chrono::DateTime<chrono::Local>, name: &str) -> Result<(PathBuf, u64), String> {
     if let Some(generation) = clipboard_generation {
         // A paste of the "PNG" clipboard format now costs nothing.
         lx_platform::os::clipboard::provide_png(generation, png.clone());
     }
-    let now = chrono::Local::now();
     let dir = dir.join(now.format("%Y-%m").to_string());
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let path = pipeline::unique_path(&dir, &pipeline::file_name(now));
+    let path = pipeline::unique_path(&dir, name);
     std::fs::write(&path, png.as_slice()).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok((path, png.len() as u64))
 }
@@ -327,4 +356,29 @@ fn spawn_upload(seq: u64, dest: Destination, name: String, png: Arc<Vec<u8>>, mi
         };
         let _ = proxy.send_event(UserEvent::Service(Reply::Uploaded { seq, destination: dest.name.clone(), result }));
     });
+}
+#[cfg(test)]
+mod format_tests {
+    use super::*;
+    use crate::settings::ImageFormat;
+
+    #[test]
+    fn auto_keeps_png_for_screens_and_switches_for_photos() {
+        let f = |format| SaveFormat { pattern: String::new(), format, jpeg_quality: 85, auto_jpeg_kb: 64 };
+        let flat = Bitmap::filled(400, 300, [240, 240, 240, 255]);
+        let mut noisy = Bitmap::new(400, 300);
+        let mut seed = 1u32;
+        for y in 0..300 {
+            for x in 0..400 {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                noisy.set_pixel(x, y, [(seed >> 24) as u8, (seed >> 16) as u8, (seed >> 8) as u8, 255]);
+            }
+        }
+        assert_eq!(f(ImageFormat::Auto).encode(&flat).unwrap().1, "png");
+        let (bytes, ext, mime) = f(ImageFormat::Auto).encode(&noisy).unwrap();
+        assert_eq!((ext, mime), ("jpg", "image/jpeg"));
+        assert_eq!(&bytes[..2], &[0xFF, 0xD8]);
+        assert_eq!(f(ImageFormat::Jpeg).encode(&flat).unwrap().1, "jpg");
+        assert_eq!(f(ImageFormat::Png).encode(&noisy).unwrap().1, "png");
+    }
 }
