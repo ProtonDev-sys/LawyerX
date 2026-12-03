@@ -136,6 +136,17 @@ pub fn set_cursor_pos(p: lx_core::Point) {
     }
 }
 
+/// Turns the mouse wheel by `notches` (positive scrolls down) over the window at the
+/// pointer. Used by scrolling capture, which moves the pointer there first.
+pub fn scroll_wheel(notches: i32) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT};
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: (-120 * notches) as u32, dwFlags: MOUSEEVENTF_WHEEL, time: 0, dwExtraInfo: 0 } },
+    };
+    unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) == 1 }
+}
+
 /// Opens a folder or file with the shell's default handler.
 pub fn shell_open(path: &std::path::Path) {
     use windows::Win32::UI::Shell::ShellExecuteW;

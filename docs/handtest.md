@@ -56,6 +56,12 @@ Note anything that is not as described, with the line number.
     text. Copy a URL, then Tools > QR code from clipboard text; point a phone at the pinned code;
     then Tools > Scan QR code over it: the URL comes back.
 
+## Scrolling capture
+
+16b. Open a long web page. Capture > Scrolling capture, click the page. Keep your hands off the
+    mouse until it stops (or move it to stop). Paste into Paint: one tall image, no repeated or
+    missing lines, the site's sticky header only at the top. Note the log line `scrolling capture:`.
+
 ## Benchmark
 
 17. With LawyerX and ShareX both quit, run `.\bench\compare.ps1 -Run` and leave the machine alone

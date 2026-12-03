@@ -308,3 +308,45 @@ fn shots_light_theme() {
     }
     rig.save("light-hotkeys.png");
 }
+
+/// First frame (fresh interface context: glyphs and icons rasterised) against the next
+/// one, per window. `cargo test -p lawyerx --release first_frames -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn first_frames() {
+    let ms_ = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
+    let s = settings();
+    let mons = monitors();
+    {
+        let Some(mut rig) = Rig::new(900.0, 580.0, true) else { return };
+        let mut main = MainWin::new();
+        let t = std::time::Instant::now();
+        rig.frame(vec![], |ui, gpu| main.ui(ui, gpu, &s, &mons, true));
+        let first = ms_(t);
+        let t = std::time::Instant::now();
+        rig.frame(vec![], |ui, gpu| main.ui(ui, gpu, &s, &mons, true));
+        println!("main window: first frame {first:.1} ms, next {:.2} ms", ms_(t));
+    }
+    for d in [Dialog::HotkeySettings, Dialog::TaskSettings, Dialog::History] {
+        let (w, h) = dialogs::size(d);
+        let Some(mut rig) = Rig::new(w, h, true) else { return };
+        let mut st = settings();
+        let mut dl = Dialogs::new();
+        let t = std::time::Instant::now();
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut st, true));
+        let first = ms_(t);
+        let t = std::time::Instant::now();
+        rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut st, true));
+        println!("{d:?}: first frame {first:.1} ms, next {:.2} ms", ms_(t));
+    }
+    {
+        let Some(mut rig) = Rig::new(1280.0, 800.0, true) else { return };
+        let mut ed = crate::editor::Editor::new(std::sync::Arc::new(fake_window(1200, 700, [0x30, 0x8C, 0xF2, 255])), "t".into(), true);
+        let t = std::time::Instant::now();
+        rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+        let first = ms_(t);
+        let t = std::time::Instant::now();
+        rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+        println!("editor: first frame {first:.1} ms, next {:.2} ms", ms_(t));
+    }
+}

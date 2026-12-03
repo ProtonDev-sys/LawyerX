@@ -88,6 +88,13 @@ In the palette:
 The list and the text index stay on this computer. Recognition uses Windows' own built-in
 engine; nothing is sent anywhere.
 
+## Scrolling capture
+
+Capture > Scrolling capture: click the window (or drag the area) that scrolls. LawyerX puts the
+pointer there and turns the wheel, stitching each new part under the last, until the page stops
+moving. Move the mouse to stop early. Fixed headers and footers appear once, and the scrollbar is
+ignored when lining the parts up.
+
 ## Tools
 
 - **Screen color picker**: click a pixel; its hex value is copied.

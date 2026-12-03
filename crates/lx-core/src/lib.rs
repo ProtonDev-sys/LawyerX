@@ -8,6 +8,7 @@ pub mod annotate;
 pub mod bitmap;
 pub mod fastpng;
 pub mod qr;
+pub mod stitch;
 pub mod yuv;
 pub mod encode;
 pub mod geom;

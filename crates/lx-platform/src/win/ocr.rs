@@ -1073,4 +1073,30 @@ mod tests {
             }
         }
     }
+
+    /// Engine creation against recognition, for a typical OCR selection.
+    /// `cargo test -p lx-platform --release ocr_timing -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn ocr_timing() {
+        ensure_apartment();
+        let (bmp, _, _) = page(14, 900);
+        let mut create = Vec::new();
+        for _ in 0..10 {
+            let t = std::time::Instant::now();
+            let _ = create_engine(None).unwrap();
+            create.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        let engine = create_engine(None).unwrap();
+        let max = OcrEngine::MaxImageDimension().unwrap();
+        let mut rec = Vec::new();
+        for _ in 0..10 {
+            let t = std::time::Instant::now();
+            let _ = recognize_with(&engine, &bmp, max, choose_upscale(&bmp)).unwrap();
+            rec.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        create.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        rec.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!("{}x{} text: create engine median {:.1} ms (first {:.1}); recognise median {:.1} ms", bmp.width(), bmp.height(), create[5], create[0].max(create[9]), rec[5]);
+    }
 }

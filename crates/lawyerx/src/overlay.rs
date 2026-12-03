@@ -36,6 +36,8 @@ pub enum Purpose {
     Ocr,
     /// QR codes in the area are read and copied.
     QrCode,
+    /// The area (or window) is scrolled and captured whole.
+    Scroll,
     /// A click copies the colour under the pointer; there is no selection.
     ColorPicker,
     /// Drag to measure; the measurement stays until the next drag, Enter or C copies it.
@@ -489,6 +491,7 @@ fn draw_tips(painter: &egui::Painter, s: &Session, full: ERect) {
     let mut lines: Vec<&str> = match s.purpose {
         Purpose::ColorPicker => vec!["[Click] Copy colour", "[Enter] Copy colour"],
         Purpose::Ruler => vec!["[Drag] Measure", "[Enter] or [C] Copy the measurement"],
+        Purpose::Scroll => vec!["[Click] The window to scroll", "[Drag] The area that scrolls", "Then: move the mouse to stop"],
         Purpose::Record | Purpose::RecordGif => vec!["[Drag] Area to record", "[Click] Window or screen"],
         _ => vec!["[Drag] Capture region", "[Click] Capture window or screen", "[Enter] Capture hovered window"],
     };

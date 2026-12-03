@@ -51,6 +51,7 @@ pub enum Cmd {
     ScreenColorPicker,
     /// Measure on screen.
     Ruler,
+    ScrollingCapture,
     UploadFile,
     UploadClipboard,
     OpenImageEditor,
@@ -127,6 +128,7 @@ impl Builder {
             self.keyed("last-region", "Last region", Cmd::Capture(Action::LastRegion), &hk(Action::LastRegion)),
             self.keyed("screen-recording", "Screen recording", Cmd::Capture(Action::Record), &hk(Action::Record)),
             self.keyed("animated-gif-maker", "Screen recording (GIF)", Cmd::Capture(Action::RecordGif), &hk(Action::RecordGif)),
+            self.item("scrolling-capture", "Scrolling capture...", Cmd::ScrollingCapture),
             Entry::Sep,
             Entry::sub("timer", "Screenshot delay", delays),
         ]

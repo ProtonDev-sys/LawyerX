@@ -242,12 +242,16 @@ pub struct App {
     pending_pin: Option<Capture>,
     /// The area of a Tools > OCR request, shown with the text once it is read.
     pending_ocr: Option<Capture>,
+    /// An area chosen for scrolling capture, started once the overlay is hidden.
+    pending_scroll: Option<Rect>,
     /// Area of the last region screenshot, for "capture last region again".
     last_region: Option<Rect>,
     /// Screen area of the most recent capture, kept after its pixels are released.
     last_capture_rect: Option<Rect>,
     /// Where a pin being loaded from a file should appear.
     pin_rect_pending: Option<Rect>,
+    /// Scrolling capture in progress.
+    scrolling: Option<Scrolling>,
     /// The workflow whose capture is in progress; its steps replace the default ones.
     active_workflow: Option<usize>,
     /// A delayed capture: which workflow (or plain action) and when.
@@ -267,6 +271,22 @@ pub struct App {
 #[path = "recording.rs"]
 mod recording;
 
+/// A scrolling capture in progress.
+struct Scrolling {
+    area: Rect,
+    /// Where the pointer was put; moving it away stops the capture.
+    centre: lx_core::Point,
+    stitcher: Option<lx_core::stitch::Stitcher>,
+    /// Wheel notches per step, tuned after the first scroll.
+    notches: i32,
+    per_notch: Option<f32>,
+    /// Consecutive steps in which nothing moved.
+    still: u32,
+    started: Instant,
+    next_at: Instant,
+    foreground: Option<lx_platform::WindowInfo>,
+}
+
 /// A capture waiting out its delay.
 #[derive(Clone, Debug)]
 enum Delayed {
@@ -278,7 +298,7 @@ enum Delayed {
 
 /// Commands that capture the screen, so the main window must leave it first.
 fn takes_screen(cmd: &Cmd) -> bool {
-    matches!(cmd, Cmd::Capture(_) | Cmd::CaptureMonitor(_) | Cmd::CaptureWindow(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::Workflow(_)) && !matches!(cmd, Cmd::Capture(Action::Palette | Action::Workflow(_)))
+    matches!(cmd, Cmd::Capture(_) | Cmd::CaptureMonitor(_) | Cmd::CaptureWindow(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::ScrollingCapture | Cmd::Workflow(_)) && !matches!(cmd, Cmd::Capture(Action::Palette | Action::Workflow(_)))
 }
 
 /// Text-recognition requests with this tag put the text on the clipboard.
@@ -399,10 +419,12 @@ impl App {
             next_pin: 1,
             pending_pin: None,
             pending_ocr: None,
+            pending_scroll: None,
             last_region: None,
             last_capture_rect: None,
             pin_rect_pending: None,
             active_workflow: None,
+            scrolling: None,
             pending_delayed: None,
             pending_warm: false,
             capture_seq: 0,
@@ -847,18 +869,10 @@ impl App {
                 }
             },
         };
-        let frames = os::capture_area(gfx, Some(area));
-        if frames.is_empty() {
-            log::error!("capture failed: no monitor could be read");
+        let Some(composed) = self.grab(area) else {
             self.active_workflow = None;
             return;
-        }
-        let refs: Vec<&Frame> = frames.iter().collect();
-        let composed = os::compose(gfx, &refs, area);
-        drop(refs);
-        drop(frames);
-        // The frame textures are gone; hand their memory back now, not at the next overlay.
-        gfx.release_unused();
+        };
         match composed {
             Ok(bitmap) => {
                 let capture = Capture {
@@ -871,6 +885,96 @@ impl App {
             }
             Err(e) => log::error!("capture failed: {e}"),
         }
+    }
+
+    /// Reads an area of the screen (already clipped to the desktop) as a bitmap, without
+    /// any window. `None` if no monitor could be read.
+    fn grab(&mut self, area: Rect) -> Option<Result<lx_core::Bitmap, windows::core::Error>> {
+        let gfx = self.gfx.as_mut()?;
+        let frames = os::capture_area(gfx, Some(area));
+        if frames.is_empty() {
+            log::error!("capture failed: no monitor could be read");
+            return None;
+        }
+        let refs: Vec<&Frame> = frames.iter().collect();
+        let composed = os::compose(gfx, &refs, area);
+        drop(refs);
+        drop(frames);
+        // The frame textures are gone; hand their memory back now, not at the next overlay.
+        gfx.release_unused();
+        Some(composed)
+    }
+
+    // ---- scrolling capture ----
+
+    /// Starts scrolling capture of `area`: the pointer is put in its middle, and each step
+    /// grabs the area, stitches it, and turns the wheel.
+    fn start_scrolling(&mut self, area: Rect) {
+        let centre = area.center();
+        wins::set_cursor_pos(centre);
+        self.scrolling = Some(Scrolling { area, centre, stitcher: None, notches: 3, per_notch: None, still: 0, started: Instant::now(), next_at: Instant::now() + Duration::from_millis(150), foreground: wins::foreground_window() });
+        log::info!("scrolling capture of {area:?} started");
+    }
+
+    /// One step of scrolling capture; called when its time comes.
+    fn scrolling_step(&mut self) {
+        let Some(mut job) = self.scrolling.take() else { return };
+        // Moving the mouse is how to stop (the app has no keyboard focus to take Esc).
+        if wins::cursor_pos() != job.centre {
+            log::info!("scrolling capture stopped: the pointer moved");
+            return self.finish_scrolling(job);
+        }
+        let Some(Ok(frame)) = self.grab(job.area) else {
+            log::warn!("scrolling capture: the area could not be read");
+            return self.finish_scrolling(job);
+        };
+        let done = match job.stitcher.as_mut() {
+            None => {
+                job.stitcher = Some(lx_core::stitch::Stitcher::new(frame));
+                false
+            }
+            Some(s) => match s.push(frame) {
+                None => {
+                    log::info!("scrolling capture: the content jumped; stopping with what was stitched");
+                    true
+                }
+                Some(m) if m.scrolled == 0 => {
+                    // Smooth scrolling can still be moving; only a second still frame is the end.
+                    job.still += 1;
+                    job.still >= 2
+                }
+                Some(m) => {
+                    job.still = 0;
+                    // Aim each step at about 60% of the moving part, so frames overlap well.
+                    let per = job.per_notch.get_or_insert(m.scrolled as f32 / job.notches as f32);
+                    let body = (job.area.h as u32).saturating_sub(m.header + m.footer) as f32;
+                    job.notches = ((body * 0.6 / per.max(1.0)).floor() as i32).clamp(1, 15);
+                    false
+                }
+            },
+        };
+        let tall = job.stitcher.as_ref().map(|s| s.frames >= 120).unwrap_or(false);
+        if done || tall || job.started.elapsed() > Duration::from_secs(120) {
+            return self.finish_scrolling(job);
+        }
+        wins::scroll_wheel(job.notches);
+        job.next_at = Instant::now() + Duration::from_millis(if job.still > 0 { 450 } else { 300 });
+        self.scrolling = Some(job);
+    }
+
+    fn finish_scrolling(&mut self, job: Scrolling) {
+        let Some(s) = job.stitcher else { return };
+        let frames = s.frames;
+        let bitmap = s.finish();
+        log::info!("scrolling capture: {frames} frames stitched into {}x{} in {:.1} s", bitmap.width(), bitmap.height(), job.started.elapsed().as_secs_f32());
+        let rect = Rect::new(job.area.x, job.area.y, bitmap.width() as i32, bitmap.height() as i32);
+        let capture = Capture {
+            bitmap: Arc::new(bitmap),
+            rect,
+            app: job.foreground.as_ref().map(|w| w.app.clone()).unwrap_or_default(),
+            title: job.foreground.as_ref().map(|w| w.title.clone()).unwrap_or_default(),
+        };
+        self.deliver(capture, Instant::now());
     }
 
     fn begin_region(&mut self, el: &ActiveEventLoop, purpose: Purpose) {
@@ -1047,6 +1151,11 @@ impl App {
                     self.deliver(c, t)
                 }
                 Purpose::ColorPicker | Purpose::Ruler => {}
+                Purpose::Scroll => {
+                    // The overlay has to be gone before the first grab; start on the next turn.
+                    self.pending_scroll = Some(c.rect);
+                    let _ = self.proxy.send_event(UserEvent::Wake);
+                }
                 // Recording needs the event loop to make its windows; start it next turn.
                 purpose @ (Purpose::Record | Purpose::RecordGif) => {
                     self.pending_recording = Some((c, purpose == Purpose::RecordGif));
@@ -1184,7 +1293,7 @@ impl App {
         match cmd {
             Cmd::Capture(a @ (Action::Region | Action::Fullscreen | Action::ActiveWindow | Action::LastRegion)) => self.schedule_capture(Cmd::Capture(a), Duration::ZERO),
             Cmd::Capture(a) => self.run_action(el, a),
-            Cmd::CaptureMonitor(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler => self.schedule_capture(cmd, Duration::ZERO),
+            Cmd::CaptureMonitor(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::ScrollingCapture => self.schedule_capture(cmd, Duration::ZERO),
             Cmd::CaptureWindow(id) => {
                 // As ShareX: bring the window forward, give it a moment to draw, then capture it.
                 wins::bring_to_front(id as isize);
@@ -1282,6 +1391,7 @@ impl App {
             Cmd::QrScan => self.begin_region(el, Purpose::QrCode),
             Cmd::ScreenColorPicker => self.begin_region(el, Purpose::ColorPicker),
             Cmd::Ruler => self.begin_region(el, Purpose::Ruler),
+            Cmd::ScrollingCapture => self.begin_region(el, Purpose::Scroll),
             other => self.run_cmd(el, other),
         }
     }
@@ -2692,6 +2802,12 @@ impl ApplicationHandler<UserEvent> for App {
                         self.run_delayed(el, delayed);
                     }
                 }
+                if let Some(area) = self.pending_scroll.take() {
+                    self.start_scrolling(area);
+                }
+                if self.scrolling.as_ref().is_some_and(|s| Instant::now() >= s.next_at) {
+                    self.scrolling_step();
+                }
                 for cmd in std::mem::take(&mut self.pending_cmds) {
                     self.run_cmd(el, cmd);
                 }
@@ -2847,6 +2963,13 @@ impl ApplicationHandler<UserEvent> for App {
                 next = Some(next.map_or(at, |n: Instant| n.min(at)));
             }
             // Otherwise an overlay is open; finish_overlay sends the wake when it closes.
+        }
+        if let Some(at) = self.scrolling.as_ref().map(|s| s.next_at) {
+            if at <= now {
+                let _ = self.proxy.send_event(UserEvent::Wake);
+            } else {
+                next = Some(next.map_or(at, |n: Instant| n.min(at)));
+            }
         }
         if let Some(at) = self.pending_tray_click {
             if at <= now {
