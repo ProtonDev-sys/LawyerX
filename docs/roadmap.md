@@ -19,7 +19,11 @@ Updated 2026-12-03.
   app or file name; filter by app.
 - Command palette: commands and captures in one searchable list, preview pane, action panel.
 - Main window: History, After capture, Shortcuts, Settings (theme, start with Windows, privacy).
-- Uploads engine and ShareX `.sxcu` import (library level, tested against a local server).
+- Uploads: Destinations page, ShareX `.sxcu` import, upload after capture, link copied, URL kept in
+  history. Tested end to end against a local server only.
+- Screen recording: record an area to MP4 (hardware H.264, optional system audio) or GIF. The same
+  overlay picks the area. A control bar (time, pause, stop) and a frame mark it, both invisible to
+  capture. The file goes on the clipboard as a file, into history, and to the upload destination.
 - GDI fallback when Desktop Duplication is unavailable.
 
 ## How it has been checked
@@ -28,24 +32,23 @@ Updated 2026-12-03.
   input against a real Direct3D device, rendering offscreen, and assert on exported pixels.
 - Every window has been looked at on the left monitor of the reference machine, started through
   `tools/dev.ps1` so it took no focus and no real input.
+- Independent code review (2026-12-03) found 9 defects; all confirmed ones are fixed.
 - **Not yet exercised by hand:** real mouse dragging in the overlay and editor, keyboard focus
   in the overlay, three monitors at once, and the real default hotkeys. The machine was in use.
 
 ## Next, in order
 
-1. Destinations page and upload-after-capture (engine exists), copy link, history URL.
-2. Screen recording (MP4, GIF): in progress.
-3. Head-to-head benchmark against ShareX with `bench/latency`, when every screen can be used.
-4. Pin to screen, colour picker mode, ruler, last-region capture, capture delay.
-5. Workflows: named capture plus task lists bound to their own hotkeys.
-6. Drag the capture card into other apps.
-7. HDR capture path (FP16 duplication, tone-map with the display's SDR white level).
-8. Installer, executable icon, update check that is off by default.
-9. macOS and Linux backends (see platforms.md).
+1. Head-to-head benchmark against ShareX with `bench/latency`, when every screen can be used.
+2. Pin to screen, colour picker mode, ruler, last-region capture, capture delay.
+3. Workflows: named capture plus task lists bound to their own hotkeys.
+4. Drag the capture card into other apps.
+5. HDR capture path (FP16 duplication, tone-map with the display's SDR white level).
+6. Installer, executable icon, update check that is off by default.
+7. macOS and Linux backends (see platforms.md).
 ## Known gaps and debts
 
-- Idle memory 52 MB against a 40 MB target. Suspects: font bytes copied per window, the full
-  1 MB icon font, three overlay windows kept alive.
+- Memory rises after use (idle 29 MB private, 58 MB after a capture, 106 MB with the editor open)
+  and does not fully come back down.
 - Shaders are compiled at start (5 ms). Could be precompiled.
 - Rotated monitors use the slower GDI path.
 - DRM-protected video captures as black. This is Windows' doing and cannot be worked around.

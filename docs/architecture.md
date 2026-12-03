@@ -61,6 +61,28 @@ RGBA8; captured frames are registered directly as BGRA8 shader resources and dra
 asks (`request_repaint`) or input arrives; the overlay presents without vsync so the newest
 pointer position is shown.
 
+## Windows
+
+| Kind | File | Notes |
+|---|---|---|
+| Overlay | `overlay.rs` | One per monitor, created at startup and kept hidden |
+| Capture card | `toast.rs` | No focus, hidden from capture, reused |
+| Editor | `editor.rs` | One per opened capture |
+| Main window | `mainwin.rs` | History, After capture, Destinations, Shortcuts, Settings |
+| Command palette | `palette.rs` | Kept hidden after first use |
+| Recording bar and frame | `recbar.rs`, `recording.rs` | No focus, hidden from capture |
+
+## Background work (`services.rs`)
+
+| Thread | Does |
+|---|---|
+| `lx-store` | Owns `history.db`; encodes and saves, thumbnails, history rows, searches. Jobs in order |
+| `lx-ocr` | Text recognition for the search index and for editor requests |
+| `lx-upload` | One per upload, so a slow server holds up nothing else |
+| `lx-record-finish` | Finalises a recording and converts GIFs |
+
+Replies carry the capture's sequence number, so a late reply never updates a newer capture's card.
+
 ## Files on disk
 
 Settings home, first match: `LAWYERX_HOME`, a `data` folder beside the executable (portable mode),
@@ -71,6 +93,8 @@ else the per-user config directory (`%APPDATA%\LawyerX`).
 | `settings.json` | User settings, readable JSON |
 | `logs/lawyerx.log`, `lawyerx.previous.log` | Local log with timings. Never uploaded |
 | `Pictures/LawyerX/YYYY-MM/` | Saved captures (configurable) |
+| `Videos/LawyerX/YYYY-MM/` | Recordings and GIFs (configurable) |
+| `history.db` | History and search index (SQLite with FTS5) |
 
 ## Development and test switches
 
@@ -80,6 +104,10 @@ else the per-user config directory (`%APPDATA%\LawyerX`).
 | `LAWYERX_MONITORS=DISPLAY1` | Use only these displays |
 | `LAWYERX_TEST_NOFOCUS=1` | Overlay does not take keyboard focus |
 | `LAWYERX_TEST_CURSOR=x,y` | Pretend the pointer starts here |
+| `LAWYERX_TEST_SELECT=x,y,w,h` | The overlay picks this area at once (no mouse needed) |
+| `LAWYERX_TEST_CAPTURABLE=1` | Floating windows are not hidden from capture, so tests can screenshot them |
+
+Debug builds refuse to start without `LAWYERX_HOME`. Always go through `tools/dev.ps1`, which sets all of the above.
 
 ## Conventions
 

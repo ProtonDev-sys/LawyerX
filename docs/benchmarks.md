@@ -45,22 +45,39 @@ design and does not affect timing.
 
 ## LawyerX, in-app timings
 
-From the app's own log (`settings home/logs/lawyerx.log`). These start when the command reaches
-the app, so they exclude keyboard-to-app delivery. Release build, **one monitor only** (the other
-two were excluded with `LAWYERX_MONITORS=DISPLAY1` because the machine was in use).
+From the app's own log (`<settings home>/logs/lawyerx.log`). The timings start when the command
+reaches the app, so they leave out the time for the key press to reach it. Release build,
+**one monitor only**: the other two were excluded with `LAWYERX_MONITORS=DISPLAY1` because the
+machine was in use. Measured 2026-12-03 with `tools/dev.ps1 -Release`.
 
 | Metric | Result | Runs |
 |---|---|---|
-| Cold start to ready | 105 ms (devices 49, renderer 5, overlay window 28, hotkeys and tray 16) | 1 |
-| Command to overlay presented | 18-27 ms, median 20 ms | 8 |
-| Overlay teardown | 5.4-7.4 ms | 8 |
-| Idle working set, 3 s after start | 52.5 MB (34.5 MB private) | 1 |
-| Working set after 8 overlays and 5 s idle | 59.0 MB (56.6 MB private) | 1 |
-| CPU time for start plus 8 overlays | 0.28 s total; none while idle | 1 |
+| Cold start to ready | 105-120 ms (devices 49-58, renderer 6, overlay window 29, hotkeys and tray 16) | 4 |
+| Command to overlay presented | 16-32 ms, median 24 ms | 18 |
+| Overlay teardown | 5-7 ms | 18 |
+| Region released to image on clipboard (full monitor) | 16-31 ms | 8 |
+| Command palette shown | 16.5 ms first time, 0.8 ms after | 2 |
+| Editor window opened and drawn | 22-30 ms | 4 |
+| PNG encode and write, 2560x1440 | 28-76 ms (off the interface thread) | 8 |
+| Text recognition of a 2560x1440 capture | 111-216 ms (off the interface thread) | 6 |
+| Upload to a local server, 650 KB | 21 ms | 1 |
+| Recording finalised after stop | 41-55 ms | 2 |
+| GIF conversion, 2.4 s of 800x450 at 15 fps | 471 ms, 349 KB | 1 |
+| Recording CPU, 1280x720 at 60 fps, hardware H.264 | 6.8% of one core, 0 dropped frames | 1 |
 
-Against target: start and overlay are inside target on one monitor. **Idle memory misses the
-40 MB target** and grows after use; see roadmap.
+Memory (working set / private bytes):
 
+| State | Result |
+|---|---|
+| Idle, 4-6 s after start | 44 MB / 29 MB |
+| After 5 overlays | 52 MB / 52 MB |
+| After a capture, card closed | 72 MB / 58 MB |
+| Editor open on a 2560x1440 capture | 103 MB / 106 MB |
+| CPU while idle (10 s, after use) | 0.000 s |
+
+The idle figure meets the 40 MB private-memory target; the working set does not (44 MB). Memory
+after use stays raised. The GPU driver keeps freed allocations in its pools, and the post-capture
+card's window is kept for reuse. See roadmap.
 ## Not measured yet
 
 - **Head-to-head with ShareX 22.5.0.** The harness (`bench/latency`) is written: it presses the
@@ -71,6 +88,5 @@ Against target: start and overlay are inside target on one monitor. **Idle memor
 - Hotkey to overlay with all three monitors, externally timed.
 - Selection release to clipboard, externally timed.
 - Selection frame pacing while dragging.
-- PNG encode throughput by effort level; one sample so far: 2560x1440 encode plus write 51 ms.
 - HDR, mixed DPI, rotated monitors, monitors on two GPUs: none available on the reference machine
   in its current setup.
