@@ -27,11 +27,11 @@ Updated 2026-12-03.
 
 ## How it has been checked
 
-- 176 automated tests (31 more ignored ones are benchmarks or need a screen). The editor, palette
+- 187 automated tests (39 more ignored ones are benchmarks or need a screen). The editor, palette
   and other windows are driven with synthetic input against a real Direct3D device, rendered
   offscreen, and checked by eye from `shots.rs` renders.
-- Four independent code reviews on 2026-12-03, with 9, 16, 7 and 12 findings. Every confirmed defect
-  has been fixed.
+- Five independent code reviews on 2026-12-03, with 9, 16, 7, 12 and 0 findings (the last covered
+  rotated monitors, `lx` without a device and parallel OCR). Every confirmed defect has been fixed.
 - Headless benchmarks: `bench/all.ps1` (see benchmarks.md).
 - **Not yet exercised by hand**, because the machine was in use by other work: everything in
   handtest.md (real mouse and keyboard, the tray, Explorer entries, scrolling capture, recording
