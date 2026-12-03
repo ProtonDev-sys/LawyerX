@@ -16,6 +16,7 @@ pub mod geom;
 pub mod gifenc;
 pub mod hash;
 pub mod indexer;
+pub mod metadata;
 pub mod history;
 pub mod netmon;
 pub mod ocr;

@@ -278,7 +278,15 @@ the `Metadata` hotkey task and Tools > Metadata....
 
 ### 4.3 LawyerX
 
-- The readers and the stripper are `lx_core::metadata` (a port of the C# readers).
+- The readers and the stripper are `lx_core::metadata`, a port of the C# readers (they use no third-party library);
+  numbers are formatted as .NET does (checked against .NET). File System dates are shown in the local time zone.
+- Strip writes a temporary file and renames it over the original (ShareX uses `File.Replace`): hidden, system,
+  archive and read-only attributes and the creation time are kept, but ACLs and alternate data streams (such as
+  `Zone.Identifier`) are not.
+- XMP is read with a small XML reader: UTF-8 packets only, no DTDs, at most 256 levels deep.
+- Text cut at 4096 UTF-16 units drops a half surrogate pair at the end instead of keeping it.
+- The `StripMetadata` hotkey task asks for a file and strips it (`ShareX/TaskHelpers.cs:1042-1073`); a failure shows
+  LawyerX's notice instead of ShareX's error box.
 
 ## 5. Monitor test
 

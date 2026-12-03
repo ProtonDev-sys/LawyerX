@@ -18,6 +18,7 @@ pub enum Tool {
     InspectWindow,
     BorderlessWindow,
     ClassicRuler,
+    Metadata,
 }
 
 /// What a borderless, topmost tool window covers.
@@ -49,6 +50,7 @@ impl Tool {
             Tool::InspectWindow => "LawyerX - Inspect Window",
             Tool::BorderlessWindow => "LawyerX - Borderless Window",
             Tool::ClassicRuler => "LawyerX - Ruler",
+            Tool::Metadata => "LawyerX - Metadata",
         }
     }
 
@@ -63,6 +65,7 @@ impl Tool {
             Tool::InspectWindow => (940.0, 650.0),
             Tool::BorderlessWindow => (580.0, crate::borderless::height(0.0)),
             Tool::ClassicRuler => (800.0, 600.0),
+            Tool::Metadata => (900.0, 650.0),
         }
     }
 
@@ -77,6 +80,7 @@ impl Tool {
             Tool::InspectWindow => (800.0, 540.0),
             Tool::BorderlessWindow => (580.0, crate::borderless::height(0.0)),
             Tool::ClassicRuler => (100.0, 100.0),
+            Tool::Metadata => (700.0, 500.0),
         }
     }
 }
@@ -143,12 +147,15 @@ pub struct Tools {
     hash: crate::hashcheck::HashWin,
     /// The Inspect window (the app hands it the picker overlay).
     pub inspect: crate::inspectwin::InspectWin,
+    /// The titles last given to tool windows.
+    titles: std::collections::HashMap<Tool, String>,
     dirindex: crate::dirindex::DirIndexWin,
     clipview: crate::clipview::ClipViewWin,
     monitortest: crate::monitortest::MonitorTestWin,
     netmon: crate::netmon::NetMonWin,
     borderless: crate::borderless::BorderlessWin,
     ruler: crate::classicruler::ClassicRulerWin,
+    metadata: crate::metawin::MetaWin,
 }
 
 impl Tools {
@@ -163,6 +170,7 @@ impl Tools {
             Tool::InspectWindow => self.inspect.show(ui, dark, &mut out),
             Tool::BorderlessWindow => self.borderless.show(ui, s, dark, &mut out),
             Tool::ClassicRuler => self.ruler.show(ui, dark, &mut out),
+            Tool::Metadata => self.metadata.show(ui, dark, &mut out),
         }
         requests.append(&mut out.requests);
     }
@@ -178,7 +186,25 @@ impl Tools {
             Tool::InspectWindow => self.inspect = Default::default(),
             Tool::BorderlessWindow => self.borderless = Default::default(),
             Tool::ClassicRuler => self.ruler = Default::default(),
+            Tool::Metadata => {
+                self.metadata = Default::default();
+                self.titles.remove(&Tool::Metadata);
+            }
         }
+    }
+
+    /// The window's title when it changed since the last call (the Metadata window names its
+    /// file).
+    pub fn title_change(&mut self, tool: Tool) -> Option<String> {
+        let title = match tool {
+            Tool::Metadata => self.metadata.title(),
+            _ => return None,
+        };
+        if self.titles.get(&tool) == Some(&title) {
+            return None;
+        }
+        self.titles.insert(tool, title.clone());
+        Some(title)
     }
 
     /// A tool window is about to open: what it needs from before it shows (the classic ruler's
@@ -201,6 +227,7 @@ impl Tools {
         match tool {
             Tool::HashChecker => self.hash.picked(slot, path),
             Tool::DirectoryIndexer => self.dirindex.picked(slot, path),
+            Tool::Metadata => self.metadata.picked(slot, path),
             _ => {}
         }
     }

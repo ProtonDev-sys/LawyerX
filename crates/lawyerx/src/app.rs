@@ -2041,6 +2041,15 @@ impl App {
                 wins::shell_open(&dir);
             }
             Cmd::DebugLog => self.open_dialog(el, Dialog::DebugLog),
+            Cmd::StripMetadata => {
+                // TaskHelpers.StripMetadata: a file, its metadata removed in place.
+                if let Some(path) = lx_platform::os::tools::pick_file_in(self.owner_hwnd(), "Open file", &[], None) {
+                    if let Err(e) = lx_core::metadata::strip(&path) {
+                        log::warn!("could not strip the metadata of {}: {e}", path.display());
+                        self.show_notice(el, format!("Unable to strip metadata\n{e}"));
+                    }
+                }
+            }
             Cmd::ActiveWindowBorderless => {
                 if let Some(w) = wins::foreground_window() {
                     let keep_taskbar = crate::borderless::options(self.settings.task_doc()).exclude_taskbar;
@@ -2387,6 +2396,11 @@ impl App {
                     if self.dialogs.history_title != title {
                         win.window.set_title(&title);
                         self.dialogs.history_title = title;
+                    }
+                }
+                if let Dialog::Tool(t) = d {
+                    if let Some(title) = self.dialogs.tools.title_change(t) {
+                        win.window.set_title(&title);
                     }
                 }
                 if d == Dialog::ImageHistory {

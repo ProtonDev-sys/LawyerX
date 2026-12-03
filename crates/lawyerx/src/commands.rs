@@ -93,6 +93,8 @@ pub enum Cmd {
     IndexFolder,
     /// Make the active window borderless, or give its border back (MakeActiveWindowBorderless).
     ActiveWindowBorderless,
+    /// Pick a file and remove its metadata (TaskHelpers.StripMetadata).
+    StripMetadata,
     ToggleHotkeys,
     OpenMain,
     /// Task settings for this hotkey row.
@@ -262,7 +264,7 @@ impl Builder {
                 Self::soon("robot", "Analyze image..."),
                 self.item("hash", "Hash checker...", Cmd::Dialog(Dialog::Tool(Tool::HashChecker))),
                 self.item("folder-tree", "Index folder...", Cmd::Dialog(Dialog::Tool(Tool::DirectoryIndexer))),
-                Self::soon("tag", "Metadata..."),
+                self.item("tag", "Metadata...", Cmd::Dialog(Dialog::Tool(Tool::Metadata))),
                 self.item("text-recognition", "OCR...", Cmd::OcrRegion),
                 self.item("qr-code", "QR code...", Cmd::QrScan),
                 Self::soon("remote-storage-browser", "Remote storage browser..."),

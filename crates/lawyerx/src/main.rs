@@ -32,6 +32,7 @@ mod jobs;
 mod logger;
 mod logo;
 mod memprobe;
+mod metawin;
 mod monitortest;
 mod netmon;
 mod menus;

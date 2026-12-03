@@ -1137,3 +1137,33 @@ fn shots_classic_ruler() {
         rig.save(name);
     }
 }
+
+/// ShareX's Metadata window with a photo's tags, and its strip warning.
+#[test]
+#[ignore]
+fn shots_metadata_window() {
+    use lx_core::metadata::MetaValue;
+    let v = |g: &str, t: &str, val: &str| MetaValue { group: g.into(), tag: t.into(), value: val.into() };
+    let values = vec![
+        v("File", "File name", "IMG_2041.jpg"),
+        v("File", "File size", "4.21 MB"),
+        v("File", "MIME type", "image/jpeg"),
+        v("Image", "Width", "4032 px"),
+        v("Image", "Height", "3024 px"),
+        v("EXIF", "Make", "Apple"),
+        v("EXIF", "Model", "iPhone 13"),
+        v("EXIF", "Date taken", "2026:11:28 14:02:11"),
+        v("EXIF", "Software", "17.1 https://www.apple.com/ios"),
+        v("GPS", "Latitude", "52.0907 N"),
+        v("GPS", "Longitude", "5.1214 E"),
+    ];
+    for (name, confirm, dark) in [("metadata.png", false, true), ("metadata-strip.png", true, false)] {
+        let Some(mut rig) = Rig::new(900.0, 650.0, dark) else { return };
+        let mut w = crate::metawin::MetaWin::sample(r"C:\Users\me\Pictures\IMG_2041.jpg", values.clone(), confirm);
+        let mut out = crate::tools::Out::default();
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| w.show(ui, dark, &mut out));
+        }
+        rig.save(name);
+    }
+}
