@@ -5,6 +5,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+mod editor;
 mod gfx;
 mod logger;
 mod logo;

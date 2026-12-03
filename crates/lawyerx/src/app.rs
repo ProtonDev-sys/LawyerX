@@ -5,6 +5,7 @@
 //! shaders, fonts, overlay windows) is created at startup and kept, so the hotkey path
 //! itself only captures, draws and shows.
 
+use crate::editor::{Editor, Gpu, Request};
 use crate::gfx::{Painter, Surface};
 use crate::overlay::{self, FrameTex, Outcome, Session};
 use crate::pipeline::{self, Capture};
@@ -49,6 +50,7 @@ pub mod command {
     pub const WINDOW: u32 = 3;
     pub const CANCEL: u32 = 4;
     pub const QUIT: u32 = 5;
+    pub const EDIT: u32 = 6;
 
     pub fn parse(arg: &str) -> Option<u32> {
         Some(match arg.trim_start_matches('-') {
@@ -57,6 +59,7 @@ pub mod command {
             "window" => WINDOW,
             "cancel" => CANCEL,
             "quit" | "exit" => QUIT,
+            "edit" => EDIT,
             _ => return None,
         })
     }
@@ -73,6 +76,8 @@ pub enum Action {
 enum WinKind {
     /// Capture overlay for the monitor with this id.
     Overlay(String),
+    /// Annotation editor; the number keys into `App::editors`.
+    Editor(u64),
 }
 
 struct Win {
@@ -106,6 +111,10 @@ pub struct App {
     fonts: Option<theme::Fonts>,
     wins: HashMap<WindowId, Win>,
     overlay: Option<ActiveOverlay>,
+    editors: HashMap<u64, Editor>,
+    next_editor: u64,
+    /// The most recent capture, kept so it can be edited or re-sent.
+    last_capture: Option<Capture>,
     hotkeys: Option<GlobalHotKeyManager>,
     hotkey_actions: HashMap<u32, Action>,
     _tray: Option<TrayIcon>,
@@ -135,6 +144,9 @@ impl App {
             fonts: None,
             wins: HashMap::new(),
             overlay: None,
+            editors: HashMap::new(),
+            next_editor: 1,
+            last_capture: None,
             hotkeys: None,
             hotkey_actions: HashMap::new(),
             _tray: None,
@@ -531,6 +543,7 @@ impl App {
     }
 
     fn deliver(&mut self, capture: Capture, since: Instant) {
+        self.last_capture = Some(capture.clone());
         let mut generation = None;
         if self.settings.copy_to_clipboard {
             generation = os::clipboard::set_image(capture.bitmap.clone());
@@ -558,7 +571,8 @@ impl App {
         let raw = win.input.take_egui_input(&win.window);
         let mut fx = overlay::Effects::default();
         let mut outcome = None;
-        let mut output = match &win.kind {
+        let kind = win.kind.clone();
+        let mut output = match &kind {
             WinKind::Overlay(_) => {
                 let mut session = self.overlay.as_mut().map(|o| &mut o.session);
                 let monitor = win.monitor.clone();
@@ -573,17 +587,32 @@ impl App {
                 }
                 out
             }
+            WinKind::Editor(eid) => {
+                let painter = &self.painters[win.device];
+                let surface = &mut win.surface;
+                let mut editor = self.editors.get_mut(eid);
+                win.egui.run_ui(raw, |ui| {
+                    if let Some(ed) = editor.as_deref_mut() {
+                        let mut gpu = Gpu { painter, surface: &mut *surface };
+                        ed.ui(ui, &mut gpu);
+                    }
+                })
+            }
         };
-        win.input.handle_platform_output(&win.window, output.platform_output);
+        win.input.handle_platform_output(&win.window, std::mem::take(&mut output.platform_output));
         let ppp = output.pixels_per_point;
-        let prims = win.egui.tessellate(output.shapes, ppp);
+        let prims = win.egui.tessellate(std::mem::take(&mut output.shapes), ppp);
         let size = win.window.inner_size();
+        let is_overlay = matches!(kind, WinKind::Overlay(_));
+        let bg = theme::Palette::of(self.dark).bg0;
+        let clear = if is_overlay { [0.0, 0.0, 0.0, 1.0] } else { [bg.r() as f32 / 255.0, bg.g() as f32 / 255.0, bg.b() as f32 / 255.0, 1.0] };
         let painter = &mut self.painters[win.device];
         let _ = painter.resize(&mut win.surface, size.width, size.height);
-        if let Err(e) = painter.paint(&mut win.surface, [0.0, 0.0, 0.0, 1.0], ppp, &prims, &mut output.textures_delta) {
+        if let Err(e) = painter.paint(&mut win.surface, clear, ppp, &prims, &mut output.textures_delta) {
             log::error!("paint failed: {e}");
         }
-        painter.present(&mut win.surface, false);
+        // Ordinary windows pace themselves to the display; the overlay never waits.
+        painter.present(&mut win.surface, !is_overlay);
         win.last_present = Instant::now();
         win.repaint_at = None;
 
@@ -606,10 +635,121 @@ impl App {
         if let Some(outcome) = outcome {
             self.finish_overlay(outcome);
         }
+        if let WinKind::Editor(eid) = kind {
+            self.editor_requests(id, eid);
+        }
+    }
+
+    // ---- editor ----
+
+    /// Opens the editor on a capture, on the monitor the capture came from.
+    pub fn open_editor(&mut self, el: &ActiveEventLoop, capture: &Capture) {
+        let Some(gfx) = self.gfx.as_ref() else { return };
+        let monitors = gfx.monitors();
+        let centre = capture.rect.center();
+        let Some(m) = monitors.iter().find(|m| m.rect.contains(centre)).or_else(|| monitors.iter().find(|m| m.primary)).or(monitors.first()).cloned() else { return };
+        let device = gfx.device_index_for_monitor(&m.id);
+        let source = if capture.title.is_empty() { capture.app.clone() } else { capture.title.clone() };
+        let editor = Editor::new(capture.bitmap.clone(), source.clone(), self.dark);
+        let (w, h) = editor.preferred_window(m.rect.w as u32, m.rect.h as u32, m.scale);
+        let pos = PhysicalPosition::new(m.rect.x + (m.rect.w - w as i32) / 2, m.rect.y + (m.rect.h - h as i32) / 2);
+        let title = if source.is_empty() { "LawyerX".to_string() } else { format!("{source} — LawyerX") };
+        let icon = winit::window::Icon::from_rgba(crate::logo::rgba(48), 48, 48).ok();
+        let attrs = Window::default_attributes()
+            .with_title(title)
+            .with_visible(false)
+            .with_active(std::env::var_os("LAWYERX_TEST_NOFOCUS").is_none())
+            .with_position(pos)
+            .with_inner_size(PhysicalSize::new(w, h))
+            .with_min_inner_size(PhysicalSize::new((740.0 * m.scale) as u32, (380.0 * m.scale) as u32))
+            .with_theme(Some(if self.dark { winit::window::Theme::Dark } else { winit::window::Theme::Light }))
+            .with_window_icon(icon);
+        let window = match el.create_window(attrs) {
+            Ok(w) => Arc::new(w),
+            Err(e) => {
+                log::error!("could not create editor window: {e}");
+                return;
+            }
+        };
+        let size = window.inner_size();
+        let surface = match self.painters[device].create_surface(hwnd_of(&window), size.width, size.height) {
+            Ok(s) => s,
+            Err(e) => {
+                log::error!("could not create editor surface: {e}");
+                return;
+            }
+        };
+        let id = window.id();
+        let (egui, input) = self.new_egui(&window, id);
+        let eid = self.next_editor;
+        self.next_editor += 1;
+        self.editors.insert(eid, editor);
+        self.wins.insert(id, Win { window, kind: WinKind::Editor(eid), egui, input, surface, device, repaint_at: None, last_present: Instant::now(), frame_tex: None, monitor: Some(m) });
+        // Draw before showing, so the window never appears empty.
+        let t = Instant::now();
+        self.render(id);
+        if let Some(win) = self.wins.get(&id) {
+            win.window.set_visible(true);
+            win.window.request_redraw();
+        }
+        log::info!("editor opened in {:.2} ms", ms(t.elapsed()));
+    }
+
+    fn editor_requests(&mut self, id: WindowId, eid: u64) {
+        let requests = match self.editors.get_mut(&eid) {
+            Some(e) if !e.requests.is_empty() => std::mem::take(&mut e.requests),
+            _ => return,
+        };
+        let device = self.wins.get(&id).map(|w| w.device).unwrap_or(0);
+        for request in requests {
+            match request {
+                Request::Close => {
+                    self.close_window(id);
+                    return;
+                }
+                Request::Copy { close } => {
+                    let t = Instant::now();
+                    if let Some(bitmap) = self.export_editor(eid, device) {
+                        let bitmap = Arc::new(bitmap);
+                        let ok = os::clipboard::set_image(bitmap.clone()).is_some();
+                        log::info!("editor: exported {}x{} and copied in {:.2} ms (copied: {ok})", bitmap.width(), bitmap.height(), ms(t.elapsed()));
+                    }
+                    if close {
+                        self.close_window(id);
+                        return;
+                    }
+                }
+                Request::Save => {
+                    if let Some(bitmap) = self.export_editor(eid, device) {
+                        pipeline::save_async(Arc::new(bitmap), self.settings.save_dir(), None, self.proxy.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    fn export_editor(&mut self, eid: u64, device: usize) -> Option<lx_core::Bitmap> {
+        let editor = self.editors.get(&eid)?;
+        let fonts = self.fonts.as_ref()?;
+        let out = editor.export(&mut self.painters[device], fonts);
+        if out.is_none() {
+            log::error!("editor export failed");
+        }
+        out
+    }
+
+    fn close_window(&mut self, id: WindowId) {
+        if let Some(win) = self.wins.remove(&id) {
+            if let WinKind::Editor(eid) = win.kind {
+                self.editors.remove(&eid);
+            }
+            // Release the swap chain before its window goes away.
+            let Win { surface, window, .. } = win;
+            drop(surface);
+            drop(window);
+        }
     }
 }
-
-
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if !self.ready {
@@ -642,6 +782,11 @@ impl ApplicationHandler<UserEvent> for App {
                 command::WINDOW => self.run_action(el, Action::ActiveWindow),
                 command::CANCEL => self.finish_overlay(Outcome::Cancelled),
                 command::QUIT => el.exit(),
+                command::EDIT => {
+                    if let Some(c) = self.last_capture.clone() {
+                        self.open_editor(el, &c);
+                    }
+                }
                 _ => {}
             },
             UserEvent::Repaint(id, delay) => {
@@ -670,11 +815,16 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
             WindowEvent::CloseRequested => {
-                if matches!(win.kind, WinKind::Overlay(_)) && self.overlay.is_some() {
-                    self.finish_overlay(Outcome::Cancelled);
+                if matches!(win.kind, WinKind::Overlay(_)) {
+                    if self.overlay.is_some() {
+                        self.finish_overlay(Outcome::Cancelled);
+                    }
+                } else {
+                    self.close_window(id);
                 }
                 return;
             }
+            WindowEvent::Resized(_) => win.window.request_redraw(),
             WindowEvent::Focused(false) => {
                 // Losing focus (Alt+Tab, Win key) must not leave a frozen screen behind.
                 if matches!(win.kind, WinKind::Overlay(_)) && self.overlay.is_some() {

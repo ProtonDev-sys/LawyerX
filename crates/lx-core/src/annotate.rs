@@ -1,0 +1,621 @@
+//! Annotation document model: what the editor edits.
+//!
+//! Annotations stay vector objects in image-pixel coordinates until export, so anything
+//! can be moved, restyled or deleted at any time, and a history entry can be reopened and
+//! changed later. Pixel effects (blur, pixelate, highlight) are computed from the
+//! untouched base image for exactly the rectangle they cover.
+
+use crate::bitmap::Bitmap;
+use crate::geom::Rect;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub struct Pt {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Pt {
+    pub const fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+
+    pub fn dist(self, o: Pt) -> f32 {
+        ((self.x - o.x).powi(2) + (self.y - o.y).powi(2)).sqrt()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Shape {
+    Arrow { from: Pt, to: Pt },
+    Line { from: Pt, to: Pt },
+    Rect { a: Pt, b: Pt },
+    Ellipse { a: Pt, b: Pt },
+    Pen { points: Vec<Pt> },
+    Text { at: Pt, text: String },
+    /// A numbered marker for step-by-step instructions.
+    Step { at: Pt, number: u32 },
+    /// Highlighter: multiplies the image by the colour, so dark text stays dark.
+    Highlight { a: Pt, b: Pt },
+    Blur { a: Pt, b: Pt },
+    Pixelate { a: Pt, b: Pt },
+    /// Opaque box. The only effect that cannot be reversed; used for secrets.
+    Redact { a: Pt, b: Pt },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Style {
+    pub rgb: [u8; 3],
+    /// Stroke width in image pixels.
+    pub width: f32,
+    /// Text height in image pixels.
+    pub size: f32,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self { rgb: [0xE5, 0x35, 0x35], width: 4.0, size: 22.0 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Item {
+    pub id: u64,
+    pub shape: Shape,
+    pub style: Style,
+}
+
+/// Axis-aligned bounds as (min, max).
+pub type Bounds = (Pt, Pt);
+
+fn norm(a: Pt, b: Pt) -> Bounds {
+    (Pt::new(a.x.min(b.x), a.y.min(b.y)), Pt::new(a.x.max(b.x), a.y.max(b.y)))
+}
+
+fn seg_dist(p: Pt, a: Pt, b: Pt) -> f32 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let len2 = dx * dx + dy * dy;
+    if len2 <= f32::EPSILON {
+        return p.dist(a);
+    }
+    let t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / len2).clamp(0.0, 1.0);
+    p.dist(Pt::new(a.x + t * dx, a.y + t * dy))
+}
+
+/// Radius of a step marker for a given text size.
+pub fn step_radius(size: f32) -> f32 {
+    (size * 0.72).max(9.0)
+}
+
+impl Shape {
+    pub fn is_effect(&self) -> bool {
+        matches!(self, Shape::Highlight { .. } | Shape::Blur { .. } | Shape::Pixelate { .. } | Shape::Redact { .. })
+    }
+
+    /// The two defining points, for shapes that have exactly two.
+    pub fn ends(&self) -> Option<(Pt, Pt)> {
+        match self {
+            Shape::Arrow { from, to } | Shape::Line { from, to } => Some((*from, *to)),
+            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } => Some((*a, *b)),
+            _ => None,
+        }
+    }
+
+    pub fn set_ends(&mut self, p: Pt, q: Pt) {
+        match self {
+            Shape::Arrow { from, to } | Shape::Line { from, to } => {
+                *from = p;
+                *to = q;
+            }
+            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } => {
+                *a = p;
+                *b = q;
+            }
+            _ => {}
+        }
+    }
+
+    pub fn translate(&mut self, dx: f32, dy: f32) {
+        let mv = |p: &mut Pt| {
+            p.x += dx;
+            p.y += dy;
+        };
+        match self {
+            Shape::Arrow { from, to } | Shape::Line { from, to } => {
+                mv(from);
+                mv(to);
+            }
+            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } => {
+                mv(a);
+                mv(b);
+            }
+            Shape::Pen { points } => points.iter_mut().for_each(mv),
+            Shape::Text { at, .. } | Shape::Step { at, .. } => mv(at),
+        }
+    }
+}
+
+impl Item {
+    /// Bounds of the drawn shape. `text_size` gives the laid-out size of a text item
+    /// (only the UI can measure text); pass `None` for an estimate.
+    pub fn bounds(&self, text_size: Option<(f32, f32)>) -> Bounds {
+        let half = self.style.width / 2.0;
+        let grow = |(mn, mx): Bounds, d: f32| (Pt::new(mn.x - d, mn.y - d), Pt::new(mx.x + d, mx.y + d));
+        match &self.shape {
+            Shape::Arrow { from, to } => grow(norm(*from, *to), half * 3.0),
+            Shape::Line { from, to } => grow(norm(*from, *to), half),
+            Shape::Rect { a, b } | Shape::Ellipse { a, b } => grow(norm(*a, *b), half),
+            Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } => norm(*a, *b),
+            Shape::Pen { points } => {
+                let mut mn = Pt::new(f32::MAX, f32::MAX);
+                let mut mx = Pt::new(f32::MIN, f32::MIN);
+                for p in points {
+                    mn = Pt::new(mn.x.min(p.x), mn.y.min(p.y));
+                    mx = Pt::new(mx.x.max(p.x), mx.y.max(p.y));
+                }
+                if points.is_empty() {
+                    (Pt::default(), Pt::default())
+                } else {
+                    grow((mn, mx), half)
+                }
+            }
+            Shape::Text { at, text } => {
+                let (w, h) = text_size.unwrap_or_else(|| {
+                    let lines = text.lines().count().max(1) as f32;
+                    let longest = text.lines().map(|l| l.chars().count()).max().unwrap_or(1).max(1) as f32;
+                    (longest * self.style.size * 0.55, lines * self.style.size * 1.3)
+                });
+                (*at, Pt::new(at.x + w, at.y + h))
+            }
+            Shape::Step { at, .. } => {
+                let r = step_radius(self.style.size);
+                (Pt::new(at.x - r, at.y - r), Pt::new(at.x + r, at.y + r))
+            }
+        }
+    }
+
+    /// Is `p` on the item? `tol` is the grab tolerance in image pixels.
+    pub fn hit(&self, p: Pt, tol: f32, text_size: Option<(f32, f32)>) -> bool {
+        let half = self.style.width / 2.0 + tol;
+        let inside = |(mn, mx): Bounds, d: f32| p.x >= mn.x - d && p.x <= mx.x + d && p.y >= mn.y - d && p.y <= mx.y + d;
+        match &self.shape {
+            Shape::Arrow { from, to } => seg_dist(p, *from, *to) <= half.max(self.style.width * 1.5 + tol),
+            Shape::Line { from, to } => seg_dist(p, *from, *to) <= half,
+            Shape::Rect { a, b } => {
+                // An outline is grabbed by its edge, not its empty middle, so things
+                // underneath stay reachable.
+                let (mn, mx) = norm(*a, *b);
+                let corners = [mn, Pt::new(mx.x, mn.y), mx, Pt::new(mn.x, mx.y)];
+                (0..4).any(|i| seg_dist(p, corners[i], corners[(i + 1) % 4]) <= half)
+            }
+            Shape::Ellipse { a, b } => {
+                let (mn, mx) = norm(*a, *b);
+                let (rx, ry) = ((mx.x - mn.x) / 2.0, (mx.y - mn.y) / 2.0);
+                if rx < 1.0 || ry < 1.0 {
+                    return inside((mn, mx), half);
+                }
+                let (cx, cy) = (mn.x + rx, mn.y + ry);
+                // Distance from the ellipse outline, approximated in normalised space.
+                let d = (((p.x - cx) / rx).powi(2) + ((p.y - cy) / ry).powi(2)).sqrt();
+                ((d - 1.0) * rx.min(ry)).abs() <= half
+            }
+            Shape::Pen { points } => match points.len() {
+                0 => false,
+                1 => p.dist(points[0]) <= half,
+                _ => points.windows(2).any(|w| seg_dist(p, w[0], w[1]) <= half),
+            },
+            Shape::Text { .. } | Shape::Step { .. } | Shape::Highlight { .. } | Shape::Blur { .. } | Shape::Pixelate { .. } | Shape::Redact { .. } => inside(self.bounds(text_size), tol),
+        }
+    }
+}
+
+/// Outline of an arrow as a closed polygon: a shaft that widens slightly towards a
+/// solid head. One polygon reads better than a line with a triangle stuck on it.
+pub fn arrow_polygon(from: Pt, to: Pt, width: f32) -> Vec<Pt> {
+    let (dx, dy) = (to.x - from.x, to.y - from.y);
+    let len = (dx * dx + dy * dy).sqrt();
+    if len < 0.5 {
+        return Vec::new();
+    }
+    let (ux, uy) = (dx / len, dy / len);
+    let (nx, ny) = (-uy, ux);
+    let head_len = (width * 4.2).min(len * 0.6);
+    let head_half = width * 1.9;
+    let shaft_tail = width * 0.28;
+    let shaft_neck = width * 0.62;
+    let neck = Pt::new(to.x - ux * head_len, to.y - uy * head_len);
+    let at = |base: Pt, off: f32| Pt::new(base.x + nx * off, base.y + ny * off);
+    vec![at(from, shaft_tail), at(neck, shaft_neck), at(neck, head_half), to, at(neck, -head_half), at(neck, -shaft_neck), at(from, -shaft_tail)]
+}
+
+// ---------------------------------------------------------------------------------
+// Document with undo
+// ---------------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+struct State {
+    items: Vec<Item>,
+    crop: Option<Rect>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Document {
+    width: u32,
+    height: u32,
+    state: State,
+    undo: Vec<State>,
+    redo: Vec<State>,
+    next_id: u64,
+    /// Changes whenever anything visible changes; lets caches know to refresh.
+    revision: u64,
+}
+
+const UNDO_LIMIT: usize = 200;
+
+impl Document {
+    pub fn new(width: u32, height: u32) -> Self {
+        Self { width, height, state: State::default(), undo: Vec::new(), redo: Vec::new(), next_id: 1, revision: 0 }
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    pub fn items(&self) -> &[Item] {
+        &self.state.items
+    }
+
+    pub fn crop(&self) -> Option<Rect> {
+        self.state.crop
+    }
+
+    /// The part of the image that will be exported.
+    pub fn output_rect(&self) -> Rect {
+        let full = Rect::new(0, 0, self.width as i32, self.height as i32);
+        self.state.crop.and_then(|c| c.intersect(&full)).unwrap_or(full)
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn is_modified(&self) -> bool {
+        !self.state.items.is_empty() || self.state.crop.is_some()
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Item> {
+        self.state.items.iter().find(|i| i.id == id)
+    }
+
+    /// Records the current state as an undo step. Call once before a user action
+    /// (a drag, a delete), not on every mouse move.
+    pub fn checkpoint(&mut self) {
+        if self.undo.last() != Some(&self.state) {
+            self.undo.push(self.state.clone());
+            if self.undo.len() > UNDO_LIMIT {
+                self.undo.remove(0);
+            }
+        }
+        self.redo.clear();
+    }
+
+    pub fn add(&mut self, shape: Shape, style: Style) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.state.items.push(Item { id, shape, style });
+        self.revision += 1;
+        id
+    }
+
+    /// Mutates an item without creating an undo step (the caller checkpoints first).
+    pub fn edit(&mut self, id: u64, f: impl FnOnce(&mut Item)) {
+        if let Some(item) = self.state.items.iter_mut().find(|i| i.id == id) {
+            f(item);
+            self.revision += 1;
+        }
+    }
+
+    pub fn remove(&mut self, id: u64) {
+        let before = self.state.items.len();
+        self.state.items.retain(|i| i.id != id);
+        if self.state.items.len() != before {
+            self.revision += 1;
+        }
+    }
+
+    pub fn set_crop(&mut self, crop: Option<Rect>) {
+        self.state.crop = crop.filter(|c| !c.is_empty());
+        self.revision += 1;
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) -> bool {
+        match self.undo.pop() {
+            Some(prev) => {
+                self.redo.push(std::mem::replace(&mut self.state, prev));
+                self.revision += 1;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn redo(&mut self) -> bool {
+        match self.redo.pop() {
+            Some(next) => {
+                self.undo.push(std::mem::replace(&mut self.state, next));
+                self.revision += 1;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Topmost item under `p`. Effects sit below drawings, so drawings win.
+    pub fn hit(&self, p: Pt, tol: f32, text_size: &dyn Fn(&Item) -> Option<(f32, f32)>) -> Option<u64> {
+        let found = |effects: bool| self.state.items.iter().rev().find(|i| i.shape.is_effect() == effects && i.hit(p, tol, text_size(i))).map(|i| i.id);
+        found(false).or_else(|| found(true))
+    }
+
+    /// The number the next step marker should carry.
+    pub fn next_step(&self) -> u32 {
+        self.state.items.iter().filter_map(|i| if let Shape::Step { number, .. } = i.shape { Some(number) } else { None }).max().unwrap_or(0) + 1
+    }
+}
+
+// ---------------------------------------------------------------------------------
+// Pixel effects
+// ---------------------------------------------------------------------------------
+
+/// Integer pixel rectangle covered by two corner points, clipped to the image.
+pub fn pixel_rect(a: Pt, b: Pt, width: u32, height: u32) -> Option<Rect> {
+    let (mn, mx) = norm(a, b);
+    Rect::from_ltrb(mn.x.floor() as i32, mn.y.floor() as i32, mx.x.ceil() as i32, mx.y.ceil() as i32).intersect(&Rect::new(0, 0, width as i32, height as i32))
+}
+
+/// Mosaic: each `block` x `block` cell becomes its average colour.
+pub fn pixelate(base: &Bitmap, rect: Rect, block: u32) -> Bitmap {
+    let Some(rect) = rect.intersect(&base.bounds()) else { return Bitmap::new(0, 0) };
+    let block = block.max(2) as i32;
+    let mut out = base.crop(rect);
+    let (w, h) = (rect.w, rect.h);
+    let mut y = 0;
+    while y < h {
+        let mut x = 0;
+        let bh = block.min(h - y);
+        while x < w {
+            let bw = block.min(w - x);
+            let mut acc = [0u32; 3];
+            for yy in y..y + bh {
+                let row = out.row(yy as u32);
+                for xx in x..x + bw {
+                    let i = xx as usize * 4;
+                    acc[0] += row[i] as u32;
+                    acc[1] += row[i + 1] as u32;
+                    acc[2] += row[i + 2] as u32;
+                }
+            }
+            let n = (bw * bh) as u32;
+            let px = [(acc[0] / n) as u8, (acc[1] / n) as u8, (acc[2] / n) as u8, 255];
+            for yy in y..y + bh {
+                let row = out.row_mut(yy as u32);
+                for xx in x..x + bw {
+                    row[xx as usize * 4..xx as usize * 4 + 4].copy_from_slice(&px);
+                }
+            }
+            x += block;
+        }
+        y += block;
+    }
+    out
+}
+
+fn box_blur_pass(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize, horizontal: bool) {
+    let (outer, inner) = if horizontal { (h, w) } else { (w, h) };
+    let idx = |o: usize, i: usize| if horizontal { (o * w + i) * 4 } else { (i * w + o) * 4 };
+    let window = (2 * r + 1) as u32;
+    for o in 0..outer {
+        let mut acc = [0u32; 3];
+        // Edges repeat the border pixel, so the blur does not darken towards the rim.
+        for k in 0..window as usize {
+            let i = (k as isize - r as isize).clamp(0, inner as isize - 1) as usize;
+            let s = idx(o, i);
+            acc[0] += src[s] as u32;
+            acc[1] += src[s + 1] as u32;
+            acc[2] += src[s + 2] as u32;
+        }
+        for i in 0..inner {
+            let d = idx(o, i);
+            dst[d] = (acc[0] / window) as u8;
+            dst[d + 1] = (acc[1] / window) as u8;
+            dst[d + 2] = (acc[2] / window) as u8;
+            dst[d + 3] = 255;
+            let add = idx(o, (i + r + 1).min(inner - 1));
+            let sub = idx(o, (i as isize - r as isize).max(0) as usize);
+            for c in 0..3 {
+                acc[c] = acc[c] + src[add + c] as u32 - src[sub + c] as u32;
+            }
+        }
+    }
+}
+
+/// Gaussian-like blur (three box passes) of `rect`. Pixels just outside the rectangle
+/// take part in the blur, so the result has no hard seam of unblurred colour inside it.
+pub fn blur(base: &Bitmap, rect: Rect, radius: u32) -> Bitmap {
+    let Some(rect) = rect.intersect(&base.bounds()) else { return Bitmap::new(0, 0) };
+    let r = radius.max(1) as i32;
+    let pad = r * 3;
+    let padded = rect.inflate(pad).intersect(&base.bounds()).unwrap_or(rect);
+    let work = base.crop(padded);
+    let (w, h) = (work.width() as usize, work.height() as usize);
+    let mut a = work.into_bgra();
+    let mut b = vec![0u8; a.len()];
+    for _ in 0..3 {
+        box_blur_pass(&a, &mut b, w, h, r as usize, true);
+        box_blur_pass(&b, &mut a, w, h, r as usize, false);
+    }
+    Bitmap::from_bgra(w as u32, h as u32, a).map(|bmp| bmp.crop(rect.translate(-padded.x, -padded.y))).unwrap_or_else(|| Bitmap::new(0, 0))
+}
+
+/// Highlighter: multiplies each pixel by the colour, like ink on paper. White becomes
+/// the colour, black stays black, so highlighted text remains fully legible.
+pub fn highlight(base: &Bitmap, rect: Rect, rgb: [u8; 3]) -> Bitmap {
+    let Some(rect) = rect.intersect(&base.bounds()) else { return Bitmap::new(0, 0) };
+    let mut out = base.crop(rect);
+    let mul = [rgb[2] as u32, rgb[1] as u32, rgb[0] as u32];
+    for px in out.bgra_mut().chunks_exact_mut(4) {
+        for c in 0..3 {
+            px[c] = ((px[c] as u32 * mul[c] + 127) / 255) as u8;
+        }
+    }
+    out
+}
+
+/// Block size and blur radius scale with the region, so a small box over one word and
+/// a large box over a paragraph both end up unreadable.
+pub fn effect_strength(rect: Rect) -> u32 {
+    ((rect.w.min(rect.h) as f32 / 9.0).round() as u32).clamp(6, 28)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn style() -> Style {
+        Style::default()
+    }
+
+    #[test]
+    fn undo_redo_restores_items_and_crop() {
+        let mut d = Document::new(100, 100);
+        d.checkpoint();
+        let a = d.add(Shape::Line { from: Pt::new(0.0, 0.0), to: Pt::new(10.0, 10.0) }, style());
+        d.checkpoint();
+        d.set_crop(Some(Rect::new(10, 10, 50, 50)));
+        d.checkpoint();
+        d.remove(a);
+        assert!(d.items().is_empty());
+        assert!(d.undo());
+        assert_eq!(d.items().len(), 1);
+        assert_eq!(d.crop(), Some(Rect::new(10, 10, 50, 50)));
+        assert!(d.undo());
+        assert_eq!(d.crop(), None);
+        assert!(d.undo());
+        assert!(d.items().is_empty());
+        assert!(!d.undo());
+        assert!(d.redo() && d.redo() && d.redo());
+        assert!(d.items().is_empty());
+        assert!(!d.redo());
+    }
+
+    #[test]
+    fn new_action_clears_redo() {
+        let mut d = Document::new(10, 10);
+        d.checkpoint();
+        d.add(Shape::Step { at: Pt::new(1.0, 1.0), number: 1 }, style());
+        d.undo();
+        assert!(d.can_redo());
+        d.checkpoint();
+        d.add(Shape::Step { at: Pt::new(2.0, 2.0), number: 1 }, style());
+        assert!(!d.can_redo());
+    }
+
+    #[test]
+    fn rect_outline_is_hit_on_edge_not_middle() {
+        let item = Item { id: 1, shape: Shape::Rect { a: Pt::new(10.0, 10.0), b: Pt::new(110.0, 110.0) }, style: style() };
+        assert!(item.hit(Pt::new(10.0, 60.0), 3.0, None));
+        assert!(!item.hit(Pt::new(60.0, 60.0), 3.0, None));
+    }
+
+    #[test]
+    fn drawings_win_over_effects_when_overlapping() {
+        let mut d = Document::new(200, 200);
+        let line = d.add(Shape::Line { from: Pt::new(0.0, 50.0), to: Pt::new(200.0, 50.0) }, style());
+        let blur = d.add(Shape::Blur { a: Pt::new(0.0, 0.0), b: Pt::new(200.0, 200.0) }, style());
+        assert_eq!(d.hit(Pt::new(100.0, 50.0), 3.0, &|_| None), Some(line));
+        assert_eq!(d.hit(Pt::new(100.0, 150.0), 3.0, &|_| None), Some(blur));
+    }
+
+    #[test]
+    fn step_numbers_continue() {
+        let mut d = Document::new(10, 10);
+        assert_eq!(d.next_step(), 1);
+        d.add(Shape::Step { at: Pt::default(), number: 1 }, style());
+        d.add(Shape::Step { at: Pt::default(), number: 2 }, style());
+        assert_eq!(d.next_step(), 3);
+    }
+
+    #[test]
+    fn output_rect_respects_crop_and_bounds() {
+        let mut d = Document::new(100, 80);
+        assert_eq!(d.output_rect(), Rect::new(0, 0, 100, 80));
+        d.set_crop(Some(Rect::new(50, 40, 200, 200)));
+        assert_eq!(d.output_rect(), Rect::new(50, 40, 50, 40));
+    }
+
+    fn checker(w: u32, h: u32) -> Bitmap {
+        let mut b = Bitmap::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let v = if (x + y) % 2 == 0 { 255 } else { 0 };
+                b.set_pixel(x, y, [v, v, v, 255]);
+            }
+        }
+        b
+    }
+
+    #[test]
+    fn pixelate_flattens_blocks() {
+        let p = pixelate(&checker(64, 64), Rect::new(8, 8, 32, 32), 8);
+        assert_eq!((p.width(), p.height()), (32, 32));
+        let first = p.pixel(0, 0);
+        assert!(first[0] > 100 && first[0] < 155, "block should be the average grey, got {first:?}");
+        assert_eq!(p.pixel(7, 7), first);
+    }
+
+    #[test]
+    fn blur_removes_fine_detail() {
+        let b = blur(&checker(64, 64), Rect::new(16, 16, 32, 32), 4);
+        assert_eq!((b.width(), b.height()), (32, 32));
+        for (x, y) in [(0, 0), (10, 10), (31, 31)] {
+            let v = b.pixel(x, y)[0];
+            assert!((100..=155).contains(&v), "expected mid grey at {x},{y}, got {v}");
+        }
+    }
+
+    #[test]
+    fn highlight_keeps_black_and_tints_white() {
+        let mut base = Bitmap::filled(4, 1, [255, 255, 255, 255]);
+        base.set_pixel(0, 0, [0, 0, 0, 255]);
+        let h = highlight(&base, base.bounds(), [255, 230, 0]);
+        assert_eq!(h.pixel(0, 0), [0, 0, 0, 255]);
+        assert_eq!(h.pixel(1, 0), [0, 230, 255, 255]);
+    }
+
+    #[test]
+    fn effects_clip_to_the_image() {
+        let base = checker(20, 20);
+        assert_eq!(pixelate(&base, Rect::new(15, 15, 50, 50), 4).width(), 5);
+        assert_eq!(blur(&base, Rect::new(-10, -10, 15, 15), 3).width(), 5);
+        assert_eq!(highlight(&base, Rect::new(100, 100, 5, 5), [1, 2, 3]).width(), 0);
+    }
+
+    #[test]
+    fn arrow_polygon_points_at_the_target() {
+        let poly = arrow_polygon(Pt::new(0.0, 0.0), Pt::new(100.0, 0.0), 4.0);
+        assert_eq!(poly.len(), 7);
+        assert_eq!(poly[3], Pt::new(100.0, 0.0));
+        assert!(arrow_polygon(Pt::new(5.0, 5.0), Pt::new(5.0, 5.0), 4.0).is_empty());
+    }
+}

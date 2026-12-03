@@ -87,7 +87,10 @@ pub struct Painter {
 
 /// A window's swap chain plus the textures its egui context owns.
 pub struct Surface {
-    swapchain: IDXGISwapChain1,
+    /// Present for windows; `None` for an offscreen surface.
+    swapchain: Option<IDXGISwapChain1>,
+    /// Render target of an offscreen surface (used to export an annotated image).
+    offscreen: Option<ID3D11Texture2D>,
     rtv: Option<ID3D11RenderTargetView>,
     size: [u32; 2],
     textures: HashMap<TextureId, Tex>,
@@ -223,8 +226,64 @@ impl Painter {
         unsafe {
             let swapchain = self.factory.CreateSwapChainForHwnd(&self.device, hwnd, &desc, None, None)?;
             let _ = self.factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
-            Ok(Surface { swapchain, rtv: None, size: [width.max(1), height.max(1)], textures: HashMap::new(), next_user: 1 })
+            Ok(Surface { swapchain: Some(swapchain), offscreen: None, rtv: None, size: [width.max(1), height.max(1)], textures: HashMap::new(), next_user: 1 })
         }
+    }
+
+    /// Creates a surface that renders into a texture instead of a window. The same
+    /// painting code then produces an image file: what is exported is what was shown.
+    pub fn create_offscreen(&self, width: u32, height: u32) -> Result<Surface> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width.max(1),
+            Height: height.max(1),
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut tex = None;
+        unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut tex))? };
+        Ok(Surface { swapchain: None, offscreen: tex, rtv: None, size: [width.max(1), height.max(1)], textures: HashMap::new(), next_user: 1 })
+    }
+
+    /// Reads an offscreen surface back as a bitmap.
+    pub fn read_offscreen(&self, surface: &Surface) -> Result<lx_core::Bitmap> {
+        let Some(tex) = &surface.offscreen else { return Err(windows::core::Error::from(windows::Win32::Foundation::E_UNEXPECTED)) };
+        let [w, h] = surface.size;
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            MiscFlags: 0,
+        };
+        let mut out = lx_core::Bitmap::new(w, h);
+        unsafe {
+            let mut staging = None;
+            self.device.CreateTexture2D(&desc, None, Some(&mut staging))?;
+            let staging = staging.unwrap();
+            self.ctx.OMSetRenderTargets(None, None);
+            self.ctx.CopyResource(&staging, tex);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self.ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            let row = w as usize * 4;
+            let dst = out.bgra_mut();
+            for y in 0..h as usize {
+                std::ptr::copy_nonoverlapping((mapped.pData as *const u8).add(y * mapped.RowPitch as usize), dst.as_mut_ptr().add(y * row), row);
+            }
+            self.ctx.Unmap(&staging, 0);
+        }
+        out.make_opaque();
+        Ok(out)
     }
 
     fn rtv(&self, surface: &mut Surface) -> Result<ID3D11RenderTargetView> {
@@ -232,7 +291,11 @@ impl Painter {
             return Ok(r.clone());
         }
         unsafe {
-            let back: ID3D11Texture2D = surface.swapchain.GetBuffer(0)?;
+            let back: ID3D11Texture2D = match (&surface.swapchain, &surface.offscreen) {
+                (Some(sc), _) => sc.GetBuffer(0)?,
+                (None, Some(tex)) => tex.clone(),
+                (None, None) => return Err(windows::core::Error::from(windows::Win32::Foundation::E_UNEXPECTED)),
+            };
             let mut rtv = None;
             self.device.CreateRenderTargetView(&back, None, Some(&mut rtv))?;
             surface.rtv = rtv.clone();
@@ -245,10 +308,11 @@ impl Painter {
         if surface.size == [w, h] {
             return Ok(());
         }
+        let Some(swapchain) = surface.swapchain.clone() else { return Ok(()) };
         surface.rtv = None;
         unsafe {
             self.ctx.OMSetRenderTargets(None, None);
-            surface.swapchain.ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+            swapchain.ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
         }
         surface.size = [w, h];
         Ok(())
@@ -450,8 +514,10 @@ impl Painter {
     /// Shows the back buffer. `vsync` paces ordinary windows; the capture overlay
     /// presents without waiting so the newest pointer position is always on screen.
     pub fn present(&self, surface: &mut Surface, vsync: bool) {
-        unsafe {
-            let _ = surface.swapchain.Present(if vsync { 1 } else { 0 }, DXGI_PRESENT(0));
+        if let Some(swapchain) = &surface.swapchain {
+            unsafe {
+                let _ = swapchain.Present(if vsync { 1 } else { 0 }, DXGI_PRESENT(0));
+            }
         }
     }
 }
