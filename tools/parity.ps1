@@ -51,6 +51,8 @@ $windows = @{
     'ImageWatermarkWindow' = 'Ported'
     'IconConverterWindow' = 'Ported'
     'ImageComparerWindow' = 'Ported'
+    'QuickTaskMenuEditorWindow' = 'Ported'
+    'StartScreenWindow' = 'Ported'
     'RegionCaptureWindow' = 'Old'
     'EditorWindow' = 'Old'
     'ScrollingCaptureWindow' = 'Old'
@@ -64,7 +66,7 @@ $windows = @{
 }
 # Hotkey tasks LawyerX can run (HotkeyType names; jobs.rs Job::supported).
 $jobs = 'FileUpload','ClipboardUpload','PrintScreen','ActiveWindow','CustomWindow','ActiveMonitor','RectangleRegion','RectangleTransparent','CustomRegion','LastRegion','ScrollingCapture','AutoCapture','ScreenRecorder','ScreenRecorderGIF','ScreenColorPicker','Ruler','PinToScreenFromScreen','PinToScreenFromFile','ImageEditor','StartAutoCapture','StopAutoCapture','ScreenRecorderActiveWindow','ScreenRecorderCustomRegion','StartScreenRecorder','ScreenRecorderGIFActiveWindow','ScreenRecorderGIFCustomRegion','StartScreenRecorderGIF','StopScreenRecording','PauseScreenRecording','AbortScreenRecording','PinToScreenFromClipboard','PinToScreenCloseAll','ActiveWindowTopMost','OCR','QRCode','QRCodeScanRegion','DisableHotkeys','OpenMainWindow','OpenScreenshotsFolder','OpenHistory','OpenImageHistory','ExitShareX','ToggleTrayMenu','ToggleActionsToolbar','FolderUpload','ClipboardUploadWithContentViewer','UploadText','UploadURL','DragDropUpload','ShortenURL','ImageCombiner','ImageSplitter','ImageResizer','ImageConverter','ImageThumbnailer','ImageWatermark','ImageComparer','IconConverter','VideoConverter','VideoThumbnailer','AnimatedGifTrimmer','VideoTrimmer'
-$after_capture = 'ShowAfterCaptureWindow','BeautifyImage','AnnotateImage','CopyImageToClipboard','PinToScreen','SaveImageToFile','SaveImageToFileWithDialog','SaveThumbnailImageToFile','PerformActions','CopyFileToClipboard','CopyFilePathToClipboard','CopyFolderPathToClipboard','ShowInExplorer','DoOCR','UploadImageToHost','DeleteFile','ShowBeforeUploadWindow'
+$after_capture = 'ShowAfterCaptureWindow','BeautifyImage','AnnotateImage','CopyImageToClipboard','PinToScreen','SaveImageToFile','SaveImageToFileWithDialog','SaveThumbnailImageToFile','PerformActions','CopyFileToClipboard','CopyFilePathToClipboard','CopyFolderPathToClipboard','ShowInExplorer','DoOCR','UploadImageToHost','DeleteFile','ShowBeforeUploadWindow','ShowQuickTaskMenu'
 $after_upload = 'CopyURLToClipboard','OpenURL','ShowAfterUploadWindow'
 $destinations = 'CustomImageUploader','CustomTextUploader','CustomFileUploader'
 

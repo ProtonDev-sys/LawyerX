@@ -1977,3 +1977,106 @@ fn shots_video_thumbnailer_small() {
     }
     rig.save("video-thumbnailer-small.png");
 }
+
+/// ShareX's quick task menu with its default presets.
+#[test]
+#[ignore]
+fn shots_quick_task_menu() {
+    use crate::quicktask::{defaults, QuickMenu};
+    let mut menu = QuickMenu::new(&defaults());
+    // The window is the menu's size.
+    let Some(mut probe) = Rig::new(400.0, 600.0, true) else { return };
+    let mut size = egui::Vec2::ZERO;
+    probe.frame(vec![], |ui, _| size = menu.size(ui.ctx()));
+    for dark in [true, false] {
+        let Some(mut rig) = Rig::new(size.x, size.y, dark) else { return };
+        for events in hover(pos2(40.0, 3.0 + 28.0 + 5.0 + 28.0 + 14.0)) {
+            rig.frame(events, |ui, _| menu.ui(ui, dark));
+        }
+        rig.save(if dark { "quick-task-menu-dark.png" } else { "quick-task-menu-light.png" });
+    }
+    assert!(menu.result.is_none());
+}
+
+/// ShareX's quick task menu editor, its item editor (Add...) and its reset question.
+#[test]
+#[ignore]
+fn shots_quick_task_editor() {
+    let mut doc = crate::appsettings::AppDoc::default();
+    let mut e = crate::quicktask::QuickTaskEditor::default();
+    let Some(mut rig) = Rig::new(760.0, 640.0, true) else { return };
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, _| e.show(ui, &mut doc, true));
+    }
+    rig.save("quick-task-editor.png");
+    // Edit... on the first preset.
+    for events in click(pos2(12.0 + 8.0 + 80.0 + 6.0 + 30.0, 8.0 + 17.0)) {
+        rig.frame(events, |ui, _| e.show(ui, &mut doc, true));
+    }
+    rig.frame(vec![], |ui, _| e.show(ui, &mut doc, true));
+    rig.save("quick-task-editor-item.png");
+    rig.frame(vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }], |ui, _| e.show(ui, &mut doc, true));
+    // Reset... at the far right.
+    for events in click(pos2(760.0 - 12.0 - 8.0 - 30.0, 8.0 + 17.0)) {
+        rig.frame(events, |ui, _| e.show(ui, &mut doc, true));
+    }
+    rig.save("quick-task-editor-reset.png");
+}
+
+/// ShareX's start screen, in both themes.
+#[test]
+#[ignore]
+fn shots_start_screen() {
+    for dark in [true, false] {
+        let mut doc = crate::appsettings::AppDoc::default();
+        if !dark {
+            crate::startscreen::set_theme_choice(&mut doc, "Light");
+        }
+        let mut s = crate::startscreen::StartScreen::default();
+        let Some(mut rig) = Rig::new(crate::startscreen::WIDTH, crate::startscreen::height(), dark) else { return };
+        for _ in 0..2 {
+            rig.frame(vec![], |ui, _| s.show(ui, &mut doc, false, dark));
+        }
+        rig.save(if dark { "start-screen-dark.png" } else { "start-screen-light.png" });
+        // Nothing here writes the start-with-Windows setting; only a click asks for it.
+        assert!(s.requests.iter().all(|r| !matches!(r, crate::startscreen::StartRequest::SetAutostart(_))));
+    }
+}
+
+/// The main window's task right-click menu for a saved image with a URL, with Copy open.
+#[test]
+#[ignore]
+fn shots_task_menu() {
+    let dir = std::env::temp_dir().join(format!("lx-shot-taskmenu-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("LawyerX_001.png");
+    std::fs::write(&f, b"x").unwrap();
+    let mut e = entries().remove(0);
+    e.path = Some(f.display().to_string());
+    e.url = Some("https://i.example.com/u/LawyerX_001.png".into());
+    let items = crate::mainwin::task_menu_for_shot(&e, std::slice::from_ref(&e), false);
+    let Some(mut rig) = Rig::new(640.0, 760.0, true) else { return };
+    let mut popup = crate::menus::Popup::new(egui::Id::NULL.with("shot-task-menu"), pos2(10.0, 10.0), items);
+    // Hover Copy (the second row) to open its submenu.
+    let at = pos2(60.0, 10.0 + 3.0 + 28.0 + 14.0);
+    for events in hover(at).into_iter().chain((0..4).map(|_| vec![egui::Event::PointerMoved(at)])) {
+        rig.frame(events, |ui, _| {
+            crate::menus::show(ui.ctx(), &mut popup, true);
+        });
+    }
+    rig.save("task-menu.png");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The start screen on a short screen: the content scrolls above the footer.
+#[test]
+#[ignore]
+fn shots_start_screen_short() {
+    let mut doc = crate::appsettings::AppDoc::default();
+    let mut s = crate::startscreen::StartScreen::default();
+    let Some(mut rig) = Rig::new(crate::startscreen::WIDTH, 560.0, true) else { return };
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, _| s.show(ui, &mut doc, false, true));
+    }
+    rig.save("start-screen-short.png");
+}

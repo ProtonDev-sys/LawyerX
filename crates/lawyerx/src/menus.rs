@@ -101,6 +101,12 @@ fn panel_height(entries: &[Entry]) -> f32 {
     entries.iter().map(|e| if matches!(e, Entry::Sep) { SEP_H } else { ROW_H }).sum::<f32>() + 2.0 * PAD_X + 2.0
 }
 
+/// The size of a menu panel for these entries, for a window that holds just the menu.
+pub fn panel_size(ctx: &egui::Context, entries: &[Entry]) -> egui::Vec2 {
+    let probe = ctx.layer_painter(egui::LayerId::new(Order::Foreground, Id::NULL.with("menu-size-probe")));
+    vec2(panel_width(&probe, entries).ceil(), panel_height(entries).ceil())
+}
+
 /// An icon by name: ShareX 22.5's Modern icon in the accent colour where the pack has one,
 /// else the classic icon.
 fn menu_icon(painter: &egui::Painter, name: &'static str, rect: Rect, sx: &Sx, enabled: bool) {

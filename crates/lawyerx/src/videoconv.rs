@@ -721,8 +721,7 @@ mod run_tests {
         let clip = dir.join("clip.mp4");
         let (ok, out) = ffmpeg::run_to_end(&exe, &format!("-hide_banner -f lavfi -i testsrc=size=160x90:rate=10 -t 1 -pix_fmt yuv420p -y \"{}\"", clip.display()), std::time::Duration::from_secs(60));
         assert!(ok, "{out}");
-        let mut w = VideoConverterWin::default();
-        w.loaded = true;
+        let mut w = VideoConverterWin { loaded: true, ..Default::default() };
         w.load_input(&clip);
         w.c.codec = Codec::Gif;
         w.c.auto_open = false;

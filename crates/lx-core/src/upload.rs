@@ -20,6 +20,9 @@ use std::borrow::Cow;
 use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// Asks the user to pick one of these values ({select:} in a custom uploader).
+pub type Select<'a> = &'a (dyn Fn(&[String]) -> Option<String> + Send + Sync);
+
 /// Responses larger than this are refused: a link never needs more, and an uploader pointed
 /// at the wrong endpoint must not be able to fill memory.
 pub const MAX_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
@@ -466,7 +469,7 @@ struct Ctx<'a> {
     now: Option<Civil>,
     rng: Rng,
     json: Option<Result<serde_json::Value, String>>,
-    select: Option<&'a (dyn Fn(&[String]) -> Option<String> + Send + Sync)>,
+    select: Option<Select<'a>>,
 }
 
 fn template_error(m: impl Into<String>) -> UploadError {
@@ -1143,7 +1146,7 @@ pub fn upload_with(
     finish_with(dest, file, view, options.select.as_deref())
 }
 
-fn finish_with(dest: &Destination, file: &File, view: ResponseView, select: Option<&(dyn Fn(&[String]) -> Option<String> + Send + Sync)>) -> Result<Uploaded, UploadError> {
+fn finish_with(dest: &Destination, file: &File, view: ResponseView, select: Option<Select<'_>>) -> Result<Uploaded, UploadError> {
     let mut ctx = Ctx::new();
     ctx.select = select;
     ctx.file_name = Some(file.name);
