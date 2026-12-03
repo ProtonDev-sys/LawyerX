@@ -2,13 +2,30 @@
 
 Fast, local-first screen capture for Windows, with macOS and Linux planned behind the same core.
 
-The goal is a tool people switch to from ShareX because every step is quicker and calmer: the
-overlay is up before you have finished pressing the key, the image is on the clipboard the moment
-you release the mouse, and the interface stays out of the way.
+It looks and works like ShareX (the same menus, windows, icons and names) and is built to be faster
+at every step: the overlay is up before you have finished pressing the key, the image is on the
+clipboard the moment you release the mouse, and saving, GIFs and start-up use every core.
 
 **Status: early, Windows only.** What works today is listed in [docs/roadmap.md](docs/roadmap.md).
 Nothing here is claimed to be faster than another tool unless [docs/benchmarks.md](docs/benchmarks.md)
 has the measurement.
+
+## What it does
+
+- **Capture:** region (with window snapping and a magnifier), active window, entire screen, any
+  monitor or window, last region, scrolling capture, auto capture, screenshot delay.
+- **Record:** MP4 with the hardware encoder (system audio optional), and GIF.
+- **After capture:** copy, save (PNG, JPEG, or JPEG only when the PNG is large; ShareX naming
+  patterns), upload (ShareX `.sxcu` custom uploaders), open in the editor, pin, beautify, OCR, copy
+  the file or its path, show in Explorer.
+- **Image editor:** ShareX's tools, plus redact, find sensitive information, copy text (OCR),
+  rotate, flip, beautify.
+- **Tools:** screen colour picker, ruler, OCR, QR code scan and create, pin to screen, upload file or
+  clipboard.
+- **Find anything:** history searchable by the text inside captures, and a command palette
+  (`Alt+Shift+Space`).
+- **Windows integration:** tray menu, hotkeys for every task, Explorer right-click entries, a
+  command line.
 
 ## Principles
 
@@ -27,7 +44,7 @@ target\release\lawyerx.exe region     # ask the running app for a region capture
 ```
 
 Other commands: `window`, `fullscreen`, `record`, `gif`, `palette`, `edit`, `pin`, `show`,
-`settings`, `cancel`, `quit`.
+`settings`, `cancel`, `quit`, and `--edit-file <image>`, `--upload-file <file>`, `--pin-file <image>`.
 
 ### Command line: `lx`
 
@@ -46,15 +63,15 @@ lx monitors                                      # numbering and coordinates
 Any app command also works through it (`lx region`, `lx record`), sent to the running LawyerX.
 
 Default hotkeys: `PrintScreen` region, `Alt+PrintScreen` active window, `Ctrl+PrintScreen` all
-screens, `Shift+PrintScreen` record, `Ctrl+Shift+PrintScreen` GIF, `Alt+Shift+Space` command palette. They are set in `settings.json` (see [docs/architecture.md](docs/architecture.md) for where
-that lives).
+screens, `Shift+PrintScreen` record, `Ctrl+Shift+PrintScreen` GIF, `Alt+Shift+Space` command palette.
+Change them, or add hotkeys for any tool, in Hotkey settings.
 
 ## Documentation
 
 | File | What it holds |
 |---|---|
 | [docs/guide.md](docs/guide.md) | Every feature and key, for users |
-| [docs/handtest.md](docs/handtest.md) | The 10-minute hand test for what automation cannot reach |
+| [docs/handtest.md](docs/handtest.md) | The 15-minute hand test for what automation cannot reach |
 | [docs/architecture.md](docs/architecture.md) | Crates, threads, the hotkey path, where things live |
 | [docs/decisions.md](docs/decisions.md) | Why each significant choice was made, with the evidence |
 | [docs/benchmarks.md](docs/benchmarks.md) | Targets, method, and every measured number |
@@ -65,4 +82,11 @@ that lives).
 
 ## Licence
 
-MIT. No code is copied from ShareX, Flameshot, Greenshot, Spectacle or ksnip, which are GPL.
+MIT. No code is copied from ShareX, Flameshot, Greenshot, Spectacle or ksnip, which are GPL. The icons
+are ShareX's icon set, which is CC BY 3.0 (credited in `crates/lawyerx/res/icons/NOTICE.md` and in
+About). The PNG encoder's fixed Huffman tables come from fdeflate (MIT or Apache-2.0).
+
+## Benchmarks
+
+`.\bench\all.ps1` runs every headless benchmark and writes a dated report to `bench\results\`.
+`.\bench\compare.ps1 -Run` times LawyerX against ShareX (it takes over the screens for a few minutes).
