@@ -12,7 +12,8 @@
 use crate::theme;
 use egui::{pos2, vec2, Color32, CornerRadius, Pos2, Rect as ERect, Stroke, StrokeKind, TextureId};
 use lx_core::{Point, Rect};
-use lx_platform::{MonitorInfo, WindowInfo};
+use lx_platform::os::wins::SnapRect;
+use lx_platform::MonitorInfo;
 use std::time::{Duration, Instant};
 
 /// What the user asked the overlay for.
@@ -82,6 +83,8 @@ impl RegionAction {
 pub struct RegionOpts {
     pub quick_capture: bool,
     pub detect_windows: bool,
+    /// Controls and client areas are snapped to as well (DetectControls).
+    pub detect_controls: bool,
     /// Background dim, 0..100 %.
     pub dim_strength: f64,
     pub dim_all_except_selection: bool,
@@ -106,6 +109,7 @@ impl Default for RegionOpts {
         Self {
             quick_capture: true,
             detect_windows: true,
+            detect_controls: true,
             dim_strength: 20.0,
             dim_all_except_selection: false,
             right: RegionAction::RemoveShapeCancelCapture,
@@ -133,6 +137,7 @@ impl RegionOpts {
         Self {
             quick_capture: doc.bool(&k("QuickCapture")),
             detect_windows: doc.bool(&k("DetectWindows")),
+            detect_controls: doc.bool(&k("DetectControls")),
             dim_strength: doc.num(&k("BackgroundDimStrength")),
             dim_all_except_selection: doc.bool(&k("DimAllExceptSelection")),
             right: RegionAction::parse(doc.str(&k("RegionCaptureActionRightClick"))),
@@ -155,6 +160,7 @@ impl RegionOpts {
     pub const PATHS: &'static [&'static str] = &[
         "QuickCapture",
         "DetectWindows",
+        "DetectControls",
         "BackgroundDimStrength",
         "DimAllExceptSelection",
         "RegionCaptureActionRightClick",
@@ -226,7 +232,12 @@ const INPUT_DELAY: Duration = Duration::from_millis(500);
 pub struct Session {
     pub purpose: Purpose,
     pub monitors: Vec<MonitorInfo>,
-    pub windows: Vec<WindowInfo>,
+    /// What a click can snap to (windows, controls, client areas), in ShareX's order. None
+    /// until the background listing arrives; until then nothing is hovered.
+    snaps: Option<Vec<SnapRect>>,
+    /// The top-level window the selection was picked from; dropped when the selection changes.
+    picked_window: Option<u64>,
+    hover_window: Option<u64>,
     pub opts: RegionOpts,
     /// The overlay follows the dark theme (labels).
     pub dark: bool,
@@ -265,7 +276,9 @@ impl Session {
     pub fn new(monitors: Vec<MonitorInfo>, cursor: Point) -> Self {
         let mut s = Self {
             monitors,
-            windows: Vec::new(),
+            snaps: None,
+            picked_window: None,
+            hover_window: None,
             opts: RegionOpts::default(),
             dark: true,
             last_region: None,
@@ -318,16 +331,38 @@ impl Session {
         self.selection.filter(Self::capturable)
     }
 
-    /// The window under the pointer (the first in z-order), clipped to the desktop, else the
-    /// monitor under it (ShareX's list starts with the desktop window, which spans them).
-    fn hover_at(&self, p: Point) -> Option<Rect> {
-        let desktop = self.desktop();
-        if self.opts.detect_windows {
-            if let Some(w) = self.windows.iter().find(|w| w.rect.contains(p)) {
-                return w.rect.intersect(&desktop);
-            }
+    /// The listing of windows and controls arrived (ShareX builds it after the overlay opens).
+    pub fn set_snaps(&mut self, snaps: Vec<SnapRect>) {
+        self.snaps = Some(snaps);
+        self.update_hover();
+        self.revision += 1;
+    }
+
+    /// The first window, control or client area under the pointer, clipped to the desktop,
+    /// with its window handle when it is a top-level window. Over the bare desktop: the
+    /// monitor (LawyerX leaves the desktop window out so each monitor snaps on its own).
+    fn hover_at(&self, p: Point) -> Option<(Rect, Option<u64>)> {
+        if !self.opts.detect_windows {
+            return None;
         }
-        self.monitor_at(p).map(|m| m.rect)
+        let snaps = self.snaps.as_ref()?;
+        if let Some(s) = snaps.iter().find(|s| s.rect.contains(p)) {
+            return s.rect.intersect(&self.desktop()).map(|r| (r, s.window.then_some(s.hwnd)));
+        }
+        self.monitor_at(p).map(|m| (m.rect, None))
+    }
+
+    /// The window a capture of `rect` came from, for naming (GetWindowInfo): the window it
+    /// was picked from, else the first window holding the pointer (if inside) or the centre.
+    pub fn window_for(&self, rect: &Rect) -> Option<u64> {
+        if self.picked_window.is_some() {
+            return self.picked_window;
+        }
+        if !self.opts.detect_windows {
+            return None;
+        }
+        let p = if rect.contains(self.cursor) { self.cursor } else { Point::new(rect.x + rect.w / 2, rect.y + rect.h / 2) };
+        self.snaps.as_ref()?.iter().find(|s| s.window && s.rect.contains(p)).map(|s| s.hwnd)
     }
 
     fn update_hover(&mut self) {
@@ -338,6 +373,8 @@ impl Session {
         } else {
             None
         };
+        self.hover_window = hover.and_then(|h| h.1);
+        let hover = hover.map(|h| h.0);
         if hover != self.hover {
             self.hover = hover;
             self.revision += 1;
@@ -347,7 +384,7 @@ impl Session {
     #[cfg(test)]
     /// The thing a plain click would capture right now.
     pub fn snap_target(&self) -> Option<Rect> {
-        self.hover_at(self.cursor)
+        self.hover_at(self.cursor).map(|h| h.0)
     }
 
     /// The rectangle drawn: the selection when it has a size, else the hovered window.
@@ -381,6 +418,7 @@ impl Session {
         let r = r.and_then(|r| r.intersect(&self.desktop()));
         if r != self.selection {
             self.selection = r;
+            self.picked_window = None;
             self.revision += 1;
         }
     }
@@ -394,8 +432,11 @@ impl Session {
     /// Completes with the selection, or the hovered window when nothing is selected
     /// (TryCompleteSelection).
     fn try_complete(&mut self) {
-        if let Some(r) = self.valid_selection().or(self.hover) {
+        if let Some(r) = self.valid_selection() {
             self.complete(r);
+        } else if let Some(h) = self.hover {
+            self.picked_window = self.hover_window;
+            self.complete(h);
         }
     }
 
@@ -500,6 +541,7 @@ impl Session {
         match self.hover {
             Some(h) => {
                 self.set_selection(Some(h));
+                self.picked_window = self.hover_window;
                 self.interaction = Interaction::PendingHover;
             }
             None => {
@@ -1188,8 +1230,15 @@ mod tests {
         vec![m("L", -2560), m("C", 0), m("R", 2560)]
     }
 
-    fn window(x: i32, y: i32, w: i32, h: i32) -> WindowInfo {
-        WindowInfo { id: 1, rect: Rect::new(x, y, w, h), title: String::new(), app: String::new(), pid: 0 }
+    fn window(x: i32, y: i32, w: i32, h: i32) -> SnapRect {
+        SnapRect { rect: Rect::new(x, y, w, h), hwnd: 1, window: true }
+    }
+
+    /// A session whose window listing has arrived.
+    fn session(cursor: Point, snaps: Vec<SnapRect>) -> Session {
+        let mut s = Session::new(monitors(), cursor);
+        s.set_snaps(snaps);
+        s
     }
 
     fn at(s: &mut Session, x: i32, y: i32) {
@@ -1198,8 +1247,7 @@ mod tests {
 
     #[test]
     fn click_without_drag_captures_window_under_cursor() {
-        let mut s = Session::new(monitors(), Point::new(500, 500));
-        s.windows = vec![window(100, 100, 800, 600), window(0, 0, 2560, 1440)];
+        let mut s = session(Point::new(500, 500), vec![window(100, 100, 800, 600), window(0, 0, 2560, 1440)]);
         at(&mut s, 500, 500);
         s.press(false);
         at(&mut s, 502, 501); // jitter below ShareX's 4 px
@@ -1209,7 +1257,7 @@ mod tests {
 
     #[test]
     fn click_on_empty_desktop_captures_the_monitor() {
-        let mut s = Session::new(monitors(), Point::new(-100, 50));
+        let mut s = session(Point::new(-100, 50), vec![]);
         s.press(false);
         s.release();
         assert_eq!(s.outcome, Some(Outcome::Region(Rect::new(-2560, 0, 2560, 1440))));
@@ -1217,7 +1265,7 @@ mod tests {
 
     #[test]
     fn drag_spans_monitors_and_is_pixel_inclusive() {
-        let mut s = Session::new(monitors(), Point::new(-10, 10));
+        let mut s = session(Point::new(-10, 10), vec![]);
         s.press(false);
         at(&mut s, 9, 29);
         s.release();
@@ -1226,7 +1274,7 @@ mod tests {
 
     #[test]
     fn drag_is_clipped_to_the_desktop() {
-        let mut s = Session::new(monitors(), Point::new(10, 10));
+        let mut s = session(Point::new(10, 10), vec![]);
         s.press(false);
         at(&mut s, 100, 5000);
         s.release();
@@ -1237,8 +1285,7 @@ mod tests {
     fn a_drag_smaller_than_five_pixels_captures_what_was_hovered() {
         // As ShareX: hover is not recomputed during a drag, so a tiny drag that started on a
         // window takes that window.
-        let mut s = Session::new(monitors(), Point::new(150, 150));
-        s.windows = vec![window(100, 100, 800, 600)];
+        let mut s = session(Point::new(150, 150), vec![window(100, 100, 800, 600)]);
         at(&mut s, 150, 150);
         s.press(false);
         at(&mut s, 156, 152);
@@ -1248,7 +1295,7 @@ mod tests {
 
     #[test]
     fn shift_draws_a_square_and_ctrl_moves_the_area() {
-        let mut s = Session::new(monitors(), Point::new(100, 100));
+        let mut s = session(Point::new(100, 100), vec![]);
         s.press(false);
         s.set_cursor(Point::new(160, 120), false, true);
         assert_eq!(s.selection, Some(Rect::new(100, 100, 61, 61)));
@@ -1262,7 +1309,7 @@ mod tests {
 
     #[test]
     fn without_quick_capture_the_area_can_be_moved_resized_and_completed() {
-        let mut s = Session::new(monitors(), Point::new(100, 100));
+        let mut s = session(Point::new(100, 100), vec![]);
         s.opts.quick_capture = false;
         s.press(false);
         at(&mut s, 199, 199);
@@ -1287,14 +1334,14 @@ mod tests {
 
     #[test]
     fn mouse_actions_follow_the_options() {
-        let mut s = Session::new(monitors(), Point::new(-100, 50));
+        let mut s = session(Point::new(-100, 50), vec![]);
         s.run(s.opts.x1);
         assert_eq!(s.outcome, Some(Outcome::Region(Rect::new(-2560, 0, 7680, 1440))), "Mouse 4: fullscreen");
-        let mut s = Session::new(monitors(), Point::new(3000, 50));
+        let mut s = session(Point::new(3000, 50), vec![]);
         s.run(s.opts.x2);
         assert_eq!(s.outcome, Some(Outcome::Region(Rect::new(2560, 0, 2560, 1440))), "Mouse 5: active monitor");
         // Right click with nothing selected cancels; while drawing it only drops the area.
-        let mut s = Session::new(monitors(), Point::new(10, 10));
+        let mut s = session(Point::new(10, 10), vec![]);
         s.press(false);
         at(&mut s, 100, 100);
         s.right_press();
@@ -1306,13 +1353,13 @@ mod tests {
 
     #[test]
     fn the_wheel_resizes_or_zooms_the_magnifier_as_sharex() {
-        let mut s = Session::new(monitors(), Point::new(10, 10));
+        let mut s = session(Point::new(10, 10), vec![]);
         s.wheel(true, false, 1.0);
         assert_eq!((s.opts.magnifier_size, s.opts.magnifier_count), (170, 17), "resize keeps the 10 px cells");
         s.wheel(true, true, 1.0);
         assert_eq!((s.opts.magnifier_size, s.opts.magnifier_count), (170, 15), "Ctrl zooms");
         assert!(s.opts_changed);
-        let mut s = Session::new(monitors(), Point::new(10, 10));
+        let mut s = session(Point::new(10, 10), vec![]);
         s.opts.magnifier_size = 50;
         s.opts.magnifier_count = 5;
         s.wheel(false, false, 1.0);
@@ -1337,9 +1384,36 @@ mod tests {
     }
 
     #[test]
+    fn controls_win_over_their_window_and_naming_follows_the_pick() {
+        let control = SnapRect { rect: Rect::new(120, 150, 200, 30), hwnd: 2, window: false };
+        let mut s = session(Point::new(130, 160), vec![control, window(100, 100, 800, 600)]);
+        assert_eq!(s.snap_target(), Some(control.rect));
+        // A picked control names the capture after the window holding the pointer.
+        s.press(false);
+        s.release();
+        assert_eq!(s.outcome, Some(Outcome::Region(control.rect)));
+        assert_eq!(s.window_for(&control.rect), Some(1));
+        // A picked window is that window even if another lies on top at the centre.
+        let mut s = session(Point::new(105, 105), vec![SnapRect { rect: Rect::new(400, 300, 50, 50), hwnd: 7, window: true }, window(100, 100, 800, 600)]);
+        s.press(false);
+        s.release();
+        assert_eq!(s.window_for(&Rect::new(100, 100, 800, 600)), Some(1));
+    }
+
+    #[test]
+    fn nothing_is_hovered_until_the_listing_arrives() {
+        let mut s = Session::new(monitors(), Point::new(500, 500));
+        assert_eq!(s.active(), None);
+        s.set_snaps(vec![window(100, 100, 800, 600)]);
+        assert_eq!(s.active(), Some(Rect::new(100, 100, 800, 600)));
+        // Window detection off: no hover at all, as ShareX.
+        s.set_opts(RegionOpts { detect_windows: false, ..Default::default() }, 1.0);
+        assert_eq!(s.active(), None);
+    }
+
+    #[test]
     fn window_partly_off_screen_is_clipped() {
-        let mut s = Session::new(monitors(), Point::new(2600, 1400));
-        s.windows = vec![window(2500, 1300, 4000, 400)];
+        let s = session(Point::new(2600, 1400), vec![window(2500, 1300, 4000, 400)]);
         assert_eq!(s.snap_target(), Some(Rect::new(2500, 1300, 2620, 140)));
     }
 

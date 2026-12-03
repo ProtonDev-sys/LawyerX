@@ -89,6 +89,178 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     true.into()
 }
 
+/// One thing region capture can snap to: a window, one of its controls, or its client area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SnapRect {
+    pub rect: Rect,
+    pub hwnd: u64,
+    /// A top-level window (not a control or a client area).
+    pub window: bool,
+}
+
+struct SnapCtx {
+    out: Vec<SnapRect>,
+    parents: std::collections::HashSet<isize>,
+    ignore: Vec<isize>,
+    children: bool,
+    deadline: std::time::Instant,
+}
+
+struct ChildCtx<'a> {
+    ctx: &'a mut SnapCtx,
+    clip: Rect,
+}
+
+fn window_rect(hwnd: HWND) -> Option<Rect> {
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut r) }.ok()?;
+    Some(Rect::from_ltrb(r.left, r.top, r.right, r.bottom))
+}
+
+/// ShareX's WindowsRectangleList.CheckHandle. Returns false to stop (time is up).
+unsafe fn check_handle(ctx: &mut SnapCtx, hwnd: HWND, clip: Option<Rect>) -> bool {
+    if std::time::Instant::now() >= ctx.deadline {
+        return false;
+    }
+    if ctx.ignore.contains(&(hwnd.0 as isize)) || !IsWindowVisible(hwnd).as_bool() {
+        return true;
+    }
+    let top = clip.is_none();
+    if top {
+        if IsIconic(hwnd).as_bool() {
+            return true;
+        }
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4);
+        if cloaked != 0 {
+            return true;
+        }
+        let mut class = [0u16; 64];
+        let n = GetClassNameW(hwnd, &mut class) as usize;
+        let class = String::from_utf16_lossy(&class[..n]);
+        // ShareX ignores NVIDIA's overlay. LawyerX also leaves out the desktop (monitor
+        // snapping covers it, per monitor rather than across all of them).
+        if class.eq_ignore_ascii_case("CEF-OSC-WIDGET") || class == "Progman" || class == "WorkerW" {
+            return true;
+        }
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_NOACTIVATE.0 != 0 {
+            return true;
+        }
+        // Click-through overlays (GPU overlays, screen dimmers) would swallow every snap,
+        // and windows hidden from capture are not in the frozen image.
+        if ex & WS_EX_TRANSPARENT.0 != 0 {
+            return true;
+        }
+        let mut affinity = 0u32;
+        if GetWindowDisplayAffinity(hwnd, &mut affinity).is_ok() && affinity != 0 {
+            return true;
+        }
+    }
+    let rect = match clip {
+        None => frame_bounds(hwnd),
+        Some(c) => window_rect(hwnd).and_then(|r| r.intersect(&c)),
+    };
+    let Some(rect) = rect.filter(|r| !r.is_empty()) else { return true };
+    if ctx.children && ctx.parents.insert(hwnd.0 as isize) {
+        unsafe extern "system" fn child_proc(h: HWND, lparam: LPARAM) -> BOOL {
+            let c = &mut *(lparam.0 as *mut ChildCtx);
+            check_handle(c.ctx, h, Some(c.clip)).into()
+        }
+        let mut child = ChildCtx { ctx: &mut *ctx, clip: rect };
+        let _ = EnumChildWindows(Some(hwnd), Some(child_proc), LPARAM(&mut child as *mut _ as isize));
+    }
+    if top {
+        let mut cr = RECT::default();
+        let mut origin = windows::Win32::Foundation::POINT::default();
+        if GetClientRect(hwnd, &mut cr).is_ok() && windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut origin).as_bool() {
+            let client = Rect::new(origin.x, origin.y, cr.right - cr.left, cr.bottom - cr.top);
+            if !client.is_empty() && !same_as_window(&client, &rect) {
+                ctx.out.push(SnapRect { rect: client, hwnd: hwnd.0 as usize as u64, window: false });
+            }
+        }
+    }
+    ctx.out.push(SnapRect { rect, hwnd: hwnd.0 as usize as u64, window: top });
+    true
+}
+
+/// A client area that covers its window but for a thin border is not offered separately
+/// (ShareX's IsSameAsWindowRectangle, 8 px).
+fn same_as_window(client: &Rect, window: &Rect) -> bool {
+    const T: i32 = 8;
+    client.intersect(window).is_some_and(|v| v.x - window.x <= T && v.y - window.y <= T && window.right() - v.right() <= T && window.bottom() - v.bottom() <= T)
+}
+
+/// Drops controls and client areas that an earlier entry already covers (ShareX's filter).
+fn filter_snaps(raw: Vec<SnapRect>) -> Vec<SnapRect> {
+    let mut out: Vec<SnapRect> = Vec::with_capacity(raw.len());
+    for s in raw {
+        if s.window || !out.iter().any(|o| o.rect.contains_rect(&s.rect)) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// Everything region capture can snap to, in ShareX's order: per window (topmost first) its
+/// controls (innermost first), then its client area, then the window itself. `ignore`
+/// holds windows to leave out (the overlay's own). Stops at `timeout`, keeping what it has.
+pub fn snap_rects(children: bool, ignore: &[isize], timeout: std::time::Duration) -> Vec<SnapRect> {
+    let mut ctx = SnapCtx { out: Vec::with_capacity(256), parents: Default::default(), ignore: ignore.to_vec(), children, deadline: std::time::Instant::now() + timeout };
+    unsafe extern "system" fn top_proc(h: HWND, lparam: LPARAM) -> BOOL {
+        let c = &mut *(lparam.0 as *mut SnapCtx);
+        check_handle(c, h, None).into()
+    }
+    unsafe {
+        let _ = EnumWindows(Some(top_proc), LPARAM(&mut ctx as *mut _ as isize));
+    }
+    filter_snaps(ctx.out)
+}
+
+/// A window's title and program, for naming a capture.
+pub fn window_info(id: u64) -> Option<WindowInfo> {
+    let hwnd = HWND(id as usize as *mut _);
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return None;
+        }
+        let rect = frame_bounds(hwnd)?;
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let mut title = [0u16; 256];
+        let n = GetWindowTextW(hwnd, &mut title) as usize;
+        Some(WindowInfo { id, rect, title: String::from_utf16_lossy(&title[..n]), app: process_name(pid), pid })
+    }
+}
+
+#[cfg(test)]
+mod snap_tests {
+    use super::*;
+
+    #[test]
+    fn covered_controls_are_dropped_but_windows_kept() {
+        let s = |x, y, w, h, window| SnapRect { rect: Rect::new(x, y, w, h), hwnd: 0, window };
+        let raw = vec![s(10, 10, 50, 50, false), s(10, 10, 50, 50, false), s(0, 0, 100, 100, false), s(0, 0, 100, 100, true), s(20, 20, 10, 10, false), s(20, 20, 10, 10, true)];
+        let out = filter_snaps(raw);
+        assert_eq!(out, vec![s(10, 10, 50, 50, false), s(0, 0, 100, 100, false), s(0, 0, 100, 100, true), s(20, 20, 10, 10, true)]);
+    }
+
+    #[test]
+    fn a_client_area_inside_a_thin_border_is_the_window() {
+        let w = Rect::new(0, 0, 800, 600);
+        assert!(same_as_window(&Rect::new(1, 1, 798, 598), &w));
+        assert!(!same_as_window(&Rect::new(1, 31, 798, 568), &w), "a real title bar");
+    }
+
+    #[test]
+    fn listing_is_quick_and_well_formed() {
+        let t = std::time::Instant::now();
+        let all = snap_rects(true, &[], std::time::Duration::from_secs(5));
+        eprintln!("{} snap rects in {:.2} ms", all.len(), t.elapsed().as_secs_f64() * 1000.0);
+        assert!(all.iter().all(|s| !s.rect.is_empty()));
+    }
+}
+
 /// Whether a process with this executable name (say "ShareX.exe", any case) is running.
 pub fn process_running(exe: &str) -> bool {
     use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};

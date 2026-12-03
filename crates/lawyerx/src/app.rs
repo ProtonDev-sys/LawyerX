@@ -53,6 +53,8 @@ pub enum UserEvent {
     Repaint(WindowId, Duration),
     /// Something queued work that needs the event loop (creating a window).
     Wake,
+    /// The windows and controls region capture can snap to, for the overlay with this serial.
+    Snaps(u64, Vec<wins::SnapRect>),
     /// A background service finished something.
     Service(Reply),
     /// The tray icon was clicked (true: double-clicked).
@@ -214,6 +216,8 @@ struct ActiveOverlay {
     frames: Vec<(usize, Frame)>,
     t_hotkey: Instant,
     seen_revision: u64,
+    /// Matches the window listing made for this overlay.
+    serial: u64,
     /// The pointer when the hotkey was pressed, if screenshots show it.
     cursor: Option<wins::CursorShot>,
     /// Frame statistics for the log: frames drawn, total and slowest draw-and-present time.
@@ -232,6 +236,8 @@ pub struct App {
     fonts: Option<theme::Fonts>,
     wins: HashMap<WindowId, Win>,
     overlay: Option<ActiveOverlay>,
+    /// Counts region captures, so a late window listing never reaches a newer overlay.
+    overlay_serial: u64,
     editors: HashMap<u64, Editor>,
     next_editor: u64,
     /// The most recent capture, kept so it can be edited or re-sent.
@@ -461,6 +467,7 @@ impl App {
             fonts: None,
             wins: HashMap::new(),
             overlay: None,
+            overlay_serial: 0,
             editors: HashMap::new(),
             next_editor: 1,
             last_capture: None,
@@ -1370,17 +1377,30 @@ impl App {
         // A dock or external GPU plugged in since startup brings a new device.
         self.sync_painters();
         let ids: Vec<Option<WindowId>> = monitors.iter().zip(&device_of).map(|(m, d)| self.ensure_overlay_window(el, m, *d)).collect();
+        // ShareX lists the windows and controls on a background thread once the overlay is
+        // up; here it runs while the frames are still on their way.
+        let opts = if purpose == Purpose::Pin { crate::overlay::RegionOpts::default() } else { self.capture_view().region };
+        self.overlay_serial += 1;
+        let serial = self.overlay_serial;
+        if opts.detect_windows && !matches!(purpose, Purpose::ColorPicker | Purpose::Ruler) {
+            let ignore: Vec<isize> = ids.iter().flatten().filter_map(|id| self.wins.get(id)).map(|w| hwnd_of(&w.window).0 as isize).collect();
+            let (children, proxy) = (opts.detect_controls, self.proxy.clone());
+            let _ = std::thread::Builder::new().name("snap-list".into()).spawn(move || {
+                let t = Instant::now();
+                let snaps = wins::snap_rects(children, &ignore, Duration::from_secs(5));
+                log::info!("{} windows and controls listed in {:.2} ms", snaps.len(), ms(t.elapsed()));
+                let _ = proxy.send_event(UserEvent::Snaps(serial, snaps));
+            });
+        }
         let mut session = Session::new(monitors.clone(), cursor);
         session.purpose = purpose;
-        session.windows = wins::list_windows();
         session.dark = self.dark;
         session.last_region = self.last_region;
-        // ShareX's region capture options: the capture's task settings; Pin to screen uses
-        // the defaults (as ShareX's PinToScreenFromScreen does).
-        let opts = if purpose == Purpose::Pin { crate::overlay::RegionOpts::default() } else { self.capture_view().region };
+        // ShareX's region capture options (above): the capture's task settings; Pin to screen
+        // uses the defaults (as ShareX's PinToScreenFromScreen does).
         let scale = monitors.iter().find(|m| m.rect.contains(cursor)).map(|m| m.scale).unwrap_or(1.0);
         session.set_opts(opts, scale);
-        self.overlay = Some(ActiveOverlay { session, frames: Vec::new(), t_hotkey: t0, seen_revision: 0, cursor: cursor_shot, frames_drawn: 0, draw_total: Duration::ZERO, draw_max: Duration::ZERO });
+        self.overlay = Some(ActiveOverlay { session, frames: Vec::new(), t_hotkey: t0, seen_revision: 0, serial, cursor: cursor_shot, frames_drawn: 0, draw_total: Duration::ZERO, draw_max: Duration::ZERO });
         let t_prep = t0.elapsed();
 
         let no_focus = std::env::var_os("LAWYERX_TEST_NOFOCUS").is_some();
@@ -1497,15 +1517,13 @@ impl App {
                             if let Some(c) = &ov.cursor {
                                 wins::draw_cursor(&mut bitmap, rect.x, rect.y, c);
                             }
-                            // The window for naming (RegionCaptureWindow.GetWindowInfo): the first in
-                            // z-order holding the pointer if it is in the area, else the area's centre.
-                            let p = if rect.contains(ov.session.cursor) { ov.session.cursor } else { lx_core::Point::new(rect.x + rect.w / 2, rect.y + rect.h / 2) };
-                            let source = ov.session.windows.iter().find(|w| w.rect.contains(p));
+                            // The window for naming (RegionCaptureWindow.GetWindowInfo).
+                            let source = ov.session.window_for(rect).and_then(wins::window_info);
                             capture = Some(Capture {
                                 bitmap: Arc::new(bitmap),
                                 rect: *rect,
-                                app: source.map(|w| w.app.clone()).unwrap_or_default(),
-                                title: source.map(|w| w.title.clone()).unwrap_or_default(),
+                                app: source.as_ref().map(|w| w.app.clone()).unwrap_or_default(),
+                                title: source.map(|w| w.title).unwrap_or_default(),
                             });
                         }
                         Err(e) => log::error!("reading the selected region failed: {e}"),
@@ -3629,6 +3647,14 @@ impl ApplicationHandler<UserEvent> for App {
                         win.window.request_redraw();
                     } else if let Some(at) = Instant::now().checked_add(delay) {
                         win.repaint_at = Some(win.repaint_at.map_or(at, |t| t.min(at)));
+                    }
+                }
+            }
+            UserEvent::Snaps(serial, snaps) => {
+                if let Some(ov) = self.overlay.as_mut().filter(|ov| ov.serial == serial) {
+                    ov.session.set_snaps(snaps);
+                    for w in self.wins.values().filter(|w| matches!(w.kind, WinKind::Overlay(_))) {
+                        w.window.request_redraw();
                     }
                 }
             }

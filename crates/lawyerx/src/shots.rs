@@ -332,7 +332,7 @@ fn shots_overlay() {
     for (name, purpose, drag) in [("overlay-hover.png", Purpose::Screenshot, false), ("overlay-drag.png", Purpose::Screenshot, true), ("overlay-colour.png", Purpose::ColorPicker, false), ("overlay-ruler.png", Purpose::Ruler, true)] {
         let mut s = Session::new(ms.clone(), Point::new(420, 300));
         s.purpose = purpose;
-        s.windows = vec![lx_platform::WindowInfo { id: 1, rect: Rect::new(160, 120, 700, 460), title: "Window".into(), app: String::new(), pid: 0 }];
+        s.set_snaps(vec![lx_platform::os::wins::SnapRect { rect: Rect::new(160, 120, 700, 460), hwnd: 1, window: true }]);
         s.pixel = Some((Point::new(420, 300), desktop.pixel(420, 300)));
         let m = ms[0].clone();
         let mut fx = overlay::Effects::default();
@@ -358,7 +358,7 @@ fn shots_overlay() {
     // Quick capture off: the area stays, with its resize nodes; a square magnifier and the
     // screen crosshair.
     let mut s = Session::new(ms.clone(), Point::new(300, 200));
-    s.windows = vec![];
+    s.set_snaps(vec![]);
     let mut o = overlay::RegionOpts { quick_capture: false, square_magnifier: true, screen_crosshair: true, ..Default::default() };
     o.custom_info = Some("X: $x, Y: $y$nR: $r, G: $g, B: $b$nHex: $hex".into());
     s.set_opts(o, 1.0);
