@@ -43,18 +43,119 @@ pub enum Shape {
     Redact { a: Pt, b: Pt },
 }
 
+/// ShareX's border styles (BorderStyleDashHelper): dash lengths in stroke widths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Dash {
+    #[default]
+    Solid,
+    Dash,
+    Dot,
+    DashDot,
+    DashDotDot,
+}
+
+impl Dash {
+    /// On, off, on, off... lengths in stroke widths; empty for solid.
+    pub fn pattern(self) -> &'static [f32] {
+        match self {
+            Dash::Solid => &[],
+            Dash::Dash => &[3.0, 1.0],
+            Dash::Dot => &[1.0, 1.0],
+            Dash::DashDot => &[3.0, 1.0, 1.0, 1.0],
+            Dash::DashDotDot => &[3.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        }
+    }
+
+    pub const ALL: [Dash; 5] = [Dash::Solid, Dash::Dash, Dash::Dot, Dash::DashDot, Dash::DashDotDot];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Dash::Solid => "Solid",
+            Dash::Dash => "Dash",
+            Dash::Dot => "Dot",
+            Dash::DashDot => "DashDot",
+            Dash::DashDotDot => "DashDotDot",
+        }
+    }
+}
+
+/// ShareX's arrow styles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ArrowHead {
+    #[default]
+    Classic,
+    Double,
+    Modern,
+    Basic,
+    Line,
+}
+
+impl ArrowHead {
+    pub const ALL: [ArrowHead; 5] = [ArrowHead::Classic, ArrowHead::Double, ArrowHead::Modern, ArrowHead::Basic, ArrowHead::Line];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ArrowHead::Classic => "Classic",
+            ArrowHead::Double => "Double",
+            ArrowHead::Modern => "Modern",
+            ArrowHead::Basic => "Basic",
+            ArrowHead::Line => "Line",
+        }
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// How an annotation looks (ShareX's annotation fields; colours are RGBA).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Style {
+    /// The border (stroke) colour.
     pub rgb: [u8; 3],
-    /// Stroke width in image pixels.
+    /// Stroke width (ShareX's thickness) in image pixels.
     pub width: f32,
-    /// Text height in image pixels.
+    /// Font size in image pixels.
     pub size: f32,
+    /// Fill colour; alpha 0 is no fill. A highlight's colour.
+    #[serde(default)]
+    pub fill: [u8; 4],
+    /// Text colour (text, steps).
+    #[serde(default = "white_text")]
+    pub text: [u8; 4],
+    /// The border colour's alpha (0 hides the border).
+    #[serde(default = "opaque")]
+    pub alpha: u8,
+    #[serde(default)]
+    pub radius: f32,
+    #[serde(default)]
+    pub dash: Dash,
+    #[serde(default)]
+    pub arrow: ArrowHead,
+    #[serde(default = "yes")]
+    pub rounded: bool,
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
+    #[serde(default)]
+    pub shadow: bool,
+    #[serde(default)]
+    pub freehand_arrow: bool,
+}
+
+fn white_text() -> [u8; 4] {
+    [0xFA, 0xFA, 0xFA, 0xFF]
+}
+
+fn opaque() -> u8 {
+    255
 }
 
 impl Default for Style {
+    /// ShareX's rectangle defaults: border #F23C3C, thickness 4, corner radius 4.
     fn default() -> Self {
-        Self { rgb: [0xE5, 0x35, 0x35], width: 4.0, size: 22.0 }
+        Self { rgb: [0xF2, 0x3C, 0x3C], width: 4.0, size: 48.0, fill: [0, 0, 0, 0], text: white_text(), alpha: 255, radius: 4.0, dash: Dash::Solid, arrow: ArrowHead::Classic, rounded: true, bold: true, italic: false, shadow: false, freehand_arrow: false }
     }
 }
 
@@ -82,9 +183,84 @@ fn seg_dist(p: Pt, a: Pt, b: Pt) -> f32 {
     p.dist(Pt::new(a.x + t * dx, a.y + t * dy))
 }
 
-/// Radius of a step marker for a given text size.
+/// Radius of a step marker (NumberAnnotation): at least 12 and 0.7 x the font size, and
+/// big enough for its label, measured at 0.6 x the font size (`label` = its width and height).
 pub fn step_radius(size: f32) -> f32 {
-    (size * 0.72).max(9.0)
+    step_radius_for(size, (0.0, 0.0))
+}
+
+pub fn step_radius_for(size: f32, label: (f32, f32)) -> f32 {
+    (12.0f32).max(0.7 * size).max(label.0.max(label.1) / 2.0 + (6.0f32).max(0.35 * size))
+}
+
+/// A step's label for its number (StepType Numeric).
+pub fn step_label(n: u32) -> String {
+    n.to_string()
+}
+
+/// ShareX's arrow head geometry (ArrowAnnotation): head size `hs` = thickness x k. Returns
+/// the shaft (when drawn as a line), the filled head polygons, and an open "V" for Line.
+pub struct ArrowShape {
+    pub shaft: Option<(Pt, Pt)>,
+    pub filled: Vec<Vec<Pt>>,
+    pub open: Option<[Pt; 3]>,
+}
+
+pub fn arrow_shape(from: Pt, to: Pt, width: f32, style: ArrowHead) -> ArrowShape {
+    let (dx, dy) = (to.x - from.x, to.y - from.y);
+    let len = (dx * dx + dy * dy).sqrt();
+    if len < 0.01 {
+        // Zero length: a dot of radius 2 at the start.
+        let c: Vec<Pt> = (0..12).map(|k| { let a = k as f32 / 12.0 * std::f32::consts::TAU; Pt::new(from.x + 2.0 * a.cos(), from.y + 2.0 * a.sin()) }).collect();
+        return ArrowShape { shaft: None, filled: vec![c], open: None };
+    }
+    let k = match style {
+        ArrowHead::Classic | ArrowHead::Double => 2.0,
+        ArrowHead::Modern => 3.0,
+        ArrowHead::Basic | ArrowHead::Line => 1.75,
+    };
+    let hs = width * k;
+    let head = |tip: Pt, ux: f32, uy: f32| -> Vec<Pt> {
+        // Classic: tip, L = B + p*hs, a curve with control tip - 2*hs*u, R = B - p*hs.
+        let (px, py) = (-uy, ux);
+        let b = Pt::new(tip.x - 3.0 * hs * ux, tip.y - 3.0 * hs * uy);
+        let l = Pt::new(b.x + px * hs, b.y + py * hs);
+        let r = Pt::new(b.x - px * hs, b.y - py * hs);
+        let c = Pt::new(tip.x - 2.0 * hs * ux, tip.y - 2.0 * hs * uy);
+        let mut out = vec![tip, l];
+        // The concave back: a quadratic curve from L through the control to R.
+        for i in 1..8 {
+            let t = i as f32 / 8.0;
+            let (u, v, w) = ((1.0 - t) * (1.0 - t), 2.0 * (1.0 - t) * t, t * t);
+            out.push(Pt::new(u * l.x + v * c.x + w * r.x, u * l.y + v * c.y + w * r.y));
+        }
+        out.push(r);
+        out
+    };
+    let (ux, uy) = (dx / len, dy / len);
+    match style {
+        ArrowHead::Classic => ArrowShape { shaft: Some((from, to)), filled: vec![head(to, ux, uy)], open: None },
+        ArrowHead::Double => ArrowShape { shaft: Some((from, to)), filled: vec![head(to, ux, uy), head(from, -ux, -uy)], open: None },
+        ArrowHead::Basic => {
+            let (px, py) = (-uy, ux);
+            let b = Pt::new(to.x - 3.0 * hs * ux, to.y - 3.0 * hs * uy);
+            ArrowShape { shaft: Some((from, to)), filled: vec![vec![to, Pt::new(b.x + px * hs, b.y + py * hs), Pt::new(b.x - px * hs, b.y - py * hs)]], open: None }
+        }
+        ArrowHead::Line => {
+            let (px, py) = (-uy, ux);
+            let b = Pt::new(to.x - 3.0 * hs * ux, to.y - 3.0 * hs * uy);
+            ArrowShape { shaft: Some((from, to)), filled: Vec::new(), open: Some([Pt::new(b.x + px * hs, b.y + py * hs), to, Pt::new(b.x - px * hs, b.y - py * hs)]) }
+        }
+        ArrowHead::Modern => {
+            // One tapering polygon: start, S+, W+, tip, W-, S-.
+            let (px, py) = (-uy, ux);
+            let b = Pt::new(to.x - 2.5 * hs * ux, to.y - 2.5 * hs * uy);
+            let wing = 1.5 * hs * (std::f32::consts::PI / 5.14).tan();
+            let shaft = 0.375 * hs;
+            let at = |o: f32| Pt::new(b.x + px * o, b.y + py * o);
+            ArrowShape { shaft: None, filled: vec![vec![from, at(shaft), at(wing), to, at(-wing), at(-shaft)]], open: None }
+        }
+    }
 }
 
 impl Shape {
@@ -165,7 +341,9 @@ impl Item {
                     let longest = text.lines().map(|l| l.chars().count()).max().unwrap_or(1).max(1) as f32;
                     (longest * self.style.size * 0.55, lines * self.style.size * 1.3)
                 });
-                (*at, Pt::new(at.x + w, at.y + h))
+                // OutlinedTextControl's padding of 8 + thickness on each side.
+                let pad = 2.0 * (8.0 + self.style.width);
+                (*at, Pt::new(at.x + w + pad, at.y + h + pad))
             }
             Shape::Step { at, .. } => {
                 let r = step_radius(self.style.size);

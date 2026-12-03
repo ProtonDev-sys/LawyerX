@@ -275,65 +275,256 @@ fn text_font(size_points: f32) -> egui::FontId {
 fn text_size(painter: &egui::Painter, item: &Item) -> Option<(f32, f32)> {
     let Shape::Text { text, .. } = &item.shape else { return None };
     // Measure at a fixed scale so the answer does not depend on the current zoom.
-    let g = painter.layout_no_wrap(text.clone(), text_font(item.style.size), Color32::WHITE);
+    let g = painter.layout_no_wrap(text.clone(), text_font_of(&item.style, 1.0), Color32::WHITE);
     Some((g.size().x, g.size().y))
 }
 
+/// The stroke colour of a style (its border colour and alpha).
+fn border(st: &Style) -> Color32 {
+    Color32::from_rgba_unmultiplied(st.rgb[0], st.rgb[1], st.rgb[2], st.alpha)
+}
+
+fn rgba(c: [u8; 4]) -> Color32 {
+    Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])
+}
+
+/// Strokes a polyline with ShareX's border style: solid, or dashes measured in stroke widths.
+fn stroke_path(painter: &egui::Painter, pts: &[Pos2], closed: bool, stroke: Stroke, dash: annotate::Dash, round_caps: bool) {
+    if pts.len() < 2 || stroke.color.a() == 0 {
+        return;
+    }
+    let pattern = dash.pattern();
+    if pattern.is_empty() {
+        let mut v = pts.to_vec();
+        if closed {
+            painter.add(EShape::closed_line(v, stroke));
+        } else {
+            if round_caps {
+                painter.circle_filled(pts[0], stroke.width / 2.0, stroke.color);
+                painter.circle_filled(*pts.last().unwrap(), stroke.width / 2.0, stroke.color);
+            }
+            if v.len() == 2 {
+                painter.line_segment([v[0], v[1]], stroke);
+            } else {
+                v.dedup_by(|a, b| a.distance(*b) < 0.01);
+                painter.add(EShape::line(v, stroke));
+            }
+        }
+        return;
+    }
+    let unit = stroke.width.max(1.0);
+    let mut all = pts.to_vec();
+    if closed {
+        all.push(pts[0]);
+    }
+    let (mut k, mut left, mut on) = (0usize, pattern[0] * unit, true);
+    let mut current: Vec<Pos2> = vec![all[0]];
+    for w in all.windows(2) {
+        let (mut a, b) = (w[0], w[1]);
+        let mut seg = a.distance(b);
+        while seg > 0.0 {
+            let step = left.min(seg);
+            let t = step / seg;
+            let p = a + (b - a) * t;
+            if on {
+                current.push(p);
+            }
+            seg -= step;
+            left -= step;
+            a = p;
+            if left <= 1e-4 {
+                if on && current.len() >= 2 {
+                    painter.add(EShape::line(std::mem::take(&mut current), stroke));
+                }
+                current.clear();
+                k = (k + 1) % pattern.len();
+                on = !on;
+                left = pattern[k] * unit;
+                if on {
+                    current.push(a);
+                }
+            }
+        }
+    }
+    if on && current.len() >= 2 {
+        painter.add(EShape::line(current, stroke));
+    }
+}
+
+/// Fills a polygon that every point can see from its first point (arrow heads).
+fn fill_fan(painter: &egui::Painter, pts: &[Pos2], color: Color32) {
+    if pts.len() < 3 || color.a() == 0 {
+        return;
+    }
+    let mut mesh = egui::Mesh::default();
+    for p in pts {
+        mesh.colored_vertex(*p, color);
+    }
+    for i in 1..pts.len() as u32 - 1 {
+        mesh.add_triangle(0, i, i + 1);
+    }
+    painter.add(EShape::mesh(mesh));
+}
+
+/// The outline of a rounded rectangle as points (for dashes).
+fn rounded_rect_points(r: ERect, radius: f32) -> Vec<Pos2> {
+    let rad = radius.min(r.width() / 2.0).min(r.height() / 2.0).max(0.0);
+    if rad < 0.5 {
+        return vec![r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
+    }
+    let mut out = Vec::with_capacity(40);
+    for (c, start) in [(pos2(r.max.x - rad, r.min.y + rad), -90.0f32), (pos2(r.max.x - rad, r.max.y - rad), 0.0), (pos2(r.min.x + rad, r.max.y - rad), 90.0), (pos2(r.min.x + rad, r.min.y + rad), 180.0)] {
+        for k in 0..=8 {
+            let a = (start + k as f32 * 90.0 / 8.0).to_radians();
+            out.push(c + vec2(a.cos(), a.sin()) * rad);
+        }
+    }
+    out
+}
+
+fn ellipse_points(r: ERect) -> Vec<Pos2> {
+    let (c, rx, ry) = (r.center(), r.width() / 2.0, r.height() / 2.0);
+    (0..72).map(|k| { let a = k as f32 / 72.0 * std::f32::consts::TAU; c + vec2(a.cos() * rx, a.sin() * ry) }).collect()
+}
+
+/// Freehand smoothing (FreehandAnnotation): through the midpoints with quadratic curves.
+fn smooth(points: &[Pos2]) -> Vec<Pos2> {
+    if points.len() < 3 {
+        return points.to_vec();
+    }
+    let mid = |a: Pos2, b: Pos2| pos2((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+    let mut out = vec![points[0], mid(points[0], points[1])];
+    for i in 1..points.len() - 1 {
+        let (from, c, to) = (mid(points[i - 1], points[i]), points[i], mid(points[i], points[i + 1]));
+        for k in 1..=4 {
+            let t = k as f32 / 4.0;
+            let (u, v, w) = ((1.0 - t) * (1.0 - t), 2.0 * (1.0 - t) * t, t * t);
+            out.push(pos2(u * from.x + v * c.x + w * to.x, u * from.y + v * c.y + w * to.y));
+        }
+    }
+    out.push(*points.last().unwrap());
+    out
+}
+
+/// A drop shadow (ShareX's shadow: offset 3, 3, #80000000): the shape again, offset and in
+/// the shadow colour, under it.
+const SHADOW_OFFSET: f32 = 3.0;
+
 /// Draws one annotation. Used for the screen and for export.
 pub fn paint_item(painter: &egui::Painter, item: &Item, xf: &Xf, effect: Option<(TextureId, Rect)>) {
-    let color = rgb(item.style.rgb);
-    let w = (item.style.width * xf.scale).max(1.0);
+    let st = &item.style;
+    if st.shadow && matches!(item.shape, Shape::Rect { .. } | Shape::Ellipse { .. } | Shape::Line { .. } | Shape::Arrow { .. } | Shape::Pen { .. } | Shape::Text { .. } | Shape::Step { .. }) {
+        let mut shadow = item.clone();
+        shadow.style.shadow = false;
+        shadow.shape.translate(SHADOW_OFFSET, SHADOW_OFFSET);
+        let dark = [0, 0, 0, 0x80];
+        shadow.style.rgb = [0, 0, 0];
+        shadow.style.alpha = if st.alpha == 0 { 0 } else { 0x80 };
+        shadow.style.fill = if st.fill[3] == 0 { [0; 4] } else { dark };
+        shadow.style.text = dark;
+        paint_shape(painter, &shadow, xf, None);
+    }
+    paint_shape(painter, item, xf, effect);
+}
+
+fn paint_shape(painter: &egui::Painter, item: &Item, xf: &Xf, effect: Option<(TextureId, Rect)>) {
+    let st = &item.style;
+    let color = border(st);
+    let w = (st.width * xf.scale).max(if st.width > 0.0 { 1.0 } else { 0.0 });
     match &item.shape {
         Shape::Arrow { from, to } => {
-            let poly = annotate::arrow_polygon(*from, *to, item.style.width.max(1.5));
-            if poly.len() == 7 {
-                let s = |i: usize| xf.p(poly[i]);
-                // Two convex pieces: the tessellator only fills convex polygons correctly.
-                painter.add(EShape::convex_polygon(vec![s(0), s(1), s(5), s(6)], color, Stroke::NONE));
-                painter.add(EShape::convex_polygon(vec![s(2), s(3), s(4)], color, Stroke::NONE));
+            let shape = annotate::arrow_shape(*from, *to, st.width.max(1.0), st.arrow);
+            let stroke = Stroke::new(w, color);
+            if let Some((a, b)) = shape.shaft {
+                stroke_path(painter, &[xf.p(a), xf.p(b)], false, stroke, annotate::Dash::Solid, st.rounded);
+            }
+            for poly in &shape.filled {
+                let pts: Vec<Pos2> = poly.iter().map(|p| xf.p(*p)).collect();
+                fill_fan(painter, &pts, color);
+                // Stroke and fill are both the border colour (the head's outline thickens it).
+                painter.add(EShape::closed_line(pts, Stroke::new(w * 0.5, color)));
+            }
+            if let Some(v) = shape.open {
+                stroke_path(painter, &v.map(|p| xf.p(p)), false, stroke, annotate::Dash::Solid, st.rounded);
             }
         }
         Shape::Line { from, to } => {
-            painter.line_segment([xf.p(*from), xf.p(*to)], Stroke::new(w, color));
-            painter.circle_filled(xf.p(*from), w / 2.0, color);
-            painter.circle_filled(xf.p(*to), w / 2.0, color);
+            stroke_path(painter, &[xf.p(*from), xf.p(*to)], false, Stroke::new(w, color), st.dash, st.dash == annotate::Dash::Solid);
         }
         Shape::Rect { a, b } => {
-            let r = ERect::from_two_pos(xf.p(*a), xf.p(*b));
-            painter.rect_stroke(r, CornerRadius::same((w * 0.6).min(6.0) as u8), Stroke::new(w, color), StrokeKind::Middle);
+            // The stroke sits inside the bounds; the fill stops half a stroke inside.
+            let r = ERect::from_two_pos(xf.p(*a), xf.p(*b)).shrink(w / 2.0);
+            let radius = (st.radius * xf.scale).max(0.0);
+            if st.fill[3] > 0 && r.is_positive() {
+                painter.rect_filled(r, CornerRadius::same(radius.min(255.0) as u8), rgba(st.fill));
+            }
+            if st.dash == annotate::Dash::Solid {
+                painter.rect_stroke(r, CornerRadius::same(radius.min(255.0) as u8), Stroke::new(w, color), StrokeKind::Middle);
+            } else {
+                stroke_path(painter, &rounded_rect_points(r, radius), true, Stroke::new(w, color), st.dash, false);
+            }
         }
         Shape::Ellipse { a, b } => {
-            let r = ERect::from_two_pos(xf.p(*a), xf.p(*b));
-            painter.add(EShape::ellipse_stroke(r.center(), r.size() / 2.0, Stroke::new(w, color)));
+            let r = ERect::from_two_pos(xf.p(*a), xf.p(*b)).shrink(w / 2.0);
+            if st.fill[3] > 0 {
+                painter.add(EShape::ellipse_filled(r.center(), r.size() / 2.0, rgba(st.fill)));
+            }
+            if st.dash == annotate::Dash::Solid {
+                painter.add(EShape::ellipse_stroke(r.center(), r.size() / 2.0, Stroke::new(w, color)));
+            } else {
+                stroke_path(painter, &ellipse_points(r), true, Stroke::new(w, color), st.dash, false);
+            }
         }
         Shape::Pen { points } => {
-            if points.len() == 1 {
-                painter.circle_filled(xf.p(points[0]), w / 2.0, color);
-            } else if points.len() > 1 {
-                let pts: Vec<Pos2> = points.iter().map(|p| xf.p(*p)).collect();
+            let pts: Vec<Pos2> = points.iter().map(|p| xf.p(*p)).collect();
+            if pts.len() == 1 {
                 painter.circle_filled(pts[0], w / 2.0, color);
-                painter.circle_filled(*pts.last().unwrap(), w / 2.0, color);
-                painter.add(EShape::line(pts, Stroke::new(w, color)));
+            } else if pts.len() > 1 {
+                stroke_path(painter, &smooth(&pts), false, Stroke::new(w, color), st.dash, st.dash == annotate::Dash::Solid);
+                if st.freehand_arrow {
+                    // A Classic head at the end, aimed from about one head length back.
+                    let hs = 2.0 * st.width;
+                    let tip = *points.last().unwrap();
+                    let back = points.iter().rev().find(|p| p.dist(tip) >= 3.0 * hs).copied().unwrap_or(points[0]);
+                    let head = annotate::arrow_shape(back, tip, st.width, annotate::ArrowHead::Classic);
+                    for poly in &head.filled {
+                        let hp: Vec<Pos2> = poly.iter().map(|p| xf.p(*p)).collect();
+                        fill_fan(painter, &hp, color);
+                    }
+                }
             }
         }
         Shape::Text { at, text } => {
-            let font = text_font(item.style.size * xf.scale);
-            let pos = xf.p(*at);
-            // A thin halo in the opposite tone keeps text readable on any background.
-            let halo = if luminance(item.style.rgb) > 0.55 { Color32::from_black_alpha(190) } else { Color32::from_white_alpha(215) };
-            let d = (item.style.size * xf.scale * 0.05).clamp(0.75, 2.0);
-            for (dx, dy) in [(-d, 0.0), (d, 0.0), (0.0, -d), (0.0, d), (-d, -d), (d, -d), (-d, d), (d, d)] {
-                painter.text(pos + vec2(dx, dy), Align2::LEFT_TOP, text, font.clone(), halo);
+            // OutlinedTextControl: padding 8 + thickness; the outline in the border colour at
+            // the thickness, then the text colour over it.
+            let font = text_font_of(st, xf.scale);
+            let pad = (8.0 + st.width) * xf.scale;
+            let pos = xf.p(*at) + vec2(pad, pad);
+            let fill = rgba(st.text);
+            let ow = st.width * xf.scale / 2.0;
+            if ow > 0.0 && color.a() > 0 {
+                let n = 16;
+                for k in 0..n {
+                    let a = k as f32 / n as f32 * std::f32::consts::TAU;
+                    painter.text(pos + vec2(a.cos(), a.sin()) * ow, Align2::LEFT_TOP, text, font.clone(), color);
+                    painter.text(pos + vec2(a.cos(), a.sin()) * ow * 0.5, Align2::LEFT_TOP, text, font.clone(), color);
+                }
             }
-            painter.text(pos, Align2::LEFT_TOP, text, font, color);
+            painter.text(pos, Align2::LEFT_TOP, text, font, fill);
         }
         Shape::Step { at, number } => {
-            let r = annotate::step_radius(item.style.size) * xf.scale;
+            let label = annotate::step_label(*number);
+            let font = if st.bold { theme::semibold((0.6 * st.size * xf.scale).max(1.0)) } else { theme::ui((0.6 * st.size * xf.scale).max(1.0)) };
+            let galley = painter.layout_no_wrap(label, font, rgba(st.text));
+            let measured = (galley.size().x / xf.scale.max(0.001), galley.size().y / xf.scale.max(0.001));
+            let r = annotate::step_radius_for(st.size, measured) * xf.scale;
             let c = xf.p(*at);
-            let ink = if luminance(item.style.rgb) > 0.6 { Color32::from_rgb(0x14, 0x15, 0x17) } else { Color32::WHITE };
-            painter.circle_filled(c, r + (1.5 * xf.scale).max(1.0), ink);
-            painter.circle_filled(c, r, color);
-            painter.text(c, Align2::CENTER_CENTER, number.to_string(), theme::semibold((item.style.size * xf.scale).max(1.0)), ink);
+            painter.circle_filled(c, r, rgba(st.fill));
+            if color.a() > 0 && w > 0.0 {
+                painter.circle_stroke(c, r, Stroke::new(w, color));
+            }
+            let size = galley.size();
+            painter.galley(c - size / 2.0, galley, rgba(st.text));
         }
         Shape::Highlight { .. } | Shape::Blur { .. } | Shape::Pixelate { .. } => {
             if let Some((tex, rect)) = effect {
@@ -344,6 +535,12 @@ pub fn paint_item(painter: &egui::Painter, item: &Item, xf: &Xf, effect: Option<
             painter.rect_filled(ERect::from_two_pos(xf.p(*a), xf.p(*b)), 0.0, Color32::from_rgb(0x0B, 0x0B, 0x0C));
         }
     }
+}
+
+/// A text item's font: its size, bold or not.
+fn text_font_of(st: &Style, scale: f32) -> egui::FontId {
+    let size = (st.size * scale).max(1.0);
+    if st.bold { theme::semibold(size) } else { theme::ui(size) }
 }
 
 impl Editor {
