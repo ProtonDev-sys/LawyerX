@@ -74,6 +74,10 @@ pub enum Then {
     /// TaskHelpers.ConfirmFileDelete: Yes moves this file to the Recycle Bin; the check box is
     /// "Don't remind me again".
     DeleteFile(PathBuf),
+    /// Answer the worker-thread question with this number (custom uploaders' `{inputbox}` and
+    /// `{outputbox}`, which wait for the window; hooked up where those questions are kept).
+    #[allow(dead_code)]
+    Ask(u64),
 }
 
 #[derive(Clone, Debug, PartialEq)]
