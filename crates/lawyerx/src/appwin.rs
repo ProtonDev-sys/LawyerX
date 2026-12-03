@@ -19,6 +19,10 @@ pub enum AppRequest {
     Save,
     /// Settings that change how the app looks or what it shows (theme, tray).
     Refresh,
+    /// Hotkeys were switched off or on: register them again.
+    Rebind,
+    /// Choose the recordings folder (LawyerX's own), or go back to the default (false).
+    PickRecordingsFolder(bool),
     SetAutostart(bool),
     SetExplorerMenu(bool),
     PickScreenshotsFolder,
@@ -67,6 +71,8 @@ impl AppWin {
         let mut doc = s.app_doc().clone();
         let before = doc.clone();
         let screenshots = s.save_dir();
+        let recordings = s.video_dir();
+        let recordings_custom = s.recording.dir.is_some();
         let mut integ = self.integration.clone();
         let mut out: Vec<AppRequest> = Vec::new();
         let items = nav();
@@ -76,7 +82,7 @@ impl AppWin {
                 "general" => general_page(p, &mut c),
                 "theme" => theme_page(p, &mut c),
                 "integration" => integration_page(p, &mut integ, &mut out),
-                "paths" => paths_page(p, &mut c, &screenshots, &mut out),
+                "paths" => paths_page(p, &mut c, &screenshots, (&recordings, recordings_custom), &mut out),
                 "settings" => {
                     if settings_page(p, &mut c) {
                         out.push(AppRequest::ImportShareX);
@@ -100,9 +106,13 @@ impl AppWin {
         }
         self.integration = integ;
         if doc != before {
+            let hotkeys = doc.bool("DisableHotkeys") != before.bool("DisableHotkeys");
             *s.app_mut() = doc;
             out.push(AppRequest::Save);
             out.push(AppRequest::Refresh);
+            if hotkeys {
+                out.push(AppRequest::Rebind);
+            }
         }
         self.requests.extend(out);
     }
@@ -136,9 +146,11 @@ fn general_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
         c.label_w = 220.0;
         let jobs = job_options();
         let opts: Vec<(&str, &str)> = jobs.iter().map(|(v, t)| (v.as_str(), *t)).collect();
-        c.combo(p, "On tray icon double left click:", "TrayLeftDoubleClickAction", &opts, None);
-        c.combo(p, "On tray icon left click:", "TrayLeftClickAction", &opts, None);
-        c.combo(p, "On tray icon middle click:", "TrayMiddleClickAction", &opts, None);
+        // Tasks LawyerX cannot run yet are listed greyed out.
+        let available: Vec<bool> = Job::ALL.iter().map(|j| j.supported() || *j == Job::None).collect();
+        c.combo_some(p, "On tray icon double left click:", "TrayLeftDoubleClickAction", &opts, &available);
+        c.combo_some(p, "On tray icon left click:", "TrayLeftClickAction", &opts, &available);
+        c.combo_some(p, "On tray icon middle click:", "TrayMiddleClickAction", &opts, &available);
         p.button_soon("Edit quick task menu...");
     });
     p.card("Updates", |p| {
@@ -214,7 +226,7 @@ fn integration_page(p: &mut PageUi, integ: &mut Integration, _out: &mut Vec<AppR
     });
 }
 
-fn paths_page(p: &mut PageUi, c: &mut Ctx<AppDoc>, screenshots: &std::path::Path, out: &mut Vec<AppRequest>) {
+fn paths_page(p: &mut PageUi, c: &mut Ctx<AppDoc>, screenshots: &std::path::Path, recordings: (&std::path::Path, bool), out: &mut Vec<AppRequest>) {
     p.card("LawyerX personal folder", |p| {
         let home = crate::settings::home().display().to_string();
         let mut v = String::new();
@@ -238,8 +250,8 @@ fn paths_page(p: &mut PageUi, c: &mut Ctx<AppDoc>, screenshots: &std::path::Path
         }
         c.text(p, "Sub folder pattern:", "SaveImageSubFolderPattern");
         c.text(p, "Sub folder pattern for window:", "SaveImageSubFolderPatternWindow");
-        let preview = screenshots.join(crate::pipeline::name_from_pattern(c.doc.str("SaveImageSubFolderPattern"), chrono::Local::now(), "", "", "")).display().to_string();
-        let preview = preview.trim_end_matches('.').to_string();
+        let sub = crate::pipeline::folder_from_pattern(c.doc.str("SaveImageSubFolderPattern"), chrono::Local::now(), "", "");
+        let preview = sub.map(|s| screenshots.join(s)).unwrap_or_else(|| screenshots.to_path_buf()).display().to_string();
         let mut open = false;
         p.line(|p| {
             p.label(&preview);
@@ -248,6 +260,20 @@ fn paths_page(p: &mut PageUi, c: &mut Ctx<AppDoc>, screenshots: &std::path::Path
         if open {
             out.push(AppRequest::OpenScreenshotsFolder);
         }
+    });
+    // LawyerX's own: recordings are kept apart from screenshots.
+    p.card("Recordings folder", |p| {
+        p.label(&recordings.0.display().to_string());
+        p.line(|p| {
+            if p.button("Browse...") {
+                out.push(AppRequest::PickRecordingsFolder(true));
+            }
+            p.enabled(recordings.1, |p| {
+                if p.button("Default") {
+                    out.push(AppRequest::PickRecordingsFolder(false));
+                }
+            });
+        });
     });
 }
 
@@ -495,7 +521,7 @@ mod tests {
                 "general" => general_page(&mut p, &mut c),
                 "theme" => theme_page(&mut p, &mut c),
                 "integration" => integration_page(&mut p, &mut integ, &mut out),
-                "paths" => paths_page(&mut p, &mut c, std::path::Path::new("C:\\x"), &mut out),
+                "paths" => paths_page(&mut p, &mut c, std::path::Path::new("C:\\x"), (std::path::Path::new("C:\\v"), false), &mut out),
                 "settings" => {
                     settings_page(&mut p, &mut c);
                 }

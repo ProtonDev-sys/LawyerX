@@ -26,13 +26,6 @@ pub fn file_name(now: chrono::DateTime<chrono::Local>) -> String {
 /// The default naming pattern; gives the same names as before patterns existed.
 pub const DEFAULT_PATTERN: &str = "LawyerX %y-%mo-%d %h.%mi.%s";
 
-/// Expands a ShareX-style file name pattern and adds the extension:
-/// `%y` year, `%yy` two-digit year, `%mo` month, `%d` day, `%h` hour, `%mi` minute,
-/// `%s` second, `%ms` millisecond, `%pn` process name, `%t` window title, `%unix` seconds
-/// since 1970, `%guid` a random GUID, `%%` a percent sign; and, as in ShareX, random
-/// characters with an optional count: `%ra{10}` ten letters and digits, `%rx{8}` hex
-/// digits, `%rn{6}` digits (`%rn` alone gives four). Characters Windows does not allow in
-/// names are replaced, and the name is kept to 120 characters.
 /// A sub folder from ShareX's sub folder pattern ("%y-%mo", "%y\%mo"): each part expanded as
 /// a name is. `None` for an empty pattern (no sub folder).
 pub fn folder_from_pattern(pattern: &str, now: chrono::DateTime<chrono::Local>, app: &str, title: &str) -> Option<std::path::PathBuf> {
@@ -40,14 +33,31 @@ pub fn folder_from_pattern(pattern: &str, now: chrono::DateTime<chrono::Local>, 
         .split(['\\', '/'])
         .map(str::trim)
         .filter(|p| !p.is_empty())
-        .map(|p| name_from_pattern(p, now, app, title, "x").strip_suffix(".x").unwrap_or_default().to_string())
+        .map(|p| expand_pattern(p, now, app, title))
         .filter(|p| !p.is_empty())
         .collect();
     (!parts.is_empty()).then(|| parts.iter().collect())
 }
 
+/// Expands a ShareX-style file name pattern and adds the extension:
+/// `%y` year, `%yy` two-digit year, `%mo` month, `%d` day, `%h` hour, `%mi` minute,
+/// `%s` second, `%ms` millisecond, `%pn` process name, `%t` window title, `%unix` seconds
+/// since 1970, `%guid` a random GUID, `%%` a percent sign; and, as in ShareX, random
+/// characters with an optional count: `%ra{10}` ten letters and digits, `%rx{8}` hex
+/// digits, `%rn{6}` digits (`%rn` alone gives four). Characters Windows does not allow in
+/// names are replaced, and the name is kept to 120 characters.
 pub fn name_from_pattern(pattern: &str, now: chrono::DateTime<chrono::Local>, app: &str, title: &str, ext: &str) -> String {
     let pattern = if pattern.trim().is_empty() { DEFAULT_PATTERN } else { pattern };
+    let mut name = expand_pattern(pattern, now, app, title);
+    if name.is_empty() {
+        name = "LawyerX".into();
+    }
+    finish_name(name, ext)
+}
+
+/// A pattern's tokens filled in and the characters Windows does not allow in names replaced;
+/// empty when it expands to nothing.
+fn expand_pattern(pattern: &str, now: chrono::DateTime<chrono::Local>, app: &str, title: &str) -> String {
     let process = app.rsplit(['\\', '/']).next().unwrap_or(app);
     let process = process.strip_suffix(".exe").or_else(|| process.strip_suffix(".EXE")).unwrap_or(process);
     let random = (now.timestamp_subsec_nanos() ^ std::process::id().wrapping_mul(2_654_435_761)) % 10_000;
@@ -140,9 +150,12 @@ pub fn name_from_pattern(pattern: &str, now: chrono::DateTime<chrono::Local>, ap
     if name.chars().count() > 120 {
         name = name.chars().take(120).collect::<String>().trim_end().to_string();
     }
-    if name.is_empty() {
-        name = "LawyerX".into();
-    }
+    name
+}
+
+/// A file name from an expanded name: device names Windows reserves get a "_", then the
+/// extension.
+fn finish_name(mut name: String, ext: &str) -> String {
     // Names Windows reserves for devices (CON, NUL, COM1...) would write nowhere.
     let stem = name.split('.').next().unwrap_or(&name).trim().to_ascii_uppercase();
     let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || ((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4 && stem.as_bytes()[3].is_ascii_digit());
@@ -172,6 +185,9 @@ mod tests {
         assert_eq!(folder_from_pattern("%y-%mo", t, "", ""), Some(std::path::PathBuf::from("2026-12")));
         assert_eq!(folder_from_pattern("%y\\%mo", t, "", ""), Some(std::path::PathBuf::from("2026").join("12")));
         assert_eq!(folder_from_pattern("  ", t, "", ""), None);
+        // A part that expands to nothing is left out, not named "LawyerX".
+        assert_eq!(folder_from_pattern("%pn", t, "", ""), None);
+        assert_eq!(folder_from_pattern("%pn\\%y", t, "", ""), Some(std::path::PathBuf::from("2026")));
     }
     use chrono::TimeZone;
 

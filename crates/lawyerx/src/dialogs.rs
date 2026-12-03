@@ -256,6 +256,9 @@ impl Dialogs {
                     self.requests.push(match r {
                         A::Save => Request::SaveSettings,
                         A::Refresh => Request::ThemeChanged,
+                        A::Rebind => Request::Rebind,
+                        A::PickRecordingsFolder(true) => Request::PickFolder(true),
+                        A::PickRecordingsFolder(false) => Request::DefaultRecordingsFolder,
                         A::SetAutostart(on) => Request::SetAutostart(on),
                         A::SetExplorerMenu(on) => Request::SetExplorerMenu(on),
                         A::PickScreenshotsFolder => Request::PickFolder(false),
@@ -868,6 +871,7 @@ impl Dialogs {
                 }
                 self.requests.push(Request::SaveSettings);
                 self.requests.push(Request::Rebind);
+                self.requests.push(Request::ThemeChanged);
             }
         });
     }

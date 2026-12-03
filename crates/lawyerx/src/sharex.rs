@@ -171,11 +171,16 @@ pub fn load(dir: &Path) -> Found {
                 value,
                 selected: true,
                 apply: Box::new(move |s: &mut Settings| {
-                    // Keep LawyerX's own screenshots folder choice.
-                    let (custom, path) = (s.app_doc().bool("UseCustomScreenshotsPath"), s.app_doc().str("CustomScreenshotsPath").to_string());
+                    // These stay LawyerX's: where captures go (offered on its own), whether hotkeys
+                    // are on (ShareX's are often switched off so LawyerX can have the keys), the
+                    // tools hidden from the grid (ShareX names them differently) and searchable
+                    // text (ShareX leaves it off by default).
                     let mut d = doc.clone();
-                    d.set("UseCustomScreenshotsPath", custom);
-                    d.set("CustomScreenshotsPath", path);
+                    for k in ["UseCustomScreenshotsPath", "CustomScreenshotsPath", "DisableHotkeys", "HiddenTools", "HistorySaveOCRText"] {
+                        if let Some(v) = s.app_doc().get(k).cloned() {
+                            d.set(k, v);
+                        }
+                    }
                     *s.app_mut() = d;
                 }),
             });

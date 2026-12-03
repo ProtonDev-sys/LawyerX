@@ -51,6 +51,8 @@ pub enum Request {
     Chrome(ChromeAction),
     /// Hide (true) or show a tool in the Tools grid, by its name.
     SetToolHidden(String, bool),
+    /// Go back to the default recordings folder (Videos/LawyerX).
+    DefaultRecordingsFolder,
     /// Switch the main window to the list view (true) or thumbnails, and save it.
     SetListView(bool),
     /// Open Task settings for this hotkey row (Hotkey settings > Edit task...).

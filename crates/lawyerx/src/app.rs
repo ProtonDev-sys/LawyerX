@@ -942,22 +942,28 @@ impl App {
             return;
         }
         let dbl = Duration::from_millis(unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() }.clamp(100, 900) as u64);
+        let app = self.settings.app();
+        let (single, double_job) = (app.tray_click, app.tray_double_click);
+        // As ShareX (TrayIconService): with no double-click task, a click runs at once.
+        if double_job == crate::jobs::Job::None {
+            if !double {
+                self.run_job(el, single);
+            }
+            return;
+        }
+        // Otherwise a click waits out the double-click time, and a double click runs only
+        // its own task.
         if double {
             self.pending_tray_click = None;
             self.tray_double_at = Some(Instant::now());
-            let job = self.settings.app().tray_double_click;
-            self.run_job(el, job);
+            self.run_job(el, double_job);
             return;
         }
         if self.tray_double_at.take().is_some_and(|at| at.elapsed() < dbl) {
             // The button-up that ends a double click.
             return;
         }
-        match self.settings.app().tray_click {
-            crate::jobs::Job::OpenMainWindow => self.open_main(el),
-            // As ShareX: wait out the double-click time, so a double click runs only its own task.
-            _ => self.pending_tray_click = Some(Instant::now() + dbl),
-        }
+        self.pending_tray_click = Some(Instant::now() + dbl);
     }
 
     /// Runs a ShareX task (HotkeyType) as a tray action does: with the default task settings.
@@ -1571,15 +1577,14 @@ impl App {
         let view = self.settings.view_for(workflow.as_ref());
         let tasks = self.forced_tasks.take().unwrap_or_else(|| crate::settings::Tasks::of(&view, self.settings.upload_to.as_deref()));
         let mut format = self.settings.format_of(&view);
-        // ShareX names window captures with their own pattern ("%pn_%ra{10}"), and saves them
-        // in their own sub folder when one is set.
-        if std::mem::take(&mut self.window_capture) {
-            if !view.name_pattern_window.trim().is_empty() {
-                format.pattern = view.name_pattern_window.clone();
-            }
-            if !self.settings.app().sub_folder_window.trim().is_empty() {
-                format.sub_folder = self.settings.app().sub_folder_window.clone();
-            }
+        // ShareX names window captures with their own pattern ("%pn_%ra{10}").
+        if std::mem::take(&mut self.window_capture) && !view.name_pattern_window.trim().is_empty() {
+            format.pattern = view.name_pattern_window.clone();
+        }
+        // A capture with a window title goes in the window sub folder, when one is set
+        // (TaskHelpers.GetScreenshotsFolder).
+        if !capture.title.is_empty() && !self.settings.app().sub_folder_window.trim().is_empty() {
+            format.sub_folder = self.settings.app().sub_folder_window.clone();
         }
         self.card_seconds = Some(view.card_seconds);
         let mut capture = capture;
@@ -2992,6 +2997,8 @@ impl App {
                     if !wins::set_autostart(on) {
                         log::warn!("could not change the start-with-Windows setting");
                     }
+                    self.dialogs.autostart = wins::autostart_enabled();
+                    self.dialogs.appwin.integration.autostart = self.dialogs.autostart;
                 }
                 R::Combine(ids, vertical) => self.service(Job::Combine { ids, vertical }),
                 R::PickFolder(recordings) => {
@@ -3013,6 +3020,11 @@ impl App {
                         log::warn!("could not change Explorer's right-click entries");
                     }
                     self.dialogs.explorer_menu = wins::explorer_menu_enabled();
+                    self.dialogs.appwin.integration.explorer_menu = self.dialogs.explorer_menu;
+                }
+                R::DefaultRecordingsFolder => {
+                    self.settings.recording.dir = None;
+                    self.settings_changed();
                 }
                 R::ThemeChanged => self.apply_theme(None),
                 R::Chrome(a) => self.main_chrome(a),
