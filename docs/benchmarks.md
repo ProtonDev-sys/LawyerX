@@ -179,6 +179,13 @@ tray, nothing shown. 2026-12-03, three monitors.
 The device (driver loading) is now the whole critical path: fonts, history and hotkeys finish
 inside its shadow, and the main thread waits about 36 ms for it.
 
+### What the warm overlay windows cost (`bench/idle.ps1`)
+
+Idle, three monitors, release build, 2026-12-03: 51.8 MB working set and 36.1 MB private with the
+three overlay windows created and warmed; 43.7 MB and 32.1 MB without them (`LAWYERX_TEST_NOWARM`).
+So the three windows, their swap chains and interface contexts cost about 8 MB of working set and 4 MB
+private in all; sharing one interface context between them would save only part of that.
+
 ### Command-line capture (`lx capture`, nothing on screen)
 
 A new process each time, so creating the graphics device is included.

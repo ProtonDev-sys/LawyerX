@@ -40,15 +40,15 @@ Updated 2026-12-03.
 ## Next, in order
 
 1. The hand test and `bench/compare.ps1 -Run` when every screen can be used.
-2. Share one interface context across windows (about 15-20 MB less memory).
-3. HDR capture path (FP16 duplication, tone-mapped with the display's SDR white level). Needs an
+2. HDR capture path (FP16 duplication, tone-mapped with the display's SDR white level). Needs an
    HDR display turned on to verify.
-4. Installer (MSIX or WiX) and signed releases; an update check that is off by default.
-5. macOS and Linux backends (see platforms.md). Neither can be verified on this machine.
+3. Signed releases and an update check that is off by default (installing is built in: `--install`).
+4. macOS and Linux backends (see platforms.md). Neither can be verified on this machine.
 
 ## Known gaps and debts
 
-- Each window has its own interface context (fonts, glyph atlas): about 20 MB for seven windows.
+- Each window has its own interface context. Measured: the three warm overlay windows cost about 4 MB
+  private in all (benchmarks.md), so sharing contexts is not worth its risk for now.
 - Rotated monitors use the slower GDI path.
 - DRM-protected video captures as black. This is Windows' doing and cannot be worked around.
 - The toast closes without ShareX's fade (window transparency does not mix with the flip-model

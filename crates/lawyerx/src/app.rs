@@ -3068,7 +3068,8 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Wake => {
                 os::clipboard::settle();
-                if std::mem::take(&mut self.pending_warm) {
+                // LAWYERX_TEST_NOWARM measures what the warm overlay windows cost at rest.
+                if std::mem::take(&mut self.pending_warm) && std::env::var_os("LAWYERX_TEST_NOWARM").is_none() {
                     self.warm_overlays(el);
                 }
                 if std::mem::take(&mut self.pending_tray_menu) {
