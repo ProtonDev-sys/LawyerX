@@ -17,8 +17,36 @@ pub fn sharex_defaults() -> &'static Value {
     D.get_or_init(|| serde_json::from_str(include_str!("../res/sharex-task-defaults.json")).expect("sharex-task-defaults.json is valid JSON"))
 }
 
-fn lookup<'v>(v: &'v Value, path: &str) -> Option<&'v Value> {
+/// The value at a dotted path ("CaptureSettings.ShowCursor"); a null reads as missing.
+pub(crate) fn lookup<'v>(v: &'v Value, path: &str) -> Option<&'v Value> {
     path.split('.').try_fold(v, |v, k| v.get(k)).filter(|v| !v.is_null())
+}
+
+/// Sets the value at a dotted path, making the objects on the way. A section left null (as
+/// ShareX's Cleanup leaves inherited sections) starts from that section in `defaults`.
+pub(crate) fn set_path(root: &mut Value, path: &str, value: Value, defaults: &Value) {
+    if !root.is_object() {
+        *root = Value::Object(Map::new());
+    }
+    let mut keys = path.split('.').peekable();
+    let mut at = root;
+    let mut prefix = String::new();
+    while let Some(k) = keys.next() {
+        if !prefix.is_empty() {
+            prefix.push('.');
+        }
+        prefix.push_str(k);
+        let obj = at.as_object_mut().expect("objects on the way");
+        if keys.peek().is_none() {
+            obj.insert(k.to_string(), value);
+            return;
+        }
+        let next = obj.entry(k.to_string()).or_insert_with(|| Value::Object(Map::new()));
+        if !next.is_object() {
+            *next = lookup(defaults, &prefix).cloned().filter(Value::is_object).unwrap_or_else(|| Value::Object(Map::new()));
+        }
+        at = next;
+    }
 }
 
 /// One TaskSettings document. Missing fields read as ShareX's defaults.
@@ -57,29 +85,7 @@ impl TaskDoc {
 
     /// Sets a value, making the objects on the way.
     pub fn set(&mut self, path: &str, value: impl Into<Value>) {
-        if !self.0.is_object() {
-            self.0 = Value::Object(Map::new());
-        }
-        let mut keys = path.split('.').peekable();
-        let mut at = &mut self.0;
-        let mut prefix = String::new();
-        while let Some(k) = keys.next() {
-            if !prefix.is_empty() {
-                prefix.push('.');
-            }
-            prefix.push_str(k);
-            let obj = at.as_object_mut().expect("objects on the way");
-            if keys.peek().is_none() {
-                obj.insert(k.to_string(), value.into());
-                return;
-            }
-            let next = obj.entry(k.to_string()).or_insert_with(|| Value::Object(Map::new()));
-            if !next.is_object() {
-                // A section left null by ShareX's Cleanup: start it from the defaults.
-                *next = lookup(sharex_defaults(), &prefix).cloned().filter(Value::is_object).unwrap_or_else(|| Value::Object(Map::new()));
-            }
-            at = next;
-        }
+        set_path(&mut self.0, path, value.into(), sharex_defaults());
     }
 
     /// A [Flags] enum ("CopyImageToClipboard, SaveImageToFile") as its names.

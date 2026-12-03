@@ -14,7 +14,7 @@ use crate::menus::{self, Entry as MenuEntry, Popup};
 use crate::sx::{self, Sx};
 use crate::mainwin::{relative_time, truncate, Request};
 use crate::services::LoadPurpose;
-use crate::settings::{Settings, ThemePref, TrayClick, Workflow};
+use crate::settings::{Settings, Workflow};
 use crate::theme::{self, Palette};
 use crate::widgets;
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, Id, Rect as ERect, RichText, Sense, Stroke, StrokeKind, TextureId};
@@ -39,7 +39,7 @@ pub fn title(d: Dialog) -> &'static str {
 pub fn size(d: Dialog) -> (f32, f32) {
     match d {
         Dialog::HotkeySettings => (680.0, 600.0),
-        Dialog::ApplicationSettings => (760.0, 440.0),
+        Dialog::ApplicationSettings => crate::appwin::SIZE,
         Dialog::TaskSettings => crate::taskwin::SIZE,
         Dialog::CustomUploaders => (680.0, 420.0),
         Dialog::History => (900.0, 560.0),
@@ -81,6 +81,8 @@ pub struct Dialogs {
     sharex_loaded: bool,
     /// Task settings: the default ones, or a hotkey's.
     pub taskwin: crate::taskwin::TaskWin,
+    /// Application settings.
+    pub appwin: crate::appwin::AppWin,
     /// What the last import did (or is doing).
     pub import_note: Option<String>,
     pub autostart: bool,
@@ -92,8 +94,6 @@ pub struct Dialogs {
     task_menu: Option<(Popup, usize, Vec<Job>)>,
     /// The right-click menu of a hotkey button, and its row.
     keys_menu: Option<(Popup, usize)>,
-    app_tab: usize,
-    confirm_clear: bool,
     confirm_reset: bool,
     history: Search,
     image_history: Search,
@@ -143,28 +143,6 @@ fn sx_button(ui: &mut egui::Ui, sx: &Sx, rect: ERect, id: Id, enabled: bool, ico
     r
 }
 
-/// A ShareX-style left tab list. Returns the selected index.
-fn tab_list(ui: &mut egui::Ui, p: &Palette, rect: ERect, tabs: &[&str], selected: &mut usize) {
-    ui.painter().rect_filled(rect, 0.0, p.bg1);
-    ui.painter().vline(rect.max.x, rect.y_range(), Stroke::new(1.0, p.line));
-    let mut y = rect.min.y + 6.0;
-    for (i, t) in tabs.iter().enumerate() {
-        let row = ERect::from_min_size(pos2(rect.min.x + 4.0, y), vec2(rect.width() - 8.0, 26.0));
-        let r = ui.interact(row, Id::NULL.with(("tab", t)), Sense::click());
-        if *selected == i {
-            ui.painter().rect_filled(row, CornerRadius::ZERO, p.bg2);
-            ui.painter().rect_stroke(row, CornerRadius::ZERO, Stroke::new(1.0, p.line_strong), StrokeKind::Inside);
-        } else if r.hovered() {
-            ui.painter().rect_filled(row, CornerRadius::ZERO, p.bg0);
-        }
-        ui.painter().text(pos2(row.min.x + 10.0, row.center().y), Align2::LEFT_CENTER, *t, theme::ui(13.0), p.text);
-        if r.clicked() {
-            *selected = i;
-        }
-        y += 28.0;
-    }
-}
-
 fn group(ui: &mut egui::Ui, p: &Palette, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(4.0);
     ui.label(RichText::new(title).font(theme::semibold(13.0)).color(p.text));
@@ -193,6 +171,7 @@ impl Dialogs {
             sharex: None,
             sharex_loaded: false,
             taskwin: crate::taskwin::TaskWin::new(None),
+            appwin: crate::appwin::AppWin::new(),
             import_note: None,
             autostart: false,
             explorer_menu: false,
@@ -200,8 +179,6 @@ impl Dialogs {
             selected_row: None,
             task_menu: None,
             keys_menu: None,
-            app_tab: 0,
-            confirm_clear: false,
             confirm_reset: false,
             history: Search { focus: true, ..Default::default() },
             image_history: Search { focus: true, ..Default::default() },
@@ -247,7 +224,6 @@ impl Dialogs {
                 self.image_history = Search { focus: true, ..Default::default() };
             }
             Dialog::History => self.history = Search { focus: true, ..Default::default() },
-            Dialog::ApplicationSettings => self.confirm_clear = false,
             Dialog::CustomUploaders => self.notice = None,
             Dialog::ImportShareX => {
                 self.sharex = None;
@@ -273,7 +249,21 @@ impl Dialogs {
         ui.painter().rect_filled(full, 0.0, p.bg0);
         match d {
             Dialog::HotkeySettings => self.hotkeys(ui, full, s, &p),
-            Dialog::ApplicationSettings => self.application(ui, full, s, &p),
+            Dialog::ApplicationSettings => {
+                self.appwin.show(ui, s, p.dark);
+                for r in self.appwin.requests.drain(..) {
+                    use crate::appwin::AppRequest as A;
+                    self.requests.push(match r {
+                        A::Save => Request::SaveSettings,
+                        A::Refresh => Request::ThemeChanged,
+                        A::SetAutostart(on) => Request::SetAutostart(on),
+                        A::SetExplorerMenu(on) => Request::SetExplorerMenu(on),
+                        A::PickScreenshotsFolder => Request::PickFolder(false),
+                        A::OpenScreenshotsFolder => Request::OpenFolder,
+                        A::ImportShareX => Request::Cmd(crate::commands::Cmd::Dialog(Dialog::ImportShareX)),
+                    });
+                }
+            }
             Dialog::TaskSettings => {
                 self.taskwin.show(ui, s, p.dark);
                 for r in self.taskwin.requests.drain(..) {
@@ -412,7 +402,7 @@ impl Dialogs {
 
         // The banner while global hotkeys are disabled.
         let mut top = tb.max.y + 5.0;
-        if !s.hotkeys_enabled {
+        if !s.app().hotkeys_enabled {
             const CANCEL: Color32 = Color32::from_rgb(0xEF, 0x44, 0x44);
             let banner = ERect::from_min_size(pos2(content.min.x, top), vec2(content.width(), 1.0 + 6.0 + 34.0 + 6.0 + 1.0));
             painter.rect_filled(banner, CornerRadius::same(4), sx.control);
@@ -423,7 +413,7 @@ impl Dialogs {
             let bw = 9.0 + text_w("Enable hotkeys", &semi) + 9.0;
             let b = ERect::from_min_size(pos2(banner.max.x - 1.0 - 8.0 - bw, banner.min.y + 1.0 + 6.0), vec2(bw, 34.0));
             if sx_button(ui, &sx, b, Id::NULL.with("hk-enable"), live, None, "Enable hotkeys", &semi).clicked() {
-                s.hotkeys_enabled = true;
+                s.app_mut().set("DisableHotkeys", false);
                 changed = true;
                 rebind = true;
             }
@@ -553,7 +543,7 @@ impl Dialogs {
                     ("circle-dashed", sx.text_secondary, "Not configured".to_string())
                 } else if !supported {
                     ("circle-dashed", sx.text_secondary, "Not configured: this task is not in LawyerX yet, so its keys are left free.".to_string())
-                } else if !s.hotkeys_enabled && w.job != Job::DisableHotkeys {
+                } else if !s.app().hotkeys_enabled && w.job != Job::DisableHotkeys {
                     // Disabled hotkeys are released, except the one that switches them back on.
                     ("circle-dashed", sx.text_secondary, "Not configured: hotkeys are disabled.".to_string())
                 } else if let Some(e) = error {
@@ -751,7 +741,7 @@ impl Dialogs {
             return Some((note.clone(), if self.recording.is_some() { red } else { sx.text_secondary }));
         }
         let failed = (0..s.workflows.len()).any(|i| self.hotkey_errors.contains_key(&Action::Workflow(i)) && s.workflows[i].job.supported() && !s.workflows[i].hotkey.is_empty());
-        (failed && self.sharex_running && s.hotkeys_enabled).then(|| ("ShareX is running and may hold these keys: right-click its tray icon > Disable hotkeys, or exit it.".to_string(), red))
+        (failed && self.sharex_running && s.app().hotkeys_enabled).then(|| ("ShareX is running and may hold these keys: right-click its tray icon > Disable hotkeys, or exit it.".to_string(), red))
     }
 
     // ---- Import from ShareX ----
@@ -880,134 +870,6 @@ impl Dialogs {
                 self.requests.push(Request::Rebind);
             }
         });
-    }
-
-    // ---- Application settings ----
-
-    fn application(&mut self, ui: &mut egui::Ui, full: ERect, s: &mut Settings, p: &Palette) {
-        let tabs = ["General", "Theme", "Integration", "Paths", "History", "Advanced"];
-        let side = ERect::from_min_size(full.min, vec2(160.0, full.height()));
-        tab_list(ui, p, side, &tabs, &mut self.app_tab);
-        let area = ERect::from_min_max(pos2(side.max.x + 14.0, full.min.y + 10.0), pos2(full.max.x - 14.0, full.max.y - 10.0));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
-        let mut changed = false;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| match self.app_tab {
-            0 => {
-                let mut auto = self.autostart;
-                if ui.checkbox(&mut auto, "Run LawyerX when Windows starts").changed() {
-                    self.autostart = auto;
-                    self.requests.push(Request::SetAutostart(auto));
-                }
-                changed |= ui.checkbox(&mut s.show_tray, "Show the tray icon").changed();
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    ui.label("On tray icon left click:");
-                    egui::ComboBox::from_id_salt("tray-left").selected_text(tray_label(s.tray_left_click)).show_ui(ui, |ui| {
-                        for t in [TrayClick::Region, TrayClick::MainWindow, TrayClick::Palette] {
-                            changed |= ui.selectable_value(&mut s.tray_left_click, t, tray_label(t)).changed();
-                        }
-                    });
-                });
-                ui.add_space(6.0);
-                ui.label(RichText::new("Double-clicking the tray icon opens the main window.").color(p.dim));
-            }
-            1 => {
-                ui.horizontal(|ui| {
-                    ui.label("Theme:");
-                    let before = s.theme;
-                    egui::ComboBox::from_id_salt("theme").selected_text(theme_label(s.theme)).show_ui(ui, |ui| {
-                        for t in [ThemePref::Dark, ThemePref::Light, ThemePref::System] {
-                            ui.selectable_value(&mut s.theme, t, theme_label(t));
-                        }
-                    });
-                    if s.theme != before {
-                        changed = true;
-                        self.requests.push(Request::ThemeChanged);
-                    }
-                });
-            }
-            2 => {
-                group(ui, p, "Windows Explorer", |ui| {
-                    let mut on = self.explorer_menu;
-                    if ui.checkbox(&mut on, "Show \"Edit with LawyerX\", \"Upload with LawyerX\" and \"Pin with LawyerX\" when right-clicking an image").changed() {
-                        self.explorer_menu = on;
-                        self.requests.push(Request::SetExplorerMenu(on));
-                    }
-                    ui.label(RichText::new("Added for your Windows account only. On Windows 11 they are under \"Show more options\".").color(p.dim));
-                });
-                group(ui, p, "ShareX", |ui| {
-                    ui.label(RichText::new("Bring your ShareX hotkeys, after-capture settings, custom uploaders and history over. Nothing in ShareX is changed.").color(p.dim));
-                    if button(ui, "Import from ShareX...").clicked() {
-                        self.requests.push(Request::Cmd(crate::commands::Cmd::Dialog(Dialog::ImportShareX)));
-                    }
-                });
-                group(ui, p, "Command line", |ui| {
-                    ui.label(RichText::new("lawyerx region | window | fullscreen | palette | record | gif | pin | edit | show | settings | quit").font(theme::mono(12.0)));
-                    ui.label(RichText::new("lawyerx --edit-file <image> | --upload-file <file> | --pin-file <image>").font(theme::mono(12.0)));
-                });
-            }
-            3 => {
-                group(ui, p, "Screenshots folder", |ui| {
-                    ui.label(RichText::new(s.save_dir().display().to_string()).color(p.dim));
-                    ui.horizontal(|ui| {
-                        if button(ui, "Browse...").clicked() {
-                            self.requests.push(Request::PickFolder(false));
-                        }
-                        if button(ui, "Open").clicked() {
-                            self.requests.push(Request::OpenFolder);
-                        }
-                        if s.save_dir.is_some() && button(ui, "Default").clicked() {
-                            s.save_dir = None;
-                            changed = true;
-                        }
-                    });
-                });
-                group(ui, p, "Recordings folder", |ui| {
-                    ui.label(RichText::new(s.video_dir().display().to_string()).color(p.dim));
-                    ui.horizontal(|ui| {
-                        if button(ui, "Browse...").clicked() {
-                            self.requests.push(Request::PickFolder(true));
-                        }
-                        if s.recording.dir.is_some() && button(ui, "Default").clicked() {
-                            s.recording.dir = None;
-                            changed = true;
-                        }
-                    });
-                });
-                ui.label(RichText::new("Files are sorted into one folder per month.").color(p.dim));
-            }
-            4 => {
-                changed |= ui.checkbox(&mut s.history, "Keep history of captures (on this computer only)").changed();
-                changed |= ui.checkbox(&mut s.index_text, "Make the text inside captures searchable (read locally by Windows)").changed();
-                ui.add_space(12.0);
-                if self.confirm_clear {
-                    ui.horizontal(|ui| {
-                        if ui.button(RichText::new("Clear everything").color(p.danger)).clicked() {
-                            self.requests.push(Request::ClearHistory);
-                            self.confirm_clear = false;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            self.confirm_clear = false;
-                        }
-                    });
-                } else if button(ui, "Clear history...").clicked() {
-                    self.confirm_clear = true;
-                }
-                ui.label(RichText::new("Clearing removes the list and search index. Saved image files are kept.").color(p.dim));
-            }
-            _ => {
-                ui.label(RichText::new("Settings file").font(theme::semibold(13.0)));
-                ui.label(RichText::new(crate::settings::Settings::path().display().to_string()).color(p.dim));
-                ui.add_space(8.0);
-                ui.label(RichText::new("Windows").font(theme::semibold(13.0)));
-                if ui.link("Print Screen key setting...").clicked() {
-                    self.requests.push(Request::OpenWindowsKeyboardSettings);
-                }
-            }
-        });
-        if changed {
-            self.requests.push(Request::SaveSettings);
-        }
     }
 
     // ---- Custom uploaders ----
@@ -1300,20 +1162,4 @@ impl Dialogs {
     }
 }
 
-
-fn tray_label(t: TrayClick) -> &'static str {
-    match t {
-        TrayClick::Region => "Capture region",
-        TrayClick::MainWindow => "Open main window",
-        TrayClick::Palette => "Open command palette",
-    }
-}
-
-fn theme_label(t: ThemePref) -> &'static str {
-    match t {
-        ThemePref::Dark => "Dark",
-        ThemePref::Light => "Light",
-        ThemePref::System => "Follow Windows",
-    }
-}
 

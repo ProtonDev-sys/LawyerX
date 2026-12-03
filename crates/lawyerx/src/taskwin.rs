@@ -90,7 +90,7 @@ impl TaskWin {
         let items = nav(row.is_some());
         let is_row = row.is_some();
         self.ui.show(ui, &sx, &items, |id, p| {
-            let mut c = Ctx { doc: &mut doc, row: is_row, #[cfg(test)] seen: Vec::new() };
+            let mut c = Ctx::new(&mut doc, is_row);
             match id {
                 "task" => {
                     if let Some(w) = wf.as_mut() {
@@ -154,163 +154,7 @@ impl TaskWin {
     }
 }
 
-/// The document a page edits, and whether it is a hotkey's.
-struct Ctx<'a> {
-    doc: &'a mut TaskDoc,
-    row: bool,
-    /// Every field the page read (tests check they are ShareX's).
-    #[cfg(test)]
-    seen: Vec<String>,
-}
-
-const NOT_YET: &str = "Not in LawyerX yet";
-
-impl Ctx<'_> {
-    /// The "Override ..." card at the top of a hotkey's page; for the defaults, nothing.
-    /// Returns whether the page's cards are live.
-    fn override_card(&mut self, p: &mut PageUi, flag: &str, text: &str) -> bool {
-        self.saw(flag);
-        if !self.row {
-            return true;
-        }
-        let mut own = !self.doc.get(flag).and_then(Value::as_bool).unwrap_or(true);
-        if p.override_card(&mut own, text) {
-            self.doc.set(flag, !own);
-        }
-        own
-    }
-
-    #[cfg(test)]
-    fn saw(&mut self, path: &str) {
-        self.seen.push(path.to_string());
-    }
-
-    #[cfg(not(test))]
-    fn saw(&mut self, _: &str) {}
-
-    /// Whether a section is the page's own (always, for the defaults).
-    fn own(&self, flag: &str) -> bool {
-        !self.row || !self.doc.get(flag).and_then(Value::as_bool).unwrap_or(true)
-    }
-
-    fn b(&self, path: &str) -> bool {
-        self.doc.bool(path)
-    }
-
-    /// A check box bound to `path`; greyed out when LawyerX does not act on it.
-    fn check(&mut self, p: &mut PageUi, label: &str, path: &str) {
-        self.saw(path);
-        let mut v = self.doc.bool(path);
-        if ts::honoured(path) {
-            if p.check(label, &mut v) {
-                self.doc.set(path, v);
-            }
-        } else {
-            p.check_soon(label, v);
-        }
-    }
-
-    /// A check box whose value is the inverse of a field (the Task page's "Override ...").
-    fn check_inv(&mut self, p: &mut PageUi, label: &str, path: &str, live: bool) {
-        self.saw(path);
-        let mut v = !self.doc.get(path).and_then(Value::as_bool).unwrap_or(true);
-        if live {
-            if p.check(label, &mut v) {
-                self.doc.set(path, !v);
-            }
-        } else {
-            p.check_soon(label, v);
-        }
-    }
-
-    /// A number in a row.
-    #[allow(clippy::too_many_arguments)]
-    fn number(&mut self, p: &mut PageUi, label: &str, path: &str, min: f64, max: f64, step: f64, decimals: usize, tip: Option<&str>) {
-        self.saw(path);
-        let live = ts::honoured(path);
-        let mut v = self.doc.num(path);
-        let tip = if live { tip } else { Some(tip.unwrap_or(NOT_YET)) };
-        let mut changed = false;
-        p.enabled(live, |p| {
-            p.row(label, tip, |p| changed = p.number(&mut v, min, max, step, decimals));
-        });
-        if changed {
-            if decimals == 0 {
-                self.doc.set(path, v.round() as i64);
-            } else {
-                self.doc.set(path, v);
-            }
-        }
-    }
-
-    /// A drop-down of an enum: (stored name, shown text).
-    fn combo(&mut self, p: &mut PageUi, label: &str, path: &str, options: &[(&str, &str)], tip: Option<&str>) {
-        self.saw(path);
-        let live = ts::honoured(path);
-        let cur = self.doc.str(path).to_string();
-        let mut i = options.iter().position(|(v, _)| *v == cur).unwrap_or(usize::MAX);
-        let texts: Vec<&str> = options.iter().map(|(_, t)| *t).collect();
-        let avail = vec![true; texts.len()];
-        let tip = if live { tip } else { Some(tip.unwrap_or(NOT_YET)) };
-        let mut changed = false;
-        p.enabled(live, |p| {
-            p.row(label, tip, |p| changed = p.combo(path, &mut i, &texts, &avail));
-        });
-        if changed {
-            if let Some((v, _)) = options.get(i) {
-                self.doc.set(path, *v);
-            }
-        }
-    }
-
-    /// A drop-down whose choices LawyerX can only partly act on (`available`).
-    fn combo_some(&mut self, p: &mut PageUi, label: &str, path: &str, options: &[(&str, &str)], available: &[bool]) {
-        self.saw(path);
-        let cur = self.doc.str(path).to_string();
-        let mut i = options.iter().position(|(v, _)| *v == cur).unwrap_or(usize::MAX);
-        let texts: Vec<&str> = options.iter().map(|(_, t)| *t).collect();
-        let mut changed = false;
-        p.row(label, None, |p| changed = p.combo(path, &mut i, &texts, available));
-        if changed {
-            if let Some((v, _)) = options.get(i) {
-                self.doc.set(path, *v);
-            }
-        }
-    }
-
-    /// A text box in a row (or on its own when `label` is empty).
-    fn text(&mut self, p: &mut PageUi, label: &str, path: &str) {
-        self.saw(path);
-        let live = ts::honoured(path);
-        let mut v = self.doc.str(path).to_string();
-        let mut changed = false;
-        p.enabled(live, |p| {
-            if label.is_empty() {
-                changed = p.text(&mut v);
-            } else {
-                p.row(label, if live { None } else { Some(NOT_YET) }, |p| changed = p.text(&mut v));
-            }
-        });
-        if changed {
-            self.doc.set(path, v);
-        }
-    }
-
-    /// A list of strings shown as "a, b, c" in a text box (Advanced page lists).
-    fn list_text(&mut self, p: &mut PageUi, label: &str, path: &str) {
-        self.saw(path);
-        let live = ts::honoured(path);
-        let mut v = self.doc.get(path).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-        let mut changed = false;
-        p.enabled(live, |p| {
-            p.row(label, if live { None } else { Some(NOT_YET) }, |p| changed = p.text(&mut v));
-        });
-        if changed {
-            let items: Vec<Value> = v.split(',').map(str::trim).filter(|x| !x.is_empty()).map(|x| Value::String(x.to_string())).collect();
-            self.doc.set(path, Value::Array(items));
-        }
-    }
-}
+use crate::bind::{Ctx, NOT_YET};
 
 // ---- pages (TaskSettingsPageBuilder.Build*Page, in order) ----
 
@@ -332,7 +176,7 @@ fn flag_entries(doc: &TaskDoc, path: &str, info: &[(&str, &str, &'static str)], 
         .collect()
 }
 
-fn task_page(p: &mut PageUi, c: &mut Ctx, w: &mut Workflow, destinations: &[String], pick_folder: &mut bool) {
+fn task_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>, w: &mut Workflow, destinations: &[String], pick_folder: &mut bool) {
     p.card("Task", |p| {
         let job = w.job;
         let icon = if job == Job::None { "circle-dashed" } else { job.icon() };
@@ -412,17 +256,14 @@ fn task_page(p: &mut PageUi, c: &mut Ctx, w: &mut Workflow, destinations: &[Stri
         p.check_soon("Override screenshots folder", v);
         let mut folder = c.doc.str("ScreenshotsFolder").to_string();
         p.enabled(false, |p| {
-            p.line(|p| {
-                p.text(&mut folder);
-                if p.button("Browse...") {
-                    *pick_folder = true;
-                }
-            });
+            if p.text_with_buttons(&mut folder, &[("Browse...", true)]).1 == Some(0) {
+                *pick_folder = true;
+            }
         });
     });
 }
 
-fn notifications_page(p: &mut PageUi, c: &mut Ctx) {
+fn notifications_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     let live = c.own("UseDefaultGeneralSettings");
     p.card_enabled(live, "Sounds", |p| {
         c.check(p, "Play sound after capture is made", "GeneralSettings.PlaySoundAfterCapture");
@@ -474,17 +315,14 @@ fn notifications_page(p: &mut PageUi, c: &mut Ctx) {
             c.check(p, label, flag);
             let mut v = c.doc.str(path).to_string();
             p.enabled(false, |p| {
-                p.line(|p| {
-                    p.text(&mut v);
-                    p.button_soon("...");
-                });
+                p.text_with_buttons(&mut v, &[("...", false)]);
             });
         }
     });
 }
 
 /// One part of a "W, H" size stored as text ("400, 300").
-fn size_part(p: &mut PageUi, c: &mut Ctx, label: &str, path: &str, part: usize, min: f64) {
+fn size_part(p: &mut PageUi, c: &mut Ctx<TaskDoc>, label: &str, path: &str, part: usize, min: f64) {
     let text = c.doc.str(path).to_string();
     let mut parts: Vec<f64> = text.split(',').map(|x| x.trim().parse().unwrap_or(0.0)).collect();
     parts.resize(2, 0.0);
@@ -500,7 +338,7 @@ fn size_part(p: &mut PageUi, c: &mut Ctx, label: &str, path: &str, part: usize, 
     }
 }
 
-fn image_page(p: &mut PageUi, c: &mut Ctx) {
+fn image_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     let live = c.override_card(p, "UseDefaultImageSettings", "Override image settings");
     let format = c.doc.str("ImageSettings.ImageFormat").to_string();
     p.card_enabled(live, "Image quality", |p| {
@@ -548,7 +386,7 @@ fn image_page(p: &mut PageUi, c: &mut Ctx) {
     }
 }
 
-fn effects_page(p: &mut PageUi, c: &mut Ctx) {
+fn effects_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     let live = c.own("UseDefaultImageSettings");
     p.card_enabled(live, "Image effects", |p| {
         c.check(p, "Show image effects window after capture", "ImageSettings.ShowImageEffectsWindowAfterCapture");
@@ -559,7 +397,7 @@ fn effects_page(p: &mut PageUi, c: &mut Ctx) {
     });
 }
 
-fn thumbnail_page(p: &mut PageUi, c: &mut Ctx) {
+fn thumbnail_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     let live = c.own("UseDefaultImageSettings");
     p.card_enabled(live, "Thumbnail", |p| {
         c.number(p, "Width:", "ImageSettings.ThumbnailWidth", 0.0, 10000.0, 1.0, 0, None);
@@ -571,7 +409,7 @@ fn thumbnail_page(p: &mut PageUi, c: &mut Ctx) {
     });
 }
 
-fn capture_page(p: &mut PageUi, c: &mut Ctx) {
+fn capture_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     let live = c.override_card(p, "UseDefaultCaptureSettings", "Override capture settings");
     p.card_enabled(live, "Screenshots", |p| {
         c.check(p, "Show cursor in screenshots", "CaptureSettings.ShowCursor");
@@ -609,7 +447,7 @@ fn capture_page(p: &mut PageUi, c: &mut Ctx) {
     });
 }
 
-fn region_page(p: &mut PageUi, c: &mut Ctx) {
+fn region_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     let live = c.own("UseDefaultCaptureSettings");
     let r = "CaptureSettings.RegionCaptureOptions.";
     let path = |k: &str| format!("{r}{k}");
@@ -665,7 +503,7 @@ fn region_page(p: &mut PageUi, c: &mut Ctx) {
 }
 
 /// Returns true when "Mouse highlighter options..." was clicked.
-fn recorder_page(p: &mut PageUi, c: &mut Ctx) -> bool {
+fn recorder_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) -> bool {
     let live = c.own("UseDefaultCaptureSettings");
     let k = |x: &str| format!("CaptureSettings.{x}");
     let native = c.b(&k("ScreenRecordUseNative"));
@@ -723,7 +561,7 @@ fn recorder_page(p: &mut PageUi, c: &mut Ctx) -> bool {
     highlighter
 }
 
-fn ocr_page(p: &mut PageUi, c: &mut Ctx) {
+fn ocr_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     let live = c.own("UseDefaultCaptureSettings");
     p.card_enabled(live, "Optical character recognition", |p| {
         c.check(p, "Process OCR silently", "CaptureSettings.OCROptions.Silent");
@@ -733,7 +571,7 @@ fn ocr_page(p: &mut PageUi, c: &mut Ctx) {
     });
 }
 
-fn naming_page(p: &mut PageUi, c: &mut Ctx) {
+fn naming_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     let live = c.own("UseDefaultUploadSettings");
     p.card_enabled(live, "Name patterns", |p| {
         c.text(p, "Capture or clipboard upload:", "UploadSettings.NameFormatPattern");
@@ -767,7 +605,7 @@ fn naming_page(p: &mut PageUi, c: &mut Ctx) {
     });
 }
 
-fn clipboard_page(p: &mut PageUi, c: &mut Ctx) {
+fn clipboard_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     let live = c.own("UseDefaultUploadSettings");
     p.card_enabled(live, "Clipboard content", |p| {
         c.check(p, "If clipboard contains a file URL, download and upload it", "UploadSettings.ClipboardUploadURLContents");
@@ -796,7 +634,7 @@ fn list_box(p: &mut PageUi, rows: &[String], min_h: f32) {
     });
 }
 
-fn filters_page(p: &mut PageUi, c: &mut Ctx) {
+fn filters_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     let live = c.own("UseDefaultUploadSettings");
     let rows: Vec<String> = c
         .doc
@@ -821,7 +659,7 @@ fn filters_page(p: &mut PageUi, c: &mut Ctx) {
     });
 }
 
-fn tools_page(p: &mut PageUi, c: &mut Ctx) {
+fn tools_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     let live = c.override_card(p, "UseDefaultToolsSettings", "Override tools settings");
     let k = |x: &str| format!("ToolsSettings.ScreenColorPickerOptions.{x}");
     p.card_enabled(live, "Screen color picker", |p| {
@@ -832,7 +670,7 @@ fn tools_page(p: &mut PageUi, c: &mut Ctx) {
     });
 }
 
-fn image_editor_page(p: &mut PageUi, c: &mut Ctx) {
+fn image_editor_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     let live = c.own("UseDefaultToolsSettings");
     let k = |x: &str| format!("ToolsSettings.ImageEditorOptions.{x}");
     p.card_enabled(live, "General", |p| {
@@ -860,7 +698,7 @@ fn image_editor_page(p: &mut PageUi, c: &mut Ctx) {
     });
 }
 
-fn highlighter_page(p: &mut PageUi, c: &mut Ctx) {
+fn highlighter_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     let live = c.own("UseDefaultToolsSettings");
     let k = |x: &str| format!("ToolsSettings.MouseHighlighterOptions.{x}");
     let ripple = c.doc.str(&k("Mode")) != "Circle";
@@ -891,11 +729,11 @@ fn highlighter_page(p: &mut PageUi, c: &mut Ctx) {
             c.number(p, "Fade delay (ms):", &k("FadeDelay"), 0.0, 10000.0, 10.0, 0, None);
             c.number(p, "Fade duration (ms):", &k("FadeDuration"), 0.0, 10000.0, 10.0, 0, None);
         }
-        c.check(p, "Automatically activate when ShareX starts", &k("AutoActivate"));
+        c.check(p, "Automatically activate when LawyerX starts", &k("AutoActivate"));
     });
 }
 
-fn actions_page(p: &mut PageUi, c: &mut Ctx) {
+fn actions_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     let live = c.override_card(p, "UseDefaultActions", "Override actions");
     let rows: Vec<String> = c
         .doc
@@ -915,7 +753,7 @@ fn actions_page(p: &mut PageUi, c: &mut Ctx) {
     });
 }
 
-fn watch_page(p: &mut PageUi, c: &mut Ctx) {
+fn watch_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     let rows: Vec<String> = c
         .doc
         .get("WatchFolderList")
@@ -937,7 +775,7 @@ fn watch_page(p: &mut PageUi, c: &mut Ctx) {
     });
 }
 
-fn advanced_page(p: &mut PageUi, c: &mut Ctx) {
+fn advanced_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     let live = c.override_card(p, "UseDefaultAdvancedSettings", "Override advanced settings");
     let k = |x: &str| format!("AdvancedSettings.{x}");
     p.card_enabled(live, "General", |p| {
@@ -990,7 +828,7 @@ mod tests {
         for row in [true, false] {
             for item in nav(row).iter().flat_map(|i| std::iter::once(i).chain(i.children.iter())) {
                 let mut doc = TaskDoc::sharex();
-                let mut c = Ctx { doc: &mut doc, row, seen: Vec::new() };
+                let mut c = Ctx::new(&mut doc, row);
                 let mut p = PageUi::collect(&sx);
                 let mut w = Workflow::default();
                 let mut f = false;
@@ -1042,7 +880,7 @@ mod tests {
             for lossless in [true, false] {
                 doc.set("ImageSettings.ImageWebPLossless", lossless);
                 let mut d2 = doc.clone();
-                let mut c = Ctx { doc: &mut d2, row: false, seen: Vec::new() };
+                let mut c = Ctx::new(&mut d2, false);
                 let mut p = PageUi::collect(&sx);
                 image_page(&mut p, &mut c);
                 for path in &c.seen {

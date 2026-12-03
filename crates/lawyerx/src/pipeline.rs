@@ -33,6 +33,19 @@ pub const DEFAULT_PATTERN: &str = "LawyerX %y-%mo-%d %h.%mi.%s";
 /// characters with an optional count: `%ra{10}` ten letters and digits, `%rx{8}` hex
 /// digits, `%rn{6}` digits (`%rn` alone gives four). Characters Windows does not allow in
 /// names are replaced, and the name is kept to 120 characters.
+/// A sub folder from ShareX's sub folder pattern ("%y-%mo", "%y\%mo"): each part expanded as
+/// a name is. `None` for an empty pattern (no sub folder).
+pub fn folder_from_pattern(pattern: &str, now: chrono::DateTime<chrono::Local>, app: &str, title: &str) -> Option<std::path::PathBuf> {
+    let parts: Vec<String> = pattern
+        .split(['\\', '/'])
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| name_from_pattern(p, now, app, title, "x").strip_suffix(".x").unwrap_or_default().to_string())
+        .filter(|p| !p.is_empty())
+        .collect();
+    (!parts.is_empty()).then(|| parts.iter().collect())
+}
+
 pub fn name_from_pattern(pattern: &str, now: chrono::DateTime<chrono::Local>, app: &str, title: &str, ext: &str) -> String {
     let pattern = if pattern.trim().is_empty() { DEFAULT_PATTERN } else { pattern };
     let process = app.rsplit(['\\', '/']).next().unwrap_or(app);
@@ -152,6 +165,14 @@ pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sub_folders_follow_sharex_patterns() {
+        let t = chrono::Local.with_ymd_and_hms(2026, 12, 3, 14, 2, 11).unwrap();
+        assert_eq!(folder_from_pattern("%y-%mo", t, "", ""), Some(std::path::PathBuf::from("2026-12")));
+        assert_eq!(folder_from_pattern("%y\\%mo", t, "", ""), Some(std::path::PathBuf::from("2026").join("12")));
+        assert_eq!(folder_from_pattern("  ", t, "", ""), None);
+    }
     use chrono::TimeZone;
 
     #[test]

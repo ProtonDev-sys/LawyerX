@@ -5,13 +5,13 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 
 ## Summary
 
-- Windows: 3 of 89 ported, 12 more exist in the old look
+- Windows: 4 of 89 ported, 11 more exist in the old look
 - Hotkey tasks: 25 of 85
 - After capture tasks: 13 of 23
 - After upload tasks: 2 of 6
 - Upload destinations: 2 of 71
 
-## Windows (3 of 89 ported)
+## Windows (4 of 89 ported)
 
 | Window | ShareX project | LawyerX |
 |---|---|---|
@@ -83,7 +83,7 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 | ActionsToolbarWindow | ShareX | Missing |
 | AfterCaptureWindow | ShareX | Missing |
 | AfterUploadWindow | ShareX | Missing |
-| ApplicationSettingsWindow | ShareX | Old |
+| ApplicationSettingsWindow | ShareX | Ported |
 | AutoCaptureWindow | ShareX | Missing |
 | BeforeUploadWindow | ShareX | Missing |
 | ClipboardUploadWindow | ShareX | Missing |

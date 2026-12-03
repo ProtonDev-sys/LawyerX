@@ -8,6 +8,9 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+mod appsettings;
+mod appwin;
+mod bind;
 mod commands;
 mod dialogs;
 mod editor;

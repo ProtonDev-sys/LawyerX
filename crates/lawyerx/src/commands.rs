@@ -162,6 +162,8 @@ impl Builder {
             .iter()
             .enumerate()
             .filter(|(_, w)| w.job != crate::jobs::Job::None)
+            // Advanced > "Show only customized workflows".
+            .filter(|(_, w)| !s.app().workflows_only_edited || w.custom())
             .map(|(i, w)| {
                 let id = self.id(Cmd::Workflow(i));
                 let keys = if w.hotkey.is_empty() { String::new() } else { crate::hotkeys::display(&w.hotkey) };

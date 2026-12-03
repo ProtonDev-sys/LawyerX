@@ -266,7 +266,7 @@ impl App {
                         thumb: capture.bitmap.clone(),
                         app: capture.app.clone(),
                         title: capture.title.clone(),
-                        remember: self.settings.history,
+                        remember: self.settings.app().history,
                         upload,
                     });
                 }

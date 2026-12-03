@@ -31,7 +31,6 @@ pub enum Request {
     CopyFiles(Vec<String>),
     SaveSettings,
     Rebind,
-    ClearHistory,
     OpenFolder,
     SetAutostart(bool),
     /// Join these captures into one image (vertically if true) and open it in the editor.
@@ -42,7 +41,6 @@ pub enum Request {
     SetExplorerMenu(bool),
     ThemeChanged,
     ImportDestination,
-    OpenWindowsKeyboardSettings,
     WorkflowRemoved(usize),
     DragOut(String),
     /// Give this hotkey a shortcut no program has taken.
@@ -341,7 +339,7 @@ impl MainWin {
     pub fn ui(&mut self, ui: &mut egui::Ui, gpu: &mut Gpu, settings: &Settings, monitors: &[MonitorInfo], dark: bool) {
         let sx = Sx::of(dark);
         self.sync(gpu);
-        self.hidden_tools.clone_from(&settings.hidden_tools);
+        self.hidden_tools.clone_from(&settings.app().hidden_tools);
         let full = ui.max_rect();
         // WindowFrame: the main background inside a 1 px border.
         ui.painter().rect_filled(full, 0.0, sx.bg_main);

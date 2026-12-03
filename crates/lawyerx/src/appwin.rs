@@ -1,0 +1,518 @@
+//! Application settings, ported from ShareX 22.5's ApplicationSettingsWindow
+//! (docs/port/application-settings-spec.md lists every page and control): twelve pages with
+//! search, every control bound to its ApplicationConfig field. Fields LawyerX does not act on
+//! yet are shown in place, greyed out.
+
+use crate::appsettings::AppDoc;
+use crate::bind::{Ctx, NOT_YET};
+use crate::jobs::Job;
+use crate::settings::Settings;
+use crate::settingsui::{NavItem, PageUi, SettingsUi};
+use crate::sx::Sx;
+use serde_json::Value;
+
+pub const SIZE: (f32, f32) = (950.0, 720.0);
+
+/// What the window asks of the app.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AppRequest {
+    Save,
+    /// Settings that change how the app looks or what it shows (theme, tray).
+    Refresh,
+    SetAutostart(bool),
+    SetExplorerMenu(bool),
+    PickScreenshotsFolder,
+    OpenScreenshotsFolder,
+    /// LawyerX's import of a ShareX setup.
+    ImportShareX,
+}
+
+/// State read from Windows when the window opens (the Integration page).
+#[derive(Clone, Debug, Default)]
+pub struct Integration {
+    pub autostart: bool,
+    pub explorer_menu: bool,
+}
+
+pub struct AppWin {
+    pub ui: SettingsUi,
+    pub requests: Vec<AppRequest>,
+    pub integration: Integration,
+}
+
+fn nav() -> Vec<NavItem> {
+    vec![
+        NavItem::new("general", "General", "settings"),
+        NavItem::new("theme", "Theme", "palette"),
+        NavItem::new("integration", "Integration", "plug"),
+        NavItem::new("paths", "Paths", "folder"),
+        NavItem::new("settings", "Settings", "database-backup"),
+        NavItem::new("main-window", "Main window", "monitor"),
+        NavItem::new("clipboard-formats", "Clipboard formats", "clipboard-list"),
+        NavItem::new("upload", "Upload", "upload"),
+        NavItem::new("history", "History", "history"),
+        NavItem::new("print", "Print", "printer"),
+        NavItem::new("proxy", "Proxy", "network"),
+        NavItem::new("advanced", "Advanced", "sliders"),
+    ]
+}
+
+impl AppWin {
+    pub fn new() -> Self {
+        Self { ui: SettingsUi::new("general"), requests: Vec::new(), integration: Integration::default() }
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, s: &mut Settings, dark: bool) {
+        let sx = Sx::of(dark);
+        let mut doc = s.app_doc().clone();
+        let before = doc.clone();
+        let screenshots = s.save_dir();
+        let mut integ = self.integration.clone();
+        let mut out: Vec<AppRequest> = Vec::new();
+        let items = nav();
+        self.ui.show(ui, &sx, &items, |id, p| {
+            let mut c = Ctx::new(&mut doc, false);
+            match id {
+                "general" => general_page(p, &mut c),
+                "theme" => theme_page(p, &mut c),
+                "integration" => integration_page(p, &mut integ, &mut out),
+                "paths" => paths_page(p, &mut c, &screenshots, &mut out),
+                "settings" => {
+                    if settings_page(p, &mut c) {
+                        out.push(AppRequest::ImportShareX);
+                    }
+                }
+                "main-window" => main_window_page(p, &mut c),
+                "clipboard-formats" => clipboard_page(p, &mut c),
+                "upload" => upload_page(p, &mut c),
+                "history" => history_page(p, &mut c),
+                "print" => print_page(p, &mut c),
+                "proxy" => proxy_page(p, &mut c),
+                "advanced" => advanced_page(p, &mut c),
+                _ => {}
+            }
+        });
+        if integ.autostart != self.integration.autostart {
+            out.push(AppRequest::SetAutostart(integ.autostart));
+        }
+        if integ.explorer_menu != self.integration.explorer_menu {
+            out.push(AppRequest::SetExplorerMenu(integ.explorer_menu));
+        }
+        self.integration = integ;
+        if doc != before {
+            *s.app_mut() = doc;
+            out.push(AppRequest::Save);
+            out.push(AppRequest::Refresh);
+        }
+        self.requests.extend(out);
+    }
+}
+
+impl Default for AppWin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Every HotkeyType, for the tray action drop-downs (in ShareX's order, LawyerX's last).
+fn job_options() -> Vec<(String, &'static str)> {
+    Job::ALL.iter().map(|j| (format!("{j:?}"), j.name())).collect()
+}
+
+fn general_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
+    p.card("Application", |p| {
+        c.label_w = 190.0;
+        c.combo(p, "Language:", "Language", &[("Automatic", "Automatic")], None);
+        c.check(p, "Show tray icon", "ShowTray");
+        let tray = c.doc.bool("ShowTray");
+        p.enabled(tray, |p| c.check(p, "Minimize to tray on start", "SilentRun"));
+        c.check(p, "Show progress in tray icon", "TrayIconProgressEnabled");
+        c.check(p, "Show progress in taskbar button", "TaskbarProgressEnabled");
+        c.check(p, "Use white LawyerX icon", "UseWhiteShareXIcon");
+        c.check(p, "Remember main window position", "RememberMainFormPosition");
+        c.check(p, "Remember main window size", "RememberMainFormSize");
+    });
+    p.card("Tray actions", |p| {
+        c.label_w = 220.0;
+        let jobs = job_options();
+        let opts: Vec<(&str, &str)> = jobs.iter().map(|(v, t)| (v.as_str(), *t)).collect();
+        c.combo(p, "On tray icon double left click:", "TrayLeftDoubleClickAction", &opts, None);
+        c.combo(p, "On tray icon left click:", "TrayLeftClickAction", &opts, None);
+        c.combo(p, "On tray icon middle click:", "TrayMiddleClickAction", &opts, None);
+        p.button_soon("Edit quick task menu...");
+    });
+    p.card("Updates", |p| {
+        c.label_w = 190.0;
+        c.check(p, "Automatically check for updates", "AutoCheckUpdate");
+        let auto = c.doc.bool("AutoCheckUpdate");
+        p.enabled(auto, |p| c.combo(p, "Update channel:", "UpdateChannel", &[("Release", "Release"), ("PreRelease", "Pre-release")], None));
+        p.button_soon("Install dev build...");
+    });
+}
+
+fn theme_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
+    p.card("Application theme", |p| {
+        c.label_w = 190.0;
+        c.check(p, "Follow system theme", "ThemeOptions.UseSystemTheme");
+        if !c.doc.bool("ThemeOptions.UseSystemTheme") {
+            c.combo(p, "Theme:", "ThemeOptions.Theme", &[("Dark", "Dark"), ("Light", "Light")], None);
+        }
+        c.check(p, "Always show full-width scroll bars", "ThemeOptions.AlwaysExpandScrollBars");
+    });
+    p.card("Spacing", |p| {
+        c.label_w = 190.0;
+        c.check(p, "Compact mode", "ThemeOptions.CompactMode");
+        let compact = c.doc.bool("ThemeOptions.CompactMode");
+        for (label, path) in [("Sidebar:", "ThemeOptions.SidebarSpacing"), ("Menus:", "ThemeOptions.MenuSpacing"), ("Tool menus:", "ThemeOptions.ToolMenuSpacing"), ("Settings windows:", "ThemeOptions.SettingsSpacing")] {
+            let v = c.doc.get(path).and_then(Value::as_i64).unwrap_or(if compact { 0 } else { 100 });
+            let text = match v {
+                0 => "Compact".to_string(),
+                100 => "Default".to_string(),
+                n => format!("{n}%"),
+            };
+            p.enabled(false, |p| {
+                p.row_w(label, 190.0, Some(NOT_YET), |p| p.label(&text));
+            });
+        }
+        p.button_soon("Reset");
+        let mut i = 0;
+        p.enabled(false, |p| {
+            p.row_w("Preview:", 190.0, Some(NOT_YET), |p| p.combo("spacing-preview", &mut i, &["Sidebar", "Menus", "Tool menus"], &[true; 3]));
+        });
+    });
+    p.card("Icons", |p| {
+        c.label_w = 190.0;
+        c.combo(p, "Icon pack:", "ThemeOptions.IconPack", &[("Modern", "Modern"), ("Legacy", "Legacy")], None);
+    });
+    p.card("Accent color", |p| {
+        c.label_w = 190.0;
+        c.check(p, "Follow system accent color", "ThemeOptions.UseSystemAccentColor");
+        if !c.doc.bool("ThemeOptions.UseSystemAccentColor") {
+            let hex = c.doc.str("ThemeOptions.AccentColorHex").to_string();
+            p.enabled(false, |p| {
+                p.row_w("Accent color:", 190.0, Some(NOT_YET), |p| p.label(&hex));
+            });
+        }
+    });
+}
+
+fn integration_page(p: &mut PageUi, integ: &mut Integration, _out: &mut Vec<AppRequest>) {
+    p.card("Windows", |p| {
+        p.check("Run LawyerX when Windows starts", &mut integ.autostart);
+        p.check("Show \"Upload with LawyerX\" button in Windows Explorer context menu", &mut integ.explorer_menu);
+        p.check_soon("Show \"Edit with LawyerX Image editor\" button in Windows Explorer context menu", false);
+        p.check_soon("Show \"Edit with LawyerX Photo editor\" button in Windows Explorer context menu", false);
+        p.check_soon("Show LawyerX in \"Send to\" menu", false);
+    });
+    p.card("Chrome extension", |p| {
+        p.check_soon("Enable Chrome extension support", false);
+        p.button_soon("Install ShareX Chrome extension...");
+    });
+    p.card("Firefox addon", |p| {
+        p.check_soon("Enable Firefox addon support", false);
+        p.button_soon("Install ShareX Firefox addon...");
+    });
+}
+
+fn paths_page(p: &mut PageUi, c: &mut Ctx<AppDoc>, screenshots: &std::path::Path, out: &mut Vec<AppRequest>) {
+    p.card("LawyerX personal folder", |p| {
+        let home = crate::settings::home().display().to_string();
+        let mut v = String::new();
+        p.enabled(false, |p| {
+            p.text_with_buttons(&mut v, &[("Browse...", false), ("Open...", false)]);
+        });
+        p.hint(&home);
+        p.hint("Changes to the personal folder are stored immediately and take effect after restart.");
+    });
+    p.card("Screenshots folder", |p| {
+        c.label_w = 210.0;
+        c.check(p, "Use custom screenshots folder", "UseCustomScreenshotsPath");
+        let mut path = c.doc.str("CustomScreenshotsPath").to_string();
+        let (changed, clicked) = p.text_with_buttons(&mut path, &[("Browse...", true)]);
+        if changed {
+            c.doc.set("CustomScreenshotsPath", path);
+        }
+        let browse = clicked == Some(0);
+        if browse {
+            out.push(AppRequest::PickScreenshotsFolder);
+        }
+        c.text(p, "Sub folder pattern:", "SaveImageSubFolderPattern");
+        c.text(p, "Sub folder pattern for window:", "SaveImageSubFolderPatternWindow");
+        let preview = screenshots.join(crate::pipeline::name_from_pattern(c.doc.str("SaveImageSubFolderPattern"), chrono::Local::now(), "", "", "")).display().to_string();
+        let preview = preview.trim_end_matches('.').to_string();
+        let mut open = false;
+        p.line(|p| {
+            p.label(&preview);
+            open = p.button("Open...");
+        });
+        if open {
+            out.push(AppRequest::OpenScreenshotsFolder);
+        }
+    });
+}
+
+/// Returns true when "Import from ShareX..." was clicked.
+fn settings_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) -> bool {
+    let mut import = false;
+    p.card("Export and import", |p| {
+        p.hint("Do not share an exported backup. It can contain private information such as account details and upload history.");
+        p.line(|p| {
+            p.check_soon("Settings", true);
+            p.check_soon("History", true);
+        });
+        p.line(|p| {
+            p.button_soon("Export...");
+            p.button_soon("Import...");
+            p.button_soon("Reset settings...");
+        });
+        // LawyerX's own: bring a ShareX setup over (hotkeys, settings, uploaders, history).
+        import = p.button("Import from ShareX...");
+    });
+    p.card("Automatic cleanup", |p| {
+        c.label_w = 190.0;
+        c.check(p, "Automatically cleanup old backup files", "AutoCleanupBackupFiles");
+        c.check(p, "Automatically cleanup old log files", "AutoCleanupLogFiles");
+        c.number(p, "Number of files to keep:", "CleanupKeepFileCount", 1.0, 10000.0, 1.0, 0, None);
+    });
+    import
+}
+
+fn main_window_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
+    p.card("", |p| {
+        c.label_w = 180.0;
+        c.combo(p, "Task view mode:", "TaskViewMode", &[("ListView", "List view"), ("ThumbnailView", "Thumbnail view")], None);
+    });
+    p.card("List view", |p| {
+        c.label_w = 180.0;
+        c.check(p, "Show columns", "ShowColumns");
+        c.combo(p, "Image preview visibility:", "ImagePreview", &[("Show", "Show"), ("Hide", "Hide"), ("Automatic", "Automatic")], None);
+        c.combo(p, "Image preview location:", "ImagePreviewLocation", &[("Side", "Side"), ("Bottom", "Bottom")], None);
+    });
+    p.card("Thumbnail view", |p| {
+        c.label_w = 180.0;
+        c.check(p, "Show title", "ShowThumbnailTitle");
+        c.combo(p, "Title location:", "ThumbnailTitleLocation", &[("Top", "Top"), ("Bottom", "Bottom")], None);
+        let size = c.doc.str("ThumbnailSize").to_string();
+        p.enabled(false, |p| {
+            p.row_w("Thumbnail size:", 180.0, Some(NOT_YET), |p| p.label(&size.replace(", ", " \u{d7} ")));
+        });
+        c.combo(
+            p,
+            "Thumbnail click action:",
+            "ThumbnailClickAction",
+            &[("Default", "Default"), ("Select", "Select"), ("OpenImageViewer", "Open image viewer"), ("OpenFile", "Open file"), ("OpenFolder", "Open folder"), ("OpenURL", "Open URL"), ("EditImage", "Edit image")],
+            None,
+        );
+    });
+}
+
+fn clipboard_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
+    p.hint("These formats appear under the Copy submenu in the main window context menu.");
+    let rows: Vec<String> = c
+        .doc
+        .get("ClipboardContentFormats")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().map(|f| format!("{} \u{2014} {}", f.get("Description").and_then(Value::as_str).unwrap_or(""), f.get("Format").and_then(Value::as_str).unwrap_or(""))).collect())
+        .unwrap_or_default();
+    p.card("", |p| {
+        let words: Vec<&str> = rows.iter().map(String::as_str).collect();
+        p.enabled(false, |p| {
+            p.custom(&words, |ui, sx, _| {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 260.0), egui::Sense::hover());
+                ui.painter().rect_filled(r, 0.0, sx.bg_main);
+                ui.painter().rect_stroke(r, 0.0, egui::Stroke::new(1.0, sx.border), egui::StrokeKind::Inside);
+                for (i, t) in rows.iter().enumerate() {
+                    ui.painter().text(egui::pos2(r.min.x + 8.0, r.min.y + 14.0 + i as f32 * 26.0), egui::Align2::LEFT_CENTER, t, crate::settingsui::label_font(), sx.text.gamma_multiply(0.45));
+                }
+            });
+        });
+        p.line(|p| {
+            p.button_soon("Add...");
+            p.button_soon("Edit...");
+            p.button_soon("Remove");
+        });
+    });
+}
+
+fn upload_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
+    p.card("", |p| {
+        c.label_w = 240.0;
+        c.number(p, "Simultaneous upload limit:", "UploadLimit", 0.0, 25.0, 1.0, 0, None);
+        p.hint("0 disables the limit");
+        let binary = c.doc.bool("BinaryUnits");
+        let sizes: Vec<String> = (0..14u32)
+            .map(|pw| {
+                let bytes = 1024f64 * 2f64.powi(pw as i32);
+                if binary { format!("{} KiB", (bytes / 1024.0).round()) } else { format!("{} KB", (bytes / 1000.0).round()) }
+            })
+            .collect();
+        let values: Vec<String> = (0..14).map(|i: i32| i.to_string()).collect();
+        let mut i = c.doc.num("BufferSizePower").clamp(0.0, 13.0) as usize;
+        let texts: Vec<&str> = sizes.iter().map(String::as_str).collect();
+        let _ = values;
+        p.enabled(false, |p| {
+            p.row_w("Buffer size:", 240.0, Some(NOT_YET), |p| p.combo("buffer-size", &mut i, &texts, &[true; 14]));
+        });
+        c.number(p, "Number of times to retry if upload fails:", "MaxUploadFailRetry", 0.0, 5.0, 1.0, 0, None);
+    });
+}
+
+fn history_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
+    p.card("History", |p| {
+        c.check(p, "Save tasks to history", "HistorySaveTasks");
+        c.check(p, "Only save if URL is not empty", "HistoryCheckURL");
+        c.check(p, "Make text in captures searchable in history", "HistorySaveOCRText");
+    });
+    p.card("Recent tasks", |p| {
+        c.label_w = 230.0;
+        c.check(p, "Save recent tasks", "RecentTasksSave");
+        c.number(p, "Maximum number of tasks to save:", "RecentTasksMaxCount", 1.0, 10000.0, 1.0, 0, None);
+        c.check(p, "Show recent tasks in main window on startup", "RecentTasksShowInMainWindow");
+        c.check(p, "Show recent tasks in tray menu", "RecentTasksShowInTrayMenu");
+        c.check(p, "In tray menu show most recent tasks first", "RecentTasksTrayMenuMostRecentFirst");
+    });
+}
+
+fn print_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
+    p.card("", |p| {
+        c.label_w = 190.0;
+        c.check(p, "Don't show image print settings dialog", "DontShowPrintSettingsDialog");
+        p.button_soon("Image print settings...");
+        // Stored inverted: the check is "don't show", the field is ShowPrintDialog.
+        let show = c.doc.bool("PrintSettings.ShowPrintDialog");
+        p.check_soon("Don't show Windows print dialog", !show);
+        if !show {
+            c.text(p, "Default printer override:", "PrintSettings.DefaultPrinterOverride");
+        }
+    });
+}
+
+fn proxy_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
+    p.card("", |p| {
+        c.label_w = 170.0;
+        c.combo(p, "Proxy configuration:", "ProxySettings.ProxyMethod", &[("None", "None"), ("Manual", "Manual"), ("Automatic", "Automatic")], None);
+        let method = c.doc.str("ProxySettings.ProxyMethod").to_string();
+        p.enabled(method != "None", |p| {
+            c.text(p, "Username:", "ProxySettings.Username");
+            // The password is never shown as text here.
+            let mut dots = "\u{25cf}".repeat(c.doc.str("ProxySettings.Password").chars().count());
+            p.enabled(false, |p| {
+                p.row_w("Password:", 170.0, Some(NOT_YET), |p| p.text(&mut dots));
+            });
+        });
+        p.enabled(method == "Manual", |p| {
+            c.text(p, "Host:", "ProxySettings.Host");
+            c.number(p, "Port:", "ProxySettings.Port", 0.0, 65535.0, 1.0, 0, None);
+        });
+    });
+}
+
+fn advanced_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
+    p.card("Application", |p| {
+        c.label_w = 240.0;
+        c.check(p, "Use binary units", "BinaryUnits");
+        c.check(p, "Show the most recent task first", "ShowMostRecentTaskFirst");
+        c.check(p, "Show only customized workflows", "WorkflowsOnlyShowEdited");
+        c.check(p, "Automatically expand the capture menu", "TrayAutoExpandCaptureMenu");
+        c.check(p, "Ask for confirmation before deleting files", "ShowFileDeleteConfirmation");
+        c.text(p, "Browser path", "BrowserPath");
+        c.check(p, "Save settings after a task completes", "SaveSettingsAfterTaskCompleted");
+        c.check(p, "Developer mode", "DevMode");
+    });
+    p.card("Hotkeys", |p| {
+        c.label_w = 240.0;
+        c.check(p, "Disable hotkeys", "DisableHotkeys");
+        c.check(p, "Disable hotkeys in fullscreen applications", "DisableHotkeysOnFullscreen");
+        c.number(p, "Hotkey repeat interval (milliseconds)", "HotkeyRepeatLimit", 200.0, 2147483647.0, 1.0, 0, None);
+    });
+    p.card("Clipboard", |p| {
+        c.check(p, "Show the clipboard content viewer", "ShowClipboardContentViewer");
+        c.check(p, "Fill the image background when copying", "DefaultClipboardCopyImageFillBackground");
+        c.check(p, "Use alternative image copying", "UseAlternativeClipboardCopyImage");
+        c.check(p, "Use alternative image retrieval", "UseAlternativeClipboardGetImage");
+    });
+    p.card("Image", |p| {
+        c.check(p, "Rotate images using EXIF orientation", "RotateImageByExifOrientationData");
+        c.check(p, "Remove PNG color-space information", "PNGStripColorSpaceInformation");
+    });
+    p.card("Upload", |p| {
+        c.label_w = 240.0;
+        c.check(p, "Disable uploads", "DisableUpload");
+        c.check(p, "Ignore emoji when URL encoding", "URLEncodeIgnoreEmoji");
+        c.check(p, "Warn before uploading more than 10 files", "ShowMultiUploadWarning");
+        c.number(p, "Large-file warning threshold (MB)", "ShowLargeFileSizeWarning", 0.0, 2147483647.0, 1.0, 0, None);
+    });
+    p.card("Paths", |p| {
+        c.label_w = 240.0;
+        c.check(p, "Use a machine-specific uploaders configuration", "UseMachineSpecificUploadersConfig");
+        c.text(p, "Custom uploaders configuration path", "CustomUploadersConfigPath");
+        c.text(p, "Custom hotkeys configuration path", "CustomHotkeysConfigPath");
+        c.text(p, "Secondary screenshots path", "CustomScreenshotsPath2");
+    });
+    p.card("Drag and drop window", |p| {
+        c.label_w = 240.0;
+        c.number(p, "Drop window size", "DropSize", 1.0, 2147483647.0, 1.0, 0, None);
+        c.number(p, "Drop window offset", "DropOffset", -2147483648.0, 2147483647.0, 1.0, 0, None);
+        c.combo(
+            p,
+            "Drop window position",
+            "DropAlignment",
+            &[
+                ("TopLeft", "Top left"),
+                ("TopCenter", "Top center"),
+                ("TopRight", "Top right"),
+                ("MiddleLeft", "Middle left"),
+                ("MiddleCenter", "Center"),
+                ("MiddleRight", "Middle right"),
+                ("BottomLeft", "Bottom left"),
+                ("BottomCenter", "Bottom center"),
+                ("BottomRight", "Bottom right"),
+            ],
+            None,
+        );
+        c.number(p, "Drop window opacity", "DropOpacity", 0.0, 255.0, 1.0, 0, None);
+        c.number(p, "Drop window hover opacity", "DropHoverOpacity", 0.0, 255.0, 1.0, 0, None);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every field a page binds exists in ShareX's default ApplicationConfig.
+    #[test]
+    fn every_bound_field_is_an_application_config_field() {
+        let defaults = crate::appsettings::sharex_defaults();
+        let sx = Sx::of(true);
+        let mut total = 0;
+        for item in nav() {
+            let mut doc = AppDoc(defaults.clone());
+            let mut c = Ctx::new(&mut doc, false);
+            let mut p = PageUi::collect(&sx);
+            let mut integ = Integration::default();
+            let mut out = Vec::new();
+            match item.id {
+                "general" => general_page(&mut p, &mut c),
+                "theme" => theme_page(&mut p, &mut c),
+                "integration" => integration_page(&mut p, &mut integ, &mut out),
+                "paths" => paths_page(&mut p, &mut c, std::path::Path::new("C:\\x"), &mut out),
+                "settings" => {
+                    settings_page(&mut p, &mut c);
+                }
+                "main-window" => main_window_page(&mut p, &mut c),
+                "clipboard-formats" => clipboard_page(&mut p, &mut c),
+                "upload" => upload_page(&mut p, &mut c),
+                "history" => history_page(&mut p, &mut c),
+                "print" => print_page(&mut p, &mut c),
+                "proxy" => proxy_page(&mut p, &mut c),
+                "advanced" => advanced_page(&mut p, &mut c),
+                other => panic!("page {other} is not built"),
+            }
+            for path in &c.seen {
+                assert!(path.split('.').try_fold(defaults, |v, k| v.get(k)).is_some(), "page {}: {path} is not in sharex-app-defaults.json", item.id);
+            }
+            total += c.seen.len();
+        }
+        assert!(total > 60, "only {total} bound fields seen");
+    }
+}

@@ -259,7 +259,7 @@ fn shots_hotkey_states() {
     rig.save("hotkeys-task-menu.png");
     // Hotkeys disabled, and the reset question.
     dl.task_menu_close();
-    s.hotkeys_enabled = false;
+    s.app_mut().set("DisableHotkeys", true);
     dl.ask_reset();
     for _ in 0..3 {
         rig.frame(vec![], |ui, gpu| dl.ui(d, ui, gpu, &mut s, true));
@@ -612,6 +612,27 @@ fn shots_task_settings() {
             }
             let row_name = row.map(|r| format!("-row{r}")).unwrap_or_default();
             rig.save(&format!("{}task-{page}{row_name}.png", if dark { "" } else { "light-" }));
+        }
+    }
+}
+
+/// Application settings (appwin.rs) on its pages, dark, and one page light.
+#[test]
+#[ignore]
+fn shots_app_settings() {
+    use crate::appwin::AppWin;
+    let (w, h) = crate::appwin::SIZE;
+    for dark in [true, false] {
+        let Some(mut rig) = Rig::new(w, h, dark) else { return };
+        let mut s = settings();
+        let pages: &[&'static str] = if dark { &["general", "theme", "integration", "paths", "main-window", "history", "advanced"] } else { &["general"] };
+        for page in pages {
+            let mut aw = AppWin::new();
+            aw.ui.selected = page;
+            for _ in 0..3 {
+                rig.frame(vec![], |ui, _| aw.show(ui, &mut s, dark));
+            }
+            rig.save(&format!("{}app-{page}.png", if dark { "" } else { "light-" }));
         }
     }
 }

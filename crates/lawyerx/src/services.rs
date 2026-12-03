@@ -30,6 +30,8 @@ pub struct SaveFormat {
     pub auto_jpeg_kb: u32,
     /// Also save a thumbnail next to the image (ShareX's "Save thumbnail image to file").
     pub thumbnail: Option<ThumbSpec>,
+    /// The sub folder of the screenshots folder (ShareX's pattern, "%y-%mo"; empty for none).
+    pub sub_folder: String,
 }
 
 /// ShareX's thumbnail settings (TaskSettingsImage.Thumbnail*).
@@ -105,6 +107,8 @@ pub enum Job {
     /// Load the full image of a history entry (to edit or copy it).
     Load { id: i64, purpose: LoadPurpose },
     Delete { id: i64 },
+    /// Empty the history (the History window's port will offer it).
+    #[allow(dead_code)]
     Clear,
     SetText { id: i64, text: String },
     /// Read the text of an image for a window (`tag` says which one asked).
@@ -249,7 +253,8 @@ impl Services {
                             if let (Some(dir), Some((data, ext, _)), Some(name)) = (save_dir, encoded.as_ref(), name.as_ref()) {
                                 // The clipboard's "PNG" format can take the bytes only if they are PNG.
                                 let generation = clipboard_generation.filter(|_| *ext == "png");
-                                match save(data, &dir, generation, now, name) {
+                                let dir = pipeline::folder_from_pattern(&format.sub_folder, now, &capture.app, &capture.title).map(|sub| dir.join(sub)).unwrap_or(dir);
+                                match save(data, &dir, generation, name) {
                                     Ok((p, n)) => {
                                         if let Some(t) = &format.thumbnail {
                                             if write_thumbnail(&capture.bitmap, &p, t).is_none() {
@@ -450,14 +455,13 @@ impl Services {
 }
 
 /// Writes an encoded capture. Returns the path and the file size.
-fn save(png: &Arc<Vec<u8>>, dir: &Path, clipboard_generation: Option<u64>, now: chrono::DateTime<chrono::Local>, name: &str) -> Result<(PathBuf, u64), String> {
+fn save(png: &Arc<Vec<u8>>, dir: &Path, clipboard_generation: Option<u64>, name: &str) -> Result<(PathBuf, u64), String> {
     if let Some(generation) = clipboard_generation {
         // A paste of the "PNG" clipboard format now costs nothing.
         lx_platform::os::clipboard::provide_png(generation, png.clone());
     }
-    let dir = dir.join(now.format("%Y-%m").to_string());
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let path = pipeline::unique_path(&dir, name);
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = pipeline::unique_path(dir, name);
     std::fs::write(&path, png.as_slice()).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok((path, png.len() as u64))
 }
@@ -552,7 +556,7 @@ mod format_tests {
 
     #[test]
     fn auto_keeps_png_for_screens_and_switches_for_photos() {
-        let f = |format| SaveFormat { pattern: String::new(), format, jpeg_quality: 85, auto_jpeg_kb: 64, thumbnail: None };
+        let f = |format| SaveFormat { pattern: String::new(), format, jpeg_quality: 85, auto_jpeg_kb: 64, thumbnail: None, sub_folder: String::new() };
         let flat = Bitmap::filled(400, 300, [240, 240, 240, 255]);
         let mut noisy = Bitmap::new(400, 300);
         let mut seed = 1u32;

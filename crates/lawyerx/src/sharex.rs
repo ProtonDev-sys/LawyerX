@@ -4,7 +4,7 @@
 //! is offered on its own, so any part can be left out.
 
 use crate::jobs::Job;
-use crate::settings::{Settings, TrayClick, Workflow};
+use crate::settings::{Settings, Workflow};
 use crate::tasksettings::TaskDoc;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -153,19 +153,42 @@ pub fn load(dir: &Path) -> Found {
             let value = format!("after capture: {}; {format} images; file names {}", describe_steps(&default_steps), doc.str("UploadSettings.NameFormatPattern"));
             settings.push(FoundSetting { label: "Task settings", value, selected: true, apply: Box::new(move |s: &mut Settings| *s.task_mut() = doc.clone()) });
         }
-        let tray = app.as_ref().and_then(|a| str_of(a, &["TrayLeftClickAction"])).and_then(|t| match t {
-            "RectangleRegion" => Some((TrayClick::Region, "capture region")),
-            "OpenMainWindow" => Some((TrayClick::MainWindow, "open the main window")),
-            _ => None,
-        });
-        if let Some((click, name)) = tray {
-            settings.push(FoundSetting { label: "Tray icon click", value: name.into(), selected: true, apply: Box::new(move |s: &mut Settings| s.tray_left_click = click) });
+        // The application settings, whole (tray actions, theme, history, main window and every
+        // other option), in ShareX's own shape. The screenshots folder is offered on its own
+        // below, since it moves where new captures go.
+        if let Some(a) = app.as_ref().filter(|a| a.is_object()) {
+            let mut doc = a.clone();
+            if let Some(o) = doc.as_object_mut() {
+                for k in ["DefaultTaskSettings", "UseCustomScreenshotsPath", "CustomScreenshotsPath", "FirstTimeRunDate", "ApplicationVersion"] {
+                    o.remove(k);
+                }
+            }
+            let doc = crate::appsettings::AppDoc(doc);
+            let view = crate::appsettings::AppView::of(&doc);
+            let value = format!("tray click: {}; {} theme; history {}", view.tray_click.name(), match view.theme { crate::settings::ThemePref::Light => "light", crate::settings::ThemePref::Dark => "dark", _ => "system" }, if view.history { "on" } else { "off" });
+            settings.push(FoundSetting {
+                label: "Application settings",
+                value,
+                selected: true,
+                apply: Box::new(move |s: &mut Settings| {
+                    // Keep LawyerX's own screenshots folder choice.
+                    let (custom, path) = (s.app_doc().bool("UseCustomScreenshotsPath"), s.app_doc().str("CustomScreenshotsPath").to_string());
+                    let mut d = doc.clone();
+                    d.set("UseCustomScreenshotsPath", custom);
+                    d.set("CustomScreenshotsPath", path);
+                    *s.app_mut() = d;
+                }),
+            });
         }
         // Where ShareX saves: offered, not selected, since it moves where new captures go.
         let custom = app.as_ref().filter(|a| bool_of(a, &["UseCustomScreenshotsPath"]).unwrap_or(false)).and_then(|a| str_of(a, &["CustomScreenshotsPath"])).filter(|p| !p.trim().is_empty()).map(PathBuf::from);
         let folder = custom.unwrap_or_else(|| dir.join("Screenshots"));
         let shown = folder.display().to_string();
-        settings.push(FoundSetting { label: "Save new captures in ShareX's folder", value: shown, selected: false, apply: Box::new(move |s: &mut Settings| s.save_dir = Some(folder.clone())) });
+        settings.push(FoundSetting { label: "Save new captures in ShareX's folder", value: shown, selected: false, apply: Box::new(move |s: &mut Settings| {
+            let a = s.app_mut();
+            a.set("UseCustomScreenshotsPath", true);
+            a.set("CustomScreenshotsPath", folder.display().to_string());
+        }) });
     }
 
     // Custom uploaders: each is an .sxcu object.
@@ -305,8 +328,8 @@ pub(crate) mod tests {
         assert_eq!((t.jpeg, t.auto_jpeg, t.auto_jpeg_kb, t.jpeg_quality), (false, true, 1500, 85));
         assert!(t.show_cursor);
         assert_eq!((t.gif_fps, t.fps), (20, 60));
-        assert_eq!(s.tray_left_click, TrayClick::MainWindow);
-        assert_eq!(s.save_dir, None, "the folder is offered but not chosen by default");
+        assert_eq!(s.app().tray_click, Job::OpenMainWindow, "the application settings came over");
+        assert_eq!(s.app().save_dir, None, "the folder is offered but not chosen by default");
         assert_eq!(s.destinations.len(), 1);
         assert_eq!(done.hotkeys, 9);
         // Importing twice gives the same list.

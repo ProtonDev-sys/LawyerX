@@ -404,6 +404,11 @@ impl<'a> PageUi<'a> {
 
     /// A row: a 210 px label, 8 px, then the editor (Row).
     pub fn row<R>(&mut self, label: &str, tooltip: Option<&str>, editor: impl FnOnce(&mut PageUi) -> R) -> Option<R> {
+        self.row_w(label, d::ROW_LABEL_W, tooltip, editor)
+    }
+
+    /// A row with a label column of `label_w` (Application settings varies it per card).
+    pub fn row_w<R>(&mut self, label: &str, label_w: f32, tooltip: Option<&str>, editor: impl FnOnce(&mut PageUi) -> R) -> Option<R> {
         self.word(label);
         if let Some(t) = tooltip {
             self.word(t);
@@ -418,8 +423,8 @@ impl<'a> PageUi<'a> {
         let mut out = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = vec2(d::ROW_GAP, 0.0);
-            let (r, resp) = ui.allocate_exact_size(vec2(d::ROW_LABEL_W, d::CONTROL_H), Sense::hover());
-            let label_text = truncate(ui.painter(), label, theme::ui(sx::FONT), d::ROW_LABEL_W);
+            let (r, resp) = ui.allocate_exact_size(vec2(label_w, d::CONTROL_H), Sense::hover());
+            let label_text = truncate(ui.painter(), label, theme::ui(sx::FONT), label_w);
             ui.painter().text(pos2(r.min.x, r.center().y), Align2::LEFT_CENTER, label_text, theme::ui(sx::FONT), if en { sx.text } else { dim(sx.text) });
             if let Some(t) = tooltip {
                 resp.on_hover_text(t);
@@ -441,6 +446,38 @@ impl<'a> PageUi<'a> {
         let ui = self.ui();
         let w = ui.available_width().max(d::TEXT_MIN_W);
         text_box(ui, &sx, value, w, en)
+    }
+
+    /// A text box that fills the line, with buttons after it (InputWithButton: columns *,
+    /// Auto). `buttons` are (text, enabled). Returns whether the text changed, and the button
+    /// clicked.
+    pub fn text_with_buttons(&mut self, value: &mut String, buttons: &[(&str, bool)]) -> (bool, Option<usize>) {
+        for (b, _) in buttons {
+            self.word(b);
+        }
+        if !self.drawing() {
+            return (false, None);
+        }
+        let sx = self.sx;
+        let en = self.enabled;
+        let ui = self.ui.take().unwrap();
+        let font = theme::semibold(sx::FONT);
+        let widths: Vec<f32> = buttons.iter().map(|(t, _)| ui.painter().layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x + 2.0 * d::BUTTON_PAD.0).collect();
+        let reserve: f32 = widths.iter().map(|w| w + 8.0).sum();
+        let mut changed = false;
+        let mut clicked = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+            let w = (ui.available_width() - reserve).max(120.0);
+            changed = text_box(ui, &sx, value, w, en);
+            for (i, (t, ok)) in buttons.iter().enumerate() {
+                if button(ui, &sx, t, en && *ok).on_hover_text(if *ok { "" } else { NOT_YET }).clicked() {
+                    clicked = Some(i);
+                }
+            }
+        });
+        self.ui = Some(ui);
+        (changed, clicked)
     }
 
     /// A number box (NumericUpDown.form-control: 130 px wide, 40 px high, with up and down).

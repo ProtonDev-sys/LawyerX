@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 use crate::jobs::Job;
+use crate::appsettings::{AppDoc, AppView};
 use crate::tasksettings::{self, TaskDoc, TaskView};
 
 /// ShareX's default hotkey list (HotkeyManager.GetDefaultHotkeyList), then LawyerX's palette.
@@ -31,6 +32,9 @@ pub fn default_hotkeys() -> Vec<Workflow> {
 fn migrate(v: &mut serde_json::Value) {
     migrate_hotkeys(v);
     migrate_tasks(v);
+    if let Some(obj) = v.as_object_mut() {
+        crate::appsettings::migrate(obj);
+    }
 }
 
 /// Settings files written before task settings moved into ShareX's shape kept the after
@@ -207,19 +211,17 @@ pub enum ThemePref {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
-    pub theme: ThemePref,
+    /// The application settings (ShareX's ApplicationConfig, in its own shape). Read them with
+    /// `app()`, change them with `app_mut()`.
+    app: AppDoc,
+    #[serde(skip)]
+    app_view: AppCache,
     /// The default task settings (ShareX's DefaultTaskSettings, in its own shape): after
     /// capture and after upload tasks, image, capture, recording and naming settings. Read it
     /// with `task()`, change it with `task_mut()`.
     default_task: TaskDoc,
     #[serde(skip)]
     view: ViewCache,
-    /// Where captures are saved. `None` means Pictures/LawyerX.
-    pub save_dir: Option<PathBuf>,
-    /// Keep a local, searchable list of captures.
-    pub history: bool,
-    /// Read the text in captures (on this machine) so history can be searched by it.
-    pub index_text: bool,
     /// Upload destinations the user has added. Nothing is uploaded unless one is
     /// chosen in `upload_to`.
     pub destinations: Vec<lx_core::upload::Destination>,
@@ -231,12 +233,6 @@ pub struct Settings {
     /// The hotkey list (ShareX's HotkeysConfig.Hotkeys): each row is a task with its keys and,
     /// when `custom`, its own after-capture steps. Also listed in the Workflows menu.
     pub workflows: Vec<Workflow>,
-    /// Global hotkeys are switched on (`Disable hotkeys` in the tray turns them off).
-    pub hotkeys_enabled: bool,
-    /// What a left click on the tray icon does (ShareX: capture region).
-    pub tray_left_click: TrayClick,
-    /// Show the tray icon (hotkeys, the palette and the command line work without it).
-    pub show_tray: bool,
     pub beautify_padding: u32,
     pub beautify_radius: u32,
     pub beautify_shadow: bool,
@@ -245,8 +241,6 @@ pub struct Settings {
     /// Auto capture: what and how often. Auto captures are only saved (no clipboard, no toast).
     pub auto_capture_area: CaptureKind,
     pub auto_capture_interval_s: u32,
-    /// Tools hidden from the Tools grid with its Edit button (ShareX's HiddenTools), by name.
-    pub hidden_tools: Vec<String>,
     /// Auto capture is running (not saved: it never starts on its own after a restart).
     #[serde(skip)]
     pub auto_capture_running: bool,
@@ -260,15 +254,6 @@ pub enum ImageFormat {
     Jpeg,
     /// PNG for screenshots of text and UI, JPEG when the PNG would be large (photos).
     Auto,
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum TrayClick {
-    #[default]
-    Region,
-    MainWindow,
-    Palette,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -358,6 +343,16 @@ impl Default for Tasks {
     }
 }
 
+/// The application settings' view, made on first use after a change.
+#[derive(Clone, Debug, Default)]
+pub struct AppCache(std::cell::OnceCell<AppView>);
+
+impl PartialEq for AppCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// The default task settings' view, made on first use after a change.
 #[derive(Clone, Debug, Default)]
 pub struct ViewCache(std::cell::OnceCell<TaskView>);
@@ -437,8 +432,16 @@ impl Default for RecordingSettings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: ThemePref::System, default_task: TaskDoc::default(), view: ViewCache::default(), save_dir: None, history: true, index_text: true, destinations: Vec::new(), upload_to: None, recording: RecordingSettings::default(), welcomed: false, workflows: default_hotkeys(), hotkeys_enabled: true, tray_left_click: TrayClick::Region, show_tray: true, beautify_padding: 64, beautify_radius: 12, beautify_shadow: true, beautify_background: 0, auto_capture_area: CaptureKind::Fullscreen, auto_capture_interval_s: 60, hidden_tools: Vec::new(), auto_capture_running: false }
+        Self { app: fresh_app(), app_view: AppCache::default(), default_task: TaskDoc::default(), view: ViewCache::default(), destinations: Vec::new(), upload_to: None, recording: RecordingSettings::default(), welcomed: false, workflows: default_hotkeys(), beautify_padding: 64, beautify_radius: 12, beautify_shadow: true, beautify_background: 0, auto_capture_area: CaptureKind::Fullscreen, auto_capture_interval_s: 60, auto_capture_running: false }
     }
+}
+
+/// A new install's application settings: ShareX's, with text in captures searchable in
+/// history (LawyerX reads it on this machine; ShareX leaves it off).
+fn fresh_app() -> AppDoc {
+    let mut a = AppDoc::default();
+    a.set("HistorySaveOCRText", true);
+    a
 }
 
 pub fn home() -> PathBuf {
@@ -520,6 +523,21 @@ impl Settings {
         std::fs::rename(tmp, path)
     }
 
+    /// The application settings, as LawyerX acts on them.
+    pub fn app(&self) -> &AppView {
+        self.app_view.0.get_or_init(|| AppView::of(&self.app))
+    }
+
+    pub fn app_doc(&self) -> &AppDoc {
+        &self.app
+    }
+
+    /// Changes the application settings.
+    pub fn app_mut(&mut self) -> &mut AppDoc {
+        self.app_view = AppCache::default();
+        &mut self.app
+    }
+
     /// The default task settings, as LawyerX acts on them.
     pub fn task(&self) -> &TaskView {
         self.view.0.get_or_init(|| TaskView::of(&self.default_task))
@@ -562,13 +580,13 @@ impl Settings {
 
     /// How saved and uploaded captures are named and encoded.
     pub fn save_format(&self) -> crate::services::SaveFormat {
-        Self::format_of(self.task())
+        self.format_of(self.task())
     }
 
-    pub fn format_of(v: &TaskView) -> crate::services::SaveFormat {
+    pub fn format_of(&self, v: &TaskView) -> crate::services::SaveFormat {
         let format = if v.jpeg { ImageFormat::Jpeg } else if v.auto_jpeg { ImageFormat::Auto } else { ImageFormat::Png };
         let thumbnail = v.save_thumbnail.then(|| v.thumbnail.clone());
-        crate::services::SaveFormat { pattern: v.name_pattern.clone(), format, jpeg_quality: v.jpeg_quality.clamp(1, 100), auto_jpeg_kb: v.auto_jpeg_kb.max(1), thumbnail }
+        crate::services::SaveFormat { pattern: v.name_pattern.clone(), format, jpeg_quality: v.jpeg_quality.clamp(1, 100), auto_jpeg_kb: v.auto_jpeg_kb.max(1), thumbnail, sub_folder: self.app().sub_folder.clone() }
     }
 
     /// The custom uploader uploads go to (the After capture task "Upload image to host"
@@ -583,7 +601,7 @@ impl Settings {
     }
 
     pub fn save_dir(&self) -> PathBuf {
-        self.save_dir.clone().unwrap_or_else(|| dirs::picture_dir().unwrap_or_else(home).join("LawyerX"))
+        self.app().save_dir.clone().unwrap_or_else(|| dirs::picture_dir().unwrap_or_else(home).join("LawyerX"))
     }
 }
 
@@ -594,7 +612,7 @@ mod tests {
     #[test]
     fn unknown_and_missing_fields_are_tolerated() {
         let s = Settings::parse(r#"{ "future_field": 1, "theme": "dark" }"#).unwrap();
-        assert_eq!(s.theme, ThemePref::Dark);
+        assert_eq!(s.app().theme, ThemePref::Dark, "the old theme field moved into the application settings");
         assert_eq!(s.workflows, default_hotkeys(), "a file without a hotkey list gets ShareX's defaults");
         assert!(s.task().copy_image && s.task().save, "and ShareX's default task settings");
     }
@@ -662,9 +680,9 @@ mod tests {
 
     #[test]
     fn one_unreadable_setting_keeps_the_others() {
-        let s = Settings::parse(r#"{ "theme": "purple", "history": false, "show_tray": false }"#).unwrap();
-        assert_eq!(s.theme, ThemePref::System, "the bad one falls back");
-        assert!(!s.history && !s.show_tray, "the rest are kept");
+        let s = Settings::parse(r#"{ "recording": "oops", "welcomed": true, "upload_to": "x" }"#).unwrap();
+        assert_eq!(s.recording, RecordingSettings::default(), "the bad one falls back");
+        assert!(s.welcomed && s.upload_to.as_deref() == Some("x"), "the rest are kept");
     }
 
     #[test]
@@ -710,7 +728,8 @@ mod tests {
 
     #[test]
     fn round_trips() {
-        let mut s = Settings { theme: ThemePref::Light, ..Default::default() };
+        let mut s = Settings::default();
+        s.app_mut().set("ThemeOptions.Theme", "Light");
         s.task_mut().set("CaptureSettings.ShowCursor", false);
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(s, back);

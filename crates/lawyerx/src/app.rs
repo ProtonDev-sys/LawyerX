@@ -11,7 +11,7 @@ use crate::commands::{Builder, Cmd, Dialog, TaskFlag};
 use crate::dialogs::{self, Dialogs};
 use crate::mainwin::{self, MainWin};
 use crate::menus::Entry as MenuEntry;
-use crate::settings::{CaptureKind, TrayClick};
+use crate::settings::CaptureKind;
 use crate::palette::{self, CommandPalette};
 use crate::services::{Job, LoadPurpose, Reply, Services};
 use crate::overlay::{self, FrameTex, Outcome, Purpose, Session};
@@ -56,7 +56,9 @@ pub enum UserEvent {
     /// A background service finished something.
     Service(Reply),
     /// The tray icon was clicked (true: double-clicked).
+    /// A tray icon click: left (double or not) or middle.
     TrayClick(bool),
+    TrayMiddleClick,
     /// The pointer moved onto the tray icon; the menu is refreshed before it can open.
     TrayHover,
     /// Text read from a selected area (QR codes), or why there was none.
@@ -548,7 +550,7 @@ impl App {
         let t_waited = t.elapsed();
         let gfx = ready.gfx;
         self.painters = ready.painters;
-        self.dark = match self.settings.theme {
+        self.dark = match self.settings.app().theme {
             ThemePref::Dark => true,
             ThemePref::Light => false,
             ThemePref::System => el.system_theme().map(|t| t == winit::window::Theme::Dark).unwrap_or(true),
@@ -762,7 +764,7 @@ impl App {
         self.hotkey_errors.clear();
         // "Disable hotkeys" releases every hotkey but the ones that switch them back on (as
         // ShareX's HotkeyManager.ToggleHotkeys).
-        let enabled = self.settings.hotkeys_enabled;
+        let enabled = self.settings.app().hotkeys_enabled;
         let bindings: Vec<(Action, String)> = self
             .all_actions()
             .into_iter()
@@ -830,7 +832,7 @@ impl App {
     }
     fn create_tray(&mut self) {
         // Benchmarks and headless tests leave the notification area alone.
-        if std::env::var_os("LAWYERX_TEST_NOTRAY").is_some() || !self.settings.show_tray || self._tray.is_some() {
+        if std::env::var_os("LAWYERX_TEST_NOTRAY").is_some() || !self.settings.app().show_tray || self._tray.is_some() {
             return;
         }
         let proxy = self.proxy.clone();
@@ -845,6 +847,7 @@ impl App {
             let event = match e {
                 TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => UserEvent::TrayClick(false),
                 TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => UserEvent::TrayClick(true),
+                TrayIconEvent::Click { button: MouseButton::Middle, button_state: MouseButtonState::Up, .. } => UserEvent::TrayMiddleClick,
                 TrayIconEvent::Enter { .. } => UserEvent::TrayHover,
                 _ => return,
             };
@@ -870,7 +873,7 @@ impl App {
         let monitors = self.gfx.as_ref().map(|g| g.monitors()).unwrap_or_default();
         let windows = wins::list_windows();
         let mut b = Builder::default();
-        let entries = b.tray(&self.settings, &monitors, &windows, self.settings.hotkeys_enabled);
+        let entries = b.tray(&self.settings, &monitors, &windows, self.settings.app().hotkeys_enabled);
         let menu = Menu::new();
         for item in self.tray_items(&entries) {
             let _ = menu.append(item.as_ref());
@@ -942,17 +945,49 @@ impl App {
         if double {
             self.pending_tray_click = None;
             self.tray_double_at = Some(Instant::now());
-            self.open_main(el);
+            let job = self.settings.app().tray_double_click;
+            self.run_job(el, job);
             return;
         }
         if self.tray_double_at.take().is_some_and(|at| at.elapsed() < dbl) {
             // The button-up that ends a double click.
             return;
         }
-        match self.settings.tray_left_click {
-            TrayClick::MainWindow => self.open_main(el),
-            // As ShareX: wait out the double-click time, so a double click only opens the window.
+        match self.settings.app().tray_click {
+            crate::jobs::Job::OpenMainWindow => self.open_main(el),
+            // As ShareX: wait out the double-click time, so a double click runs only its own task.
             _ => self.pending_tray_click = Some(Instant::now() + dbl),
+        }
+    }
+
+    /// Runs a ShareX task (HotkeyType) as a tray action does: with the default task settings.
+    fn run_job(&mut self, el: &ActiveEventLoop, job: crate::jobs::Job) {
+        use crate::jobs::Run;
+        match job.run(false) {
+            Some(Run::Action(a)) => self.run_action(el, a),
+            Some(Run::Cmd(c)) => self.run_cmd(el, c),
+            Some(Run::Capture(kind)) => {
+                let cmd = match kind {
+                    CaptureKind::Ocr => Cmd::OcrRegion,
+                    CaptureKind::QrScan => Cmd::QrScan,
+                    CaptureKind::ColorPicker => Cmd::ScreenColorPicker,
+                    CaptureKind::Ruler => Cmd::Ruler,
+                    CaptureKind::PinRegion => Cmd::PinRegion,
+                    CaptureKind::UploadClipboard => Cmd::UploadClipboard,
+                    CaptureKind::ScrollingCapture => Cmd::ScrollingCapture,
+                    CaptureKind::ActiveMonitor => {
+                        let cursor = wins::cursor_pos();
+                        let i = self.gfx.as_ref().and_then(|g| g.monitors().iter().position(|m| m.rect.contains(cursor))).unwrap_or(0);
+                        Cmd::CaptureMonitor(i)
+                    }
+                    CaptureKind::Region => Cmd::Capture(Action::Region),
+                    CaptureKind::Window => Cmd::Capture(Action::ActiveWindow),
+                    CaptureKind::Fullscreen => Cmd::Capture(Action::Fullscreen),
+                    CaptureKind::LastRegion => Cmd::Capture(Action::LastRegion),
+                };
+                self.run_cmd(el, cmd);
+            }
+            None => log::info!("tray task {job:?} is not in LawyerX yet"),
         }
     }
     /// Creates the hidden overlay window for every monitor, with fonts and shaders warm.
@@ -1535,10 +1570,16 @@ impl App {
         // The hotkey's own settings (with what it takes from the defaults), or the defaults.
         let view = self.settings.view_for(workflow.as_ref());
         let tasks = self.forced_tasks.take().unwrap_or_else(|| crate::settings::Tasks::of(&view, self.settings.upload_to.as_deref()));
-        let mut format = crate::settings::Settings::format_of(&view);
-        // ShareX names window captures with their own pattern ("%pn_%ra{10}").
-        if std::mem::take(&mut self.window_capture) && !view.name_pattern_window.trim().is_empty() {
-            format.pattern = view.name_pattern_window.clone();
+        let mut format = self.settings.format_of(&view);
+        // ShareX names window captures with their own pattern ("%pn_%ra{10}"), and saves them
+        // in their own sub folder when one is set.
+        if std::mem::take(&mut self.window_capture) {
+            if !view.name_pattern_window.trim().is_empty() {
+                format.pattern = view.name_pattern_window.clone();
+            }
+            if !self.settings.app().sub_folder_window.trim().is_empty() {
+                format.sub_folder = self.settings.app().sub_folder_window.clone();
+            }
         }
         self.card_seconds = Some(view.card_seconds);
         let mut capture = capture;
@@ -1583,8 +1624,8 @@ impl App {
                 capture: capture.clone(),
                 save_dir: tasks.save.then(|| self.settings.save_dir()),
                 clipboard_generation: generation,
-                remember: self.settings.history,
-                index_text: self.settings.index_text,
+                remember: self.settings.app().history,
+                index_text: self.settings.app().index_text,
                 upload: upload.clone(),
                 format: format.clone(),
             });
@@ -1817,7 +1858,8 @@ impl App {
             }
             Cmd::DebugLog => wins::shell_open(&crate::settings::home().join("logs").join("lawyerx.log")),
             Cmd::ToggleHotkeys => {
-                self.settings.hotkeys_enabled = !self.settings.hotkeys_enabled;
+                let off = self.settings.app().hotkeys_enabled;
+                self.settings.app_mut().set("DisableHotkeys", off);
                 self.settings_changed();
                 self.register_hotkeys();
             }
@@ -1876,10 +1918,10 @@ impl App {
             log::error!("could not save settings: {e}");
         }
         // The tray icon follows its setting at once.
-        if self.settings.show_tray && self._tray.is_none() {
+        if self.settings.app().show_tray && self._tray.is_none() {
             self.create_tray();
             self.pending_tray_menu = false;
-        } else if !self.settings.show_tray {
+        } else if !self.settings.app().show_tray {
             self._tray = None;
         }
         self.refresh_tray();
@@ -1914,7 +1956,7 @@ impl App {
         let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.capture_seq += 1;
         let kind = if video { lx_core::history::MediaKind::Video } else if crate::services::mime_for(&path) == "image/gif" { lx_core::history::MediaKind::Gif } else { lx_core::history::MediaKind::Image };
-        self.service(Job::AddFile { seq: self.capture_seq, path: path.clone(), kind, width: w, height: h, bytes, thumb: bitmap.clone(), app: String::new(), title: title.clone(), remember: self.settings.history, upload: Some(dest) });
+        self.service(Job::AddFile { seq: self.capture_seq, path: path.clone(), kind, width: w, height: h, bytes, thumb: bitmap.clone(), app: String::new(), title: title.clone(), remember: self.settings.app().history, upload: Some(dest) });
         self.pending_upload = true;
         let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
         self.pending_toast = Some((Capture { bitmap, rect, app: String::new(), title }, false));
@@ -1937,7 +1979,7 @@ impl App {
                 let capture = Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: "Clipboard".into() };
                 self.capture_seq += 1;
                 let save_dir = self.settings.task().save.then(|| self.settings.save_dir());
-                self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir, clipboard_generation: None, remember: self.settings.history, index_text: self.settings.index_text, upload: Some(dest), format: self.settings.save_format() });
+                self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir, clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: Some(dest), format: self.settings.save_format() });
                 self.pending_upload = true;
                 self.pending_toast = Some((capture, false));
                 let _ = self.proxy.send_event(UserEvent::Wake);
@@ -2544,12 +2586,12 @@ impl App {
             }
             "save" => {
                 self.capture_seq += 1;
-                self.service(Job::Add { seq: self.capture_seq, capture, save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.history, index_text: self.settings.index_text, upload: None, format: self.settings.save_format() });
+                self.service(Job::Add { seq: self.capture_seq, capture, save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: None, format: self.settings.save_format() });
             }
             "upload" => match self.settings.upload_destination().cloned() {
                 Some(dest) => {
                     self.capture_seq += 1;
-                    self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir: self.settings.task().save.then(|| self.settings.save_dir()), clipboard_generation: None, remember: self.settings.history, index_text: self.settings.index_text, upload: Some(dest), format: self.settings.save_format() });
+                    self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir: self.settings.task().save.then(|| self.settings.save_dir()), clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: Some(dest), format: self.settings.save_format() });
                     self.pending_upload = true;
                     self.pending_toast = Some((capture, false));
                     let _ = self.proxy.send_event(UserEvent::Wake);
@@ -2706,7 +2748,9 @@ impl App {
         let Some(window) = self.wins.get(&id).map(|w| w.window.clone()) else { return };
         match a {
             C::ToggleTheme => {
-                self.settings.theme = if self.dark { ThemePref::Light } else { ThemePref::Dark };
+                let a = self.settings.app_mut();
+                a.set("ThemeOptions.UseSystemTheme", false);
+                a.set("ThemeOptions.Theme", if self.dark { "Light" } else { "Dark" });
                 if let Err(e) = self.settings.save() {
                     log::error!("could not save settings: {e}");
                 }
@@ -2870,6 +2914,8 @@ impl App {
         if d == Dialog::ApplicationSettings {
             self.dialogs.autostart = wins::autostart_enabled();
             self.dialogs.explorer_menu = wins::explorer_menu_enabled();
+            self.dialogs.appwin = crate::appwin::AppWin::new();
+            self.dialogs.appwin.integration = crate::appwin::Integration { autostart: self.dialogs.autostart, explorer_menu: self.dialogs.explorer_menu };
         }
         if matches!(d, Dialog::History | Dialog::ImageHistory) {
             self.dialogs.refresh();
@@ -2905,7 +2951,6 @@ impl App {
                 R::Thumbnail(id) => self.service(Job::Thumbnail { id }),
                 R::Open(id, purpose) => self.service(Job::Load { id, purpose }),
                 R::Delete(id) => self.service(Job::Delete { id }),
-                R::ClearHistory => self.service(Job::Clear),
                 R::Reveal(path) => wins::reveal_in_folder(std::path::Path::new(&path)),
                 R::OpenPath(path) => wins::shell_open(std::path::Path::new(&path)),
                 R::CopyText(text) => {
@@ -2952,7 +2997,9 @@ impl App {
                         if recordings {
                             self.settings.recording.dir = Some(dir);
                         } else {
-                            self.settings.save_dir = Some(dir);
+                            let a = self.settings.app_mut();
+                            a.set("UseCustomScreenshotsPath", true);
+                            a.set("CustomScreenshotsPath", dir.to_string_lossy().into_owned());
                         }
                         self.settings_changed();
                     }
@@ -2966,10 +3013,12 @@ impl App {
                 R::ThemeChanged => self.apply_theme(None),
                 R::Chrome(a) => self.main_chrome(a),
                 R::SetToolHidden(name, hide) => {
-                    self.settings.hidden_tools.retain(|t| *t != name);
+                    let mut hidden = self.settings.app().hidden_tools.clone();
+                    hidden.retain(|t| *t != name);
                     if hide {
-                        self.settings.hidden_tools.push(name);
+                        hidden.push(name);
                     }
+                    self.settings.app_mut().set("HiddenTools", hidden);
                     if let Err(e) = self.settings.save() {
                         log::error!("could not save settings: {e}");
                     }
@@ -2994,7 +3043,6 @@ impl App {
                     }
                     self.active_workflow = self.active_workflow.and_then(shift);
                 }
-                R::OpenWindowsKeyboardSettings => wins::open_keyboard_settings(),
             }
         }
     }
@@ -3050,7 +3098,7 @@ impl App {
     /// Recomputes dark or light from settings (and the system, when following it) and
     /// restyles every open window.
     fn apply_theme(&mut self, system_dark: Option<bool>) {
-        let dark = match self.settings.theme {
+        let dark = match self.settings.app().theme {
             ThemePref::Dark => true,
             ThemePref::Light => false,
             ThemePref::System => system_dark.unwrap_or(self.system_dark),
@@ -3440,7 +3488,7 @@ impl App {
                         let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
                         let capture = Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: source };
                         self.capture_seq += 1;
-                        self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.history, index_text: self.settings.index_text, upload: Some(dest), format: self.settings.save_format() });
+                        self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: Some(dest), format: self.settings.save_format() });
                         self.pending_upload = true;
                         self.pending_toast = Some((capture, false));
                         let _ = self.proxy.send_event(UserEvent::Wake);
@@ -3452,7 +3500,7 @@ impl App {
                         let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
                         let capture = Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: source };
                         if let Some(services) = &self.services {
-                            services.send(Job::Add { seq: 0, capture, save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.history, index_text: self.settings.index_text, upload: None, format: self.settings.save_format() });
+                            services.send(Job::Add { seq: 0, capture, save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: None, format: self.settings.save_format() });
                         }
                     }
                 }
@@ -3521,6 +3569,10 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::TrayClick(double) => self.tray_click(el, double),
+            UserEvent::TrayMiddleClick => {
+                let job = self.settings.app().tray_middle_click;
+                self.run_job(el, job);
+            }
             UserEvent::TrayHover => self.refresh_tray(),
             UserEvent::Recorded(capture, result) => self.recorded(el, *capture, result),
             UserEvent::TextResult(capture, result) => self.show_text_toast(el, *capture, result),
@@ -3592,11 +3644,8 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 if self.pending_tray_click.is_some_and(|at| Instant::now() >= at) {
                     self.pending_tray_click = None;
-                    match self.settings.tray_left_click {
-                        TrayClick::Palette => self.open_palette(el),
-                        TrayClick::MainWindow => self.open_main(el),
-                        TrayClick::Region => self.run_action(el, Action::Region),
-                    }
+                    let job = self.settings.app().tray_click;
+                    self.run_job(el, job);
                 }
                 if let Some((capture, gif)) = self.pending_recording.take() {
                     self.start_recording(el, capture, gif);
