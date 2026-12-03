@@ -78,6 +78,33 @@ impl RegionAction {
     }
 }
 
+/// ShareX's ScreenColorPickerOptions.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PickerOpts {
+    /// What a click copies (pixel info codes).
+    pub format: String,
+    /// What a Ctrl + click copies.
+    pub format_ctrl: String,
+    /// The text beside the colour swatch.
+    pub info_text: String,
+    pub show_magnifier: bool,
+}
+
+impl Default for PickerOpts {
+    fn default() -> Self {
+        Self { format: "$HEX".into(), format_ctrl: "$r255, $g255, $b255".into(), info_text: "#$HEX".into(), show_magnifier: true }
+    }
+}
+
+impl PickerOpts {
+    pub fn of(doc: &crate::tasksettings::TaskDoc) -> Self {
+        let k = |x: &str| format!("ToolsSettings.ScreenColorPickerOptions.{x}");
+        Self { format: doc.str(&k("Format")).to_string(), format_ctrl: doc.str(&k("FormatCtrl")).to_string(), info_text: doc.str(&k("InfoText")).to_string(), show_magnifier: doc.bool(&k("ShowMagnifier")) }
+    }
+
+    pub const PATHS: &'static [&'static str] = &["Format", "FormatCtrl", "InfoText", "ShowMagnifier"];
+}
+
 /// ShareX's RegionCaptureOptions, as the overlay uses them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RegionOpts {
@@ -326,6 +353,9 @@ pub struct Session {
     pub double_click: Duration,
     /// The colour picker picks on a release that follows a press in the overlay.
     picker_armed: bool,
+    /// The colour picker's options, and the pixel (and its colour, if read) at the press.
+    pub picker: PickerOpts,
+    pick: Option<(Point, Option<[u8; 4]>)>,
     pub selection: Option<Rect>,
     hover: Option<Rect>,
     interaction: Interaction,
@@ -370,6 +400,8 @@ impl Session {
             last_press: None,
             double_click: Duration::from_millis(500),
             picker_armed: false,
+            picker: PickerOpts::default(),
+            pick: None,
             selection: None,
             hover: None,
             interaction: Interaction::None,
@@ -532,6 +564,13 @@ impl Session {
         self.pixel.map(|(_, px)| px)
     }
 
+    /// The colour picker's result: the colour at the press, in the format for Ctrl or not.
+    fn picked_text(&self, ctrl: bool) -> Option<String> {
+        let (p, c) = self.pick.or(Some((self.cursor, None)))?;
+        let c = c.or_else(|| self.pixel_at(p)).or_else(|| self.shown_pixel())?;
+        Some(pixel_info(if ctrl { &self.picker.format_ctrl } else { &self.picker.format }, c, p.x, p.y))
+    }
+
     /// Whether the colour under the pointer is shown: the colour picker, or custom info text.
     pub fn wants_pixel(&self) -> bool {
         self.purpose == Purpose::ColorPicker || self.opts.show_info && self.opts.custom_info.is_some()
@@ -675,6 +714,8 @@ impl Session {
         self.last_press = if double { None } else { Some((now, p)) };
         self.picker_armed = true;
         if matches!(self.purpose, Purpose::ColorPicker) {
+            // The colour at the press is the one copied (ScreenColorPickerWindow).
+            self.pick = Some((p, self.pixel_at(p)));
             return;
         }
         if self.purpose == Purpose::Ruler {
@@ -1048,7 +1089,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
             (pressed(egui::PointerButton::Secondary), released(egui::PointerButton::Secondary)),
             (pressed(egui::PointerButton::Middle), pressed(egui::PointerButton::Extra1), pressed(egui::PointerButton::Extra2)),
             (wheel, i.focused, i.modifiers.ctrl, i.modifiers.shift),
-            (i.key_released(egui::Key::Escape), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Space), i.key_pressed(egui::Key::Backtick), i.key_pressed(egui::Key::Delete), i.key_pressed(egui::Key::C), nudge),
+            (i.key_released(egui::Key::Escape) || i.key_pressed(egui::Key::Escape) && s.purpose == Purpose::ColorPicker, i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Space), i.key_pressed(egui::Key::Backtick), i.key_pressed(egui::Key::Delete), i.key_pressed(egui::Key::C), nudge),
         )
     });
     let (pos, (l_down, l_up), (r_down, r_up), (m_down, x1_down, x2_down), (scroll, focused, ctrl, shift), (escape, enter, space, tilde, delete, key_c, nudge)) = input;
@@ -1072,8 +1113,8 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
     }
     if l_up {
         if s.purpose == Purpose::ColorPicker && std::mem::take(&mut s.picker_armed) {
-            if let Some(c) = s.pixel_at(s.cursor) {
-                s.outcome = Some(Outcome::Color(hex(c)));
+            if let Some(text) = s.picked_text(ctrl) {
+                s.outcome = Some(Outcome::Color(text));
             }
         }
         s.release();
@@ -1113,9 +1154,11 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
                 }
             }
             Purpose::ColorPicker => {
+                // LawyerX also takes Enter or C, copying the colour under the pointer.
                 if enter || key_c {
-                    if let Some(c) = s.pixel_at(s.cursor) {
-                        s.outcome = Some(Outcome::Color(hex(c)));
+                    s.pick = None;
+                    if let Some(text) = s.picked_text(ctrl) {
+                        s.outcome = Some(Outcome::Color(text));
                     }
                 }
             }
@@ -1158,7 +1201,8 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
     // selected yet).
     let alpha = s.opts.dim_alpha();
     let active = s.active();
-    if alpha > 0 {
+    // The screen colour picker is a clear window over the desktop: no dim.
+    if alpha > 0 && s.purpose != Purpose::ColorPicker {
         let dim = Color32::from_black_alpha(alpha);
         let pending = matches!(s.interaction, Interaction::PendingHover) || s.valid_selection().is_none() && s.interaction == Interaction::None;
         // Picked areas are never dimmed; the extra hover only without "dim all except selection".
@@ -1258,7 +1302,9 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo, tex: Opti
     let cursor_here = origin.contains(s.cursor);
     let busy = matches!(s.interaction, Interaction::Moving { .. } | Interaction::Resizing { .. });
     let _ = busy;
-    if cursor_here {
+    if cursor_here && s.purpose == Purpose::ColorPicker {
+        draw_picker_card(&painter, s, monitor, tex, to_local((s.cursor.x as f32, s.cursor.y as f32)), full, ppp);
+    } else if cursor_here {
         let info = s.opts.show_info.then(|| match (&s.opts.custom_info, s.shown_pixel()) {
             (Some(f), Some(c)) if !f.is_empty() => pixel_info(f, c, s.cursor.x, s.cursor.y),
             (Some(_), Some(c)) => format!("RGB: {}, {}, {}\nHex: {}\nX: {} Y: {}", c[2], c[1], c[0], &hex(c)[1..], s.cursor.x, s.cursor.y),
@@ -1351,6 +1397,62 @@ fn draw_hud(painter: &egui::Painter, s: &Session, monitor: &MonitorInfo, tex: Op
         let at = pos2(x + (w - info_size.x) / 2.0, y + mag_h + if tex.is_some() { 10.0 } else { 0.0 });
         label(painter, t, at, full, true, ink);
     }
+}
+
+/// ShareX's screen colour picker card beside the pointer (ScreenColorPickerWindow): 15 x 15
+/// pixels at 9 points each with a white centre marker, then the colour swatch and the info
+/// text. 18 from the pointer, flipped left or up when it would leave the monitor.
+fn draw_picker_card(painter: &egui::Painter, s: &Session, monitor: &MonitorInfo, tex: Option<FrameTex>, c: Pos2, full: ERect, ppp: f32) {
+    let sx = crate::sx::Sx::of(s.dark);
+    let colour = s.shown_pixel();
+    let text = colour.map(|px| pixel_info(&s.picker.info_text, px, s.cursor.x, s.cursor.y)).unwrap_or_else(|| "#000000".into());
+    let galley = painter.layout(text, theme::semibold(14.0), sx.text, 240.0);
+    let mag = s.picker.show_magnifier && tex.is_some();
+    let row = vec2(28.0 + 8.0 + galley.size().x, galley.size().y.max(28.0));
+    let inner = vec2(if mag { row.x.max(136.0) } else { row.x }, row.y + if mag { 136.0 + 8.0 } else { 0.0 });
+    let size = inner + vec2(18.0, 18.0);
+    let mut x = c.x + 18.0;
+    if x + size.x > full.max.x {
+        x = c.x - size.x - 18.0;
+    }
+    let mut y = c.y + 18.0;
+    if y + size.y > full.max.y {
+        y = c.y - size.y - 18.0;
+    }
+    x = x.clamp(full.min.x, (full.max.x - size.x).max(full.min.x));
+    y = y.clamp(full.min.y, (full.max.y - size.y).max(full.min.y));
+    let card = ERect::from_min_size(pos2((x * ppp).round() / ppp, (y * ppp).round() / ppp), size);
+    let shadow = egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(0x66) };
+    painter.add(shadow.as_shape(card, CornerRadius::same(8)));
+    painter.rect_filled(card, CornerRadius::same(8), sx.bg_main);
+    painter.rect_stroke(card, CornerRadius::same(8), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+    let content = card.shrink(9.0);
+    let mut top = content.min.y;
+    if let (true, Some(tex)) = (mag, tex) {
+        let panel = ERect::from_min_size(pos2(content.min.x, top), vec2(136.0, 136.0));
+        let img = ERect::from_center_size(panel.center(), vec2(135.0, 135.0));
+        let (mw, mh) = (monitor.rect.w as f32, monitor.rect.h as f32);
+        let (lx, ly) = ((s.cursor.x - monitor.rect.x - 7) as f32, (s.cursor.y - monitor.rect.y - 7) as f32);
+        // Pixels beyond the monitor are black, as a screen copy there would be.
+        painter.rect_filled(img, 0.0, Color32::BLACK);
+        let (u0, v0) = (lx.max(0.0), ly.max(0.0));
+        let (u1, v1) = ((lx + 15.0).min(mw), (ly + 15.0).min(mh));
+        if u1 > u0 && v1 > v0 {
+            let cell = 135.0 / 15.0;
+            let part = ERect::from_min_max(pos2(img.min.x + (u0 - lx) * cell, img.min.y + (v0 - ly) * cell), pos2(img.min.x + (u1 - lx) * cell, img.min.y + (v1 - ly) * cell));
+            painter.image(tex.nearest, part, ERect::from_min_max(pos2(u0 / mw, v0 / mh), pos2(u1 / mw, v1 / mh)), Color32::WHITE);
+        }
+        let marker = ERect::from_center_size(panel.center(), vec2(11.0, 11.0));
+        painter.rect_stroke(marker, 0.0, Stroke::new(1.0, Color32::from_black_alpha(0xCC)), StrokeKind::Outside);
+        painter.rect_stroke(marker, 0.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Inside);
+        top += 136.0 + 8.0;
+    }
+    let swatch = ERect::from_min_size(pos2(content.min.x, top + (row.y - 28.0) / 2.0), vec2(28.0, 28.0));
+    let fill = colour.map(|px| Color32::from_rgb(px[2], px[1], px[0])).unwrap_or(Color32::BLACK);
+    painter.rect_filled(swatch, CornerRadius::same(4), fill);
+    painter.rect_stroke(swatch, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+    let gy = top + (row.y - galley.size().y) / 2.0;
+    painter.galley(pos2(swatch.max.x + 8.0, gy), galley, sx.text);
 }
 
 /// The magnifier (MagnifierPixelGrid): `count` x `count` pixels around the pointer, nearest

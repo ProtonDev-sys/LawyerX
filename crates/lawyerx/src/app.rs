@@ -1412,6 +1412,7 @@ impl App {
         }
         let mut session = Session::new(match only { Some(o) => vec![monitors[o].clone()], None => monitors.clone() }, cursor);
         session.purpose = purpose;
+        session.picker = self.capture_view().picker;
         session.double_click = Duration::from_millis(unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() } as u64);
         session.dark = self.dark;
         session.last_regions = self.last_regions.clone();
@@ -1563,9 +1564,11 @@ impl App {
                     }
                 }
             }
-            Outcome::Color(text) | Outcome::Text(text) => {
+            // An empty format copies nothing (as ShareX).
+            Outcome::Color(text) | Outcome::Text(text) if !text.is_empty() => {
                 os::clipboard::set_text(text);
             }
+            Outcome::Color(_) | Outcome::Text(_) => {}
             Outcome::Cancelled => self.active_workflow = None,
         }
         let completed = std::mem::take(&mut ov.session.completed);

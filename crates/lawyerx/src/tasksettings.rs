@@ -251,7 +251,9 @@ pub const HONOURED: &[&str] = &[
 ];
 
 pub fn honoured(path: &str) -> bool {
-    HONOURED.contains(&path) || path.strip_prefix("CaptureSettings.RegionCaptureOptions.").is_some_and(|k| crate::overlay::RegionOpts::PATHS.contains(&k))
+    HONOURED.contains(&path)
+        || path.strip_prefix("CaptureSettings.RegionCaptureOptions.").is_some_and(|k| crate::overlay::RegionOpts::PATHS.contains(&k))
+        || path.strip_prefix("ToolsSettings.ScreenColorPickerOptions.").is_some_and(|k| crate::overlay::PickerOpts::PATHS.contains(&k))
 }
 
 /// What LawyerX does with one task's settings, read once from its document.
@@ -291,6 +293,8 @@ pub struct TaskView {
     pub name_pattern_window: String,
     /// The region capture options.
     pub region: crate::overlay::RegionOpts,
+    /// The screen colour picker's options.
+    pub picker: crate::overlay::PickerOpts,
 }
 
 impl TaskView {
@@ -336,6 +340,7 @@ impl TaskView {
             name_pattern: doc.str("UploadSettings.NameFormatPattern").to_string(),
             name_pattern_window: doc.str("UploadSettings.NameFormatPatternActiveWindow").to_string(),
             region: crate::overlay::RegionOpts::of(doc),
+            picker: crate::overlay::PickerOpts::of(doc),
         }
     }
 }
