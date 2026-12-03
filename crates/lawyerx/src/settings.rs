@@ -125,6 +125,39 @@ pub enum CaptureKind {
     Window,
     Fullscreen,
     LastRegion,
+    /// The monitor the pointer is on.
+    ActiveMonitor,
+    // Tools a hotkey can start, as in ShareX's hotkey task list. Their after-capture steps
+    // are their own (copy the text, copy the colour, ...).
+    ScrollingCapture,
+    Ocr,
+    QrScan,
+    ColorPicker,
+    Ruler,
+    PinRegion,
+    UploadClipboard,
+}
+
+impl CaptureKind {
+    pub const ALL: [CaptureKind; 12] = [
+        CaptureKind::Region,
+        CaptureKind::Window,
+        CaptureKind::Fullscreen,
+        CaptureKind::LastRegion,
+        CaptureKind::ActiveMonitor,
+        CaptureKind::ScrollingCapture,
+        CaptureKind::Ocr,
+        CaptureKind::QrScan,
+        CaptureKind::ColorPicker,
+        CaptureKind::Ruler,
+        CaptureKind::PinRegion,
+        CaptureKind::UploadClipboard,
+    ];
+
+    /// A capture whose after-capture steps apply (the others are tools with their own result).
+    pub fn is_capture(self) -> bool {
+        matches!(self, CaptureKind::Region | CaptureKind::Window | CaptureKind::Fullscreen | CaptureKind::LastRegion | CaptureKind::ActiveMonitor | CaptureKind::ScrollingCapture)
+    }
 }
 
 /// What happens after a workflow's capture. Each step is independent.
@@ -324,6 +357,18 @@ mod tests {
         let w: Workflow = serde_json::from_str(r#"{ "name": "x", "capture": "last_region", "tasks": { "pin": true } }"#).unwrap();
         assert_eq!(w.capture, CaptureKind::LastRegion);
         assert!(w.tasks.pin && w.tasks.copy_image && w.tasks.save);
+    }
+
+    #[test]
+    fn every_hotkey_task_kind_round_trips() {
+        for k in CaptureKind::ALL {
+            let w = Workflow { capture: k, ..Default::default() };
+            let back: Workflow = serde_json::from_str(&serde_json::to_string(&w).unwrap()).unwrap();
+            assert_eq!(back.capture, k);
+        }
+        let w: Workflow = serde_json::from_str(r#"{ "capture": "color_picker" }"#).unwrap();
+        assert_eq!(w.capture, CaptureKind::ColorPicker);
+        assert!(!CaptureKind::Ocr.is_capture() && CaptureKind::ActiveMonitor.is_capture());
     }
 
     #[test]

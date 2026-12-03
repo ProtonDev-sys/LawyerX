@@ -116,7 +116,11 @@ scroll to zoom, and press `Esc` or double-click to close it.
 
 ## Workflows
 
-A workflow is a capture with its own key, an optional delay, and its own steps. The steps are
+A workflow is a hotkey for a capture or a tool. Captures: region, active window, entire screen, last
+region, active monitor, scrolling capture. Tools: OCR, scan QR code, screen colour picker, ruler, pin
+region, upload from clipboard.
+
+A capture workflow has its own key, an optional delay, and its own steps. The steps are
 the After capture tasks (copy, save, upload, open editor, pin, copy file or path, show in folder,
 recognise text, show the toast). Make them in **Hotkey settings**: Add, then set the name, the
 capture, the delay and the steps in the panel that opens under the row, and click the hotkey

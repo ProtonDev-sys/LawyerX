@@ -104,6 +104,14 @@ fn capture_label(k: CaptureKind) -> &'static str {
         CaptureKind::Window => "Capture active window",
         CaptureKind::Fullscreen => "Capture entire screen",
         CaptureKind::LastRegion => "Capture last region",
+        CaptureKind::ActiveMonitor => "Capture active monitor",
+        CaptureKind::ScrollingCapture => "Scrolling capture",
+        CaptureKind::Ocr => "OCR (copy text in a region)",
+        CaptureKind::QrScan => "Scan QR code",
+        CaptureKind::ColorPicker => "Screen color picker",
+        CaptureKind::Ruler => "Ruler",
+        CaptureKind::PinRegion => "Pin region to screen",
+        CaptureKind::UploadClipboard => "Upload from clipboard",
     }
 }
 
@@ -113,6 +121,14 @@ fn capture_icon(k: CaptureKind) -> &'static str {
         CaptureKind::Window => "window",
         CaptureKind::Fullscreen => "fullscreen",
         CaptureKind::LastRegion => "last-region",
+        CaptureKind::ActiveMonitor => "monitor",
+        CaptureKind::ScrollingCapture => "scrolling-capture",
+        CaptureKind::Ocr => "text-recognition",
+        CaptureKind::QrScan => "qr-scan",
+        CaptureKind::ColorPicker => "screen-color-picker",
+        CaptureKind::Ruler => "ruler",
+        CaptureKind::PinRegion => "pin",
+        CaptureKind::UploadClipboard => "upload-clipboard",
     }
 }
 
@@ -962,7 +978,7 @@ fn workflow_editor(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, i: usize) -
         ui.end_row();
         ui.label("Task:");
         egui::ComboBox::from_id_salt(("wf-task", i)).selected_text(capture_label(w.capture)).show_ui(ui, |ui| {
-            for k in [CaptureKind::Region, CaptureKind::Window, CaptureKind::Fullscreen, CaptureKind::LastRegion] {
+            for k in CaptureKind::ALL {
                 changed |= ui.selectable_value(&mut w.capture, k, capture_label(k)).changed();
             }
         });
@@ -970,6 +986,18 @@ fn workflow_editor(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, i: usize) -
         ui.label("Delay:");
         changed |= ui.add(egui::DragValue::new(&mut w.delay_s).range(0..=10).suffix(" s")).changed();
         ui.end_row();
+        if !w.capture.is_capture() {
+            ui.label("Result:");
+            ui.label(RichText::new(match w.capture {
+                CaptureKind::Ocr | CaptureKind::QrScan => "The text is copied and shown in the corner.",
+                CaptureKind::ColorPicker => "The colour's hex value is copied.",
+                CaptureKind::Ruler => "Enter or C copies the measurement.",
+                CaptureKind::PinRegion => "The area is pinned to the screen.",
+                _ => "The clipboard's image or file is uploaded.",
+            }).color(p.dim));
+            ui.end_row();
+            return;
+        }
         ui.label("After capture:");
         ui.vertical(|ui| {
             let t = &mut w.tasks;
@@ -994,6 +1022,5 @@ fn workflow_editor(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, i: usize) -
         });
         ui.end_row();
     });
-    let _ = p;
     changed
 }

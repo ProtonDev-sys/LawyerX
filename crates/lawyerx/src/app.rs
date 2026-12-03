@@ -1321,6 +1321,38 @@ impl App {
                 Some(r) => self.capture_direct(Some(r)),
                 None => self.begin_region(el, Purpose::Screenshot),
             },
+            CaptureKind::ActiveMonitor => {
+                let cursor = wins::cursor_pos();
+                let rect = self.gfx.as_ref().and_then(|g| g.monitors().into_iter().find(|m| m.rect.contains(cursor)).map(|m| m.rect));
+                self.capture_direct(rect);
+            }
+            CaptureKind::ScrollingCapture => self.begin_region(el, Purpose::Scroll),
+            // Tools: their result is their own, so the workflow's steps do not apply.
+            CaptureKind::Ocr => {
+                self.active_workflow = None;
+                self.begin_region(el, Purpose::Ocr);
+            }
+            CaptureKind::QrScan => {
+                self.active_workflow = None;
+                self.begin_region(el, Purpose::QrCode);
+            }
+            CaptureKind::ColorPicker => {
+                self.active_workflow = None;
+                self.begin_region(el, Purpose::ColorPicker);
+            }
+            CaptureKind::Ruler => {
+                self.active_workflow = None;
+                self.begin_region(el, Purpose::Ruler);
+            }
+            CaptureKind::PinRegion => {
+                self.active_workflow = None;
+                self.begin_region(el, Purpose::Pin);
+            }
+            CaptureKind::UploadClipboard => {
+                self.active_workflow = None;
+                self.upload_clipboard(el);
+                return;
+            }
         }
         // If the capture could not even start, the workflow must not leak into the next one.
         if self.overlay.is_none() {
