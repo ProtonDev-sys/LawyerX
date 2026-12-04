@@ -452,6 +452,8 @@ pub struct App {
     active_workflow: Option<usize>,
     /// A delayed capture: which workflow (or plain action) and when.
     pending_delayed: Option<(Delayed, Instant)>,
+    /// File > New from screenshot: the editor (and its window) waiting for the capture.
+    capture_to_editor: Option<(u64, WindowId)>,
     /// Create the overlay windows on the next turn of the event loop.
     pending_warm: bool,
     /// Counts captures, so late replies are matched to the capture they belong to.
@@ -720,6 +722,7 @@ impl App {
             pick_for_auto: false,
             forced_tasks: None,
             pending_delayed: None,
+            capture_to_editor: None,
             pending_warm: false,
             capture_seq: 0,
             system_dark: true,
@@ -2131,6 +2134,10 @@ impl App {
             }
             Outcome::Color(_) | Outcome::Text(_) => {}
             Outcome::Cancelled => {
+                // A cancelled New from screenshot leaves the editor as it was.
+                if let Some((_, wid)) = self.capture_to_editor.take() {
+                    self.show_editor_again(wid);
+                }
                 if ov.session.purpose == Purpose::Pin {
                     self.pin_row = None;
                 }
@@ -2148,6 +2155,9 @@ impl App {
         let completed = std::mem::take(&mut ov.session.completed);
         if capture.is_none() {
             self.no_tool_region(ov.session.purpose);
+            if let Some((_, wid)) = self.capture_to_editor.take() {
+                self.show_editor_again(wid);
+            }
         }
         if capture.is_none() && ov.session.purpose == Purpose::Scroll && std::mem::take(&mut self.scroll_selecting) {
             // SCW.cs:126-130: the selection was cancelled.
@@ -2253,6 +2263,16 @@ impl App {
     }
 
     fn deliver(&mut self, capture: Capture, since: Instant) {
+        // File > New from screenshot: the capture goes into that editor, nothing else happens.
+        if let Some((eid, wid)) = self.capture_to_editor.take() {
+            let bitmap = Arc::try_unwrap(capture.bitmap).unwrap_or_else(|a| (*a).clone());
+            if let Some(ed) = self.editors.get_mut(&eid) {
+                ed.screenshot_taken(bitmap);
+            }
+            self.show_editor_again(wid);
+            let _ = since;
+            return;
+        }
         // CaptureBase: the capture sound, once there is an image.
         self.play_sound(Sound::Capture);
         // Only this capture is a window capture.
@@ -2576,7 +2596,15 @@ impl App {
         match delayed {
             Delayed::Workflow(i) => self.run_workflow_now(el, i),
             Delayed::Region => self.begin_region(el, Purpose::Screenshot),
-            Delayed::Capture(cmd) => self.capture_now(el, cmd),
+            Delayed::Capture(cmd) => {
+                self.capture_now(el, cmd);
+                // New from screenshot whose capture never started: the editor comes back.
+                if self.overlay.is_none() {
+                    if let Some((_, wid)) = self.capture_to_editor.take() {
+                        self.show_editor_again(wid);
+                    }
+                }
+            }
             Delayed::PickCustomRegion => {
                 // With that hotkey's own region capture options.
                 self.active_workflow = self.custom_region_for.flatten();
@@ -5946,6 +5974,46 @@ Would you like to save the changes before closing the image editor?".into(),
                         let _ = self.proxy.send_event(UserEvent::Wake);
                     }
                 }
+                Request::Open => {
+                    let Some(w) = self.wins.get(&id) else { continue };
+                    let hwnd = hwnd_of(&w.window).0 as isize;
+                    let Some(path) = wins::pick_file(hwnd, "Open image", "Image files", "*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.ico;*.tif;*.tiff") else { continue };
+                    let loaded = os::image::load(&path);
+                    if let Some(ed) = self.editors.get_mut(&eid) {
+                        ed.opened(loaded.map_err(|e| e.to_string()), &path);
+                    }
+                    if let Some(w) = self.wins.get(&id) {
+                        w.window.request_redraw();
+                    }
+                }
+                // OnNewFromScreenshotRequested: the editor hides for 250 ms, then the capture.
+                Request::NewFromScreenshot { region } => {
+                    if self.overlay.is_some() || self.capture_to_editor.is_some() {
+                        continue;
+                    }
+                    if let Some(w) = self.wins.get(&id) {
+                        w.window.set_visible(false);
+                    }
+                    self.capture_to_editor = Some((eid, id));
+                    let action = if region { Action::Region } else { Action::Fullscreen };
+                    self.pending_delayed = Some((Delayed::Capture(Cmd::Capture(action)), Instant::now() + Duration::from_millis(250)));
+                    let _ = self.proxy.send_event(UserEvent::Wake);
+                }
+                Request::SaveAs => {
+                    let Some(w) = self.wins.get(&id) else { continue };
+                    let hwnd = hwnd_of(&w.window).0 as isize;
+                    if let Some(bitmap) = self.export_editor(eid, device) {
+                        let source = self.editors.get(&eid).map(|e| e.source.clone()).unwrap_or_default();
+                        let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
+                        let capture = Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: source };
+                        if let Some(services) = &self.services {
+                            services.send(Job::Add { seq: 0, capture, save_dir: None, clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: None, format: self.settings.save_format(), actions: Vec::new(), save_as: Some((hwnd, self.settings.save_dir())) });
+                        }
+                        if let Some(ed) = self.editors.get_mut(&eid) {
+                            ed.mark_saved();
+                        }
+                    }
+                }
                 Request::Save => {
                     if let Some(bitmap) = self.export_editor(eid, device) {
                         let source = self.editors.get(&eid).map(|e| e.source.clone()).unwrap_or_default();
@@ -5957,6 +6025,15 @@ Would you like to save the changes before closing the image editor?".into(),
                     }
                 }
             }
+        }
+    }
+
+    /// The editor window hidden for New from screenshot, shown and in front again.
+    fn show_editor_again(&mut self, wid: WindowId) {
+        if let Some(w) = self.wins.get(&wid) {
+            w.window.set_visible(true);
+            focus(&w.window);
+            w.window.request_redraw();
         }
     }
 

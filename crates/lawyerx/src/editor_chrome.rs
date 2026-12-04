@@ -150,6 +150,15 @@ const A_FLIP_V: u32 = 24;
 const A_BEAUTIFY: u32 = 25;
 const A_ZOOM: u32 = 100; // + percent
 const A_ZOOM_FIT: u32 = 99;
+const A_NEW: u32 = 30;
+const A_OPEN: u32 = 31;
+const A_SHOT_REGION: u32 = 32;
+const A_SHOT_FULL: u32 = 33;
+const A_SAVE_AS: u32 = 34;
+const A_RESIZE: u32 = 35;
+const A_CANVAS: u32 = 36;
+const A_CROP: u32 = 37;
+const A_AUTO_CROP: u32 = 38;
 
 /// The chrome's state between frames.
 #[derive(Default)]
@@ -175,7 +184,7 @@ pub(super) struct Chrome {
     /// ignores it.
     pub press_blocked: bool,
     /// Escape's press was used to close something, so its release does not close the editor.
-    esc_used: bool,
+    pub(super) esc_used: bool,
     /// The menu last closed by a press, and where that press was, so the click on its own
     /// button does not open it again.
     dismissed: Option<(u8, Pos2)>,
@@ -564,16 +573,15 @@ impl Editor {
     }
 
     fn file_menu(&self, ui: &egui::Ui, anchor: Pos2) -> Popup {
-        let soon = |icon: &'static str, label: &str, shortcut: &str| Entry::Item { icon: Some(icon), label: label.into(), shortcut: shortcut.into(), checked: None, enabled: false, action: 0 };
         let item = |icon: &'static str, label: &str, shortcut: &str, action: u32| Entry::Item { icon: Some(icon), label: label.into(), shortcut: shortcut.into(), checked: None, enabled: true, action };
         let entries = vec![
-            soon("file-add", "New...", "Ctrl+N"),
-            soon("folder-open", "Open...", "Ctrl+O"),
-            soon("region", "New from screenshot (region)...", ""),
-            soon("fullscreen", "New from screenshot (full screen)", ""),
+            item("file-add", "New...", "Ctrl+N", A_NEW),
+            item("folder-open", "Open...", "Ctrl+O", A_OPEN),
+            item("region", "New from screenshot (region)...", "", A_SHOT_REGION),
+            item("fullscreen", "New from screenshot (full screen)", "", A_SHOT_FULL),
             Entry::Sep,
             item("save", "Save", "Ctrl+S", A_SAVE),
-            soon("save-as", "Save as...", "Ctrl+Shift+S"),
+            item("save-as", "Save as...", "Ctrl+Shift+S", A_SAVE_AS),
             Entry::Sep,
             item("exit", "Exit", "Escape", A_EXIT),
         ];
@@ -584,12 +592,11 @@ impl Editor {
     /// on a left click too until the effects browser is ported), and LawyerX's Beautify.
     fn effects_menu(ui: &egui::Ui, anchor: Pos2) -> Popup {
         let item = |icon: &'static str, label: &str, action: u32| Entry::item(icon, label, action);
-        let soon = |icon: &'static str, label: &str| Entry::Item { icon: Some(icon), label: label.into(), shortcut: String::new(), checked: None, enabled: false, action: 0 };
         let entries = vec![
-            soon("image-effect.resize", "Resize image"),
-            soon("image-effect.resize-canvas", "Resize canvas"),
-            soon("image-editor.crop", "Crop image"),
-            soon("image-effect.auto-crop", "Auto crop image"),
+            item("image-effect.resize", "Resize image", A_RESIZE),
+            item("image-effect.resize-canvas", "Resize canvas", A_CANVAS),
+            item("image-editor.crop", "Crop image", A_CROP),
+            item("image-effect.auto-crop", "Auto crop image", A_AUTO_CROP),
             item("rotate-right", "Rotate 90° clockwise", A_ROTATE_CW),
             item("rotate-left", "Rotate 90° counter clockwise", A_ROTATE_CCW),
             item("image-effect.rotate-clockwise", "Rotate 180°", A_ROTATE_180),
@@ -1646,7 +1653,7 @@ impl Editor {
             B::Task,
             B::Out("clipboard", "Copy image to clipboard (Ctrl+C)", Some(Request::Copy { close: false })),
             B::Out("save", "Save image (Ctrl+S)", Some(Request::Save)),
-            B::Out("save-as", "Save image as... (Ctrl+Shift+S)", None),
+            B::Out("save-as", "Save image as... (Ctrl+Shift+S)", Some(Request::SaveAs)),
             B::Out("pin", "Pin image to screen (Ctrl+P)", Some(Request::Pin)),
             B::Out("printer", "Print image... (Ctrl+Shift+P)", None),
             B::Out("cloud-upload", "Upload image (Ctrl+U)", Some(Request::Upload)),
@@ -1846,6 +1853,15 @@ impl Editor {
     fn menu_action(&mut self, a: u32) {
         match a {
             A_SAVE => self.output(Request::Save),
+            A_NEW => self.open_dialog(self.dialog_for(0)),
+            A_OPEN => self.requests.push(Request::Open),
+            A_SHOT_REGION => self.requests.push(Request::NewFromScreenshot { region: true }),
+            A_SHOT_FULL => self.requests.push(Request::NewFromScreenshot { region: false }),
+            A_SAVE_AS => self.output(Request::SaveAs),
+            A_RESIZE => self.open_dialog(self.dialog_for(1)),
+            A_CANVAS => self.open_dialog(self.dialog_for(2)),
+            A_CROP => self.open_dialog(self.dialog_for(3)),
+            A_AUTO_CROP => self.auto_crop(),
             A_EXIT => self.requests.push(Request::Close),
             A_UNDO => self.undo(),
             A_REDO => self.redo(),
@@ -2080,6 +2096,7 @@ impl Editor {
         let mut toggle_bars = false;
         let mut open_emoji = false;
         let mut toggle_sizing = false;
+        let mut menu_new = false;
         let mut esc_used = self.chrome.esc_used;
         let focused_widget = ui.ctx().memory(|m| m.focused().is_some());
         let (undo, redo, delete, delete_all, nudge, width_step, escape, enter) = ui.input(|i| {
@@ -2109,6 +2126,15 @@ impl Editor {
             }
             if cmd && !shift && i.key_pressed(Key::S) {
                 requests.push(Request::Save);
+            }
+            if cmd && shift && i.key_pressed(Key::S) {
+                requests.push(Request::SaveAs);
+            }
+            if cmd && !shift && i.key_pressed(Key::N) {
+                menu_new = true;
+            }
+            if cmd && !shift && i.key_pressed(Key::O) {
+                requests.push(Request::Open);
             }
             if cmd && !shift && i.key_pressed(Key::P) {
                 requests.push(Request::Pin);
@@ -2150,6 +2176,9 @@ impl Editor {
         let _ = esc_used;
         if open_emoji {
             self.emoji = Some(EmojiPicker::default());
+        }
+        if menu_new {
+            self.open_dialog(self.dialog_for(0));
         }
         if toggle_sizing {
             self.toggle_sizing();

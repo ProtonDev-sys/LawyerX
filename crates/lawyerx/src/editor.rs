@@ -177,6 +177,9 @@ const TOOLBAR_ZONE: f32 = 100.0;
 mod chrome;
 #[path = "editor_options.rs"]
 mod options;
+#[path = "editor_dialogs.rs"]
+mod dialogs;
+pub(crate) use dialogs::EditDialog;
 
 pub(crate) use chrome::tool_button;
 
@@ -284,6 +287,13 @@ pub enum Request {
     Close,
     /// Close after a task action (AutoCloseEditorOnTask): never asks.
     CloseAfterTask,
+    /// File > Open...: pick an image; the host answers with `opened`.
+    Open,
+    /// File > New from screenshot: the host hides the editor, captures (a region, or the
+    /// whole screen) and answers with `screenshot_taken`.
+    NewFromScreenshot { region: bool },
+    /// File > Save as...: the host asks where.
+    SaveAs,
 }
 
 /// Where Insert image puts the incoming image (InsertImageDialogView).
@@ -358,6 +368,8 @@ pub struct Editor {
     /// An image waiting for the Insert image dialog, and the point (window points) it is
     /// centred on if put in the centre.
     pub(crate) insert_pending: Option<(Bitmap, Option<Pos2>)>,
+    /// New image, Resize image, Resize canvas or Crop image, while open.
+    pub(crate) edit_dialog: Option<EditDialog>,
     /// The canvas as last drawn: where the image is, and the visible area.
     view: Option<(Xf, ERect)>,
     /// Where the window's client area is on screen (physical pixels), set by the host each
@@ -1013,6 +1025,7 @@ impl Editor {
             pictures: HashMap::new(),
             cursor_previews: HashMap::new(),
             insert_pending: None,
+            edit_dialog: None,
             window_origin: None,
             bg_open: false,
             bg_ratio: 0,
@@ -1882,6 +1895,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
         self.canvas(ui, canvas, &p);
         self.chrome_ui(ui, full);
         self.insert_dialog(ui, full);
+        self.edit_dialog_ui(ui, full);
         self.emoji_dialog(ui, full);
         if !self.emoji_wanted.is_empty() {
             ui.ctx().request_repaint();
@@ -2886,6 +2900,49 @@ mod tests {
                 }
             }
         };
+    }
+
+    #[test]
+    fn the_file_and_image_menus_resize_crop_and_start_afresh() {
+        let mut rig = rig!(white());
+        rig.editor.doc.add(Shape::Rect { a: Pt::new(10.0, 10.0), b: Pt::new(40.0, 40.0) }, Style::default());
+        // Resize image: the image and the rectangle scale; one undo step.
+        rig.editor.run_dialog(EditDialog::Resize { w: 200.0, h: 150.0, keep: true });
+        assert_eq!((rig.editor.base.width(), rig.editor.base.height()), (200, 150));
+        assert_eq!(rig.editor.doc.items()[0].shape, Shape::Rect { a: Pt::new(5.0, 5.0), b: Pt::new(20.0, 20.0) });
+        rig.editor.undo();
+        assert_eq!(rig.editor.base.width(), 400);
+        // Resize canvas: 10 on top, 20 on the left; the rectangle moves with the image.
+        rig.editor.run_dialog(EditDialog::Canvas { top: 10.0, right: 0.0, bottom: 0.0, left: 20.0 });
+        assert_eq!((rig.editor.base.width(), rig.editor.base.height()), (420, 310));
+        assert_eq!(rig.editor.doc.items()[0].shape, Shape::Rect { a: Pt::new(30.0, 20.0), b: Pt::new(60.0, 50.0) });
+        rig.editor.undo();
+        // Crop image.
+        rig.editor.run_dialog(EditDialog::Crop { x: 5.0, y: 5.0, w: 100.0, h: 50.0 });
+        assert_eq!((rig.editor.base.width(), rig.editor.base.height()), (100, 50));
+        rig.editor.undo();
+        // Auto crop: a white image with a dark square is cut to the square.
+        let mut b = white();
+        for y in 100..140 {
+            for x in 50..90 {
+                b.bgra_mut()[((y * 400 + x) * 4) as usize..][..4].copy_from_slice(&[0, 0, 0, 255]);
+            }
+        }
+        rig.editor.load_image(b, "x.png".into());
+        assert!(rig.editor.doc.items().is_empty() && !rig.editor.can_undo());
+        rig.editor.auto_crop();
+        assert_eq!((rig.editor.base.width(), rig.editor.base.height()), (40, 40));
+        // New: a transparent 800 x 600.
+        rig.editor.run_dialog(rig.editor.dialog_for(0));
+        assert_eq!((rig.editor.base.width(), rig.editor.base.height(), rig.editor.base.pixel(5, 5)[3]), (800, 600, 0));
+        // Ctrl+O and Ctrl+Shift+S go to the host.
+        rig.editor.requests.clear();
+        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        let ctrl_shift = egui::Modifiers { shift: true, ..ctrl };
+        rig.frame(vec![egui::Event::ModifiersChanged(ctrl), egui::Event::Key { key: Key::O, physical_key: None, pressed: true, repeat: false, modifiers: ctrl }]);
+        rig.frame(vec![egui::Event::ModifiersChanged(ctrl_shift), egui::Event::Key { key: Key::S, physical_key: None, pressed: true, repeat: false, modifiers: ctrl_shift }]);
+        rig.frame(vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+        assert!(rig.editor.requests.contains(&Request::Open) && rig.editor.requests.contains(&Request::SaveAs), "{:?}", rig.editor.requests);
     }
 
     #[test]

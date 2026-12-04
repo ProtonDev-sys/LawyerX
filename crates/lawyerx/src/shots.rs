@@ -352,6 +352,10 @@ fn shots_editor_compact() {
     rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
     rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
     rig.save("editor-compact.png");
+    ed.open_dialog(ed.dialog_for(1));
+    rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    rig.save("editor-resize-image.png");
 }
 
 #[test]
