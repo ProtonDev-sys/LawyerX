@@ -145,6 +145,8 @@ pub enum Cmd {
     OpenIn(Opener, Vec<std::path::PathBuf>),
     /// The QR code window showing this text (TaskHelpers.OpenQRCode).
     QrText(String),
+    /// Stop all active uploads (TaskManager.StopAllTasks).
+    StopUploads,
     Workflow(usize),
     Toggle(TaskFlag),
     SetDestination(Option<String>),

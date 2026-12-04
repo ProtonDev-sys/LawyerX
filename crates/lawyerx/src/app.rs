@@ -334,6 +334,8 @@ pub struct App {
     url_step_seq: u64,
     /// The next editor opens with the Background panel (Image beautifier).
     editor_bg_next: bool,
+    /// Uploads stopped by "Stop all active uploads": their answers are dropped.
+    stopped_uploads: std::collections::HashSet<u64>,
     /// The file to delete when this capture's upload ends ("Delete file locally").
     delete_after_upload: HashMap<u64, std::path::PathBuf>,
     palette: CommandPalette,
@@ -629,6 +631,7 @@ impl App {
             url_steps: HashMap::new(),
             url_step_seq: 1 << 62,
             editor_bg_next: false,
+            stopped_uploads: Default::default(),
             delete_after_upload: HashMap::new(),
             palette: CommandPalette::new(),
             hotkey_errors: HashMap::new(),
@@ -2564,6 +2567,19 @@ impl App {
                             self.dialogs.utility.ocr.picked(0, p);
                             self.open_dialog(el, Dialog::Utility(crate::tools::Tool::Ocr));
                         }
+                    }
+                }
+            }
+            Cmd::StopUploads => {
+                // The requests cannot be cut off mid-way; they are stopped as far as LawyerX is
+                // concerned: no link is copied, opened or shown, and no further step runs.
+                let running: Vec<u64> = self.uploads_in_flight.borrow().iter().copied().collect();
+                log::info!("stopping {} upload(s)", running.len());
+                for seq in running {
+                    self.stopped_uploads.insert(seq);
+                    match self.url_steps.remove(&seq) {
+                        Some(step) => self.upload_cancelled(step.orig),
+                        None => self.upload_cancelled(seq),
                     }
                 }
             }
@@ -5058,7 +5074,9 @@ impl App {
             }
             Reply::Uploaded { seq, destination, result } => {
                 self.uploads_in_flight.borrow_mut().remove(&seq);
-                if let Some(step) = self.url_steps.remove(&seq) {
+                if self.stopped_uploads.remove(&seq) {
+                    log::info!("a stopped upload finished; its result is dropped");
+                } else if let Some(step) = self.url_steps.remove(&seq) {
                     // A URL shortener or sharing step of an earlier upload: carry on with that one.
                     self.url_step_done(el, step, result);
                 } else {

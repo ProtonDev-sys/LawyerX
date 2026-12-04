@@ -156,6 +156,7 @@ impl Job {
             Job::FileUpload => Cmd::UploadFile,
             Job::ImageEditor => Cmd::OpenImageEditor,
             Job::ImageBeautifier => Cmd::ImageBeautifier(None),
+            Job::StopUploads => Cmd::StopUploads,
             Job::QRCode => Cmd::QrFromClipboard,
             Job::PinToScreenFromFile => Cmd::PinFile,
             Job::PinToScreen => Cmd::Dialog(Dialog::PinToScreen),
