@@ -115,6 +115,34 @@ fn premultiplied(base: Arc<Bitmap>) -> Arc<Bitmap> {
     Arc::new(b)
 }
 
+/// ShareX's emoji catalog (Assets/emoji-catalog.json) and its groups, read once.
+pub(crate) fn emoji_catalog() -> &'static (Vec<lx_core::emoji::Entry>, Vec<String>) {
+    static CATALOG: std::sync::OnceLock<(Vec<lx_core::emoji::Entry>, Vec<String>)> = std::sync::OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let c = lx_core::emoji::parse_catalog(include_str!("../res/emoji-catalog.json"));
+        let g = lx_core::emoji::groups(&c);
+        (c, g)
+    })
+}
+
+/// An emoji drawn into a `size` square (WindowsEmojiBitmapRenderer.RenderSquareBitmap).
+pub(crate) fn emoji_bitmap(unicode: &str, size: u32, padding: u32) -> Option<Bitmap> {
+    let (canvas, font) = lx_core::emoji::raw_canvas(size);
+    let raw = lx_platform::os::emoji::render_glyph(&lx_core::emoji::glyph(unicode), canvas, font)?;
+    lx_core::emoji::square(&raw, size, padding)
+}
+
+/// The largest size an emoji picture is drawn at.
+const EMOJI_MAX: u32 = 1024;
+
+/// The emoji picker's state: the search text and the group shown.
+#[derive(Default)]
+pub(crate) struct EmojiPicker {
+    pub search: String,
+    pub group: usize,
+    pub focused_once: bool,
+}
+
 /// A picture drawn at exactly its own pixel size.
 fn at_own_size(p: &Bitmap, a: Pt, b: Pt) -> bool {
     ((a.x - b.x).abs() - p.width() as f32).abs() < 0.01 && ((a.y - b.y).abs() - p.height() as f32).abs() < 0.01
@@ -301,6 +329,17 @@ pub struct Editor {
     pub(crate) insert_pending: Option<(Bitmap, Option<Pos2>)>,
     /// The canvas as last drawn: where the image is, and the visible area.
     view: Option<(Xf, ERect)>,
+    /// Where the window's client area is on screen (physical pixels), set by the host each
+    /// frame, to find the centre of the monitor the pointer is on.
+    pub window_origin: Option<(i32, i32)>,
+    /// The emoji picker, while open.
+    pub(crate) emoji: Option<EmojiPicker>,
+    /// The picker's tile previews by code (None: it could not be drawn), and those the last
+    /// frame showed without one.
+    emoji_previews: HashMap<String, Option<TextureId>>,
+    emoji_wanted: Vec<String>,
+    /// Each emoji picture's code, by picture key, to draw it again at a new size.
+    emoji_codes: HashMap<u64, String>,
     /// The cursor type picker's previews, by cursor type.
     cursor_previews: HashMap<u8, (TextureId, Vec2)>,
     text: Option<TextEditing>,
@@ -832,6 +871,11 @@ impl Editor {
             pictures: HashMap::new(),
             cursor_previews: HashMap::new(),
             insert_pending: None,
+            window_origin: None,
+            emoji: None,
+            emoji_previews: HashMap::new(),
+            emoji_wanted: Vec::new(),
+            emoji_codes: HashMap::new(),
             view: None,
             text: None,
             requests: Vec::new(),
@@ -884,6 +928,57 @@ impl Editor {
             self.insert_pending = Some((img, centre));
         } else {
             self.place_image(img, InsertAt::Centre, centre);
+        }
+    }
+
+    /// The centre of the monitor the pointer is on, in window points.
+    fn monitor_centre(&self, ppp: f32) -> Option<Pos2> {
+        let (ox, oy) = self.window_origin?;
+        let c = lx_platform::os::wins::monitor_rect_at(lx_platform::os::wins::cursor_pos())?.center();
+        Some(pos2((c.x - ox) as f32 / ppp, (c.y - oy) as f32 / ppp))
+    }
+
+    /// A picked emoji (EV:1741-1780): a 160 x 160 picture centred on the centre of the
+    /// pointer's monitor (clamped into the canvas), else the canvas centre; selected, with the
+    /// tool on Select.
+    pub(crate) fn insert_emoji(&mut self, code: &str, centre: Option<Pos2>) {
+        let size = lx_core::emoji::STICKER_SIZE;
+        let Some(bmp) = emoji_bitmap(code, size, lx_core::emoji::STICKER_PADDING) else { return };
+        let o = self.doc.output_rect();
+        let (ox, oy, ow, oh) = (o.x as f32, o.y as f32, o.w as f32, o.h as f32);
+        let c = match centre.and_then(|c| self.view.map(|(xf, _)| xf.inv(c))) {
+            Some(c) => Pt::new(c.x.clamp(ox, ox + ow), c.y.clamp(oy, oy + oh)),
+            None => Pt::new(ox + ow / 2.0, oy + oh / 2.0),
+        };
+        let half = size as f32 / 2.0;
+        let at = Pt::new((c.x - half).round(), (c.y - half).round());
+        self.set_tool(Tool::Select);
+        self.doc.checkpoint();
+        let key = self.doc.add_picture(bmp);
+        self.emoji_codes.insert(key, code.to_string());
+        let id = self.doc.add(Shape::Picture { a: at, b: Pt::new(at.x + size as f32, at.y + size as f32), key, kind: annotate::PictureKind::Emoji }, self.style);
+        self.selected = Some(id);
+    }
+
+    /// An emoji resized: drawn again at its new size (ceil of the larger side), in the same
+    /// undo step as the resize.
+    fn redraw_emoji(&mut self, id: u64) {
+        let Some(Shape::Picture { a, b, key, kind: annotate::PictureKind::Emoji }) = self.doc.get(id).map(|i| i.shape.clone()) else { return };
+        let Some(code) = self.emoji_codes.get(&key).cloned() else { return };
+        // Drawn at most 1024 square and stretched beyond that, so a big resize cannot stall
+        // the editor.
+        let size = ((b.x - a.x).abs().max((b.y - a.y).abs()).ceil().max(1.0) as u32).min(EMOJI_MAX);
+        if self.doc.picture(key).is_some_and(|p| p.width() == size) {
+            return;
+        }
+        if let Some(bmp) = emoji_bitmap(&code, size, lx_core::emoji::STICKER_PADDING) {
+            let fresh = self.doc.add_picture(bmp);
+            self.emoji_codes.insert(fresh, code);
+            self.doc.edit(id, |i| {
+                if let Shape::Picture { key, .. } = &mut i.shape {
+                    *key = fresh;
+                }
+            });
         }
     }
 
@@ -1049,6 +1144,13 @@ Size: {w}x{h}"), "image-editor.cut-out");
         for id in stale {
             if let Some(e) = self.effects.remove(&id) {
                 gpu.free(e.tex);
+            }
+        }
+        // The emoji picker's previews: a few per frame, so it opens at once.
+        for code in std::mem::take(&mut self.emoji_wanted).into_iter().take(12) {
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.emoji_previews.entry(code) {
+                let tex = emoji_bitmap(slot.key(), lx_core::emoji::PREVIEW_SIZE, lx_core::emoji::PREVIEW_PADDING).and_then(|b| gpu.upload(&b, false));
+                slot.insert(tex);
             }
         }
         // The cursor type picker's previews, while it can show.
@@ -1301,7 +1403,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
         // meant for an open menu, popup, text box or toolbar.
         self.chrome.before_input(ui, self.text.is_some());
         // A modal dialog takes the keys and the pointer.
-        if self.insert_pending.is_none() {
+        if self.insert_pending.is_none() && self.emoji.is_none() {
             self.keys(ui);
         }
         // The canvas fills the window less an 8 px margin; the toolbars float over it, and the
@@ -1310,6 +1412,10 @@ Size: {w}x{h}"), "image-editor.cut-out");
         self.canvas(ui, canvas, &p);
         self.chrome_ui(ui, full);
         self.insert_dialog(ui, full);
+        self.emoji_dialog(ui, full);
+        if !self.emoji_wanted.is_empty() {
+            ui.ctx().request_repaint();
+        }
         // Effect textures may have changed during this frame's input handling.
         self.sync_textures(gpu);
     }
@@ -1337,6 +1443,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
                             self.doc.undo();
                         }
                         Drag::Move { id, .. } => self.snap_picture(id),
+                        Drag::Resize { id, .. } => self.redraw_emoji(id),
                         _ => {}
                     }
                 } else if !self.chrome.press_blocked {
@@ -1817,6 +1924,31 @@ Size: {w}x{h}"), "image-editor.cut-out");
                 if matches!(node, 4..=6) {
                     b = (b + dy).max(t + 1.0);
                 }
+                // An emoji stays square, at least 16, whole pixels (2.14; EditorSelectionController
+                // 815-860): a corner takes the larger side from the opposite corner; an edge
+                // takes its own axis and keeps the other centred.
+                if matches!(self.doc.get(id).map(|i| &i.shape), Some(Shape::Picture { kind: annotate::PictureKind::Emoji, .. })) {
+                    let hd: f32 = match node { 0 | 6 | 7 => -1.0, 2..=4 => 1.0, _ => 0.0 };
+                    let vd: f32 = match node { 0..=2 => -1.0, 4..=6 => 1.0, _ => 0.0 };
+                    let (cx, cy) = ((mn.x + mx.x) / 2.0, (mn.y + mx.y) / 2.0);
+                    let half = (mx.x - mn.x).max(mx.y - mn.y) / 2.0;
+                    let (ax, ay) = (cx - hd * half, cy - vd * half);
+                    let from_x = hd * (at.x - ax);
+                    let from_y = vd * (at.y - ay);
+                    let side = match (hd != 0.0, vd != 0.0) {
+                        (true, true) => from_x.max(from_y),
+                        (true, false) => from_x,
+                        _ => from_y,
+                    }
+                    .max(16.0)
+                    .round();
+                    let ncx = if hd != 0.0 { ax + hd * side / 2.0 } else { cx };
+                    let ncy = if vd != 0.0 { ay + vd * side / 2.0 } else { cy };
+                    l = ncx - side / 2.0;
+                    r = l + side;
+                    t = ncy - side / 2.0;
+                    b = t + side;
+                }
                 self.doc.edit(id, |item| item.shape.set_ends(Pt::new(l, t), Pt::new(r, b)));
             }
             Some(Drag::Move { id, last }) => {
@@ -1851,6 +1983,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
     fn end_drag(&mut self) {
         match self.drag.take() {
             Some(Drag::Move { id, .. }) => self.snap_picture(id),
+            Some(Drag::Resize { id, .. }) => self.redraw_emoji(id),
             Some(Drag::Create { id, .. }) => {
                 // ShareX throws a shape away when it is under 5 px both ways (a click is not a
                 // shape; a 2 x 300 line is). Freehand keeps even one point.
@@ -2186,6 +2319,35 @@ mod tests {
             rig.editor.undo();
         }
         assert_eq!((rig.editor.base.width(), rig.editor.base.height()), (400, 300));
+    }
+
+    #[test]
+    fn emoji_goes_in_as_a_160_square_and_redraws_when_resized() {
+        let mut rig = rig!(white());
+        rig.editor.insert_emoji("1f600", Some(screen(200.0, 150.0)));
+        if rig.editor.doc.items().is_empty() {
+            eprintln!("skipped: no Direct2D");
+            return;
+        }
+        let Shape::Picture { a, b, kind, key } = rig.editor.doc.items()[0].shape else { panic!() };
+        assert_eq!((a, b, kind), (Pt::new(120.0, 70.0), Pt::new(280.0, 230.0), annotate::PictureKind::Emoji));
+        assert_eq!(rig.editor.tool, Tool::Select);
+        let out = rig.export();
+        assert!((60..240).any(|y| (100..300).any(|x| {
+            let p = out.pixel(x, y);
+            p[2] > 200 && p[1] > 150 && p[0] < 100
+        })), "a yellow face");
+        // The bottom-right handle: it stays square and is drawn again at the new size.
+        rig.frame(vec![]);
+        rig.drag(screen(280.0, 230.0), screen(330.0, 250.0));
+        let Shape::Picture { a, b, key: k2, .. } = rig.editor.doc.items()[0].shape else { panic!() };
+        assert_eq!((a, b), (Pt::new(120.0, 70.0), Pt::new(330.0, 280.0)));
+        assert_ne!(k2, key);
+        assert_eq!(rig.editor.doc.picture(k2).unwrap().width(), 210);
+        // The right edge handle shrinks it, keeping it centred up and down.
+        rig.drag(screen(330.0, 175.0), screen(230.0, 175.0));
+        let Shape::Picture { a, b, .. } = rig.editor.doc.items()[0].shape else { panic!() };
+        assert_eq!((a, b), (Pt::new(120.0, 120.0), Pt::new(230.0, 230.0)));
     }
 
     #[test]

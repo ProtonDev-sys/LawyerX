@@ -87,7 +87,7 @@ pub(super) const ITEMS: &[ItemInfo] = &[
 
 /// Items that work in LawyerX (the rest are greyed: "Not in LawyerX yet").
 fn live(i: &ItemInfo) -> bool {
-    i.tool.is_some() || matches!(i.item, Item::File | Item::ImageEffects | Item::Image)
+    i.tool.is_some() || matches!(i.item, Item::File | Item::ImageEffects | Item::Image | Item::Emoji)
 }
 
 // Menu actions.
@@ -429,6 +429,8 @@ impl Editor {
                         }
                         // Image is not a tool: it asks for a file (MVM:1142-1147).
                         Item::Image if clicked => self.ask_for_image(),
+                        // Emoji opens the picker; the tool stays (MVM:1142-1147).
+                        Item::Emoji if clicked => self.emoji = Some(EmojiPicker::default()),
                         _ if clicked => chosen = i.tool,
                         _ => {}
                     }
@@ -785,6 +787,110 @@ impl Editor {
             }
         } else if cancel {
             self.insert_pending = None;
+        }
+    }
+
+    /// The emoji picker (EmojiPickerDialogView): 760 x 640 within the window, the search box
+    /// and the group list on top, then the group's emoji (or the matches) as 52 x 52 tiles.
+    pub(super) fn emoji_dialog(&mut self, ui: &mut egui::Ui, full: ERect) {
+        let Some(mut picker) = self.emoji.take() else { return };
+        let sx = Sx::of(self.dark);
+        let (catalog, groups) = emoji_catalog();
+        let group = groups.get(picker.group).cloned().unwrap_or_default();
+        let list = lx_core::emoji::query(catalog, &group, &picker.search);
+        let in_group = catalog.iter().filter(|e| e.group == group).count();
+        let mut chosen: Option<String> = None;
+        let mut close = false;
+        let mut wanted = Vec::new();
+        // Escape with the group list open closes only the list.
+        let popup_was_open = ui.ctx().any_popup_open();
+        egui::Area::new(ui.scope_id().with("emoji-picker")).order(egui::Order::Foreground).fixed_pos(full.min).fade_in(false).constrain(false).show(ui.ctx(), |ui| {
+            let p = ui.painter().clone();
+            let scrim = ui.interact(full, ui.scope_id().with("scrim"), Sense::click());
+            p.rect_filled(full, 0.0, Color32::from_black_alpha(0x80));
+            let size = vec2(760.0f32.min(full.width()), 640.0f32.min(full.height()));
+            let panel = ERect::from_center_size(full.center(), size);
+            let shadow = egui::epaint::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(0x40) };
+            p.add(shadow.as_shape(panel, CornerRadius::same(4)));
+            p.rect_filled(panel, CornerRadius::same(4), sx.bg_panel);
+            let _ = ui.interact(panel, ui.scope_id().with("panel"), Sense::click());
+            close |= scrim.clicked() && !scrim.interact_pointer_pos().is_some_and(|q| panel.contains(q));
+            // The search box and the group list (220 wide, 12 apart).
+            let top = ERect::from_min_size(panel.min + vec2(12.0, 12.0), vec2(panel.width() - 24.0, 32.0));
+            let combo = ERect::from_min_max(pos2(top.max.x - 220.0, top.min.y), top.max);
+            let search = ERect::from_min_max(top.min, pos2(combo.min.x - 12.0, top.max.y));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(search), |ui| {
+                let hint = format!("Search emojis... ({in_group})");
+                let resp = ui.add_sized(search.size(), egui::TextEdit::singleline(&mut picker.search).hint_text(hint).margin(vec2(10.0, 8.0)));
+                if !picker.focused_once {
+                    resp.request_focus();
+                    picker.focused_once = true;
+                }
+            });
+            ui.scope_builder(egui::UiBuilder::new().max_rect(combo), |ui| {
+                egui::ComboBox::from_id_salt("emoji-group").width(combo.width()).height(400.0).selected_text(group.as_str()).show_ui(ui, |ui| {
+                    for (k, g) in groups.iter().enumerate() {
+                        ui.selectable_value(&mut picker.group, k, g.as_str());
+                    }
+                });
+            });
+            // The tiles.
+            let body = ERect::from_min_max(pos2(panel.min.x + 12.0, top.max.y + 8.0), panel.max - vec2(12.0, 12.0));
+            if list.is_empty() {
+                let c = body.center();
+                p.text(pos2(c.x, c.y - 30.0), Align2::CENTER_CENTER, "No emojis match this search.", theme::ui(13.0), sx.text);
+                p.text(pos2(c.x, c.y - 10.0), Align2::CENTER_CENTER, "Try a different keyword.", theme::ui(11.0), sx.text_secondary);
+                let tw = p.layout_no_wrap("Cancel".into(), theme::ui(13.0), sx.text).size().x;
+                let b = ERect::from_center_size(pos2(c.x, c.y + 26.0), vec2(tw + 40.0, 32.0));
+                let resp = ui.interact(b, ui.scope_id().with("cancel"), Sense::click());
+                p.rect_filled(b, CornerRadius::same(4), if resp.hovered() { sx.control_hover } else { sx.control });
+                p.rect_stroke(b, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+                p.text(b.center(), Align2::CENTER_CENTER, "Cancel", theme::ui(13.0), sx.text);
+                close |= resp.clicked();
+            } else {
+                let cell = 56.0;
+                let cols = ((body.width() / cell).floor() as usize).max(1);
+                let rows = list.len().div_ceil(cols);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+                    egui::ScrollArea::vertical().id_salt(("emoji-tiles", picker.group)).auto_shrink([false, false]).show_rows(ui, cell, rows, |ui, range| {
+                        for row in range {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                                for e in list.iter().skip(row * cols).take(cols) {
+                                    let (r, resp) = ui.allocate_exact_size(vec2(cell, cell), Sense::click());
+                                    let tile = r.shrink(2.0);
+                                    if resp.hovered() {
+                                        ui.painter().rect_filled(tile, CornerRadius::same(6), sx.control_hover);
+                                    }
+                                    match self.emoji_previews.get(&e.unicode) {
+                                        Some(Some(tex)) => {
+                                            ui.painter().image(*tex, ERect::from_center_size(tile.center(), vec2(48.0, 48.0)), ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                                        }
+                                        Some(None) => {}
+                                        None => wanted.push(e.unicode.clone()),
+                                    }
+                                    if resp.clicked() {
+                                        chosen = Some(e.unicode.clone());
+                                    }
+                                    resp.on_hover_text(e.name.as_str());
+                                }
+                            });
+                        }
+                    });
+                });
+            }
+            p.rect_stroke(panel, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+        });
+        self.emoji_wanted = wanted;
+        if ui.input(|i| i.key_pressed(Key::Escape)) {
+            close |= !popup_was_open;
+            self.chrome.esc_used = true;
+        }
+        if let Some(code) = chosen {
+            let centre = self.monitor_centre(ui.ctx().pixels_per_point());
+            self.insert_emoji(&code, centre);
+        } else if !close {
+            self.emoji = Some(picker);
         }
     }
 
@@ -1242,6 +1348,7 @@ impl Editor {
         let mut requests = Vec::new();
         let mut text_purpose = None;
         let mut toggle_bars = false;
+        let mut open_emoji = false;
         let mut esc_used = self.chrome.esc_used;
         let focused_widget = ui.ctx().memory(|m| m.focused().is_some());
         let (undo, redo, delete, delete_all, nudge, width_step, escape, enter) = ui.input(|i| {
@@ -1251,6 +1358,8 @@ impl Editor {
                     if live(t) && t.keys.iter().any(|k| i.key_pressed(*k)) {
                         if t.item == Item::Image {
                             requests.push(Request::PickImage);
+                        } else if t.item == Item::Emoji {
+                            open_emoji = true;
                         } else {
                             tool = t.tool;
                         }
@@ -1304,6 +1413,9 @@ impl Editor {
             self.chrome.esc_used = false;
         }
         let _ = esc_used;
+        if open_emoji {
+            self.emoji = Some(EmojiPicker::default());
+        }
         if requests.contains(&Request::PickImage) {
             requests.retain(|r| *r != Request::PickImage);
             self.ask_for_image();
