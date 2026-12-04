@@ -44,7 +44,23 @@ const fn hex(rgb: u32) -> Color32 {
 }
 
 impl Sx {
+    /// The theme's colours, with the accent chosen in Application settings > Theme.
     pub fn of(dark: bool) -> Self {
+        let mut s = Self::base(dark);
+        if let Some(p) = crate::accent::current(dark) {
+            let c = |x: [u8; 3]| Color32::from_rgb(x[0], x[1], x[2]);
+            s.accent = c(p.fill_start);
+            s.accent_end = c(p.fill_end);
+            s.on_accent = c(p.on_fill);
+            s.accent_text = c(p.text);
+            s.link = c(p.text);
+            s.accent_border = c(p.border);
+            s.accent_icon = c(p.accent);
+        }
+        s
+    }
+
+    fn base(dark: bool) -> Self {
         if dark {
             Self {
                 dark,

@@ -773,6 +773,18 @@ fn shots_app_settings() {
     }
     s.app_mut().set("ThemeOptions.CompactMode", false);
     crate::spacing::apply(s.app_doc());
+    // A pink accent, both themes.
+    crate::accent::apply([0xEC, 0x48, 0x99]);
+    for dark in [true, false] {
+        let Some(mut rig) = Rig::new(w, h, dark) else { return };
+        let mut aw = AppWin::new();
+        aw.ui.selected = "theme";
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| aw.show(ui, &mut s, dark));
+        }
+        rig.save(&format!("{}app-theme-pink.png", if dark { "" } else { "light-" }));
+    }
+    crate::accent::apply(crate::accent::DEFAULT);
 }
 
 /// How long the region overlay takes to draw one frame of one monitor: building the shapes,

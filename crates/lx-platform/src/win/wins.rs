@@ -1171,3 +1171,11 @@ pub fn restore_if_minimized(hwnd: u64) -> bool {
     }
     false
 }
+
+/// Windows' accent colour (Settings > Personalization > Colors), as [r, g, b]: the DWM's
+/// AccentColor value, stored as 0xAABBGGRR. Read only.
+pub fn system_accent() -> Option<[u8; 3]> {
+    use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+    let v = super::display::reg_dword(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\DWM", "AccentColor")?;
+    Some([v as u8, (v >> 8) as u8, (v >> 16) as u8])
+}

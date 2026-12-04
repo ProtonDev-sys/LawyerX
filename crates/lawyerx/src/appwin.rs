@@ -340,10 +340,11 @@ fn theme_page(p: &mut PageUi, c: &mut Ctx<AppDoc>, preview: &mut usize) {
         c.label_w = 190.0;
         c.check(p, "Follow system accent color", "ThemeOptions.UseSystemAccentColor");
         if !c.doc.bool("ThemeOptions.UseSystemAccentColor") {
-            let hex = c.doc.str("ThemeOptions.AccentColorHex").to_string();
-            p.enabled(false, |p| {
-                p.row_w("Accent color:", 190.0, Some(NOT_YET), |p| p.label(&hex));
-            });
+            let rgb = crate::accent::parse_hex(c.doc.str("ThemeOptions.AccentColorHex")).unwrap_or(crate::accent::DEFAULT);
+            let current = [rgb[0], rgb[1], rgb[2], 255];
+            if p.row_w("Accent color:", 190.0, None, |p| p.color_button(current)) == Some(true) {
+                p.pick = Some(("ThemeOptions.AccentColorHex".into(), current));
+            }
         }
     });
 }

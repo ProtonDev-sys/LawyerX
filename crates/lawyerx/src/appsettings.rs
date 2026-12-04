@@ -92,6 +92,8 @@ pub const HONOURED: &[&str] = &[
     "ThemeOptions.MenuSpacing",
     "ThemeOptions.ToolMenuSpacing",
     "ThemeOptions.SettingsSpacing",
+    "ThemeOptions.UseSystemAccentColor",
+    "ThemeOptions.AccentColorHex",
 ];
 
 pub fn honoured(path: &str) -> bool {

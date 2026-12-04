@@ -335,7 +335,14 @@ impl App {
     fn box_answered(&mut self, then: Then, answer: Answer) {
         if let (Then::SetColor(target, path), Answer::Color(Some(c))) = (&then, &answer) {
             // A .NET Color as ShareX writes it: "A, R, G, B", or its name when see-through black.
-            let text = if *c == [0, 0, 0, 0] { "Transparent".to_string() } else { format!("{}, {}, {}, {}", c[3], c[0], c[1], c[2]) };
+            let text = if path.ends_with("AccentColorHex") {
+                // ThemeOptions.AccentColor is kept as "#RRGGBB" (opaque).
+                format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
+            } else if *c == [0, 0, 0, 0] {
+                "Transparent".to_string()
+            } else {
+                format!("{}, {}, {}, {}", c[3], c[0], c[1], c[2])
+            };
             match target {
                 crate::boxes::ColorTarget::Task(Some(i)) => {
                     if let Some(w) = self.settings.workflows.get_mut(*i) {

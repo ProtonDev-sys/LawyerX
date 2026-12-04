@@ -90,7 +90,7 @@ fn reg_string(root: HKEY, key: &str, value: &str) -> Option<String> {
     }
 }
 
-fn reg_dword(root: HKEY, key: &str, value: &str) -> Option<u32> {
+pub(crate) fn reg_dword(root: HKEY, key: &str, value: &str) -> Option<u32> {
     let (k, v) = (HSTRING::from(key), HSTRING::from(value));
     let mut out = 0u32;
     let mut len = 4u32;

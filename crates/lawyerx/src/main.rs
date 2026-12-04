@@ -8,6 +8,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod about;
+mod accent;
 mod aiwin;
 mod actionsbar;
 mod aftercapture;

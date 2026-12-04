@@ -749,6 +749,7 @@ impl App {
         self.create_tray();
         self.ready = true;
         crate::spacing::apply(self.settings.app_doc());
+        crate::accent::apply(crate::accent::from_settings(self.settings.app_doc()));
         self.settings.load_counter();
         self.update_watches();
         // CleanupManager.CleanupAsync.
@@ -2921,7 +2922,8 @@ impl App {
 
     fn settings_changed(&mut self) {
         self.settings.sync_counter();
-        if crate::spacing::apply(self.settings.app_doc()) {
+        let accent = crate::accent::apply(crate::accent::from_settings(self.settings.app_doc()));
+        if crate::spacing::apply(self.settings.app_doc()) | accent {
             for w in self.wins.values() {
                 w.window.request_redraw();
             }
@@ -5089,6 +5091,12 @@ impl App {
     /// restyles every open window.
     fn apply_theme(&mut self, system_dark: Option<bool>) {
         self.sync_icon_pack();
+        // Windows' accent may have changed with its theme (Follow system accent color).
+        if crate::accent::apply(crate::accent::from_settings(self.settings.app_doc())) {
+            for w in self.wins.values() {
+                w.window.request_redraw();
+            }
+        }
         let dark = match self.settings.app().theme {
             ThemePref::Dark => true,
             ThemePref::Light => false,
