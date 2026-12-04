@@ -4,8 +4,9 @@
 //! the task's capture settings, written back on Record and on Cancel alike.
 //! Spec: docs/port/small-windows-spec.md section 6.
 //!
-//! Microphone, camera, audio device choice and volume, and the mouse highlighter are not in
-//! LawyerX's recorder yet: they are shown in place, greyed out.
+//! Microphone, camera, audio device choice and volume, and the mouse highlighter's own panel
+//! are not in LawyerX's recorder yet: they are shown in place, greyed out. The highlighter's
+//! switch works (its settings are in Task settings and the Mouse highlighter window).
 
 use crate::sx::Sx;
 use crate::tasksettings::TaskDoc;
@@ -62,6 +63,7 @@ impl Draft {
         doc.set(&c("ScreenRecordShowBar"), self.show_bar);
         doc.set(&c("ScreenRecordSystemAudio"), self.system_audio);
         doc.set(&c("ScreenRecordShowCursor"), self.show_cursor);
+        doc.set(&c("ScreenRecordMouseHighlighter"), self.highlighter);
         doc.set(&c("ScreenRecordStartDelayEnabled"), self.start_delay_on);
         doc.set(&c("ScreenRecordStartDelay"), self.start_delay);
         doc.set(&c("ScreenRecordFPS"), self.fps.round() as i64);
@@ -273,7 +275,10 @@ impl RecSetup {
             d.show_cursor = !d.show_cursor;
         }
         x = r.max.x + 3.0;
-        split(self, ui, &mut x, Ctl { icon: "pointer-click", label: "Mouse highlighter", toggle: Some(false), enabled: false, tip: format!("Mouse highlighter\n{NOT_YET}") }, false, "highlighter");
+        let (t, _, _) = split(self, ui, &mut x, Ctl { icon: "pointer-click", label: "Mouse highlighter", toggle: Some(d.highlighter), enabled: true, tip: "Mouse highlighter".into() }, false, "highlighter");
+        if t {
+            d.highlighter = !d.highlighter;
+        }
         let opts = Ctl { icon: "settings", label: "Options", toggle: None, enabled: true, tip: "Options".into() };
         let w = self.ctl_width(ui, &opts);
         let r = ERect::from_min_size(pos2(x + 3.0, top), vec2(w, H));
