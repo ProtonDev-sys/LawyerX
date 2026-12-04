@@ -136,6 +136,16 @@ pub(crate) fn emoji_bitmap(unicode: &str, size: u32, padding: u32) -> Option<Bit
 /// The largest size an emoji picture is drawn at.
 const EMOJI_MAX: u32 = 1024;
 
+/// The Canvas size tool (EditorView.CanvasResize): the new canvas being dragged, in image
+/// pixels, the edge drag under way, and the zoom it replaced.
+pub(crate) struct Sizing {
+    pub frame: Rect,
+    /// Edges being dragged (1 left, 2 top, 4 right, 8 bottom), the frame and the pointer at
+    /// the press.
+    pub drag: Option<(u8, Rect, Pos2)>,
+    pub saved_zoom: Option<f32>,
+}
+
 /// The emoji picker's state: the search text and the group shown.
 #[derive(Default)]
 pub(crate) struct EmojiPicker {
@@ -337,6 +347,9 @@ pub struct Editor {
     /// Where the window's client area is on screen (physical pixels), set by the host each
     /// frame, to find the centre of the monitor the pointer is on.
     pub window_origin: Option<(i32, i32)>,
+    /// The Canvas size tool, while open, and a toolbar click asking to apply it.
+    pub(crate) sizing: Option<Sizing>,
+    pending_sizing_apply: bool,
     /// The emoji picker, while open.
     pub(crate) emoji: Option<EmojiPicker>,
     /// The picker's tile previews by code (None: it could not be drawn), and those the last
@@ -484,11 +497,9 @@ fn balloon_galley(painter: &egui::Painter, st: &Style, scale: f32, text: &str, w
 /// A selected balloon's tail node: the tip, when the tail shows.
 fn balloon_tail_node(item: &Item) -> Option<Pt> {
     let Shape::Balloon { a, b, tail, .. } = &item.shape else { return None };
-    if !item.style.tail {
-        return None;
-    }
-    let (mn, mx) = annotate::balloon_body(*a, *b);
-    annotate::balloon_tail(mn, mx, annotate::balloon_tip(*a, *b, *tail)).map(|t| t[1])
+    // Shown whenever the tail is on, even with the tip inside the body, so it can be dragged
+    // back out (EditorSelectionController 1127-1130).
+    item.style.tail.then(|| annotate::balloon_tip(*a, *b, *tail))
 }
 
 /// Measured size of a text item in image pixels.
@@ -800,7 +811,7 @@ fn paint_shape(painter: &egui::Painter, item: &Item, xf: &Xf, effect: Option<(Te
         }
         // Spotlights share one overlay (paint_spotlights); their own item draws nothing.
         Shape::Spotlight { .. } => {}
-        Shape::Balloon { a, b, tail, text } => paint_balloon(painter, st, xf, *a, *b, *tail, text, true),
+        Shape::Balloon { a, b, tail, text, .. } => paint_balloon(painter, st, xf, *a, *b, *tail, text, true),
         // A picture stretched over its box.
         Shape::Picture { a, b, .. } => {
             if let Some((tex, _)) = effect {
@@ -951,6 +962,8 @@ impl Editor {
             cursor_previews: HashMap::new(),
             insert_pending: None,
             window_origin: None,
+            sizing: None,
+            pending_sizing_apply: false,
             emoji: None,
             emoji_previews: HashMap::new(),
             emoji_wanted: Vec::new(),
@@ -1106,26 +1119,41 @@ impl Editor {
             return;
         }
         let o = self.doc.output_rect();
-        let (w, h) = (o.w as u32 + right, o.h as u32 + down);
-        let kept = self.base.crop(o);
-        let mut bitmap = Bitmap::new(w, h);
-        for y in 0..kept.height() {
-            let src = &kept.bgra()[(y * kept.width() * 4) as usize..((y + 1) * kept.width() * 4) as usize];
-            bitmap.bgra_mut()[(y * w * 4) as usize..(y * w * 4) as usize + src.len()].copy_from_slice(src);
+        self.set_canvas(Rect::new(o.x, o.y, o.w + right as i32, o.h + down as i32), [0, 0, 0, 0]);
+        self.reset_view();
+    }
+
+    /// Makes `frame` (image pixels, may reach past the image) the new canvas: the image's
+    /// pixels inside it are kept, the rest is `fill` (RGBA); annotations keep their place on
+    /// the canvas; a crop is dropped. Undo goes back to the old canvas. The view is the
+    /// caller's to reset.
+    fn set_canvas(&mut self, frame: Rect, fill: [u8; 4]) {
+        let (w, h) = (frame.w.max(1) as u32, frame.h.max(1) as u32);
+        let a = fill[3] as u32;
+        let pm = |c: u8| ((c as u32 * a + 127) / 255) as u8;
+        let mut bitmap = Bitmap::filled(w, h, [pm(fill[2]), pm(fill[1]), pm(fill[0]), fill[3]]);
+        if let Some(keep) = frame.intersect(&self.base.bounds()) {
+            let src = self.base.crop(keep);
+            let (ox, oy) = ((keep.x - frame.x) as u32, (keep.y - frame.y) as u32);
+            let row = src.width() as usize * 4;
+            for y in 0..src.height() {
+                let s = (y as usize) * row;
+                let d = (((oy + y) * w + ox) * 4) as usize;
+                bitmap.bgra_mut()[d..d + row].copy_from_slice(&src.bgra()[s..s + row]);
+            }
         }
         let mut doc = Document::new(w, h);
         doc.copy_pictures_from(&self.doc);
-        let (dx, dy) = (-(o.x as f32), -(o.y as f32));
+        let (dx, dy) = (-(frame.x as f32), -(frame.y as f32));
         for item in self.doc.items() {
             let mut shape = item.shape.clone();
-            shape.translate(dx, dy);
+            shape.map_points(|p| Pt::new(p.x + dx, p.y + dy));
             doc.add(shape, item.style);
         }
         let old_doc = std::mem::replace(&mut self.doc, doc);
         let old_base = std::mem::replace(&mut self.base, Arc::new(bitmap));
         self.before_transform.push((old_base, old_doc));
         self.after_transform.clear();
-        self.reset_view();
     }
 
     /// Cut out (EC:747-794): the strip goes and the two parts join. Annotations inside it go,
@@ -1204,6 +1232,8 @@ Size: {w}x{h}"), "image-editor.cut-out");
         // The spotlight blur was made from the old image.
         self.retired.extend(self.spot_blur.take().map(|s| s.1));
         self.retired.extend(self.pictures.drain().flat_map(|(_, t)| t));
+        // The Canvas size tool closes when the image changes under it.
+        self.sizing = None;
         self.selected = None;
         self.drag = None;
         self.findings.clear();
@@ -1398,6 +1428,9 @@ Size: {w}x{h}"), "image-editor.cut-out");
         let (tw, th) = measure(&item.style, text);
         let stroke = item.style.width;
         let (w, h) = ((tw + 24.0 + stroke + 1.0).ceil(), (th + 24.0 + stroke).ceil());
+        // The tail point is set (not placed: it still moves with the box), so resizing does not
+        // swing it (EnsureTailPointInitialized).
+        let pin = item.style.tail && tail.is_none();
         let tip = annotate::balloon_tip(*a, *b, *tail);
         let fresh = Pt::new(mn.x + w, mn.y + h);
         if (fresh.x - b.x.max(a.x)).abs() > 0.01 || (fresh.y - b.y.max(a.y)).abs() > 0.01 {
@@ -1405,7 +1438,9 @@ Size: {w}x{h}"), "image-editor.cut-out");
                 if let Shape::Balloon { a, b, tail, .. } = &mut i.shape {
                     *a = mn;
                     *b = fresh;
-                    *tail = Some(tip);
+                    if pin {
+                        *tail = Some(tip);
+                    }
                 }
             });
         }
@@ -1813,7 +1848,8 @@ Size: {w}x{h}"), "image-editor.cut-out");
                     .margin(egui::Margin::ZERO)
                     .font(text_font_of(&st, scale))
                     .text_color(ink)
-                    .align(egui::Align2::CENTER_TOP)
+                    .align(egui::Align2::CENTER_CENTER)
+                    .min_size(inner.size())
                     .desired_width(inner.width().max(1.0))
                     .desired_rows(1);
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
@@ -1862,6 +1898,12 @@ Size: {w}x{h}"), "image-editor.cut-out");
             } else if r.lost_focus() {
                 self.commit_text();
             }
+        }
+
+        // ---- the Canvas size tool takes the pointer ----
+        if self.sizing.is_some() {
+            self.sizing_ui(ui, &resp, canvas, xf);
+            return;
         }
 
         // ---- pointer ----
@@ -2061,7 +2103,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
                     Tool::Magnify => Shape::Magnify { a: at, b: at },
                     Tool::SmartEraser => Shape::SmartEraser { a: at, b: at },
                     Tool::Spotlight => Shape::Spotlight { a: at, b: at },
-                    Tool::Balloon => Shape::Balloon { a: at, b: at, tail: None, text: String::new() },
+                    Tool::Balloon => Shape::Balloon { a: at, b: at, tail: None, placed: false, text: String::new() },
                     _ => return,
                 };
                 self.doc.checkpoint();
@@ -2069,7 +2111,8 @@ Size: {w}x{h}"), "image-editor.cut-out");
                 let mut style = if tool == Tool::SmartEraser { Style { sample: Some(at), ..self.style } } else { self.style };
                 // A balloon with no fill gets black or white, whichever stands out from the
                 // border (EIC:464-479).
-                if tool == Tool::Balloon && style.fill[3] == 0 && (style.fill[..3] == [0, 0, 0] || style.fill[..3] == [255, 255, 255]) {
+                // ("#00000000" only: the picker's Transparent is #00FFFFFF and stays clear.)
+                if tool == Tool::Balloon && style.fill == [0, 0, 0, 0] {
                     let light = (0.299 * style.rgb[0] as f32 + 0.587 * style.rgb[1] as f32 + 0.114 * style.rgb[2] as f32) / 255.0 > 0.5;
                     style.fill = if light { [0, 0, 0, 255] } else { [255, 255, 255, 255] };
                 }
@@ -2212,8 +2255,9 @@ Size: {w}x{h}"), "image-editor.cut-out");
             Some(Drag::Tail { id }) => {
                 let id = *id;
                 self.doc.edit(id, |i| {
-                    if let Shape::Balloon { tail, .. } = &mut i.shape {
+                    if let Shape::Balloon { tail, placed, .. } = &mut i.shape {
                         *tail = Some(at);
+                        *placed = true;
                     }
                 });
             }
@@ -2617,12 +2661,46 @@ mod tests {
         let Shape::Balloon { a, tail, .. } = rig.editor.doc.items()[0].shape.clone() else { panic!() };
         assert_eq!(a, Pt::new(60.0, 70.0));
         assert_eq!(tail, Some(Pt::new(320.0, 260.0)));
+        // A tip dragged into the body hides the tail, but its node stays to drag it out again.
+        rig.drag(screen(320.0, 260.0), screen(100.0, 100.0));
+        assert!(balloon_tail_node(&rig.editor.doc.items()[0]).is_some());
+        rig.drag(screen(100.0, 100.0), screen(320.0, 260.0));
         // Auto size: the body fits the text, keeping its top-left.
         let id = rig.editor.doc.items()[0].id;
         rig.editor.doc.edit(id, |i| i.style.auto_size = true);
         rig.editor.fit_balloon(id, "Hi", |_, _| (30.0, 40.0));
         let Shape::Balloon { a, b, .. } = rig.editor.doc.items()[0].shape.clone() else { panic!() };
         assert_eq!((a, b), (Pt::new(60.0, 70.0), Pt::new(60.0 + 59.0, 70.0 + 68.0)));
+    }
+
+    #[test]
+    fn canvas_size_adds_and_cuts_space_and_moves_annotations() {
+        let mut rig = rig!(white());
+        rig.editor.doc.add(Shape::Rect { a: Pt::new(10.0, 10.0), b: Pt::new(40.0, 40.0) }, Style::default());
+        rig.key(Key::X);
+        assert!(rig.editor.sizing.is_some());
+        // Right edge out by 50, left edge out by 20, bottom edge in by 100.
+        rig.drag(screen(400.0, 150.0), screen(450.0, 150.0));
+        rig.drag(screen(0.0, 150.0), screen(-20.0, 150.0));
+        rig.drag(screen(200.0, 300.0), screen(200.0, 200.0));
+        assert_eq!(rig.editor.sizing.as_ref().unwrap().frame, Rect::new(-20, 0, 470, 200));
+        rig.key(Key::Enter);
+        assert!(rig.editor.sizing.is_none());
+        assert_eq!((rig.editor.base.width(), rig.editor.base.height()), (470, 200));
+        assert_eq!(rig.editor.doc.items()[0].shape, Shape::Rect { a: Pt::new(30.0, 10.0), b: Pt::new(60.0, 40.0) });
+        let out = rig.export();
+        assert_eq!(out.pixel(5, 100)[3], 0, "added space is the (transparent) fill");
+        assert_eq!(out.pixel(100, 100), [255, 255, 255, 255]);
+        rig.editor.undo();
+        assert_eq!((rig.editor.base.width(), rig.editor.base.height()), (400, 300));
+        // Escape cancels without a change.
+        rig.key(Key::X);
+        rig.drag(screen(400.0, 150.0), screen(450.0, 150.0));
+        rig.frame(vec![egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }]);
+        assert!(rig.editor.sizing.is_none());
+        rig.frame(vec![egui::Event::Key { key: Key::Escape, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE }]);
+        assert!(rig.editor.requests.iter().all(|r| *r != Request::Close), "its Escape does not close the editor");
+        assert_eq!(rig.editor.base.width(), 400);
     }
 
     #[test]

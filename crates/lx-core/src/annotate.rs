@@ -51,8 +51,16 @@ pub enum Shape {
     /// cursor or an emoji. `key` names its pixels in the document's picture store.
     Picture { a: Pt, b: Pt, key: u64, kind: PictureKind },
     /// ShareX's Speech balloon: a rounded box with a tail and wrapped text. `tail` is the tip
-    /// once it has been dragged ("placed"); until then it follows the box.
-    Balloon { a: Pt, b: Pt, tail: Option<Pt>, text: String },
+    /// once set (None: 30 below the box, following it); `placed` once its node was dragged,
+    /// after which it stays put when the box moves (a tail only set moves with the box).
+    Balloon {
+        a: Pt,
+        b: Pt,
+        tail: Option<Pt>,
+        #[serde(default)]
+        placed: bool,
+        text: String,
+    },
 }
 
 /// What a picture annotation is (ShareX's ImageAnnotation tool types).
@@ -356,9 +364,14 @@ impl Shape {
             Shape::Pen { points } => points.iter_mut().for_each(mv),
             Shape::Text { at, .. } | Shape::Step { at, .. } => mv(at),
             // A placed tail stays where it points (SpeechBalloonAnnotation 342-416).
-            Shape::Balloon { a, b, .. } => {
+            Shape::Balloon { a, b, tail, placed, .. } => {
                 mv(a);
                 mv(b);
+                if !*placed {
+                    if let Some(t) = tail {
+                        mv(t);
+                    }
+                }
             }
         }
     }
@@ -487,6 +500,8 @@ pub fn balloon_outline(mn: Pt, mx: Pt, radius: f32, tail: Option<[Pt; 3]>) -> (V
         best.map(|(i, x, _, u)| (i, x, u))
     };
     // Each side runs past its base point into the body, so it always meets the outline.
+    // The radius as drawn (clamped to half the shorter side).
+    let radius = radius.clamp(0.0, ((mx.x - mn.x).min(mx.y - mn.y) / 2.0).floor());
     let reach = |base: Pt| {
         let (dx, dy) = (base.x - tip.x, base.y - tip.y);
         let l = (dx * dx + dy * dy).sqrt().max(1e-3);
@@ -1201,7 +1216,7 @@ mod tests {
         assert!(area(&outline) > area(&body) + 100.0);
         let fan: f32 = (0..outline.len()).map(|i| area(&[star, outline[i], outline[(i + 1) % outline.len()]])).sum();
         assert!((fan - area(&outline)).abs() < 1.0, "{fan} vs {}", area(&outline));
-        let item = Item { id: 1, shape: Shape::Balloon { a, b, tail: None, text: String::new() }, style: Style::default() };
+        let item = Item { id: 1, shape: Shape::Balloon { a, b, tail: None, placed: false, text: String::new() }, style: Style::default() };
         assert!(item.hit(Pt::new(200.0, 225.0), 0.0, None), "on the tail");
         assert!(!item.hit(Pt::new(120.0, 228.0), 0.0, None));
         assert_eq!(item.bounds(None).1.y, 232.0, "the tip, grown by half the stroke");
