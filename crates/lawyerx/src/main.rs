@@ -68,6 +68,7 @@ mod metawin;
 mod monitortest;
 mod netmon;
 mod msgbox;
+mod notifbtns;
 mod outputbox;
 mod menus;
 mod mhwin;

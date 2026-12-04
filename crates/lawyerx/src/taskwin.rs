@@ -51,6 +51,8 @@ pub struct TaskWin {
     pub watch: crate::watchedit::WatchUi,
     /// The Uploader filters page: the selected filter, and the uploader and extensions being edited.
     pub filters: FilterUi,
+    /// The Notification buttons editor.
+    pub notif: crate::notifbtns::NotifUi,
 }
 
 fn nav(row: bool) -> Vec<NavItem> {
@@ -81,7 +83,7 @@ pub fn title(s: &Settings, row: Option<usize>) -> String {
 
 impl TaskWin {
     pub fn new(row: Option<usize>) -> Self {
-        Self { ui: SettingsUi::new(if row.is_some() { "task" } else { "general-notifications" }), row, requests: Vec::new(), actions: Default::default(), watch: Default::default(), filters: Default::default() }
+        Self { ui: SettingsUi::new(if row.is_some() { "task" } else { "general-notifications" }), row, requests: Vec::new(), actions: Default::default(), watch: Default::default(), filters: Default::default(), notif: Default::default() }
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, s: &mut Settings, dark: bool) {
@@ -108,6 +110,7 @@ impl TaskWin {
         let mut pick_sound: Option<String> = None;
         let mut select_region = false;
         let mut open_effects = false;
+        let mut notif_buttons = false;
         let mut goto: Option<&'static str> = None;
         let items = nav(row.is_some());
         let is_row = row.is_some();
@@ -122,7 +125,7 @@ impl TaskWin {
                 "general" => {
                     c.override_card(p, "UseDefaultGeneralSettings", "Override general settings");
                 }
-                "general-notifications" => notifications_page(p, &mut c, &mut pick_sound),
+                "general-notifications" => notifications_page(p, &mut c, &mut pick_sound, &mut notif_buttons),
                 "image" => image_page(p, &mut c),
                 "image-effects" => effects_page(p, &mut c, &mut open_effects),
                 "image-thumbnail" => thumbnail_page(p, &mut c),
@@ -149,6 +152,20 @@ impl TaskWin {
                 _ => {}
             }
         });
+        if notif_buttons {
+            self.notif.open(&doc);
+        }
+        // The Notification buttons editor, over the whole window.
+        if self.notif.edit.is_some() {
+            let full = ui.ctx().content_rect();
+            let notif = &mut self.notif;
+            egui::Area::new(egui::Id::NULL.with("notification-buttons-editor"))
+                .order(egui::Order::Tooltip)
+                .fade_in(false)
+                .constrain(false)
+                .fixed_pos(full.min)
+                .show(ui.ctx(), |ui| crate::notifbtns::editor(ui, full, &sx, dark, notif, &mut doc));
+        }
         // The action editor, over the whole window.
         if self.actions.edit.is_some() {
             let full = ui.ctx().content_rect();
@@ -338,7 +355,7 @@ fn task_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>, w: &mut Workflow, destination
     });
 }
 
-fn notifications_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>, pick_sound: &mut Option<String>) {
+fn notifications_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>, pick_sound: &mut Option<String>, notif_buttons: &mut bool) {
     let live = c.own("UseDefaultGeneralSettings");
     p.card_enabled(live, "Sounds", |p| {
         c.check(p, "Play sound after capture is made", "GeneralSettings.PlaySoundAfterCapture");
@@ -375,7 +392,9 @@ fn notifications_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>, pick_sound: &mut Opt
             c.combo(p, "Right click action:", "GeneralSettings.ToastWindowRightClickAction", &clicks, None);
             c.combo(p, "Middle click action:", "GeneralSettings.ToastWindowMiddleClickAction", &clicks, None);
             c.number(p, "Notification button size:", "GeneralSettings.ToastWindowButtonSize", 16.0, 128.0, 1.0, 0, None);
-            p.row("Notification buttons:", Some(NOT_YET), |p| p.button_soon("Configure..."));
+            if p.row("Notification buttons:", None, |p| p.button("Configure...")) == Some(true) {
+                *notif_buttons = true;
+            }
             c.check(p, "Automatically hide on screen capture", "GeneralSettings.ToastWindowAutoHide");
             c.check(p, "Disable toast notifications on fullscreen", "GeneralSettings.DisableNotificationsOnFullscreen");
         });
@@ -972,7 +991,7 @@ mod tests {
                     "general" => {
                         c.override_card(&mut p, "UseDefaultGeneralSettings", "Override general settings");
                     }
-                    "general-notifications" => notifications_page(&mut p, &mut c, &mut None),
+                    "general-notifications" => notifications_page(&mut p, &mut c, &mut None, &mut false),
                     "image" => image_page(&mut p, &mut c),
                     "image-effects" => effects_page(&mut p, &mut c, &mut false),
                     "image-thumbnail" => thumbnail_page(&mut p, &mut c),

@@ -727,6 +727,14 @@ fn shots_task_settings() {
             rig.frame(vec![], |ui, _| tw.show(ui, &mut s, dark));
         }
         rig.save(&format!("{}task-action-editor.png", if dark { "" } else { "light-" }));
+        // The Notification buttons editor.
+        let mut tw = TaskWin::new(None);
+        tw.ui.selected = "general-notifications";
+        tw.notif.open(s.task_doc());
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| tw.show(ui, &mut s, dark));
+        }
+        rig.save(&format!("{}task-notification-buttons.png", if dark { "" } else { "light-" }));
     }
 }
 
