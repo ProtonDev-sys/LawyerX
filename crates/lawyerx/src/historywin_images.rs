@@ -587,7 +587,9 @@ impl HistoryWin {
     pub(super) fn open_image(&mut self) {
         let Some(e) = self.first_selected() else { return };
         let Some(path) = e.path.clone().filter(|p| std::path::Path::new(p).is_file()) else { return };
-        if has_ext(&path, &IMAGE_EXTS) || has_ext(&path, &TEXT_EXTS) || has_ext(&path, &VIDEO_EXTS) {
+        if has_ext(&path, &IMAGE_EXTS) {
+            self.show_selected_image();
+        } else if has_ext(&path, &TEXT_EXTS) || has_ext(&path, &VIDEO_EXTS) {
             self.requests.push(HistRequest::OpenPath(path));
         } else {
             self.modal = Some(Modal::Prompt { kind: PromptKind::OpenFile, ids: vec![e.id], text: path, focus: false });

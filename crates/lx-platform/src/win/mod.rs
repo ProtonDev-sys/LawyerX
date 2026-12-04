@@ -2,6 +2,7 @@
 
 pub mod capture;
 pub mod clipboard;
+pub mod display;
 pub mod dragdrop;
 pub mod fonts;
 pub mod emoji;
@@ -14,6 +15,7 @@ pub mod keyrec;
 pub mod ocr;
 pub mod pick;
 pub mod player;
+pub mod print;
 #[cfg(feature = "record")]
 pub mod record;
 #[cfg(feature = "record")]

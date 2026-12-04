@@ -212,6 +212,8 @@ enum WinKind {
     Dialog(Dialog),
     /// ShareX's Measure window on the monitor with this index in `App::ruler`.
     Ruler(usize),
+    /// A common dialog (message box, input box, ...); the number keys into `App::boxes`.
+    Box(u64),
 }
 
 struct Win {
@@ -281,6 +283,8 @@ pub struct App {
     pending_jobs: Vec<crate::jobs::Job>,
     /// Captures waiting in their After capture window.
     afters: HashMap<u64, PendingAfter>,
+    /// Open common dialogs (crate::boxes).
+    boxes: crate::boxes::Boxes,
     after_seq: u64,
     /// After capture windows to open on the next turn.
     pending_after: Vec<u64>,
@@ -435,6 +439,8 @@ mod recording;
 mod apptools;
 #[path = "fxapp.rs"]
 mod fxapp;
+#[path = "boxwins.rs"]
+mod boxwins;
 
 /// The tallest scrolling capture: the largest texture side Direct3D 11 guarantees.
 const MAX_STITCHED: u32 = 16_384;
@@ -587,6 +593,7 @@ impl App {
             atb_drop: false,
             pending_jobs: Vec::new(),
             afters: HashMap::new(),
+            boxes: Default::default(),
             after_seq: 0,
             pending_after: Vec::new(),
             after_override: None,
@@ -718,6 +725,8 @@ impl App {
             self.pending_cmds.push(Cmd::ToggleActionsToolbar);
         }
         let _ = self.proxy.send_event(UserEvent::Wake);
+        // The icon pack before the first window is drawn.
+        self.sync_icon_pack();
         if !self.settings.welcomed {
             // First run: ShareX's start screen, then the main window with its list of hotkeys.
             self.first_run(el);
@@ -730,7 +739,10 @@ impl App {
             ms(t_other - t_fonts),
             ms(t_waited - t_other),
             ms(t.elapsed() - t_waited),
-        );    }
+        );
+        self.sync_icon_pack();
+        self.show_last_crash();
+    }
 
     /// Every hotkey: one per row of the hotkey list.
     fn all_actions(&self) -> Vec<Action> {
@@ -1857,6 +1869,14 @@ impl App {
     }
     fn finish_overlay(&mut self, outcome: Outcome) {
         let Some(mut ov) = self.overlay.take() else { return };
+        // A colour for the colour picker window goes there, not to the clipboard.
+        let outcome = match outcome {
+            o if ov.session.purpose == Purpose::ColorPicker && matches!(self.boxes.picking, Some((_, None))) => {
+                self.screen_color_picked(if let Outcome::Color(t) = &o { Some(t.clone()) } else { None });
+                if matches!(o, Outcome::Color(_)) { Outcome::Color(String::new()) } else { o }
+            }
+            o => o,
+        };
         if ov.session.opts.active_monitor {
             wins::clip_cursor(None);
         }
@@ -2178,6 +2198,11 @@ impl App {
             self.pin_row = self.row_name(row);
             self.pending_pin = Some(capture.clone());
         }
+        if tasks.print {
+            // After the frozen screen is gone (as Pin and the editor wait).
+            self.boxes.pending_print = Some(capture.bitmap.clone());
+            let _ = self.proxy.send_event(UserEvent::Wake);
+        }
         if tasks.open_editor {
             self.pending_edit = Some(capture.clone());
             self.pending_edit_row = row;
@@ -2376,7 +2401,7 @@ impl App {
     /// Captures the task settings' pre-configured region (CaptureCustomRegion).
     /// CaptureCustomWindow: the window with the set title (exact, else one whose title holds
     /// it), restored and brought forward, then captured.
-    fn capture_custom_window(&mut self, el: &ActiveEventLoop) {
+    fn capture_custom_window(&mut self, _el: &ActiveEventLoop) {
         let title = self.capture_view().custom_window;
         if title.is_empty() {
             self.active_workflow = None;
@@ -2385,7 +2410,8 @@ impl App {
         match wins::search_window(&title) {
             None => {
                 self.active_workflow = None;
-                self.show_notice(el, "Unable to find a window with specified window title.".into());
+                // CaptureCustomWindow.cs:47: a message box.
+                self.boxes.ask(crate::boxes::Ask::message("Unable to find a window with specified window title.", "LawyerX", crate::msgbox::Icon::Information), crate::boxes::Then::Nothing);
             }
             Some(id) => {
                 let restored = wins::restore_if_minimized(id);
@@ -2428,6 +2454,7 @@ impl App {
             }
             Cmd::CustomWindow => self.capture_custom_window(el),
             Cmd::ToggleActionsToolbar => self.toggle_actions_bar(el),
+            Cmd::Common(c) => self.box_cmd(c),
             Cmd::ShowTrayMenu => {
                 if let Some(t) = &self._tray {
                     t.show_menu();
@@ -2526,7 +2553,10 @@ impl App {
                     let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
                     self.open_pin(el, Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: "Clipboard".into() }, None);
                 }
-                None => self.show_notice(el, "The clipboard does not contain an image.".into()),
+                // TaskHelpers.cs:2299.
+                None => {
+                    self.boxes.ask(crate::boxes::Ask::message("Clipboard does not contain an image.", "LawyerX - Pin to screen", crate::msgbox::Icon::Information), crate::boxes::Then::Nothing);
+                }
             },
             Cmd::PinCloseAll => {
                 let pins: Vec<WindowId> = self.wins.iter().filter(|(_, w)| matches!(w.kind, WinKind::Pin(_))).map(|(id, _)| *id).collect();
@@ -2991,6 +3021,15 @@ impl App {
                     }
                 })
             }
+            WinKind::Box(bid) => {
+                let painter = &self.painters[win.device];
+                let surface = &mut win.surface;
+                let (boxes, dark, bid) = (&mut self.boxes, self.dark, *bid);
+                win.egui.run_ui(raw, |ui| {
+                    let mut gpu = Gpu { painter, surface: &mut *surface };
+                    boxes.ui(bid, ui, &mut gpu, dark);
+                })
+            }
             WinKind::Editor(eid) => {
                 let painter = &self.painters[win.device];
                 let surface = &mut win.surface;
@@ -3069,6 +3108,11 @@ impl App {
             self.quick_task_frame(id);
         }
         if let WinKind::AfterCapture(aid) = kind {
+            if let Some(b) = self.afters.get_mut(&aid).and_then(|a| if std::mem::take(&mut a.ui.show_image) { a.ui.bitmap.clone() } else { None }) {
+                if let Some(v) = crate::imageviewer::ImageViewer::bitmap(b, None) {
+                    self.boxes.show(crate::boxes::Kind::Viewer(v), crate::boxes::Then::Nothing);
+                }
+            }
             if self.afters.get(&aid).is_some_and(|a| a.ui.result.is_some()) {
                 self.after_capture_done(id, aid);
                 return;
@@ -3100,6 +3144,10 @@ impl App {
                     crate::ruler::RulerAction::Close => self.close_ruler(),
                 }
             }
+        }
+        if let WinKind::Box(bid) = kind {
+            self.box_after_frame(id, bid);
+            return;
         }
         if kind == WinKind::Main {
             let requests = self.main.as_mut().map(|m| std::mem::take(&mut m.requests)).unwrap_or_default();
@@ -3457,19 +3505,9 @@ impl App {
                 _ => {}
             },
             C::DeleteFile => {
-                // TaskHelpers.ConfirmFileDelete, then the Recycle Bin. The question is asked off
-                // the event loop so the app keeps drawing meanwhile.
+                // TaskHelpers.ConfirmFileDelete (a message box), then the Recycle Bin.
                 if let Some(f) = job.file.clone() {
-                    let ask = self.settings.app_doc().bool("ShowFileDeleteConfirmation");
-                    std::thread::spawn(move || {
-                        if !ask || wins::ask_yes_no("LawyerX - Delete file", &format!("Do you really want to delete this file?\n\n{}", f.display())) {
-                            if wins::recycle(&f) {
-                                log::info!("moved to the Recycle Bin: {}", f.display());
-                            } else {
-                                log::warn!("could not move to the Recycle Bin: {}", f.display());
-                            }
-                        }
-                    });
+                    self.delete_file_asking(f);
                 }
             }
         }
@@ -4085,7 +4123,12 @@ impl App {
                     w.window.set_decorations(false);
                     w.window.set_undecorated_shadow(true);
                 }
-                self.show_new(id)
+                self.show_new(id);
+                // IconPackPromptWindow.ShowOnceWithMainWindow.
+                if self.settings.app_doc().bool("ShowIconPackPrompt") {
+                    self.pending_cmds.push(Cmd::Dialog(Dialog::IconPackPrompt));
+                    let _ = self.proxy.send_event(UserEvent::Wake);
+                }
             }
             None => self.main = None,
         }
@@ -4428,6 +4471,9 @@ impl App {
                         self.close_window(id);
                     }
                 }
+                R::Show(ask) => {
+                    self.boxes.ask(ask, crate::boxes::Then::Nothing);
+                }
                 R::SetAutostart(on) => {
                     if !wins::set_autostart(on) {
                         log::warn!("could not change the start-with-Windows setting");
@@ -4567,6 +4613,7 @@ impl App {
     /// Recomputes dark or light from settings (and the system, when following it) and
     /// restyles every open window.
     fn apply_theme(&mut self, system_dark: Option<bool>) {
+        self.sync_icon_pack();
         let dark = match self.settings.app().theme {
             ThemePref::Dark => true,
             ThemePref::Light => false,
@@ -5153,6 +5200,9 @@ impl App {
                     self.close_window(opts);
                 }
             }
+            if let WinKind::Box(bid) = win.kind {
+                self.boxes.closed(bid);
+            }
             // Release the swap chain before its window goes away.
             let Win { surface, window, .. } = win;
             drop(surface);
@@ -5350,6 +5400,16 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
             WindowEvent::CloseRequested if matches!(win.kind, WinKind::RecBar | WinKind::RecFrame) => return,
+            // A Yes/No message box has no close answer: it stays (MessageBox.axaml.cs:404-419).
+            WindowEvent::CloseRequested if matches!(win.kind, WinKind::Box(_)) => {
+                if let WinKind::Box(bid) = win.kind {
+                    if self.boxes.close_requested(bid) {
+                        self.close_window(id);
+                        self.box_outputs();
+                    }
+                }
+                return;
+            }
             WindowEvent::CloseRequested if win.kind == WinKind::RecSetup => {
                 self.pending_setup_action = Some(crate::recsetup::SetupAction::Cancel);
                 let _ = self.proxy.send_event(UserEvent::Wake);
@@ -5383,6 +5443,17 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
                 return;
+            }
+            // The image viewer closes when it loses the focus (ImageViewerWindow.axaml.cs:190).
+            WindowEvent::Focused(false) if matches!(win.kind, WinKind::Box(_)) => {
+                if let WinKind::Box(bid) = win.kind {
+                    self.boxes.focus_lost(bid);
+                    if self.boxes.finished(bid) {
+                        self.close_window(id);
+                        self.box_outputs();
+                        return;
+                    }
+                }
             }
             WindowEvent::Focused(false) if win.kind == WinKind::RecSetup => {
                 // Losing focus closes the open settings panel.
@@ -5513,6 +5584,7 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.sync_hotkey_recording();
+        self.open_boxes(el);
         // Any image promised to the clipboard (captures, the editor, history) becomes real
         // data once the event that copied it has been handled.
         os::clipboard::settle();

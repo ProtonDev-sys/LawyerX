@@ -203,6 +203,8 @@ impl Job {
             Job::UploadURL => Cmd::Upload(UpCmd::Url),
             Job::DragDropUpload => Cmd::Upload(UpCmd::DragDrop),
             Job::ShortenURL => Cmd::Upload(UpCmd::Shorten),
+            Job::ImageViewer => Cmd::Common(crate::boxes::Common::ImageViewer),
+            Job::ColorPicker => Cmd::Common(crate::boxes::Common::ColorPicker),
             _ => return None,
         })
     }

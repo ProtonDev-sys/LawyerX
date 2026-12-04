@@ -2408,3 +2408,231 @@ fn shots_image_effects_confirmation() {
     }
     rig.save("image-effects-confirmation.png");
 }
+
+/// ShareX's MessageBox: an information note, the delete question with its check box, and a
+/// long error that scrolls.
+#[test]
+#[ignore]
+fn shots_message_box() {
+    use crate::msgbox::{Buttons, Icon, MsgBox};
+    let cases = [
+        ("message-box-info.png", MsgBox::new("Clipboard does not contain an image.", "LawyerX - Pin to screen", Buttons::Ok, Icon::Information), true),
+        ("message-box-delete.png", MsgBox::new("Do you really want to delete this file?", "LawyerX - File delete confirmation", Buttons::YesNo, Icon::None).with_check("Don't remind me again"), true),
+        ("message-box-error-light.png", MsgBox::new(format!("Rename file error:\r\n{}", "The process cannot access the file because it is being used by another process. (os error 32) ".repeat(3)), "LawyerX - Error", Buttons::RetryCancel, Icon::Error), false),
+        ("message-box-warning.png", MsgBox::new("Hotkey registration failed:\n\nCtrl + Print Screen\nAlt + Print Screen\n\nAnother program is using these keys.", "LawyerX - Hotkey registration failed", Buttons::YesNoCancel, Icon::Warning).default_button(1), true),
+    ];
+    for (name, mut m, dark) in cases {
+        let Some(mut probe) = Rig::new(480.0, 200.0, dark) else { return };
+        probe.frame(vec![], |_, _| {});
+        let h = m.height(&probe.ctx);
+        let Some(mut rig) = Rig::new(crate::msgbox::WIDTH, h, dark) else { return };
+        for _ in 0..2 {
+            rig.frame(vec![], |ui, _| m.ui(ui, dark));
+        }
+        rig.save(name);
+    }
+}
+
+/// ShareX's InputBox and OutputBox.
+#[test]
+#[ignore]
+fn shots_input_output_box() {
+    let (w, h) = crate::inputbox::SIZE;
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut b = crate::inputbox::InputBox::new("Subdomain", Some("images"), None, None);
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| b.ui(ui, true));
+    }
+    rig.save("input-box.png");
+    let (w, h) = crate::outputbox::SIZE;
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let text = (1..=60).map(|i| format!("{i:>3}  {{\"status\": 200, \"url\": \"https://i.example.com/{i:04}.png\", \"delete\": \"https://example.com/d/{i:04}\"}}")).collect::<Vec<_>>().join("\n");
+    let mut b = crate::outputbox::OutputBox::new(text, "Response", false);
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| b.ui(ui, true));
+    }
+    rig.save("output-box.png");
+}
+
+/// ShareX's ErrorWindow for an unexpected error (Continue, Quit) and for upload errors (OK).
+#[test]
+#[ignore]
+fn shots_error_window() {
+    let (w, h) = crate::errorwin::SIZE;
+    let log = std::env::temp_dir().join("lx-shots-error.log");
+    let _ = std::fs::write(&log, "x");
+    let trace = "thread 'main' panicked at crates/lawyerx/src/editor.rs:812:9:\nindex out of bounds: the len is 3 but the index is 7\nstack backtrace:\n   0: std::panicking::begin_panic_handler\n   1: core::panicking::panic_fmt\n   2: lawyerx::editor::Editor::apply\n   3: lawyerx::app::App::render\n\nLawyerX 0.1.0";
+    for (name, unhandled, dark) in [("error-window.png", true, true), ("error-window-upload-light.png", false, false)] {
+        let Some(mut rig) = Rig::new(w, h, dark) else { return };
+        let mut e = crate::errorwin::ErrorWin::new(if unhandled { "index out of bounds: the len is 3 but the index is 7" } else { "Upload errors" }, if unhandled { trace } else { "Custom uploader: 403 Forbidden\r\n{\"error\": \"bad key\"}" }, Some(log.to_string_lossy().into_owned()), None, unhandled);
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| e.ui(ui, dark));
+        }
+        rig.save(name);
+    }
+    let _ = std::fs::remove_file(&log);
+}
+
+/// ShareX's image viewer: the second of three images in a folder (both arrows), then an image
+/// handed over in memory, zoomed in, in the light theme.
+#[test]
+#[ignore]
+fn shots_image_viewer() {
+    use crate::imageviewer::ImageViewer;
+    let dir = std::env::temp_dir().join("lx-shots-viewer");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (i, accent) in [[0x30, 0x8C, 0xF2, 255], [0xE5, 0x53, 0x35, 255], [0x2F, 0xB3, 0x6A, 255]].into_iter().enumerate() {
+        let png = lx_core::encode::png_bytes(&fake_window(1600, 900, accent), lx_core::encode::PngEffort::Fast).unwrap();
+        std::fs::write(dir.join(format!("LawyerX_2026-12-0{}_10-00-00.png", i + 1)), png).unwrap();
+    }
+    let Some(mut rig) = Rig::new(1280.0, 720.0, true) else { return };
+    let mut v = ImageViewer::file(&dir.join("LawyerX_2026-12-02_10-00-00.png")).unwrap();
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, gpu| v.ui(ui, gpu, true));
+    }
+    rig.save("image-viewer.png");
+    let Some(mut rig) = Rig::new(1280.0, 720.0, false) else { return };
+    let mut v = ImageViewer::bitmap(std::sync::Arc::new(fake_window(640, 360, [0x9B, 0x5D, 0xE5, 255])), Some("QR code".into())).unwrap();
+    let at = pos2(500.0, 300.0);
+    let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, 3.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: egui::Modifiers::CTRL };
+    for events in [vec![egui::Event::PointerMoved(at)], vec![egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::CTRL }, wheel], vec![]] {
+        rig.frame(events, |ui, gpu| v.ui(ui, gpu, false));
+    }
+    rig.save("image-viewer-zoom-light.png");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ShareX's colour picker: a colour from the clipboard with red as previous and some recent
+/// colours; then the standard colours in Saturation mode, light, with the Copy menu open.
+#[test]
+#[ignore]
+fn shots_color_picker() {
+    use crate::colorpicker::ColorPicker;
+    let recent: Vec<[u8; 4]> = (0..20u8).map(|i| [i.wrapping_mul(53), 255 - i * 9, i.wrapping_mul(97), 255]).collect();
+    let mut p = ColorPicker::new(recent, true, Some("#2D8CF0"));
+    let Some(mut rig) = Rig::new(790.0, p.height(), true) else { return };
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, gpu| p.ui(ui, gpu, true));
+    }
+    rig.save("color-picker.png");
+    let mut p = ColorPicker::new(vec![], false, None);
+    p.mode = crate::colorpicker::Mode::Saturation;
+    p.set([0xE5, 0x53, 0x35, 200]);
+    let Some(mut rig) = Rig::new(790.0, p.height(), false) else { return };
+    rig.frame(vec![], |ui, gpu| p.ui(ui, gpu, false));
+    // The Copy button: the third cell of the fifth row on the right.
+    let at = pos2(790.0 - 16.0 - 13.0 - 40.0, 16.0 + 13.0 + 4.0 * (17.0 + 4.0 + 40.0 + 9.0) + 17.0 + 4.0 + 20.0);
+    for events in click(at) {
+        rig.frame(events, |ui, gpu| p.ui(ui, gpu, false));
+    }
+    rig.frame(vec![], |ui, gpu| p.ui(ui, gpu, false));
+    rig.save("color-picker-light-copy.png");
+}
+
+/// ShareX's Print options window (from the settings: Print greyed), and its preview.
+#[test]
+#[ignore]
+fn shots_print_window() {
+    use crate::printwin::{PrintPreview, PrintSettings, PrintWin};
+    let s = PrintSettings { margin: 5, auto_rotate: true, auto_scale: true, allow_enlarge: false, center: false, show_dialog: true, printer: String::new() };
+    let image = std::sync::Arc::new(fake_window(1600, 900, [0x30, 0x8C, 0xF2, 255]));
+    let Some(mut rig) = Rig::new(crate::printwin::WIDTH, crate::printwin::HEIGHT, true) else { return };
+    let mut w = PrintWin::new(image.clone(), s.clone(), true);
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.ui(ui, true));
+    }
+    rig.save("print-window.png");
+    let Some(mut rig) = Rig::new(crate::printwin::WIDTH, crate::printwin::HEIGHT, false) else { return };
+    let mut w = PrintWin::new(image.clone(), PrintSettings { auto_scale: false, show_dialog: false, ..s.clone() }, false);
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.ui(ui, false));
+    }
+    rig.save("print-window-light.png");
+    let (pw, ph) = crate::printwin::PREVIEW_SIZE;
+    let Some(mut rig) = Rig::new(pw, ph, true) else { return };
+    let mut v = PrintPreview::new(image, PrintSettings { center: true, ..s }, (850, 1100));
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| v.ui(ui, gpu, true));
+    }
+    rig.save("print-preview.png");
+}
+
+/// ShareX's Stats window over a year of made-up history: the window as it opens, and the
+/// whole page as Share pictures it (light).
+#[test]
+#[ignore]
+fn shots_stats_window() {
+    use chrono::{Duration, NaiveDate};
+    use crate::stats::Stats;
+    let apps = ["Code", "chrome", "Discord", "explorer", "RobloxStudioBeta", "Figma", "Slack", "notepad", "obs64"];
+    let exts = ["png", "png", "png", "jpg", "mp4", "gif", "png", "webp"];
+    let entries: Vec<lx_core::history::Entry> = (0..1400u32)
+        .map(|i| {
+            let ext = exts[(i * 7 % 8) as usize];
+            lx_core::history::Entry { id: i as i64, created_ms: 0, kind: lx_core::history::MediaKind::Image, path: Some(format!("C:/x/{i}.{ext}")), width: 1, height: 1, bytes: 1, app: apps[(i * i % 9) as usize].into(), title: String::new(), text: String::new(), url: None, tags: vec![], pinned: false }
+        })
+        .collect();
+    let today = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+    let items: Vec<_> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| {
+            let back = (i as i64 * 37 % 420) - (i as i64 % 3) * 30;
+            let day = today - Duration::days(back.max(0));
+            let hour = [9, 10, 11, 14, 15, 16, 21, 2][i % 8] as u32;
+            (back % 11 != 0 || i % 5 == 0).then(|| (day.and_hms_opt(hour, 15, 0).unwrap(), e, None))
+        })
+        .collect();
+    let s = Stats::calculate(&items, today.and_hms_opt(18, 0, 0).unwrap(), 1);
+    let mut w = crate::statswin::StatsWin::default();
+    w.set(s);
+    let Some(mut rig) = Rig::new(1060.0, 900.0, true) else { return };
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| w.ui(ui, true));
+    }
+    rig.save("stats.png");
+    let h = w.page_height();
+    let Some(mut rig) = Rig::new(1060.0, h, false) else { return };
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, _| w.snapshot(ui, false));
+    }
+    rig.save("stats-share-light.png");
+}
+
+/// ShareX's Display diagnostics window for two monitors at different scales.
+#[test]
+#[ignore]
+fn shots_display_diagnostics() {
+    let (info, extra) = crate::displaydiag::tests::sample();
+    for (name, dark) in [("display-diagnostics.png", true), ("display-diagnostics-light.png", false)] {
+        let mut w = crate::displaydiag::DisplayDiagWin::default();
+        w.report = Some(crate::displaydiag::build(&info, &extra));
+        let (sw, sh) = crate::displaydiag::SIZE;
+        let Some(mut rig) = Rig::new(sw, sh, dark) else { return };
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| w.ui(ui, dark));
+        }
+        if !dark {
+            w.status("Copied the report to the clipboard.");
+            for _ in 0..2 {
+                rig.frame(vec![], |ui, _| w.ui(ui, dark));
+            }
+        }
+        rig.save(name);
+    }
+}
+
+/// ShareX's icon pack prompt, Modern chosen (dark), then Legacy (light).
+#[test]
+#[ignore]
+fn shots_icon_pack_prompt() {
+    for (name, legacy, dark) in [("icon-pack-prompt.png", false, true), ("icon-pack-prompt-legacy-light.png", true, false)] {
+        let Some(mut rig) = Rig::new(crate::iconpack::WIDTH, crate::iconpack::HEIGHT, dark) else { return };
+        let mut w = crate::iconpack::IconPackPrompt::default();
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| w.ui(ui, legacy, dark));
+        }
+        rig.save(name);
+    }
+}

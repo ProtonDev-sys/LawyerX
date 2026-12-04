@@ -52,6 +52,12 @@ pub enum Dialog {
     ScrollingCapture,
     /// ShareX's image effects windows (fxwin.rs).
     Effects(crate::fxwin::FxDialog),
+    /// ShareX's Stats window.
+    Stats,
+    /// ShareX's Display diagnostics window.
+    DisplayDiagnostics,
+    /// ShareX's icon pack prompt, shown once with the main window.
+    IconPackPrompt,
 }
 
 /// A flag in "After capture tasks" or "After upload tasks" (ShareX's flag name), or Capture >
@@ -132,6 +138,8 @@ pub enum Cmd {
     Upload(crate::uploadwins::UpCmd),
     /// ShareX's image effects (fxapp.rs).
     Effects(crate::fxwin::FxCmd),
+    /// A common dialog from a menu or hotkey (image viewer, colour picker, ...).
+    Common(crate::boxes::Common),
 }
 
 /// A delay in seconds as .NET's "0.#" writes it (1.5, 2, 0.3).
@@ -268,7 +276,7 @@ impl Builder {
     pub fn tool_categories(&mut self) -> Vec<(&'static str, Vec<Entry>)> {
         vec![
             ("Screen & color", vec![
-                Self::soon("palette", "Color picker..."),
+                self.item("palette", "Color picker...", Cmd::Common(crate::boxes::Common::ColorPicker)),
                 self.item("measure", "Measure...", Cmd::Ruler),
                 Self::soon("mouse-highlighter", "Mouse highlighter..."),
                 self.item("pin", "Pin to screen...", Cmd::PinRegion),
@@ -289,7 +297,7 @@ impl Builder {
                 self.item("image-thumbnailer", "Image thumbnailer...", Cmd::Dialog(Dialog::Tool(Tool::ImageThumbnailer))),
                 Self::soon("layers", "Photo editor..."),
                 Self::soon("pixel-editor", "Pixel editor..."),
-                Self::soon("eye", "Image viewer..."),
+                self.item("eye", "Image viewer...", Cmd::Common(crate::boxes::Common::ImageViewer)),
                 self.item("stamp", "Image watermark...", Cmd::Dialog(Dialog::Tool(Tool::ImageWatermark))),
             ]),
             ("Video", vec![
@@ -418,7 +426,7 @@ impl Builder {
     pub fn debug(&mut self) -> Vec<Entry> {
         vec![
             self.item("file-text", "Show debug log...", Cmd::DebugLog),
-            Self::soon("monitor", "Display diagnostics..."),
+            self.item("monitor", "Display diagnostics...", Cmd::Dialog(Dialog::DisplayDiagnostics)),
             Self::soon("image-upload", "Test image upload"),
             Self::soon("file-upload", "Test text upload"),
             Self::soon("upload", "Test file upload"),

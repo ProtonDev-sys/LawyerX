@@ -590,8 +590,9 @@ impl App {
             Err(message) => {
                 log::error!("recording failed: {message}");
                 self.pending_upload = false;
-                let _ = capture;
-                self.show_error_toast(el, message);
+                let _ = (capture, el);
+                // ScreenRecordManager.cs:401: a message box.
+                self.boxes.ask(crate::boxes::Ask::message(message, "LawyerX", crate::msgbox::Icon::Error), crate::boxes::Then::Nothing);
             }
         }
     }

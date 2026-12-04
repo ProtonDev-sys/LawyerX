@@ -11,7 +11,8 @@ $ref = Join-Path $root 'reference\sharex'
 if (-not (Test-Path $ref)) { throw "ShareX's source is not at reference\sharex (git worktree add --detach reference/sharex upstream/master)" }
 
 # Status of each ShareX window in LawyerX: Ported (1:1 from the .axaml), Old (exists, classic look,
-# not yet ported), or Missing. Windows not listed are Missing.
+# not yet ported), Not needed (only ShareX's updater opens it; LawyerX has none), or Missing. Windows
+# not listed are Missing.
 $windows = @{
     'MainWindow' = 'Ported'
     'HotkeySettingsWindow' = 'Ported'
@@ -56,6 +57,18 @@ $windows = @{
     'ImageEffectsWindow' = 'Ported'
     'ImageEffectPackagerWindow' = 'Ported'
     'ImageEffectsConfirmationWindow' = 'Ported'
+    'MessageBox' = 'Ported'
+    'InputBoxWindow' = 'Ported'
+    'OutputBoxWindow' = 'Ported'
+    'ErrorWindow' = 'Ported'
+    'ImageViewerWindow' = 'Ported'
+    'ColorPickerWindow' = 'Ported'
+    'PrintWindow' = 'Ported'
+    'StatsWindow' = 'Ported'
+    'DisplayDiagnosticsWindow' = 'Ported'
+    'IconPackPromptWindow' = 'Ported'
+    'DownloaderWindow' = 'Not needed'
+    'UpdateMessageWindow' = 'Not needed'
     'RegionCaptureWindow' = 'Old'
     'EditorWindow' = 'Old'
     'ScrollingCaptureWindow' = 'Ported'
@@ -74,8 +87,8 @@ $windows = @{
     'BackgroundRemoverWindow' = 'Ported'
 }
 # Hotkey tasks LawyerX can run (HotkeyType names; jobs.rs Job::supported).
-$jobs = 'FileUpload','ClipboardUpload','PrintScreen','ActiveWindow','CustomWindow','ActiveMonitor','RectangleRegion','RectangleTransparent','CustomRegion','LastRegion','ScrollingCapture','AutoCapture','ScreenRecorder','ScreenRecorderGIF','ScreenColorPicker','Ruler','PinToScreenFromScreen','PinToScreenFromFile','ImageEditor','StartAutoCapture','StopAutoCapture','ScreenRecorderActiveWindow','ScreenRecorderCustomRegion','StartScreenRecorder','ScreenRecorderGIFActiveWindow','ScreenRecorderGIFCustomRegion','StartScreenRecorderGIF','StopScreenRecording','PauseScreenRecording','AbortScreenRecording','PinToScreenFromClipboard','PinToScreenCloseAll','ActiveWindowTopMost','OCR','QRCode','QRCodeScanRegion','DisableHotkeys','OpenMainWindow','OpenScreenshotsFolder','OpenHistory','OpenImageHistory','ExitShareX','ToggleTrayMenu','ToggleActionsToolbar','FolderUpload','ClipboardUploadWithContentViewer','UploadText','UploadURL','DragDropUpload','ShortenURL','ImageCombiner','ImageSplitter','ImageResizer','ImageConverter','ImageThumbnailer','ImageWatermark','ImageComparer','IconConverter','VideoConverter','VideoThumbnailer','AnimatedGifTrimmer','VideoTrimmer','PinToScreen','BackgroundRemover','ImageEffects'
-$after_capture = 'ShowAfterCaptureWindow','BeautifyImage','AnnotateImage','CopyImageToClipboard','PinToScreen','SaveImageToFile','SaveImageToFileWithDialog','SaveThumbnailImageToFile','PerformActions','CopyFileToClipboard','CopyFilePathToClipboard','CopyFolderPathToClipboard','ShowInExplorer','DoOCR','UploadImageToHost','DeleteFile','ShowBeforeUploadWindow','ShowQuickTaskMenu','AddImageEffects'
+$jobs = 'FileUpload','ClipboardUpload','PrintScreen','ActiveWindow','CustomWindow','ActiveMonitor','RectangleRegion','RectangleTransparent','CustomRegion','LastRegion','ScrollingCapture','AutoCapture','ScreenRecorder','ScreenRecorderGIF','ScreenColorPicker','Ruler','PinToScreenFromScreen','PinToScreenFromFile','ImageEditor','StartAutoCapture','StopAutoCapture','ScreenRecorderActiveWindow','ScreenRecorderCustomRegion','StartScreenRecorder','ScreenRecorderGIFActiveWindow','ScreenRecorderGIFCustomRegion','StartScreenRecorderGIF','StopScreenRecording','PauseScreenRecording','AbortScreenRecording','PinToScreenFromClipboard','PinToScreenCloseAll','ActiveWindowTopMost','OCR','QRCode','QRCodeScanRegion','DisableHotkeys','OpenMainWindow','OpenScreenshotsFolder','OpenHistory','OpenImageHistory','ExitShareX','ToggleTrayMenu','ToggleActionsToolbar','FolderUpload','ClipboardUploadWithContentViewer','UploadText','UploadURL','DragDropUpload','ShortenURL','ImageCombiner','ImageSplitter','ImageResizer','ImageConverter','ImageThumbnailer','ImageWatermark','ImageComparer','IconConverter','VideoConverter','VideoThumbnailer','AnimatedGifTrimmer','VideoTrimmer','PinToScreen','BackgroundRemover','ImageEffects','ImageViewer','ColorPicker'
+$after_capture = 'ShowAfterCaptureWindow','BeautifyImage','AnnotateImage','CopyImageToClipboard','PinToScreen','SaveImageToFile','SaveImageToFileWithDialog','SaveThumbnailImageToFile','PerformActions','CopyFileToClipboard','CopyFilePathToClipboard','CopyFolderPathToClipboard','ShowInExplorer','DoOCR','UploadImageToHost','DeleteFile','ShowBeforeUploadWindow','ShowQuickTaskMenu','AddImageEffects','SendImageToPrinter'
 $after_upload = 'CopyURLToClipboard','OpenURL','ShowAfterUploadWindow'
 $destinations = 'CustomImageUploader','CustomTextUploader','CustomFileUploader'
 

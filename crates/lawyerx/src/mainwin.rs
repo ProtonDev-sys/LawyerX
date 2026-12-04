@@ -95,6 +95,8 @@ pub enum Request {
     Scroll(crate::scrollwin::ScrollRequest),
     /// From the image effects windows (fxwin.rs).
     Effects(crate::fxwin::FxRequest),
+    /// Show a common dialog (message box, image viewer, ...).
+    Show(crate::boxes::Ask),
 }
 
 /// What the main window's title bar and edges ask of its window.
@@ -221,7 +223,8 @@ enum Nav {
     Run(Cmd),
     Url(&'static str),
     Menu(NavMenu),
-    /// A ShareX entry LawyerX does not have yet: shown, greyed out.
+    /// A ShareX entry LawyerX does not have yet: shown, greyed out (none left today).
+    #[allow(dead_code)]
     NotYet,
 }
 
@@ -262,7 +265,7 @@ fn nav_items() -> Vec<NavItem> {
         n("screenshots-folder", "Screenshots folder...", Nav::Run(Cmd::ScreenshotsFolder)),
         n("history", "History...", Nav::Run(Cmd::Dialog(Dialog::History))),
         n("image-history", "Image history...", Nav::Run(Cmd::Dialog(Dialog::ImageHistory))),
-        n("bar-chart", "Stats...", Nav::NotYet),
+        n("bar-chart", "Stats...", Nav::Run(Cmd::Dialog(Dialog::Stats))),
         n("bug", "Debug", Nav::Menu(NavMenu::Debug)),
         n("heart", "Donate...", Nav::Url("https://getsharex.com/donate")),
         n("follow", "Follow ShareX...", Nav::Url("https://x.com/ShareX")),
@@ -849,6 +852,14 @@ impl MainWin {
         let size = state.size;
         let s = (frame.width() / size.x).min(frame.height() / size.y).min(1.0);
         ui.painter().image(tex, ERect::from_center_size(frame.center(), size * s), ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        // MainWindow.axaml.cs:585-601: a click shows the task list's images in the image viewer.
+        if ui.interact(frame, Id::NULL.with("preview-click"), Sense::click()).clicked() {
+            if let Some(path) = e.path.clone() {
+                let images: Vec<std::path::PathBuf> = entries.iter().filter_map(|x| x.path.as_deref()).map(std::path::PathBuf::from).filter(|p| p.is_file() && crate::imageviewer::is_image_file(p)).collect();
+                let at = images.iter().position(|p| p.as_os_str() == std::ffi::OsStr::new(&path)).unwrap_or(0);
+                self.requests.push(Request::Show(crate::boxes::Ask::ViewImages(images, at)));
+            }
+        }
     }
 
     /// With nothing captured yet: the "hotkeys" panel (MainWindow.axaml: hotkey-panel).
