@@ -15,6 +15,7 @@ pub mod ipc;
 pub mod jobobj;
 pub mod keyrec;
 pub mod backdrop;
+pub mod camera;
 pub mod mousehl;
 pub mod sound;
 pub mod timezone;

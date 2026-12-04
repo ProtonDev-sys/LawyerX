@@ -243,6 +243,7 @@ impl App {
             // ShareX: no audio in a GIF.
             microphone: (t.microphone && !gif).then(|| Some(t.microphone_device.clone()).filter(|d| !d.is_empty())),
             microphone_gain: t.microphone_gain,
+            camera: t.camera.clone(),
             path: r.path.clone(),
         };
         log::info!("recording {}x{} at ({}, {}) to {}", r.area.w, r.area.h, r.area.x, r.area.y, r.path.display());

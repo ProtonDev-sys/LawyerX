@@ -368,6 +368,14 @@ pub const HONOURED: &[&str] = &[
     "CaptureSettings.ScreenRecordMicrophone",
     "CaptureSettings.ScreenRecordMicrophoneDeviceId",
     "CaptureSettings.ScreenRecordMicrophoneGain",
+    "CaptureSettings.ScreenRecordCamera",
+    "CaptureSettings.ScreenRecordCameraDeviceId",
+    "CaptureSettings.ScreenRecordCameraResolution",
+    "CaptureSettings.ScreenRecordCameraFPS",
+    "CaptureSettings.ScreenRecordCameraPosition",
+    "CaptureSettings.ScreenRecordCameraShape",
+    "CaptureSettings.ScreenRecordCameraWidthPercent",
+    "CaptureSettings.ScreenRecordCameraMargin",
 ];
 
 pub fn honoured(path: &str) -> bool {
@@ -523,6 +531,8 @@ pub struct TaskView {
     pub microphone: bool,
     pub microphone_device: String,
     pub microphone_gain: f32,
+    /// The camera overlay, when it is on.
+    pub camera: Option<lx_platform::os::camera::CameraOptions>,
     pub name_pattern: String,
     /// The name pattern of window captures.
     pub name_pattern_window: String,
@@ -637,6 +647,28 @@ impl TaskView {
             system_audio_gain: doc.get("CaptureSettings.ScreenRecordSystemAudioGain").and_then(serde_json::Value::as_f64).unwrap_or(1.0).clamp(0.0, 4.0) as f32,
             microphone: doc.bool("CaptureSettings.ScreenRecordMicrophone"),
             microphone_device: doc.str("CaptureSettings.ScreenRecordMicrophoneDeviceId").to_string(),
+            camera: doc.bool("CaptureSettings.ScreenRecordCamera").then(|| {
+                let s = |k: &str| doc.str(&format!("CaptureSettings.ScreenRecordCamera{k}")).to_string();
+                let n = |k: &str| doc.num(&format!("CaptureSettings.ScreenRecordCamera{k}"));
+                lx_platform::os::camera::CameraOptions {
+                    device: Some(s("DeviceId")).filter(|d| !d.is_empty()),
+                    size: match s("Resolution").as_str() {
+                        "Size640x480" => (640, 480),
+                        "Size1920x1080" => (1920, 1080),
+                        _ => (1280, 720),
+                    },
+                    fps: n("FPS").clamp(1.0, 60.0) as u32,
+                    corner: match s("Position").as_str() {
+                        "TopLeft" => 0,
+                        "TopRight" => 1,
+                        "BottomLeft" => 2,
+                        _ => 3,
+                    },
+                    circle: s("Shape") == "Circle",
+                    width_percent: n("WidthPercent").clamp(5.0, 50.0) as u32,
+                    margin: n("Margin").clamp(0.0, 1000.0) as u32,
+                }
+            }),
             microphone_gain: doc.get("CaptureSettings.ScreenRecordMicrophoneGain").and_then(serde_json::Value::as_f64).unwrap_or(1.0).clamp(0.0, 4.0) as f32,
             name_pattern: doc.str("UploadSettings.NameFormatPattern").to_string(),
             name_pattern_window: doc.str("UploadSettings.NameFormatPatternActiveWindow").to_string(),

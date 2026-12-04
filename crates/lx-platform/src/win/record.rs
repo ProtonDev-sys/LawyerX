@@ -86,6 +86,8 @@ pub struct Options {
     /// track at this volume.
     pub microphone: Option<Option<String>>,
     pub microphone_gain: f32,
+    /// The camera drawn into a corner of the video.
+    pub camera: Option<super::camera::CameraOptions>,
     /// Output .mp4. The parent folder must exist; an existing file is replaced.
     pub path: PathBuf,
 }
@@ -1412,6 +1414,8 @@ struct Session {
     /// Each audio source (system audio, microphone) with what it delivered and not yet mixed.
     audio: Vec<(AudioCapture, std::collections::VecDeque<i16>)>,
     audio_written: u64,
+    /// The camera overlay: the camera and what draws it into the frame.
+    camera: Option<(super::camera::Camera, super::camera::Overlay)>,
     /// Silence the worker itself wrote (stop tail, dead loopback thread), in frames.
     audio_tail_padded: u64,
     frames: u64,
@@ -1441,6 +1445,20 @@ impl Session {
                 }
                 None => Encoder::open(&job, &cap, false)?,
             };
+        let camera = match &job.options.camera {
+            Some(o) => {
+                let started = super::camera::Camera::start(o).and_then(|c| super::camera::Overlay::new(&cap.current, cap.crop.w as u32, cap.crop.h as u32, o.clone()).map(|ov| (c, ov)));
+                match started {
+                    Ok(c) => Some(c),
+                    Err(e) => {
+                        encoder.close();
+                        let _ = std::fs::remove_file(&job.options.path);
+                        return Err(RecordError::Unsupported(e));
+                    }
+                }
+            }
+            None => None,
+        };
         let mut sources = Vec::new();
         if job.options.system_audio {
             sources.push(AudioSource { loopback: true, device: job.options.system_audio_device.clone(), gain: job.options.system_audio_gain });
@@ -1466,6 +1484,7 @@ impl Session {
             cap,
             encoder,
             audio,
+            camera,
             audio_written: 0,
             audio_tail_padded: 0,
             frames: 0,
@@ -1544,6 +1563,11 @@ impl Session {
 
     fn write_slot(&mut self) -> R<()> {
         let fps = self.job.options.fps;
+        // The camera over the newest screen image (drawn again on repeats of a still screen).
+        if let Some((cam, overlay)) = &mut self.camera {
+            let f = cam.frame();
+            overlay.draw(f.as_deref());
+        }
         let written = match self.encoder.write_video(&self.cap, self.next, fps) {
             Ok(w) => w,
             // Some hardware encoders accept the media type but refuse the first frame
@@ -2136,6 +2160,7 @@ mod tests {
             system_audio_gain: 1.0,
             microphone: None,
             microphone_gain: 1.0,
+            camera: None,
             path: rec_dir().join(name),
         }
     }

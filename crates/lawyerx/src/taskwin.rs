@@ -615,7 +615,11 @@ fn recorder_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) -> bool {
             c.check(p, "Show camera overlay", &k("ScreenRecordCamera"));
             let cam = c.b(&k("ScreenRecordCamera"));
             p.enabled(cam, |p| {
-                c.combo(p, "Camera:", &k("ScreenRecordCameraDeviceId"), &[("", "First available camera")], None);
+                // CameraCaptureDevices.GetCameras, read once.
+                static CAMERAS: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+                let cams = CAMERAS.get_or_init(lx_platform::os::camera::cameras);
+                let list: Vec<(&str, &str)> = std::iter::once(("", "First available camera")).chain(cams.iter().map(|(id, n)| (id.as_str(), n.as_str()))).collect();
+                c.combo(p, "Camera:", &k("ScreenRecordCameraDeviceId"), &list, None);
                 c.combo(p, "Capture resolution:", &k("ScreenRecordCameraResolution"), &[("Size640x480", "640 \u{d7} 480"), ("Size1280x720", "1280 \u{d7} 720"), ("Size1920x1080", "1920 \u{d7} 1080")], None);
                 c.number(p, "Camera FPS:", &k("ScreenRecordCameraFPS"), 1.0, 60.0, 1.0, 0, None);
                 c.combo(p, "Shape:", &k("ScreenRecordCameraShape"), &[("Rectangle", "Rectangle"), ("Circle", "Circle")], None);
