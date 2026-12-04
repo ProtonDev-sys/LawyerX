@@ -1,15 +1,25 @@
 # Plan: full macOS support
 
-Written 2026-12-04 on Windows 11, without a Mac. Nothing in this plan has run on a Mac. Every
-macOS speed figure below is a target or a guess until someone measures it on real hardware, and
-each such claim says so.
+Written 2026-12-04 on Windows 11. **There is no Mac** (Lars, 2026-12-04). So this plan is built
+around three places where code can be checked:
+
+1. **This PC.** Cross-target `cargo check` and `clippy` for `aarch64-apple-darwin` and
+   `x86_64-apple-darwin`, platform-neutral unit tests, unit tests of the Mac backend's logic
+   against fakes and recorded macOS data, and the Mac renderer drawing offscreen on Windows.
+2. **macOS in the cloud.** GitHub Actions macOS runners for builds, tests and offscreen
+   screenshots; a rented Mac by the day for what needs a real GPU and real permission prompts.
+3. **A real Mac with a screen,** borrowed once at the end, for the built-in Retina panel, the
+   notch and mixed-scale displays.
+
+Nothing in this plan has run on a Mac. Every macOS speed figure below is a target or a guess
+until it is measured on Apple hardware, and each such claim says so.
 
 Status words used throughout:
 
 - **Checked** means I ran it or read it in the code or source on this PC.
-- **From docs** means Apple's documentation, the crate source in the cargo registry, or ShareX's
-  `cross-platform` branch says so. Not run.
-- **Unverified** means reasoning or memory. It needs a Mac before anyone relies on it.
+- **From docs** means Apple's documentation, the crate source in the cargo registry, ShareX's
+  `cross-platform` branch, or a web page named in Sources says so. Not run.
+- **Unverified** means reasoning or memory. It needs macOS before anyone relies on it.
 
 Any statement about macOS behaviour that carries no label is From docs at best. Nothing about
 macOS here is Checked except the build results in section 5.1.
@@ -35,12 +45,21 @@ macOS here is Checked except the build results in section 5.1.
    `upstream/cross-platform` (commit `97629135e`, 2026-12-01) in this repository's `upstream`
    remote. That branch is the reference for what "ShareX on macOS" means: its default Mac
    hotkeys, its menu bar icon, its Finder Quick Actions and its "not allowed by macOS" list.
-5. Building on this PC works for the pure Rust parts. `lx-core` and `lx-platform` pass
-   `cargo check` for both Mac targets once a stand-in C compiler satisfies two build scripts.
-   `lawyerx` fails, as expected, because it calls Windows APIs directly. Real builds, tests and
-   every hand check need a Mac or a GitHub macOS runner.
-6. Work splits into one sequential step and then eight parallel sessions. Section 6 has the order.
-   Section 7 defines "full macOS support" as a checklist that extends `tools/parity.ps1`.
+5. This PC can check far more than it can run. `lx-core` and `lx-platform` already pass
+   `cargo check` and `clippy` for both Mac targets once a stand-in C compiler satisfies two build
+   scripts. `lawyerx` fails, as expected, with 163 errors from direct Windows calls. From Phase 1 on,
+   the Mac backend is written in two layers so that its logic is unit-tested on Windows (section
+   3.6), and the Mac renderer is the same `egui-wgpu` code that also runs offscreen here.
+6. Running macOS comes from the cloud. Recommended: a private GitHub repository with GitHub
+   Actions macOS runners, about $0.062 a macOS minute after a small free allowance, which is
+   roughly $10-35 a month at the cadence in 5.4. A rented Mac for single days (Scaleway Mac mini
+   M4, about €5.30 for the 24-hour minimum) covers timings and permission prompts, and a borrowed
+   MacBook covers the notch and Retina panel at the end. Section 5.3 has all options and what each
+   needs from Lars.
+7. Work splits into one sequential step and then eight parallel sessions. Section 6 has the order.
+   Section 7 defines "full macOS support" as the parity report with a macOS column plus a
+   checklist split into "verified on this PC", "verified on CI macOS" and "needs a real Mac with
+   a screen".
 
 ## 0. Where this starts
 
@@ -225,11 +244,13 @@ On macOS the app uses `egui_wgpu::Renderer` directly with its own surface handli
 
 ### 2.4 Performance checks
 
-All on a real Mac unless marked otherwise. Targets come from `docs/benchmarks.md`.
+Measured on the rented Mac mini in Phase 3, which has a real Apple GPU. CI runner numbers do not
+count: the runner is a shared virtual machine with a paravirtual GPU. Targets come from
+`docs/benchmarks.md`.
 
 | Check | How | Pass |
 |---|---|---|
-| Overlay draw | Port `bench_overlay_draw` to the Metal painter, offscreen. Runs headless, so it can also run on a GitHub macOS runner, where it measures a virtual GPU | median under 0.3 ms, p95 under 1 ms, for one 2880x1800 Retina display |
+| Overlay draw | Port `bench_overlay_draw` to the `egui-wgpu` painter, offscreen. It also runs on this PC through wgpu's DX12 backend and on CI, which shows it works but not how fast a Mac is | median under 0.3 ms, p95 under 1 ms, for one 2880x1800 Retina display |
 | Frozen frame without a CPU copy | Count CPU copies in the capture-to-texture path with a debug counter; log time from ScreenCaptureKit completion to first present | zero CPU copies of the full frame |
 | Painter startup | Log instance, adapter, device and pipeline creation, the way the Windows log shows "renderer 6" | under 30 ms, unverified guess for Metal |
 | Cold start to ready | Same in-process log as Windows | under 150 ms target, 100 ms stretch |
@@ -354,6 +375,54 @@ Windows needs none of this. Its `S` is 1 and `pixels_per_unit` is 1.0 for every 
 | `gfx.rs` | `gfx/d3d11.rs` and `gfx/wgpu.rs` |
 | `MessageBoxW`, `GetDoubleClickTime`, `GetProcessMemoryInfo` | `os::` |
 
+### 3.6 Testing the Mac backend on Windows
+
+With no Mac, most Mac bugs must be caught on this PC. Two things make that possible.
+
+**The Mac code type-checks here.** The `objc2` framework crates are pure Rust. `objc2-app-kit`,
+`objc2-foundation` and `objc2-core-graphics` already checked for both Mac targets on this PC
+(5.1), and ScreenCaptureKit, Vision, AVFoundation, CoreMedia and CoreVideo have crates of the same
+family. So every `#[cfg(target_os = "macos")]` line gets type-checked by
+`cargo check --target aarch64-apple-darwin` and linted by `clippy` here. What this does not catch:
+a framework that is not linked, a symbol missing on an older macOS, a wrong Objective-C selector at
+run time, and calls made on the wrong thread.
+
+**Each Mac module has two layers.**
+
+- `mac/<area>/model.rs` is plain Rust with no `objc2` and no `cfg`. It compiles on every target and
+  its tests run on Windows in the normal `cargo test`. It holds everything that is a decision or a
+  conversion:
+  - coordinates: points to desktop units, bottom-left to top-left, per-display scale (3.3);
+  - the window list: raw `CGWindowList` entries, already turned into plain structs, filtered to
+    layer 0, own process removed, sorted into snap rectangles;
+  - keys: Carbon `kVK_*` to the Windows `Keys` codes LawyerX stores, and the clash check against
+    an exported `com.apple.symbolichotkeys` plist;
+  - generated files: `Info.plist`, the LaunchAgent plist, the Quick Action `.workflow`;
+  - the permission state machine (unknown, asked this run, denied, granted);
+  - which pasteboard types to write and read, and in which order;
+  - Vision results to `OcrResult`: Vision boxes are normalised with a bottom-left origin;
+  - the capture job's state machine and the recorder's constant frame rate slots.
+- `mac/<area>/sys.rs` is the thin `objc2` layer. Where model code drives it, it sits behind a small
+  trait with the real implementation under `cfg(target_os = "macos")` and a fake in tests, for
+  example `trait WindowSource { fn windows(&self) -> Vec<RawWindow>; }`. The fake returns recorded
+  data. The thin calls themselves are only type-checked here and run on CI.
+
+**Recorded macOS data.** A CI job (5.4) dumps what real macOS returns: the `CGWindowList` entries,
+the `NSScreen` list with frames, scales and safe-area insets, the symbolic hotkeys plist, a Vision
+result for a fixture image, and `SCShareableContent` if the runner allows it. They are committed as
+JSON under `crates/lx-platform/tests/fixtures/macos/`. Windows tests run the model layer against
+them, so the model is tested on real macOS data shapes without a Mac.
+
+**The Mac renderer runs here too.** `egui-wgpu` is not Mac-only: wgpu has DX12 and Vulkan backends
+on Windows. The `gfx/wgpu.rs` painter can draw any window offscreen on this PC, without a visible
+window, and its output can be compared pixel by pixel with the D3D11 painter's for the same egui
+frame. Only the Metal backend and the IOSurface import are left for CI and the rented Mac.
+Unverified: that wgpu's DX12 backend runs offscreen alongside the D3D11 device on this PC without
+trouble; Phase 2's renderer session checks it first.
+
+What stays out of reach on this PC: San Francisco font metrics (the fonts ship only with macOS, so
+layout checks with them happen on CI), Apple API behaviour, and all timings.
+
 ## 4. What "1:1 on macOS" means
 
 ShareX 22.5 runs only on Windows. Its macOS port is the unreleased `upstream/cross-platform`
@@ -429,6 +498,9 @@ clash message instead of failing silently.
 
 ## 5. Building and testing without a Mac
 
+Lars decided on 2026-12-04 that there is no Mac. Everything must be checkable from this PC, and
+running and visual testing comes from macOS machines in the cloud.
+
 ### 5.1 What I tried on this PC
 
 Checked on 2026-12-04, Rust 1.99.1, with `rustup target add aarch64-apple-darwin
@@ -443,7 +515,7 @@ this PC has no C compiler for Apple targets and no macOS SDK. Both fail with
 scripts only need their output files to exist. I wrote a 20-line Rust program that writes an
 empty file wherever `-o` points and an empty archive for `ar`, built it in the scratchpad, and
 pointed `CC_aarch64_apple_darwin`, `AR_aarch64_apple_darwin` and the x86_64 pair at it. Nothing
-was downloaded. Results, identical for both targets:
+was downloaded. The appendix has its source. Results, identical for both targets:
 
 | Crate | Result |
 |---|---|
@@ -459,68 +531,137 @@ All of `lawyerx`'s dependencies checked for both Mac targets, including `winit`,
 The 163 errors are a floor. An expression whose type is unknown hides every error after it, so
 more appear as the names resolve. Phase 1 will find them.
 
-**What this PC cannot do.** Link a Mac binary: that needs Apple's linker and SDK, and fetching
-the SDK means downloading Apple software, which the rules here forbid and Apple's licence ties to
-Apple hardware. Run anything for macOS. Check whether an Apple API behaves as its documentation
-says.
+**Clippy works the same way.** `cargo clippy -p lx-core -p lx-platform --all-targets --target
+aarch64-apple-darwin` with the stand-in took 23 seconds on a warm cache and reported two
+`type_complexity` warnings in `crates/lx-core/src/upload.rs` (lines 469 and 1146). Windows clippy
+reports the same two, so they are not Mac-specific.
 
-**What it can do from now on.** Once Phase 1 lands, `cargo check --workspace --target
-aarch64-apple-darwin` with the stand-in compiler on this PC catches a `mac/` function whose type
-drifted from `win/`, a Windows type that leaked into shared code, and a missing `cfg`. The stand-in
-is not in the repository yet. Phase 1 adds it as `tools/fakecc`, and the Windows-hosted CI job in
-5.2 uses the same program.
+### 5.2 What this PC can check
 
-### 5.2 CI on GitHub Actions
+From Phase 1 on, every session runs these before it commits, all without a Mac:
 
-Add a `macos` job to `.github/workflows/ci.yml`:
+| Check | Catches |
+|---|---|
+| `cargo check` and `cargo clippy --all-targets -- -D warnings` for both Mac targets, with `tools/fakecc` | Mac code that does not compile, Windows types leaking into shared code, a missing `cfg`, lint failures |
+| The contract file (3.1) | A `mac/` function whose type drifted from `win/` |
+| `cargo test` on Windows, including the Mac model layer and its fixtures (3.6) | Wrong coordinates, key maps, window filtering, plist output, OCR box conversion, state machines |
+| The `egui-wgpu` painter offscreen on Windows, compared with the D3D11 painter | Renderer bugs that are not Metal-specific |
+| Windows tests, `tools/parity.ps1`, the in-app timings | Any change in Windows behaviour (3.4) |
 
-```yaml
-  macos:
-    strategy:
-      matrix:
-        runner: [macos-latest, macos-15-intel]
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --release
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-```
+What this PC cannot do: link a Mac binary (that needs Apple's linker and SDK, and fetching the SDK
+means downloading Apple software, which the rules here forbid and Apple's licence ties to Apple
+hardware), run anything for macOS, render with San Francisco, or say how an Apple API behaves.
 
-`macos-latest` is Apple silicon; `macos-15-intel` is the Intel image ShareX's own workflow uses
-(from its `docs/cross-platform.md`). A third job on `windows-latest` runs
-`cargo check --workspace --target aarch64-apple-darwin` with the stand-in compiler, which catches
-contract drift without a macOS minute.
+### 5.3 Where macOS runs: options, costs, what each needs
 
-What a runner can and cannot do, unverified:
+LawyerX has no GitHub remote of its own: the only remote is ShareX's `upstream`. It is private.
+Prices are from web searches on 2026-12-04, mostly third-party pages (see Sources). Confirm on the
+provider's own page before paying.
 
-- It can build, run `lx-core` tests, run headless Metal tests such as the overlay draw benchmark,
-  decode video with AVFoundation, run Vision OCR on a bundled image, and build the `.app` and DMG.
-- It probably cannot grant Screen Recording or Accessibility to a fresh binary, so capture,
-  snapping and hotkey tests stay `#[ignore]`d there, as screen tests are on the Windows runner.
-- Its GPU is virtual, so its timings say nothing about real Macs.
+**Option 1: a private GitHub repository with GitHub Actions macOS runners.**
 
-### 5.3 What needs a real Mac
+- Cost: $0.062 a minute for a standard macOS runner, Apple silicon (`macos-latest`, M1, 3 cores)
+  or Intel (`macos-15-intel`). Jobs round up to whole minutes. GitHub Free includes about $12 of
+  Actions use a month for private repositories, about 190 macOS minutes; Pro and Team about $18.
+  A spending limit of $0 stops jobs instead of billing.
+- Estimate, unverified: 8 minutes for a cached build and test on Apple silicon. Every push to the
+  default branch, about 40 a month, is 320 minutes, plus a weekly Intel run and a weekly probe job,
+  about 40 more: 360 minutes, $22 a month before the allowance, about $10 after it on Free.
+  Running only nightly instead of on every push brings it to about $15 before the allowance.
+- Needs from Lars: a private repository on his GitHub account; agreement that LawyerX's source
+  leaves this PC for GitHub; the repository added as a remote, and permission for sessions to
+  push to it (no session here pushes without it); a spending limit; later, signing secrets if
+  there is a Developer ID.
+- Gives: real builds and links for both architectures, `clippy`, every test, Metal offscreen
+  renders of every window at 1x and 2x with San Francisco as PNG artifacts, AVFoundation encode
+  and decode, Vision OCR, ImageIO decoding, the `.app` and DMG, a launch smoke test in the runner's
+  logged-in session, and the recorded data for 3.6.
+- Limits:
+  - The runner's GPU is Apple's paravirtual device, without Metal 3. It is reported to draw nothing
+    for indexed draws with a base vertex of 65536 or more (maplibre/mln-rs issue 1071). `egui-wgpu`
+    draws with base-vertex offsets, so a large frame can lose meshes on CI that a real Mac draws.
+    Test renders keep each frame under that size or draw mesh by mesh.
+  - Screen Recording: third-party reports say the runner images pre-grant it to a few binaries
+    (bash, Terminal, the runner agent), while others report the grant not applying (runner-images
+    issue 8951) and macOS 15 prompts blocking UI tests (Apple developer forums thread 806451).
+    ScreenCaptureKit on CI is therefore a probe whose result is recorded, never a gate.
+  - Display count, size and scale of the runner session are unknown. The probe job prints them.
+  - Timings mean nothing on a shared virtual machine.
+
+**Option 2: a rented Mac in the cloud.** Bare-metal Mac minis reached over SSH and VNC. Apple's
+macOS licence makes 24 hours the minimum rental everywhere.
+
+| Provider | Machine | Price | Minimum charge |
+|---|---|---|---|
+| Scaleway | Mac mini M2, 16 GB | €0.17 an hour, €115 a month | 24 hours, about €4.10 |
+| Scaleway | Mac mini M4 | €0.22 an hour, €149 a month | 24 hours, about €5.30 |
+| AWS EC2 | `mac2.metal`, M1 | $0.65 an hour | 24-hour dedicated host, about $15.60 |
+| AWS EC2 | `mac2-m2.metal`, M2 | $0.878 an hour | 24 hours, about $21 |
+| MacStadium | Mac mini M4, 16 GB | about $149 a month, prepaid | one month |
+
+- Needs from Lars: an account and a card, an SSH key, and his own time at a VNC client. Sessions
+  can build and run tests over SSH. Accepting permission prompts and judging what is on screen is
+  done by Lars over VNC: sessions here never use computer use. The no-visible-windows rule is for
+  this shared PC; on a rented Mac windows are fine, but someone still has to look at them.
+- Gives: a real Apple GPU, so the timings in 2.4 mean something; real permission flows; real
+  ScreenCaptureKit; hotkeys from other apps; menu bar, Dock, Quick Actions, login item.
+- Limits: a Mac mini has no built-in panel. The screen is whatever the provider's virtual display
+  or VNC gives, so no notch, probably no Retina panel, and no mixed-scale displays. Unverified
+  whether any provider offers a 2x virtual display.
+
+**Option 3: borrow a Mac for the final check.**
+
+- Cost: nothing. Needs: someone's MacBook, ideally one with a notch, plus an external 1x monitor,
+  a few hours of Lars's time, a build that opens (signed, or right-click > Open), and the hand-test
+  list from 5.5.
+- Gives: the only way to check the built-in Retina panel, the notch, mixed-scale displays and the
+  real feel.
+- Limits: one session. A bug found then needs another borrow after the fix.
+
+**Recommendation: option 1, GitHub Actions on a private repository.** It is the only option that
+runs on every change without Lars at a keyboard, it costs tens of dollars a month, and with the
+offscreen renders and recorded data it covers most of the checklist in 7.2. Add a single
+24-hour Scaleway Mac mini M4 rental (about €5.30) in Phase 3 for timings, permission prompts and
+ScreenCaptureKit, with Lars at VNC, and borrow a MacBook once at the very end for the rows only a
+real screen can answer.
+
+### 5.4 The CI jobs
+
+| Job | Runner | When | What |
+|---|---|---|---|
+| `mac-cross` | `windows-latest` | every push | `cargo check` and `clippy` for both Mac targets with `tools/fakecc`. Costs Windows minutes only |
+| `macos-arm` | `macos-latest` | every push to the default branch | build, `cargo test --workspace --release`, `clippy -D warnings`, offscreen renders as artifacts, launch smoke test |
+| `macos-intel` | `macos-15-intel` | weekly and on demand | same as `macos-arm` |
+| `macos-probe` | `macos-latest` | weekly and on demand | dump the recorded data for 3.6, try ScreenCaptureKit and the pasteboard, print the display list; never fails the build |
+| `macos-package` | `macos-latest` | on tags | universal binary with `lipo`, `.app`, `.icns`, DMG, `codesign --verify`; notarization once there is a Developer ID |
+
+`macos-15-intel` is the Intel image ShareX's own workflow uses (its `docs/cross-platform.md`).
+Tests that need Screen Recording, Accessibility or a hotkey from another app stay `#[ignore]`d on
+CI, as screen tests are on the Windows runner today.
+
+### 5.5 What needs a real Mac with a screen
+
+The rented Mac covers most of this; the borrowed MacBook covers the rows marked "laptop".
 
 - Every permission flow: first prompt, quit and relaunch, denied state, the monthly re-prompt.
-- Capture correctness on Retina, on a 1x external display, across both, with the notch.
+- Region capture pixel-exact against `screencapture -R`.
 - Every timing in 2.4.
 - Overlays over full-screen apps, Spaces, Stage Manager, Mission Control.
 - Hotkeys from other apps, clashes with system shortcuts, key recording.
-- Menu bar icon, Dock, app menu, Finder Quick Actions, login item, `.sxcu` double-click.
-- Recording with system audio and microphone, and a playback check of the files.
-- Signed and notarized DMG opened on a second Mac.
+- Menu bar icon, Dock, app menu, Finder Quick Actions, login item across a log out, `.sxcu` double-click.
+- Paste into other apps: Preview, Safari, Pages.
+- Recording with system audio; with a microphone (laptop, since a rented Mac mini has none).
+- The built-in Retina panel and the notch (laptop).
+- A region across a Retina and a 1x display (laptop plus external monitor).
+- A downloaded DMG opened on a Mac that has never seen LawyerX, for Gatekeeper.
 
 ShareX's `docs/20261004-macos-test-procedure.md` on `upstream/cross-platform` is a ready hand-test
 list in twelve steps. Phase 3 adapts it to LawyerX as `docs/handtest-macos.md`.
 
-A development build needs a stable signing identity on the Mac. TCC ties the Screen Recording
+A rented Mac needs a stable signing identity for development builds. TCC ties the Screen Recording
 grant to the code signature, so an ad-hoc signed binary loses it on every rebuild (already in
-`docs/platforms.md`). A self-signed "LawyerX Dev" certificate in the Mac's keychain fixes that
-for development.
+`docs/platforms.md`). A self-signed "LawyerX Dev" certificate in that Mac's keychain fixes it for
+the rental.
 
 ## 6. Work plan
 
@@ -534,16 +675,21 @@ One session, after the nine port sessions have merged, because it touches `app.r
   `mac/geom.rs` function signatures, and `compose` taking a per-monitor scale. On Windows every
   value stays 1.0, so nothing changes there.
 - `mac/` with every module and function from the contract as a stub that returns `None`, `false`
-  or `NotSupported`. The app starts on a Mac and shows its windows, even though nothing captures.
+  or `NotSupported`. The app then starts on the CI runner and shows its windows, even though
+  nothing captures.
 - Split `gfx.rs` into `gfx/d3d11.rs` and a `gfx/wgpu.rs` skeleton.
 - Move the window attributes, `MessageBoxW`, `GetDoubleClickTime` and `GetProcessMemoryInfo`
   behind `os::`.
 - Switch shortcut checks from `ctrl` to `command` where ShareX means the command key.
-- CI: the `macos` jobs and the Windows-hosted cross check.
+- `tools/fakecc` (the appendix's program) and a `tools/check-mac.ps1` that runs `check` and
+  `clippy` for both Mac targets with it.
+- The model and sys split from 3.6 as the pattern every `mac/` module follows, with one worked
+  example (`mac/geom.rs` and its tests).
+- CI: the `mac-cross` job right away; the macOS jobs from 5.4 once Lars has made the private
+  repository (question 1).
 
-Done when `cargo check --workspace --target aarch64-apple-darwin` and `x86_64-apple-darwin` show
-zero errors on this PC with the stand-in compiler, the macOS CI jobs pass, and section 3.4's
-Windows proof passes.
+Done when `tools/check-mac.ps1` shows zero errors and zero warnings on this PC, the `macos-arm`
+job passes if the repository exists, and section 3.4's Windows proof passes.
 
 ### Phase 2: the backends, in parallel
 
@@ -562,18 +708,28 @@ Each session owns its own files under `lx-platform/src/mac/` and, where named, u
 | H. Packaging | `.app` bundle layout, `Info.plist`, `.icns` from `logo.rs`, universal binary with `lipo`, DMG, signing and notarization script, `tools/package-macos.sh` | nothing |
 
 A, D, E, G and H can start on day one of Phase 2. B starts at the same time and finishes after A.
-C starts on day one too, against the coordinate model fixed in Phase 1. F needs B's permission handling. Every Phase 2 session ends with
-a CI run on both Mac runners. None of them can finish its hand checks without a Mac.
+C starts on day one too, against the coordinate model fixed in Phase 1. F needs B's permission
+handling.
 
-### Phase 3: on a Mac
+Every Phase 2 session finishes its "verified on this PC" items from 7.2 before it commits: Mac
+targets clean in `check` and `clippy`, model tests passing on Windows against fakes and fixtures.
+Then a CI run on `macos-arm`. Each session also writes the commands the rented Mac day in Phase 3
+will run for its area, so that day goes into checking and not into setup.
 
-Hand test with the adapted ShareX procedure, the performance checks in 2.4, and the gate result
-for option B. Fill the macOS column of the parity report.
+### Phase 3: on macOS machines
 
-### Phase 4: differences and messages
+1. CI first: every check in 7.2's "verified on CI macOS" list green on both runners, the
+   offscreen renders compared with the Windows renders by a session and by Lars.
+2. One 24-hour rented Mac mini, with Lars at VNC for the prompts: the "rented Mac" rows of 7.2,
+   the performance checks in 2.4, and the gate result for option B. A session prepares a script
+   that runs every timing and test over SSH so the day goes into checking, not setup.
+3. Fix what the rental found. Rent again only if a fix needs a real GPU or a permission prompt to
+   confirm.
 
-Every "Not possible on macOS" row from 4.4 gets its message in the UI. `docs/platforms.md` is
-updated from "unverified" to what was measured.
+### Phase 4: the final check and the messages
+
+Every "Not possible on macOS" row from 4.4 gets its message in the UI. The borrowed MacBook covers
+the "laptop" rows of 7.2. `docs/platforms.md` is updated from "unverified" to what was measured.
 
 ## 7. Definition of "full macOS support"
 
@@ -582,7 +738,9 @@ updated from "unverified" to what was measured.
 Extend `tools/parity.ps1` with a `$mac` table next to `$windows` and `$jobs`. Each ShareX window,
 hotkey task, after-capture task and after-upload task gets one of:
 
-- **Yes**: works on macOS as on Windows, hand-tested on a Mac.
+- **Yes**: works on macOS as on Windows, verified at the level the row needs in 7.2: this PC for
+  logic, CI macOS for anything that runs, a real Mac with a screen for anything a person must see
+  or allow.
 - **Differs**: works, with a documented macOS difference from section 4.
 - **Not possible**: macOS forbids it, the reason is shown in the UI, and the row cites section 4.4.
 - **Missing**: not done yet.
@@ -614,52 +772,91 @@ Rows known now to be Differs or Not possible, from ShareX's enums:
 
 ### 7.2 Platform checklist
 
-Each item is tested on a Mac and ticked in `docs/handtest-macos.md`.
+Each item names where it is verified. An item counts only when it passed there; a pass on a
+weaker level does not stand in for a stronger one.
 
-- [ ] Signed `.app` opens from the DMG on a Mac that has never seen it, without a Gatekeeper
-      warning. Needs a Developer ID, see questions.
-- [ ] Universal binary runs natively on Apple silicon and Intel.
+**Verified on this PC**
+
+- [ ] `cargo check` and `cargo clippy --all-targets -- -D warnings` pass for `aarch64-apple-darwin`
+      and `x86_64-apple-darwin` with `tools/fakecc`, for the whole workspace.
+- [ ] The contract file compiles for Windows and both Mac targets.
+- [ ] The Mac model-layer tests pass in `cargo test` on Windows, including every recorded fixture
+      in `crates/lx-platform/tests/fixtures/macos/`.
+- [ ] The `egui-wgpu` painter renders every ported window offscreen on Windows, and the result
+      matches the D3D11 painter's within a small per-pixel tolerance.
+- [ ] Windows unchanged: tests, clippy, `tools/parity.ps1` statuses, and the in-app timings within
+      10% of `docs/benchmarks.md`.
+- [ ] The parity report has a macOS status on every row and none is Missing (7.1).
+
+**Verified on CI macOS** (GitHub runners)
+
+- [ ] Build, link, `cargo test --workspace --release` and `clippy` green on `macos-latest` and
+      `macos-15-intel`.
+- [ ] Universal binary built with `lipo` and run on both runners.
+- [ ] The app starts in the runner's session, opens its main window, writes a clean log and quits
+      on command.
+- [ ] Offscreen renders of every ported window at 1x and 2x with San Francisco are published as
+      artifacts, and no text is clipped compared with the Windows renders.
+- [ ] AVFoundation: a synthetic clip encodes to H.264 MP4, decodes back, and converts to GIF.
+- [ ] Vision OCR reads the fixture images in English and one CJK language.
+- [ ] ImageIO decodes every fixture format: PNG, JPEG, GIF, BMP, TIFF, ICO, HEIC, WebP.
+- [ ] `NSPasteboard` round trip for PNG, text and file URLs inside the runner session.
+      Unverified that the runner session has a working pasteboard.
+- [ ] `.app` with `Info.plist` and `.icns`, and a DMG, built and passing `codesign --verify`.
+      Notarized too, once there is a Developer ID.
+- [ ] The probe job's latest result is recorded: ScreenCaptureKit capture passed or was blocked by
+      permissions, plus the runner's display list.
+
+**Needs a real Mac with a screen** (rented Mac mini over VNC, or "laptop" for the borrowed MacBook)
+
 - [ ] First capture asks for Screen Recording, the first-run screen explains the relaunch, and
-      capture works after it.
-- [ ] Region capture on a Retina display is pixel-exact against `screencapture -R` of the same
-      area.
-- [ ] Region across a Retina and a 1x display comes out at Retina scale with no seam.
-- [ ] Overlay covers the menu bar and the notch area and appears over a full-screen app.
-- [ ] Recording bar, toolbar, toasts and labels avoid the notch.
-- [ ] Window snapping works without Accessibility; control snapping works with it.
-- [ ] Default Mac hotkeys work from another app; a clash with Cmd+Shift+4 is reported.
-- [ ] Menu bar icon, Dock icon, app menu, Cmd+Q, Cmd+, behave as section 4.1.
-- [ ] Finder Quick Actions upload and edit; turning them off removes them.
-- [ ] Open at login on and off, across a log out.
-- [ ] Clipboard: paste into Preview, Safari, Slack and Pages; copy files into Finder.
-- [ ] Recording: MP4 with system audio and microphone plays in QuickTime; GIF converts.
-- [ ] OCR returns text for English and one CJK language.
-- [ ] Timings in 2.4 meet their targets on the reference Mac, recorded in `docs/benchmarks.md`.
-- [ ] CI green on `macos-latest` and `macos-15-intel`.
+      capture works after it. Rented.
+- [ ] Region capture is pixel-exact against `screencapture -R` of the same area. Rented.
+- [ ] Timings in 2.4 meet their targets, recorded in `docs/benchmarks.md`. Rented.
+- [ ] Overlay covers the menu bar and appears over a full-screen app in its own Space. Rented.
+- [ ] Window snapping works without Accessibility; control snapping works with it. Rented.
+- [ ] Default Mac hotkeys work from another app; a clash with Cmd+Shift+4 is reported. Rented.
+- [ ] Menu bar icon, Dock icon, app menu, Cmd+Q and Cmd+, behave as section 4.1. Rented.
+- [ ] Finder Quick Actions upload and edit; turning them off removes them. Rented.
+- [ ] Open at login on and off, across a log out. Rented.
+- [ ] Paste into Preview, Safari and Pages; copy files into Finder. Rented.
+- [ ] Recording with system audio plays in QuickTime. Rented. With a microphone: laptop.
+- [ ] Capture on the built-in Retina panel at full resolution. Laptop.
+- [ ] Overlay covers the notch area; recording bar, toolbar, toasts and labels avoid the notch.
+      Laptop.
+- [ ] A region across the Retina panel and a 1x external display comes out at Retina scale with
+      no seam. Laptop plus external monitor.
+- [ ] A downloaded DMG opens on a Mac that has never seen LawyerX without a Gatekeeper warning.
+      Needs a Developer ID. Laptop, or a fresh rental.
 
 ## 8. Questions only Lars can answer
 
-1. Is there a Mac to test on? Apple silicon or Intel, which model, and which macOS version? Does
-   it have a notch and an external display with a different scale?
-2. Which macOS versions must LawyerX support? I suggest macOS 14 Sonoma and later:
+Answered 2026-12-04: there is no Mac. The rest:
+
+1. May LawyerX's source go to a private GitHub repository, and under which account? Who may push
+   to it (sessions here never push without your say), and what monthly spending limit for Actions?
+2. Budget for a rented Mac: one 24-hour Scaleway Mac mini M4 day (about €5.30) in Phase 3, and
+   more days if a fix needs one? You would sit at VNC for the permission prompts.
+3. Can you borrow a MacBook, ideally with a notch, and an external monitor for one afternoon at the
+   end?
+4. Which macOS versions must LawyerX support? I suggest macOS 14 Sonoma and later:
    `SCScreenshotManager` needs 14. Supporting 12.3 and 13 means a slower capture path through
    `SCStream` one-shots.
-3. Apple silicon only, or Intel as well? Intel doubles the test matrix. Apple stopped selling
-   Intel Macs in 2023 and, from memory, has said macOS 26 is the last release for Intel Macs.
-4. Signing and notarization: is there, or will there be, an Apple Developer Program membership
-   ($99 a year) for a Developer ID certificate? Without it, every download shows a Gatekeeper
-   warning and users must right-click > Open or clear the quarantine flag.
-5. The bundle identifier, such as `com.<you>.lawyerx`. It is part of every TCC permission grant,
+5. Apple silicon only, or Intel as well? With no Mac, Intel is checked only on the
+   `macos-15-intel` runner. Apple stopped selling Intel Macs in 2023 and, from memory, has said
+   macOS 26 is the last release for Intel Macs.
+6. Signing and notarization: an Apple Developer Program membership ($99 a year) for a Developer ID
+   certificate? Without it, every download shows a Gatekeeper warning and users must right-click >
+   Open or clear the quarantine flag. Notarization runs on CI, so it needs no Mac.
+7. The bundle identifier, such as `com.<you>.lawyerx`. It is part of every TCC permission grant,
    so changing it later makes every user grant permissions again.
-6. Background remover on macOS: ship ONNX Runtime's dylib (MIT, tens of MB, size unverified), use the user's own
-   copy, or mark it "not available on macOS"?
-7. Menu bar and Dock: should LawyerX show a Dock icon all the time, as ShareX's port does, or
-   only while one of its windows is open?
-8. UI font on macOS: San Francisco is the native choice and what ShareX's Avalonia build gets on a
-   Mac. Its metrics differ from Segoe UI, so some ported layouts may need a few points more room.
-   Is that acceptable, or should the layouts stay pixel-identical to Windows?
-9. Is a GitHub macOS runner acceptable for CI? macOS minutes cost ten times Linux minutes on
-   private repositories.
+8. Background remover on macOS: ship ONNX Runtime's dylib (MIT, tens of MB, size unverified), use
+   the user's own copy, or mark it "not available on macOS"?
+9. Menu bar and Dock: should LawyerX show a Dock icon all the time, as ShareX's port does, or only
+   while one of its windows is open?
+10. UI font on macOS: San Francisco is the native choice and what ShareX's Avalonia build gets on a
+    Mac. Its metrics differ from Segoe UI, so some ported layouts may need a few points more room.
+    Is that acceptable, or should the layouts stay pixel-identical to Windows?
 
 ## Sources
 
@@ -672,6 +869,19 @@ Each item is tested on a Mac and ticked in `docs/handtest-macos.md`.
 - Crate sources in the local cargo registry: `wgpu-hal-30.0.2`, `egui-wgpu-0.38.0`.
 - Apple API names are from memory of Apple's documentation and from the `objc2-*` crates in the
   registry. Each needs checking against the current SDK by whoever writes the code.
+- Prices and CI limits, searched 2026-12-04, mostly third-party pages:
+  [GitHub Docs: Actions runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing),
+  [Macswarm: GitHub Actions macOS runner cost in 2026](https://macswarm.com/blog/github-actions-macos-runner-cost-2026/),
+  [DEV: GitHub Actions pricing 2026](https://dev.to/sengi_runners/github-actions-pricing-changes-2026-price-per-minute-the-self-hosted-runner-fee-and-cheaper-1jo5),
+  [Scaleway Apple silicon pricing](https://www.scaleway.com/en/pricing/apple-silicon/),
+  [Vantage: mac2.metal](https://instances.vantage.sh/aws/ec2/mac2.metal),
+  [Vantage: mac2-m2.metal](https://instances.vantage.sh/aws/ec2/mac2-m2.metal),
+  [Macyou: MacStadium pricing 2026](https://macyou.co/reviews/macstadium),
+  [maplibre/mln-rs issue 1071, paravirtual GPU base-vertex bug](https://github.com/maplibre/mln-rs/issues/1071),
+  [tracel-ai/burn PR 6369, no Metal 3 on runners](https://github.com/tracel-ai/burn/pull/6369),
+  [actions/runner-images issue 8951, Screen Recording grant](https://github.com/actions/runner-images/issues/8951),
+  [actions/runner-images issue 9529](https://github.com/actions/runner-images/issues/9529),
+  [Apple developer forums thread 806451, screen access prompt on CI](https://developer.apple.com/forums/thread/806451).
 
 ## Appendix: the stand-in C compiler
 
