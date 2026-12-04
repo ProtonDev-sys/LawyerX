@@ -284,21 +284,28 @@ fn task_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>, w: &mut Workflow, destination
     });
     p.card("Uploader accounts", |p| {
         if !destinations.is_empty() {
-            p.check_soon("Override default custom uploader", c.b("OverrideCustomUploader"));
-            let mut i = c.doc.num("CustomUploaderIndex").max(0.0) as usize;
+            c.check(p, "Override default custom uploader", "OverrideCustomUploader");
+            let on = c.b("OverrideCustomUploader");
+            let mut i = (c.doc.num("CustomUploaderIndex").max(0.0) as usize).min(destinations.len() - 1);
             let names: Vec<&str> = destinations.iter().map(String::as_str).collect();
             let avail = vec![true; names.len()];
-            p.enabled(false, |p| {
-                p.row("Custom uploader:", Some(NOT_YET), |p| p.combo("task-custom-uploader", &mut i, &names, &avail));
+            p.enabled(on, |p| {
+                if p.row("Custom uploader:", None, |p| p.combo("task-custom-uploader", &mut i, &names, &avail)) == Some(true) {
+                    c.doc.set("CustomUploaderIndex", i as i64);
+                }
             });
         }
     });
     p.card("Screenshots folder", |p| {
-        let v = c.b("OverrideScreenshotsFolder");
-        p.check_soon("Override screenshots folder", v);
+        c.check(p, "Override screenshots folder", "OverrideScreenshotsFolder");
+        let on = c.b("OverrideScreenshotsFolder");
         let mut folder = c.doc.str("ScreenshotsFolder").to_string();
-        p.enabled(false, |p| {
-            if p.text_with_buttons(&mut folder, &[("Browse...", true)]).1 == Some(0) {
+        p.enabled(on, |p| {
+            let (changed, b) = p.text_with_buttons(&mut folder, &[("Browse...", true)]);
+            if changed {
+                c.doc.set("ScreenshotsFolder", folder.clone());
+            }
+            if b == Some(0) {
                 *pick_folder = true;
             }
         });
@@ -625,17 +632,18 @@ fn naming_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     let live = c.own("UseDefaultUploadSettings");
     p.card_enabled(live, "Name patterns", |p| {
         c.text(p, "Capture or clipboard upload:", "UploadSettings.NameFormatPattern");
-        let preview = crate::pipeline::name_from_pattern(c.doc.str("UploadSettings.NameFormatPattern"), chrono::Local::now(), "", "", "png");
+        let preview = crate::pipeline::name_preview(c.doc.str("UploadSettings.NameFormatPattern"), chrono::Local::now(), "", "", "png");
         p.row("Preview:", None, |p| p.label(&preview));
         c.text(p, "Window capture:", "UploadSettings.NameFormatPatternActiveWindow");
-        let preview = crate::pipeline::name_from_pattern(c.doc.str("UploadSettings.NameFormatPatternActiveWindow"), chrono::Local::now(), "LawyerX - Task settings", "LawyerX", "png");
+        let preview = crate::pipeline::name_preview(c.doc.str("UploadSettings.NameFormatPatternActiveWindow"), chrono::Local::now(), "LawyerX - Task settings", "LawyerX", "png");
         p.row("Preview:", None, |p| p.label(&preview));
         c.check(p, "Use name pattern for file uploads", "UploadSettings.FileUploadUseNamePattern");
         c.check(p, "Replace URL-problematic characters with underscores", "UploadSettings.FileUploadReplaceProblematicCharacters");
-        let mut n = 0.0;
-        p.enabled(false, |p| {
-            p.row("Auto increment number:", Some(NOT_YET), |p| p.number(&mut n, 0.0, 2147483647.0, 1.0, 0));
-        });
+        // ApplicationConfig.NameParserAutoIncrementNumber, shared by every task.
+        let mut n = crate::pipeline::AUTO_INCREMENT.load(std::sync::atomic::Ordering::SeqCst) as f64;
+        if p.row("Auto increment number:", None, |p| p.number(&mut n, 0.0, 2147483647.0, 1.0, 0)) == Some(true) {
+            crate::pipeline::AUTO_INCREMENT.store(n as i32, std::sync::atomic::Ordering::SeqCst);
+        }
     });
     p.card_enabled(live, "Time zone", |p| {
         c.check(p, "Use custom time zone", "UploadSettings.UseCustomTimeZone");

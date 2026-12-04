@@ -55,9 +55,103 @@ pub fn name_from_pattern(pattern: &str, now: chrono::DateTime<chrono::Local>, ap
     finish_name(name, ext)
 }
 
+/// ApplicationConfig.NameParserAutoIncrementNumber: the counter `%i` and its forms show, one
+/// more for every name that uses it (shared by every task, saved with the settings).
+pub static AUTO_INCREMENT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+thread_local! {
+    /// Naming for a preview: shows the next number without using it up.
+    static PREVIEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `name_from_pattern` for showing what a pattern makes, without counting `%i` up.
+pub fn name_preview(pattern: &str, now: chrono::DateTime<chrono::Local>, app: &str, title: &str, ext: &str) -> String {
+    PREVIEW.with(|p| p.set(true));
+    let name = name_from_pattern(pattern, now, app, title, ext);
+    PREVIEW.with(|p| p.set(false));
+    name
+}
+
+const ALPHANUMERIC: &str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+const ALPHANUMERIC_INVERSE: &str = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+/// NumberExtensions.ToBase: no digits at all for 0, as ShareX.
+fn to_base(value: i32, radix: u32, digits: &str) -> String {
+    let d: Vec<char> = digits.chars().collect();
+    if radix < 2 || radix as usize > d.len() {
+        return String::new();
+    }
+    let mut q = value.unsigned_abs();
+    let mut out = Vec::new();
+    while q > 0 {
+        out.push(d[(q % radix) as usize]);
+        q /= radix;
+    }
+    out.iter().rev().collect()
+}
+
+fn pad(s: String, n: usize) -> String {
+    format!("{s:0>n$}")
+}
+
+/// NameParser's auto increment tokens (NameParser.cs:155-231), in its order.
+pub fn auto_increment(pattern: &str, n: i32) -> String {
+    let mut s = pattern.to_string();
+    // "%tok{a,b}" occurrences: the whole match and its numbers.
+    let args = |s: &str, tok: &str| -> Vec<(String, Vec<i64>)> {
+        let mut out = Vec::new();
+        let open = format!("{tok}{{");
+        let mut rest = s;
+        while let Some(i) = rest.find(&open) {
+            let after = &rest[i + open.len()..];
+            let Some(j) = after.find('}') else { break };
+            let nums = after[..j].split(',').map(|x| x.trim().parse().unwrap_or(0)).collect();
+            out.push((format!("{open}{}}}", &after[..j]), nums));
+            rest = &after[j..];
+        }
+        out
+    };
+    let one = |v: &[i64]| v.first().copied().unwrap_or(0).max(0) as usize;
+    for (whole, v) in args(&s, "%ib") {
+        s = s.replace(&whole, &pad(to_base(n, v.first().copied().unwrap_or(0) as u32, ALPHANUMERIC_INVERSE), v.get(1).copied().unwrap_or(0).max(0) as usize));
+    }
+    for (whole, v) in args(&s, "%iB") {
+        s = s.replace(&whole, &pad(to_base(n, v.first().copied().unwrap_or(0) as u32, ALPHANUMERIC), v.get(1).copied().unwrap_or(0).max(0) as usize));
+    }
+    type Form<'a> = (&'a str, Box<dyn Fn(usize) -> String + 'a>);
+    let forms: [Form; 7] = [
+        ("%iAa", Box::new(|w| pad(to_base(n, 62, ALPHANUMERIC), w))),
+        ("%iaA", Box::new(|w| pad(to_base(n, 62, ALPHANUMERIC_INVERSE), w))),
+        ("%ia", Box::new(|w| pad(to_base(n, 36, ALPHANUMERIC), w).to_lowercase())),
+        ("%iA", Box::new(|w| pad(to_base(n, 36, ALPHANUMERIC), w).to_uppercase())),
+        ("%ix", Box::new(|w| format!("{n:0w$x}"))),
+        ("%iX", Box::new(|w| format!("{n:0w$X}"))),
+        ("%i", Box::new(|w| format!("{n:0w$}"))),
+    ];
+    for (tok, f) in forms.iter() {
+        for (whole, v) in args(&s, tok) {
+            s = s.replace(&whole, &f(one(&v)));
+        }
+        s = s.replace(tok, &f(0));
+    }
+    s
+}
+
 /// A pattern's tokens filled in and the characters Windows does not allow in names replaced;
 /// empty when it expands to nothing.
 pub(crate) fn expand_pattern(pattern: &str, now: chrono::DateTime<chrono::Local>, app: &str, title: &str) -> String {
+    let counted;
+    let pattern = if pattern.contains("%i") {
+        let n = if PREVIEW.with(|p| p.get()) {
+            AUTO_INCREMENT.load(std::sync::atomic::Ordering::SeqCst).wrapping_add(1)
+        } else {
+            AUTO_INCREMENT.fetch_add(1, std::sync::atomic::Ordering::SeqCst).wrapping_add(1)
+        };
+        counted = auto_increment(pattern, n);
+        counted.as_str()
+    } else {
+        pattern
+    };
     let process = app.rsplit(['\\', '/']).next().unwrap_or(app);
     let process = process.strip_suffix(".exe").or_else(|| process.strip_suffix(".EXE")).unwrap_or(process);
     let random = (now.timestamp_subsec_nanos() ^ std::process::id().wrapping_mul(2_654_435_761)) % 10_000;
@@ -173,6 +267,25 @@ pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
     }
     let (stem, ext) = name.rsplit_once('.').unwrap_or((name, "png"));
     (2..).map(|n| dir.join(format!("{stem} ({n}).{ext}"))).find(|p| !p.exists()).unwrap()
+}
+
+#[cfg(test)]
+mod auto_increment_tests {
+    use super::auto_increment;
+
+    #[test]
+    fn counter_tokens_as_sharex() {
+        assert_eq!(auto_increment("a%i", 7), "a7");
+        assert_eq!(auto_increment("%i{3}", 7), "007");
+        assert_eq!(auto_increment("%ix", 255), "ff");
+        assert_eq!(auto_increment("%iX{4}", 255), "00FF");
+        assert_eq!(auto_increment("%ia", 35), "z");
+        assert_eq!(auto_increment("%iA{2}", 35), "0Z");
+        assert_eq!(auto_increment("%iAa", 61), "z");
+        assert_eq!(auto_increment("%iaA", 61), "Z");
+        assert_eq!(auto_increment("%ib{2,8}", 5), "00000101");
+        assert_eq!(auto_increment("%ia", 0), "", "ToBase writes no digit for 0");
+    }
 }
 
 #[cfg(test)]

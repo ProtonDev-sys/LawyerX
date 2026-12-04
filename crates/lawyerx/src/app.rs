@@ -739,6 +739,7 @@ impl App {
         // waits for one in practice, and they do not hold up startup.
         self.create_tray();
         self.ready = true;
+        self.settings.load_counter();
         // MouseHighlighterManager.ActivateOnStartup.
         if self.mouse_hl_options().auto_activate {
             self.set_mouse_highlighter(Some(true), None);
@@ -1464,7 +1465,7 @@ impl App {
             return;
         }
         let view = self.settings.task().clone();
-        let mut tasks = crate::settings::Tasks::of(&view, self.settings.upload_to.as_deref());
+        let mut tasks = crate::settings::Tasks::of(&view, self.settings.upload_target(&view));
         tasks.open_editor = false;
         tasks.show_card = false;
         self.forced_tasks = Some(tasks);
@@ -2148,9 +2149,13 @@ impl App {
         self.last_capture_rect = Some(capture.rect);
         let (tasks, name, window_capture) = match after {
             Some((_, _, tasks, name, window)) => (tasks, Some(name).filter(|n| !n.is_empty()), window),
-            None => (self.forced_tasks.take().unwrap_or_else(|| crate::settings::Tasks::of(&view, self.settings.upload_to.as_deref())), None, window_capture),
+            None => (self.forced_tasks.take().unwrap_or_else(|| crate::settings::Tasks::of(&view, self.settings.upload_target(&view))), None, window_capture),
         };
         let mut format = self.settings.format_of(&view);
+        // TaskHelpers.GetScreenshotsFolder: a task's own folder takes no sub folder.
+        if view.screenshots_folder.is_some() {
+            format.sub_folder.clear();
+        }
         // ShareX names window captures with their own pattern ("%pn_%ra{10}").
         if window_capture && !view.name_pattern_window.trim().is_empty() {
             format.pattern = view.name_pattern_window.clone();
@@ -2218,14 +2223,14 @@ impl App {
             services.send(Job::Add {
                 seq,
                 capture: capture.clone(),
-                save_dir: tasks.save.then(|| self.settings.save_dir()),
+                save_dir: tasks.save.then(|| view.screenshots_folder.clone().unwrap_or_else(|| self.settings.save_dir())),
                 clipboard_generation: generation,
                 remember: self.settings.app().history,
                 index_text: self.settings.app().index_text,
                 upload: upload.clone(),
                 format: format.clone(),
                 actions: if tasks.save || tasks.save_as { tasks.actions.clone() } else { Vec::new() },
-                save_as: tasks.save_as.then(|| (self.owner_hwnd(), self.settings.save_dir())),
+                save_as: tasks.save_as.then(|| (self.owner_hwnd(), view.screenshots_folder.clone().unwrap_or_else(|| self.settings.save_dir()))),
             });
             if tasks.copy_text {
                 services.send(Job::Recognize { tag: COPY_TEXT_TAG, bitmap: capture.bitmap.clone() });
@@ -2831,6 +2836,7 @@ impl App {
     }
 
     fn settings_changed(&mut self) {
+        self.settings.sync_counter();
         if let Err(e) = self.settings.save() {
             log::error!("could not save settings: {e}");
         }
@@ -4865,6 +4871,18 @@ impl App {
                     self.pending_pick_region = true;
                     let _ = self.proxy.send_event(UserEvent::Wake);
                 }
+                R::PickTaskFolder(row) => {
+                    let current = self.settings.save_dir();
+                    if let Some(dir) = wins::pick_folder(self.owner_hwnd(), "Screenshots folder", Some(&current)) {
+                        let path = dir.to_string_lossy().into_owned();
+                        match row.and_then(|i| self.settings.workflows.get_mut(i)) {
+                            Some(w) => w.task.set("ScreenshotsFolder", path),
+                            None => self.settings.task_mut().set("ScreenshotsFolder", path),
+                        }
+                        self.settings_changed();
+                        self.redraw_dialogs();
+                    }
+                }
                 R::PickFolder(recordings) => {
                     let current = if recordings { self.settings.video_dir() } else { self.settings.save_dir() };
                     let title = if recordings { "Recordings folder" } else { "Screenshots folder" };
@@ -5975,6 +5993,12 @@ impl ApplicationHandler<UserEvent> for App {
     fn exiting(&mut self, _el: &ActiveEventLoop) {
         // An open Image effects window keeps its presets.
         self.fx_exit();
+        // The `%i` counter moved with the names it made.
+        if self.settings.sync_counter() {
+            if let Err(e) = self.settings.save() {
+                log::error!("could not save settings: {e}");
+            }
+        }
         // Tool options changed in an editor that is still open.
         if std::mem::take(&mut self.options_unsaved) {
             if let Err(e) = self.settings.save() {

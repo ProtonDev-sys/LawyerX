@@ -408,7 +408,7 @@ impl Dialogs {
                     match r {
                         crate::taskwin::TaskRequest::Save => self.requests.push(Request::SaveSettings),
                         crate::taskwin::TaskRequest::PickColor(path, current) => self.requests.push(Request::PickColor { target: crate::boxes::ColorTarget::Task(self.taskwin.row), path, current }),
-                        crate::taskwin::TaskRequest::PickScreenshotsFolder => {}
+                        crate::taskwin::TaskRequest::PickScreenshotsFolder => self.requests.push(Request::PickTaskFolder(self.taskwin.row)),
                         crate::taskwin::TaskRequest::SelectRegion => self.requests.push(Request::SelectCustomRegion(self.taskwin.row)),
                         crate::taskwin::TaskRequest::BrowseProgram => self.requests.push(Request::BrowseActionProgram),
                         crate::taskwin::TaskRequest::ScreenRecordingOptions => {

@@ -542,6 +542,21 @@ impl Settings {
         }
     }
 
+    /// The `%i` counter into the application settings (saved with them); true if it moved.
+    pub fn sync_counter(&mut self) -> bool {
+        let n = crate::pipeline::AUTO_INCREMENT.load(std::sync::atomic::Ordering::SeqCst);
+        if self.app_doc().num("NameParserAutoIncrementNumber") as i32 == n {
+            return false;
+        }
+        self.app_mut().set("NameParserAutoIncrementNumber", n as i64);
+        true
+    }
+
+    /// Takes the `%i` counter from the application settings (at start).
+    pub fn load_counter(&self) {
+        crate::pipeline::AUTO_INCREMENT.store(self.app_doc().num("NameParserAutoIncrementNumber") as i32, std::sync::atomic::Ordering::SeqCst);
+    }
+
     pub fn save(&self) -> std::io::Result<()> {
         let path = Self::path();
         if let Some(dir) = path.parent() {
@@ -608,7 +623,13 @@ impl Settings {
     #[cfg(test)]
     /// The steps that follow a capture.
     pub fn tasks_for(&self, workflow: Option<&Workflow>) -> Tasks {
-        Tasks::of(&self.view_for(workflow), self.upload_to.as_deref())
+        let v = self.view_for(workflow);
+        Tasks::of(&v, self.upload_target(&v))
+    }
+
+    /// Where a task uploads: its own custom uploader when it overrides it, else the chosen one.
+    pub fn upload_target(&self, v: &TaskView) -> Option<&str> {
+        v.custom_uploader.and_then(|i| self.destinations.get(i)).map(|d| d.name.as_str()).or(self.upload_to.as_deref())
     }
 
     pub fn beautify_options(&self) -> lx_core::beautify::Beautify {

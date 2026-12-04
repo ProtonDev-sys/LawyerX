@@ -267,6 +267,10 @@ pub const HONOURED: &[&str] = &[
     "CaptureSettings.GIFFPS",
     "CaptureSettings.ScreenRecordShowCursor",
     "CaptureSettings.ScreenRecordMouseHighlighter",
+    "OverrideScreenshotsFolder",
+    "OverrideCustomUploader",
+    "CustomUploaderIndex",
+    "ScreenshotsFolder",
     "ToolsSettings.MouseHighlighterOptions",
     "CaptureSettings.ScreenRecordSystemAudio",
     "CaptureSettings.ScreenRecordShowBar",
@@ -366,6 +370,12 @@ pub struct TaskView {
     pub fps: u32,
     pub gif_fps: u32,
     pub record_cursor: bool,
+    /// OverrideCustomUploader: the custom uploader (by its place in the list) this task uploads
+    /// to instead of the chosen one.
+    pub custom_uploader: Option<usize>,
+    /// OverrideScreenshotsFolder: this task's own folder (variables expanded), instead of the
+    /// screenshots folder and its sub folder.
+    pub screenshots_folder: Option<std::path::PathBuf>,
     /// Highlight the mouse while recording (ScreenRecordMouseHighlighter).
     pub record_highlighter: bool,
     pub system_audio: bool,
@@ -450,6 +460,8 @@ impl TaskView {
             gif_fps: (doc.num("CaptureSettings.GIFFPS") as u32).clamp(1, 60),
             record_cursor: doc.bool("CaptureSettings.ScreenRecordShowCursor"),
             record_highlighter: doc.bool("CaptureSettings.ScreenRecordMouseHighlighter"),
+            custom_uploader: doc.bool("OverrideCustomUploader").then(|| doc.num("CustomUploaderIndex").max(0.0) as usize),
+            screenshots_folder: (doc.bool("OverrideScreenshotsFolder") && !doc.str("ScreenshotsFolder").trim().is_empty()).then(|| std::path::PathBuf::from(crate::pipeline::expand_folder_vars(doc.str("ScreenshotsFolder").trim()))),
             system_audio: doc.bool("CaptureSettings.ScreenRecordSystemAudio"),
             name_pattern: doc.str("UploadSettings.NameFormatPattern").to_string(),
             name_pattern_window: doc.str("UploadSettings.NameFormatPatternActiveWindow").to_string(),
