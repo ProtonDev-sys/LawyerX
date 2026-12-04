@@ -219,7 +219,8 @@ impl Dialogs {
         if serial >= STATS_SERIAL {
             // SW.cs:126-160: the whole history, counted in local time.
             use chrono::TimeZone;
-            let items: Vec<_> = entries.iter().filter_map(|e| chrono::Local.timestamp_millis_opt(e.created_ms).single().map(|t| (t.naive_local(), e, None))).collect();
+            // HistoryStats.cs:132 skips undated items (an imported "0001-01-01").
+            let items: Vec<_> = entries.iter().filter(|e| e.created_ms > 0).filter_map(|e| chrono::Local.timestamp_millis_opt(e.created_ms).single().map(|t| (t.naive_local(), e, None))).collect();
             self.statswin.set(crate::stats::Stats::calculate(&items, chrono::Local::now().naive_local(), crate::stats::first_day_of_week()));
             return true;
         }

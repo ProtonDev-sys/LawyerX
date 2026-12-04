@@ -50,10 +50,13 @@ impl PrintSettings {
     }
 }
 
+/// (x, y, w, h) in hundredths of an inch.
+pub type Area = (f32, f32, f32, f32);
+
 /// Where the image goes on a page of `page` hundredths of an inch (PH.cs:117-160): the area
 /// inside the margin (`None` if nothing is left), whether the image is turned a quarter, and its
 /// rectangle (x, y, w, h) in the same units (one image pixel is a hundredth of an inch).
-pub fn layout(image: (u32, u32), page: (u32, u32), s: &PrintSettings) -> Option<((f32, f32, f32, f32), bool, (f32, f32, f32, f32))> {
+pub fn layout(image: (u32, u32), page: (u32, u32), s: &PrintSettings) -> Option<(Area, bool, Area)> {
     let m = s.margin as f32;
     let area = (m, m, page.0 as f32 - 2.0 * m, page.1 as f32 - 2.0 * m);
     if area.2 <= 0.0 || area.3 <= 0.0 {

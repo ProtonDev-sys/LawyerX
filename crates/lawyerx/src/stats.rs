@@ -98,7 +98,7 @@ const VIDEO_EXTS: [&str; 20] = ["mp4", "webm", "mkv", "avi", "vob", "ogv", "ogg"
 /// what it was.
 pub fn kind_of(e: &Entry) -> Kind {
     let Some(path) = e.path.as_deref() else {
-        return if e.kind == MediaKind::Image { Kind::Image } else { Kind::Recording };
+        return if e.kind == MediaKind::Image { Kind::Image } else { Kind::Other };
     };
     let ext = ext_of(path).to_ascii_lowercase();
     if VIDEO_EXTS.contains(&ext.as_str()) || ext == "gif" {
@@ -207,6 +207,10 @@ impl Stats {
     }
 
     pub fn count_days(&self, from: NaiveDate, to: NaiveDate, f: impl Fn(&Tally) -> bool) -> i64 {
+        // A history that starts after today (a clock that was ahead) has no such days.
+        if from > to {
+            return 0;
+        }
         self.daily.range(from..=to).filter(|(_, t)| f(t)).count() as i64
     }
 
@@ -251,7 +255,7 @@ pub fn number(v: i64) -> String {
     let s = v.abs().to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -399,6 +403,7 @@ mod tests {
         assert_eq!(s.peak_hour(Filter::Recordings), Some(9));
         assert_eq!(range(&s, PAST_YEAR), Some((NaiveDate::from_ymd_opt(2026, 11, 17).unwrap(), s.today)));
         assert_eq!(range(&s, 2025), Some((NaiveDate::from_ymd_opt(2026, 11, 17).unwrap(), NaiveDate::from_ymd_opt(2025, 12, 31).unwrap())));
+        assert_eq!(s.count_days(NaiveDate::from_ymd_opt(2026, 12, 9).unwrap(), s.today, |_| true), 0, "from after to");
     }
 
     #[test]

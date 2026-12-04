@@ -643,7 +643,7 @@ impl StatsWin {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::needless_range_loop)]
     fn hour_chart(&self, ui: &egui::Ui, p: &egui::Painter, r: Rect, s: &Stats, pal: &Palette, sx: &Sx, muted: Color32, hover: Option<Pos2>) {
         const PLOT_TOP: f32 = 8.0;
         const AXIS_H: f32 = 20.0;

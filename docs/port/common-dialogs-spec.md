@@ -89,6 +89,14 @@ Used for (ShareX file:line -> LawyerX):
 | `ShareX/TaskHelpers.cs:719` ConfirmFileDelete | "Do you really want to delete this file?", caption "ShareX - File delete confirmation", Yes No, check "Don't remind me again" (clears `ShowFileDeleteConfirmation`) | after capture/upload "Delete file" action (`boxwins.rs delete_file_asking`) |
 | `ShareX/TaskHelpers.cs:2299` PinToScreenFromClipboard | "Clipboard does not contain an image.", "ShareX - Pin to screen", OK, Information | Pin from clipboard |
 | `ShareX.HelpersLib/Helpers/FileHelpers.cs:676` RenameFile | "Rename file error:" + error, "ShareX - Error", OK, Error | History / Image history rename |
+| `ShareX/ScreenRecordManager.cs:215, 401` | the error, "ShareX", OK, Error | a recording that fails |
+| `ShareX/CaptureHelpers/CaptureCustomWindow.cs:47` | "Unable to find a window with specified window title.", "ShareX", OK, Information | Capture > custom window |
+| `ShareX.HelpersLib/Printer/PrintHelper.cs:122` | "Printer "{0}" does not exist. ...", "Invalid printer name", OK, Information | printing with a missing override printer |
+| `ShareX/Presentation/DisplayDiagnostics/DisplayDiagnosticsWindow.axaml.cs:128` | the error, "ShareX - Display diagnostics", OK, Error | saving the diagnostics report fails |
+
+Not used where LawyerX has no such place yet: hotkey registration failures at startup (`HotkeyManager.cs:197-209`;
+LawyerX shows failed hotkeys in its windows instead), ShareX's settings backup import / export, uploads, FFmpeg,
+Steam and the tools not ported. The installer's messages (`main.rs`, before any window exists) stay native.
 
 ## 2. InputBox (`IBW`)
 

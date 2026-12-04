@@ -142,7 +142,7 @@ pub fn build(info: &Info, extra: &Extra) -> Report {
 
     let mut r = String::new();
     r.push_str("LawyerX display diagnostics\n");
-    r.push_str(&"=".repeat(26));
+    r.push_str(&"=".repeat("LawyerX display diagnostics".len()));
     r.push('\n');
     line(&mut r, "Generated", &extra.generated);
     r.push('\n');
@@ -639,7 +639,7 @@ pub(crate) mod tests {
         let (info, extra) = sample();
         let r = build(&info, &extra);
         let t = r.text.replace("\r\n", "\n");
-        assert!(t.starts_with("LawyerX display diagnostics\n==========================\n  Generated:                    2026-12-04"), "{t}");
+        assert!(t.starts_with("LawyerX display diagnostics\n===========================\n  Generated:                    2026-12-04"), "{t}");
         let findings = t.find("Findings\n").unwrap();
         assert!(findings < t.find("LawyerX\n  Version").unwrap(), "findings come first");
         assert!(t.contains("  - Monitors use different scaling (100%, 150%). Most region capture offset reports come from mixed scaling."));

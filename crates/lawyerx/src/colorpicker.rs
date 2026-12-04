@@ -714,7 +714,7 @@ impl ColorPicker {
         let resp = ui.interact(r, Id::NULL.with("cp-picker"), if modal { Sense::hover() } else { Sense::click_and_drag() });
         let (pointer, pressed) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_pressed().then(|| i.pointer.press_origin()).flatten()));
         // Only a left press inside the box or the slider starts picking (ACP.cs:88-97).
-        if self.drag.is_none() && resp.hovered() {
+        if self.drag.is_none() && resp.hovered() && !modal {
             if let Some(at) = pressed.filter(|a| bx.contains(*a) || sl.contains(*a)) {
                 self.drag = Some(sl.contains(at));
             }

@@ -112,6 +112,10 @@ impl App {
         match painter.read_offscreen(&surface) {
             Ok(bitmap) => {
                 let rect = lx_core::Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
+                // With the default task settings, whatever capture was under way (TaskHelpers.cs:962-966).
+                self.active_workflow = None;
+                self.after_override = None;
+                self.forced_tasks = None;
                 self.deliver(Capture { bitmap: Arc::new(bitmap), rect, app: "LawyerX".into(), title: "LawyerX - Stats".into() }, Instant::now());
             }
             Err(e) => log::warn!("could not read the stats picture: {e}"),
@@ -329,16 +333,13 @@ impl App {
     }
 
     fn box_answered(&mut self, then: Then, answer: Answer) {
-        match (then, answer) {
-            (Then::DeleteFile(f), Answer::Button(crate::msgbox::Answer::Yes, dont_remind)) => {
-                // TaskHelpers.cs:719-735: "Don't remind me again" turns the question off.
-                if dont_remind {
-                    self.settings.app_mut().set("ShowFileDeleteConfirmation", false);
-                    self.settings_changed();
-                }
-                recycle(f);
+        if let (Then::DeleteFile(f), Answer::Button(crate::msgbox::Answer::Yes, dont_remind)) = (then, answer) {
+            // TaskHelpers.cs:719-735: "Don't remind me again" turns the question off.
+            if dont_remind {
+                self.settings.app_mut().set("ShowFileDeleteConfirmation", false);
+                self.settings_changed();
             }
-            _ => {}
+            recycle(f);
         }
     }
 

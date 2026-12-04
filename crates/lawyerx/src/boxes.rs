@@ -4,7 +4,7 @@
 //! answer goes back with what the asker wanted done with it (`Then`).
 //!
 //! ShareX shows these modally and waits; LawyerX's event loop cannot wait, so the follow-up is
-//! data instead of code after the call. Spec: docs/port/common-dialogs-spec.md section 0.4.
+//! data instead of code after the call. Spec: docs/port/common-dialogs-spec.md sections 0.2-0.3.
 
 use crate::colorpicker::{ColorPicker, PickerOut, Rgba};
 use crate::editor::Gpu;
@@ -39,6 +39,8 @@ impl Ask {
     }
 }
 
+// One per window, a handful at a time: boxing the large ones would gain nothing.
+#[allow(clippy::large_enum_variant)]
 pub enum Kind {
     Message(MsgBox),
     Input(InputBox),

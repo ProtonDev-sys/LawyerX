@@ -647,6 +647,8 @@ impl App {
         self.ready = true;
         self.pending_warm = true;
         let _ = self.proxy.send_event(UserEvent::Wake);
+        // The icon pack before the first window is drawn.
+        self.sync_icon_pack();
         if !self.settings.welcomed {
             // First run: show the main window once, with its list of hotkeys.
             self.settings.welcomed = true;
