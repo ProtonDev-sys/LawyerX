@@ -99,7 +99,10 @@ mod tests {
             let _ = GlobalUnlock(h);
             ReleaseStgMedium(&mut medium);
             assert_eq!(names.len(), 1);
-            assert!(names[0].eq_ignore_ascii_case(&path.to_string_lossy()), "{names:?}");
+            // The same file, whichever form of its path each side uses (a CI runner's temp
+            // folder is an 8.3 short path; the shell hands back the long one).
+            let same = |p: &Path| std::fs::canonicalize(p).ok();
+            assert_eq!(same(Path::new(&names[0])), same(&path), "{names:?}");
         }
         let _ = data.cast::<IDataObject>();
         let _ = std::fs::remove_file(&path);

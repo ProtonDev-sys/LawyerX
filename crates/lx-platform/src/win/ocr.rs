@@ -1268,7 +1268,9 @@ mod tests {
         // (bands start at 0, 310, 620, 930; the first overlap is 310-510).
         items.push(Item { x: 40, y: 340, px: 96, text: "Quarterly" });
         let (bmp, _) = render(2560, 1440, &items);
-        assert_eq!(parallel_bands(2560, 1440, 1), 4);
+        // Four bands where there are four cores to read them on (fewer on a small CI runner).
+        let cores = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(4);
+        assert_eq!(parallel_bands(2560, 1440, 1), cores.clamp(1, 4));
         let engine = create_engine(Some(&lang)).unwrap();
         let max = OcrEngine::MaxImageDimension().unwrap();
         let words = |r: &OcrResult| r.lines.iter().flat_map(|l| l.words.iter().map(|w| w.text.clone())).collect::<Vec<_>>();
