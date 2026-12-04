@@ -300,6 +300,7 @@ pub const HONOURED: &[&str] = &[
     "ToolsSettings.ImageEditorOptions.AutoExpandCanvas",
     "ToolsSettings.ImageEditorOptions.QuickCrop",
     "ToolsSettings.ImageEditorOptions.CompactToolbar",
+    "ToolsSettings.ImageEditorOptions.ToolbarItems",
     "ToolsSettings.ImageEditorOptions.CanvasFillColorHex",
     "CaptureSettings.CaptureClientArea",
     "CaptureSettings.CaptureAutoHideTaskbar",

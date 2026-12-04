@@ -95,6 +95,7 @@ mod stats;
 mod statswin;
 mod tasksettings;
 mod taskwin;
+mod tbcustom;
 mod sharex;
 mod startscreen;
 mod sx;

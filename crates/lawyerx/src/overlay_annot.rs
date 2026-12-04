@@ -13,6 +13,8 @@ use lx_core::annotate::{self, Document, Pt, Shape};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Item {
     RegionRectangle,
+    RegionEllipse,
+    RegionFreehand,
     Select,
     Rectangle,
     Ellipse,
@@ -38,34 +40,33 @@ struct Info {
     item: Item,
     name: &'static str,
     icon: &'static str,
-    keys: &'static [egui::Key],
-    key_names: &'static str,
-    group: bool,
     tool: Option<Tool>,
 }
 
 use egui::Key as K;
 const ITEMS: &[Info] = &[
-    Info { item: Item::RegionRectangle, name: "Rectangle region", icon: "image-editor.region", keys: &[K::Tab], key_names: "Tab", group: false, tool: None },
-    Info { item: Item::Select, name: "Select", icon: "image-editor.select", keys: &[K::V], key_names: "V", group: true, tool: Some(Tool::Select) },
-    Info { item: Item::Rectangle, name: "Rectangle", icon: "image-editor.rectangle", keys: &[K::R], key_names: "R", group: false, tool: Some(Tool::Rect) },
-    Info { item: Item::Ellipse, name: "Ellipse", icon: "image-editor.ellipse", keys: &[K::E], key_names: "E", group: false, tool: Some(Tool::Ellipse) },
-    Info { item: Item::Line, name: "Line", icon: "image-editor.line", keys: &[K::L], key_names: "L", group: false, tool: Some(Tool::Line) },
-    Info { item: Item::Arrow, name: "Arrow", icon: "image-editor.arrow", keys: &[K::A], key_names: "A", group: false, tool: Some(Tool::Arrow) },
-    Info { item: Item::Freehand, name: "Freehand", icon: "image-editor.freehand", keys: &[K::F], key_names: "F", group: false, tool: Some(Tool::Pen) },
-    Info { item: Item::Text, name: "Text", icon: "image-editor.text", keys: &[K::T], key_names: "T", group: false, tool: None },
-    Info { item: Item::SpeechBalloon, name: "Speech Balloon", icon: "image-editor.speech-balloon", keys: &[K::O], key_names: "O", group: false, tool: None },
-    Info { item: Item::Step, name: "Step", icon: "image-editor.step", keys: &[K::N], key_names: "N", group: false, tool: Some(Tool::Step) },
-    Info { item: Item::Image, name: "Image", icon: "image-editor.image", keys: &[K::I], key_names: "I", group: false, tool: None },
-    Info { item: Item::Clone, name: "Clone", icon: "image-editor.clone", keys: &[K::D], key_names: "D", group: false, tool: None },
-    Info { item: Item::Emoji, name: "Emoji", icon: "image-editor.emoji", keys: &[K::J], key_names: "J", group: false, tool: None },
-    Info { item: Item::Cursor, name: "Cursor", icon: "image-editor.cursor", keys: &[K::K], key_names: "K", group: false, tool: None },
-    Info { item: Item::Highlight, name: "Highlight", icon: "image-editor.highlight", keys: &[K::H], key_names: "H", group: false, tool: None },
-    Info { item: Item::SmartEraser, name: "Smart Eraser", icon: "image-editor.smart-eraser", keys: &[K::W], key_names: "W", group: false, tool: None },
-    Info { item: Item::Blur, name: "Blur", icon: "image-editor.blur", keys: &[K::B], key_names: "B", group: false, tool: None },
-    Info { item: Item::Pixelate, name: "Pixelate", icon: "image-editor.pixelate", keys: &[K::P], key_names: "P", group: false, tool: None },
-    Info { item: Item::Magnify, name: "Magnify", icon: "image-editor.magnify", keys: &[K::M], key_names: "M", group: false, tool: None },
-    Info { item: Item::Spotlight, name: "Spotlight", icon: "image-editor.spotlight", keys: &[K::S], key_names: "S", group: false, tool: None },
+    Info { item: Item::RegionRectangle, name: "Rectangle region", icon: "image-editor.region", tool: None },
+    Info { item: Item::RegionEllipse, name: "Ellipse region", icon: "image-editor.region-ellipse", tool: None },
+    Info { item: Item::RegionFreehand, name: "Freehand region", icon: "image-editor.region-freehand", tool: None },
+    Info { item: Item::Select, name: "Select", icon: "image-editor.select", tool: Some(Tool::Select) },
+    Info { item: Item::Rectangle, name: "Rectangle", icon: "image-editor.rectangle", tool: Some(Tool::Rect) },
+    Info { item: Item::Ellipse, name: "Ellipse", icon: "image-editor.ellipse", tool: Some(Tool::Ellipse) },
+    Info { item: Item::Line, name: "Line", icon: "image-editor.line", tool: Some(Tool::Line) },
+    Info { item: Item::Arrow, name: "Arrow", icon: "image-editor.arrow", tool: Some(Tool::Arrow) },
+    Info { item: Item::Freehand, name: "Freehand", icon: "image-editor.freehand", tool: Some(Tool::Pen) },
+    Info { item: Item::Text, name: "Text", icon: "image-editor.text", tool: None },
+    Info { item: Item::SpeechBalloon, name: "Speech Balloon", icon: "image-editor.speech-balloon", tool: None },
+    Info { item: Item::Step, name: "Step", icon: "image-editor.step", tool: Some(Tool::Step) },
+    Info { item: Item::Image, name: "Image", icon: "image-editor.image", tool: None },
+    Info { item: Item::Clone, name: "Clone", icon: "image-editor.clone", tool: None },
+    Info { item: Item::Emoji, name: "Emoji", icon: "image-editor.emoji", tool: None },
+    Info { item: Item::Cursor, name: "Cursor", icon: "image-editor.cursor", tool: None },
+    Info { item: Item::Highlight, name: "Highlight", icon: "image-editor.highlight", tool: None },
+    Info { item: Item::SmartEraser, name: "Smart Eraser", icon: "image-editor.smart-eraser", tool: None },
+    Info { item: Item::Blur, name: "Blur", icon: "image-editor.blur", tool: None },
+    Info { item: Item::Pixelate, name: "Pixelate", icon: "image-editor.pixelate", tool: None },
+    Info { item: Item::Magnify, name: "Magnify", icon: "image-editor.magnify", tool: None },
+    Info { item: Item::Spotlight, name: "Spotlight", icon: "image-editor.spotlight", tool: None },
 ];
 
 /// The toolbar's measures: button, gap, padding, icon, corner radius. Compact is ShareX 21's
@@ -90,11 +91,26 @@ fn bar_metrics(compact: bool, custom: Option<i32>) -> Bar {
     }
 }
 
-/// The toolbar's size in points: handle, items, the one group separator.
-fn bar_size(m: Bar) -> Vec2 {
-    let n = ITEMS.len() as f32;
-    let seps = ITEMS.iter().filter(|i| i.group).count() as f32;
-    vec2(m.pad + 14.0 + m.gap + n * m.btn + (n - 1.0) * m.gap + seps * (1.0 + m.gap) + m.pad + 2.0, m.btn + 2.0 * m.pad + 2.0)
+/// The item of a Customize toolbar id.
+fn info_of(id: &str) -> Option<&'static Info> {
+    ITEMS.iter().find(|i| format!("{:?}", i.item) == id || (i.item == Item::Freehand && id == "Freehand") || (i.item == Item::SpeechBalloon && id == "SpeechBalloon"))
+}
+
+/// The buttons in Customize toolbar's order: the item, a group split before it (extra width,
+/// line) and its shortcuts.
+/// An item, the group split before it (extra width, line) and its shortcuts.
+type Shown = (&'static Info, Option<(f32, bool)>, String);
+
+fn shown(items: &[crate::tbcustom::Item]) -> Vec<Shown> {
+    items.iter().filter(|t| t.visible).filter_map(|t| info_of(t.def.id).map(|i| (i, t.begin_group.then_some((t.spacer as f32, t.line)), t.hotkey_text()))).collect()
+}
+
+/// The toolbar's size in points: handle, items, the group separators.
+fn bar_size(m: Bar, items: &[crate::tbcustom::Item]) -> Vec2 {
+    let shown = shown(items);
+    let n = shown.len() as f32;
+    let seps: f32 = shown.iter().filter_map(|s| s.1).map(|(extra, _)| 1.0 + m.gap + extra).sum();
+    vec2(m.pad + 14.0 + m.gap + n * m.btn + (n - 1.0).max(0.0) * m.gap + seps + m.pad + 2.0, m.btn + 2.0 * m.pad + 2.0)
 }
 
 /// A shape being drawn or moved.
@@ -368,15 +384,12 @@ pub(super) fn toolbar(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo,
     // Keys: Ctrl+H hides the toolbar; the tool hotkeys switch tools; Tab the region tool.
     let (hide, key_tool, any_key) = ui.input(|i| {
         let mut tool: Option<Option<Tool>> = None;
-        if !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.shift {
-            for it in ITEMS {
-                if it.keys.iter().any(|k| i.key_pressed(*k)) {
-                    if it.item == Item::RegionRectangle {
-                        tool = Some(None);
-                    } else if let Some(t) = it.tool {
-                        tool = Some(Some(t));
-                    }
-                }
+        // Customize toolbar's shortcuts; hidden items keep theirs.
+        if let Some(it) = crate::tbcustom::pressed(&s.opts.toolbar, i).and_then(|t| info_of(t.def.id)) {
+            if it.item == Item::RegionRectangle {
+                tool = Some(None);
+            } else if let Some(t) = it.tool {
+                tool = Some(Some(t));
             }
         }
         let any = i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, key, .. } if !matches!(key, K::Escape)));
@@ -412,7 +425,7 @@ pub(super) fn toolbar(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo,
     }
     let full = ui.max_rect();
     let m = bar_metrics(s.opts.compact_toolbar, s.opts.toolbar_button);
-    let size = bar_size(m);
+    let size = bar_size(m, &s.opts.toolbar);
     let top_centre = pos2((anchor.x - origin.x) as f32 / ppp, (anchor.y - origin.y) as f32 / ppp);
     let left = (top_centre.x - size.x / 2.0).clamp(full.min.x, (full.max.x - size.x).max(full.min.x));
     let top = top_centre.y.clamp(full.min.y, (full.max.y - size.y).max(full.min.y));
@@ -464,10 +477,12 @@ pub(super) fn toolbar(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo,
     }
     x += 14.0 + m.gap;
     let mut chosen: Option<Option<Tool>> = None;
-    for (n, it) in ITEMS.iter().enumerate() {
-        if it.group {
-            painter.vline(x, (bar.min.y + m.pad + 1.0)..=(bar.max.y - m.pad - 1.0), Stroke::new(1.0, sx.separator));
-            x += 1.0 + m.gap;
+    for (n, (it, group, keys)) in shown(&s.opts.toolbar).into_iter().enumerate() {
+        if let Some((extra, line)) = group {
+            if line {
+                painter.vline(x + extra / 2.0, (bar.min.y + m.pad + 1.0)..=(bar.max.y - m.pad - 1.0), Stroke::new(1.0, sx.separator));
+            }
+            x += 1.0 + m.gap + extra;
         }
         let r = ERect::from_min_size(pos2(x, y), vec2(m.btn, m.btn));
         x += m.btn + m.gap;
@@ -479,7 +494,7 @@ pub(super) fn toolbar(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo,
         let resp = crate::editor::tool_button(ui, &sx, r, ui.scope_id().with(("rc-bar", n)), active, live);
         let ink = if active { sx.on_accent } else if live { sx.text } else { sx.text.gamma_multiply(0.4) };
         crate::icons::modern(&painter, it.icon, r, m.icon, ink);
-        let tip = if !live { format!("{}\nNot in LawyerX yet", it.name) } else { format!("{} ({})", it.name, it.key_names) };
+        let tip = if !live { format!("{}\nNot in LawyerX yet", it.name) } else if keys.is_empty() { it.name.to_string() } else { format!("{} ({keys})", it.name) };
         let clicked = resp.clicked();
         resp.on_hover_text(tip);
         if clicked {
@@ -584,10 +599,10 @@ mod tests {
 
     #[test]
     fn the_toolbar_is_sharex_size_and_its_icons_exist() {
-        let s = bar_size(bar_metrics(false, None));
+        let s = bar_size(bar_metrics(false, None), &crate::tbcustom::items(None, &crate::tbcustom::region()));
         assert_eq!((s.x, s.y), (909.0, 50.0), "region capture spec 5.3: 909 x 50");
         // Compact: 28 px buttons, 2 px padding; a custom size scales the bar to it.
-        assert_eq!(bar_size(bar_metrics(true, None)).y, 28.0 + 4.0 + 2.0);
+        assert_eq!(bar_size(bar_metrics(true, None), &[]).y, 28.0 + 4.0 + 2.0);
         assert_eq!(bar_metrics(false, Some(20)).btn, 20.0);
         assert_eq!(bar_metrics(true, Some(200)).btn, 96.0, "at most 96");
         for it in ITEMS {

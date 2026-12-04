@@ -413,6 +413,8 @@ pub struct Editor {
     chrome: chrome::Chrome,
     /// Each tool's remembered style (ImageEditorOptions).
     styles: options::ToolStyles,
+    /// The toolbar's items as Customize toolbar left them (ImageEditorOptions.ToolbarItems).
+    pub(crate) toolbar: Vec<crate::tbcustom::Item>,
     /// The hotkey row (by name) whose ImageEditorOptions these are (None: the defaults).
     pub options_row: Option<String>,
     /// The edit state when the image was opened or last saved (IsDirty is false there), and
@@ -1042,6 +1044,7 @@ impl Editor {
             beautify: lx_core::beautify::Beautify::default(),
             chrome: chrome::Chrome::default(),
             styles: options::ToolStyles::default(),
+            toolbar: crate::tbcustom::items(None, &crate::tbcustom::EDITOR),
             options_row: None,
         }
     }
@@ -1794,6 +1797,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
     /// Takes the tools' styles from the task's ImageEditorOptions, and opens on the last tool.
     pub fn load_options(&mut self, v: &serde_json::Value) {
         self.styles = options::ToolStyles::load(v);
+        self.toolbar = crate::tbcustom::items(v.get("ToolbarItems"), &crate::tbcustom::EDITOR);
         self.tool = self.styles.last_tool;
         self.style = self.styles.style_for(self.tool);
         // ZoomToFitOnOpen: else the image opens at 100%.

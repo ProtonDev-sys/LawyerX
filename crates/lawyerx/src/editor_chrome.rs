@@ -44,16 +44,19 @@ pub(super) struct ItemInfo {
     pub item: Item,
     pub name: &'static str,
     pub icon: &'static str,
-    /// ShareX's default hotkeys; digits stand for the number pad keys (egui cannot tell them apart).
+    /// ShareX's default hotkeys; digits stand for the number pad keys (egui cannot tell them
+    /// apart). The ones in use are Customize toolbar's (`tbcustom`).
+    #[cfg(test)]
     pub keys: &'static [Key],
-    pub key_names: &'static str,
-    /// A group separator comes before it.
-    pub group: bool,
     pub tool: Option<Tool>,
 }
 
+#[allow(unused_variables)]
 const fn info(item: Item, name: &'static str, icon: &'static str, keys: &'static [Key], key_names: &'static str, group: bool, tool: Option<Tool>) -> ItemInfo {
-    ItemInfo { item, name, icon, keys, key_names, group, tool }
+    #[cfg(test)]
+    return ItemInfo { item, name, icon, keys, tool };
+    #[cfg(not(test))]
+    ItemInfo { item, name, icon, tool }
 }
 
 pub(super) const ITEMS: &[ItemInfo] = &[
@@ -84,6 +87,47 @@ pub(super) const ITEMS: &[ItemInfo] = &[
     info(Item::ImageEffects, "Image Effects", "sparkles", &[], "", false, None),
     info(Item::Redact, "Redact (LawyerX: a solid cover)", "image-editor.smart-eraser", &[], "", true, Some(Tool::Redact)),
 ];
+
+/// The item of a Customize toolbar id.
+pub(super) fn item_of(id: &str) -> Option<&'static ItemInfo> {
+    let item = match id {
+        "File" => Item::File,
+        "Select" => Item::Select,
+        "Rectangle" => Item::Rectangle,
+        "Ellipse" => Item::Ellipse,
+        "Line" => Item::Line,
+        "Arrow" => Item::Arrow,
+        "Freehand" => Item::Freehand,
+        "Text" => Item::Text,
+        "SpeechBalloon" => Item::SpeechBalloon,
+        "Step" => Item::Step,
+        "Image" => Item::Image,
+        "Clone" => Item::Clone,
+        "Emoji" => Item::Emoji,
+        "Cursor" => Item::Cursor,
+        "Highlight" => Item::Highlight,
+        "SmartEraser" => Item::SmartEraser,
+        "Blur" => Item::Blur,
+        "Pixelate" => Item::Pixelate,
+        "Magnify" => Item::Magnify,
+        "Spotlight" => Item::Spotlight,
+        "Crop" => Item::Crop,
+        "CutOut" => Item::CutOut,
+        "CanvasSize" => Item::CanvasSize,
+        "Background" => Item::Background,
+        "ImageEffects" => Item::ImageEffects,
+        _ => return None,
+    };
+    ITEMS.iter().find(|i| i.item == item)
+}
+
+/// One button of the toolbar as it is laid out: the item, a group separator before it (its
+/// extra width and whether it has a line), and its shortcuts for the tooltip.
+pub(super) struct Shown {
+    pub info: &'static ItemInfo,
+    pub group: Option<(f32, bool)>,
+    pub keys: String,
+}
 
 /// Items that work in LawyerX (the rest are greyed: "Not in LawyerX yet").
 fn live(i: &ItemInfo) -> bool {
@@ -325,6 +369,21 @@ impl Editor {
         self.chrome.toast = Some((text.into(), icon, self.chrome.now));
     }
 
+    /// The toolbar's buttons in Customize toolbar's order (hidden ones left out), then
+    /// LawyerX's Redact after its own separator.
+    pub(super) fn shown_items(&self) -> Vec<Shown> {
+        let mut v: Vec<Shown> = self
+            .toolbar
+            .iter()
+            .filter(|t| t.visible)
+            .filter_map(|t| item_of(t.def.id).map(|info| Shown { info, group: t.begin_group.then_some((t.spacer as f32, t.line)), keys: t.hotkey_text() }))
+            .collect();
+        if let Some(info) = ITEMS.iter().find(|i| i.item == Item::Redact) {
+            v.push(Shown { info, group: Some((0.0, true)), keys: String::new() });
+        }
+        v
+    }
+
     fn top_toolbar(&mut self, ui: &mut egui::Ui, full: ERect, sx: &Sx) {
         // CompactToolbar (ShareX 21's density): 28 px buttons, 1 px apart, the tool options in
         // the same row when they fit.
@@ -332,14 +391,14 @@ impl Editor {
         let (btn, pad, gap): (f32, f32, f32) = if compact { (28.0, 2.0, 1.0) } else { (40.0, 4.0, 4.0) };
         let file_w = if compact { 40.0 } else { 54.0 };
         let icon = if compact { 16.0 } else { 20.0 };
+        let shown = self.shown_items();
+        let sep_w = |g: Option<(f32, bool)>| g.map_or(0.0, |(extra, _)| 1.0 + gap + extra);
         // Widths: drag handle, then the items (File is wider), group separators.
         let mut w = pad + 14.0 + gap;
-        for (n, i) in ITEMS.iter().enumerate() {
-            if i.group {
-                w += 1.0 + gap;
-            }
-            w += if i.item == Item::File { file_w } else { btn };
-            if n + 1 < ITEMS.len() {
+        for (n, s) in shown.iter().enumerate() {
+            w += sep_w(s.group);
+            w += if s.info.item == Item::File { file_w } else { btn };
+            if n + 1 < shown.len() {
                 w += gap;
             }
         }
@@ -416,12 +475,14 @@ impl Editor {
         let mut effects_anchor = None;
         let mut file_button: Option<ERect> = None;
         let mut effects_button: Option<ERect> = None;
-        for (n, i) in ITEMS.iter().enumerate() {
-            if i.group {
-                if x >= items_from {
-                    clip.vline(x, (bar.min.y + pad)..=(bar.max.y - pad), Stroke::new(1.0, sx.separator));
+        for (n, sh) in shown.iter().enumerate() {
+            let i = sh.info;
+            if let Some((extra, line)) = sh.group {
+                let lx = x + extra / 2.0;
+                if line && lx >= items_from {
+                    clip.vline(lx, (bar.min.y + pad)..=(bar.max.y - pad), Stroke::new(1.0, sx.separator));
                 }
-                x += 1.0 + gap;
+                x += 1.0 + gap + extra;
             }
             let bw = if i.item == Item::File { file_w } else { btn };
             let r = ERect::from_min_size(pos2(x, y), vec2(bw, btn));
@@ -444,10 +505,10 @@ impl Editor {
                 }
                 let tip = if !enabled {
                     format!("{}\n{NOT_YET}", i.name)
-                } else if i.key_names.is_empty() {
+                } else if sh.keys.is_empty() {
                     if i.item == Item::ImageEffects { format!("{}\nFavorite image effects (Right click)", i.name) } else { i.name.to_string() }
                 } else {
-                    format!("{} ({})", i.name, i.key_names)
+                    format!("{} ({})", i.name, sh.keys)
                 };
                 let clicked = resp.clicked();
                 let right = resp.secondary_clicked();
@@ -2022,10 +2083,12 @@ impl Editor {
         let mut esc_used = self.chrome.esc_used;
         let focused_widget = ui.ctx().memory(|m| m.focused().is_some());
         let (undo, redo, delete, delete_all, nudge, width_step, escape, enter) = ui.input(|i| {
-            let (cmd, shift, alt) = (i.modifiers.command, i.modifiers.shift, i.modifiers.alt);
-            if !cmd && !shift && !alt {
-                for t in ITEMS {
-                    if live(t) && t.keys.iter().any(|k| i.key_pressed(*k)) {
+            let (cmd, shift) = (i.modifiers.command, i.modifiers.shift);
+            // Customize toolbar's shortcuts; hidden items keep theirs.
+            let hit = crate::tbcustom::pressed(&self.toolbar, i).and_then(|it| item_of(it.def.id));
+            if let Some(t) = hit.filter(|t| live(t)) {
+                {
+                    {
                         if t.item == Item::Image {
                             requests.push(Request::PickImage);
                         } else if t.item == Item::Emoji {

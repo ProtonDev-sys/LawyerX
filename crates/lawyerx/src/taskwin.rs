@@ -53,7 +53,12 @@ pub struct TaskWin {
     pub filters: FilterUi,
     /// The Notification buttons editor.
     pub notif: crate::notifbtns::NotifUi,
+    /// "Customize toolbar..." for the image editor or region capture.
+    pub toolbar: Option<crate::tbcustom::Dialog>,
 }
+
+/// Set by a "Customize toolbar..." button: 1 the image editor's, 2 region capture's.
+static CUSTOMIZE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 fn nav(row: bool) -> Vec<NavItem> {
     let mut v = Vec::new();
@@ -83,7 +88,7 @@ pub fn title(s: &Settings, row: Option<usize>) -> String {
 
 impl TaskWin {
     pub fn new(row: Option<usize>) -> Self {
-        Self { ui: SettingsUi::new(if row.is_some() { "task" } else { "general-notifications" }), row, requests: Vec::new(), actions: Default::default(), watch: Default::default(), filters: Default::default(), notif: Default::default() }
+        Self { ui: SettingsUi::new(if row.is_some() { "task" } else { "general-notifications" }), row, requests: Vec::new(), actions: Default::default(), watch: Default::default(), filters: Default::default(), notif: Default::default(), toolbar: None }
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, s: &mut Settings, dark: bool) {
@@ -154,6 +159,25 @@ impl TaskWin {
         });
         if notif_buttons {
             self.notif.open(&doc);
+        }
+        match CUSTOMIZE.swap(0, std::sync::atomic::Ordering::Relaxed) {
+            1 => self.toolbar = Some(crate::tbcustom::Dialog::open(&doc, false)),
+            2 => self.toolbar = Some(crate::tbcustom::Dialog::open(&doc, true)),
+            _ => {}
+        }
+        // Customize toolbar, over the whole window.
+        if let Some(d) = self.toolbar.as_mut() {
+            let full = ui.ctx().content_rect();
+            let closed = egui::Area::new(egui::Id::NULL.with("toolbar-customization"))
+                .order(egui::Order::Tooltip)
+                .fade_in(false)
+                .constrain(false)
+                .fixed_pos(full.min)
+                .show(ui.ctx(), |ui| crate::tbcustom::dialog(ui, full, &sx, d, &mut doc))
+                .inner;
+            if closed {
+                self.toolbar = None;
+            }
         }
         // The Notification buttons editor, over the whole window.
         if self.notif.edit.is_some() {
@@ -569,7 +593,9 @@ fn region_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
         c.check(p, "Use custom toolbar button size", &path("UseCustomToolbarButtonSize"));
         let custom = c.b(&path("UseCustomToolbarButtonSize"));
         p.enabled(custom, |p| c.number(p, "Toolbar button size (pixels):", &path("ToolbarButtonSize"), 16.0, 96.0, 1.0, 0, None));
-        p.button_soon("Customize toolbar...");
+        if p.button("Customize toolbar...") {
+            CUSTOMIZE.store(2, std::sync::atomic::Ordering::Relaxed);
+        }
     });
     p.card_enabled(live, "Mouse actions", |p| {
         let actions = [
@@ -874,7 +900,9 @@ fn image_editor_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
         c.color(p, "Fill color for added canvas area:", &k("CanvasFillColorHex"));
         c.check(p, "Show notifications", &k("ShowNotifications"));
         c.check(p, "Compact image editor toolbar", &k("CompactToolbar"));
-        p.button_soon("Customize toolbar...");
+        if p.button("Customize toolbar...") {
+            CUSTOMIZE.store(1, std::sync::atomic::Ordering::Relaxed);
+        }
     });
 }
 

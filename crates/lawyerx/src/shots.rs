@@ -735,6 +735,14 @@ fn shots_task_settings() {
             rig.frame(vec![], |ui, _| tw.show(ui, &mut s, dark));
         }
         rig.save(&format!("{}task-notification-buttons.png", if dark { "" } else { "light-" }));
+        // Customize toolbar (image editor).
+        let mut tw = TaskWin::new(None);
+        tw.ui.selected = "tools-image-editor";
+        tw.toolbar = Some(crate::tbcustom::Dialog::open(s.task_doc(), false));
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| tw.show(ui, &mut s, dark));
+        }
+        rig.save(&format!("{}task-customize-toolbar.png", if dark { "" } else { "light-" }));
     }
 }
 

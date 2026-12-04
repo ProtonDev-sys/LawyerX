@@ -148,6 +148,8 @@ pub struct RegionOpts {
     /// The toolbar: compact (ShareX 21's short row), and its buttons this tall (16-96) when a
     /// custom size is set (CompactToolbar, UseCustomToolbarButtonSize, ToolbarButtonSize).
     pub compact_toolbar: bool,
+    /// The toolbar's items as Customize toolbar left them (RegionCaptureOptions.ToolbarItems).
+    pub toolbar: Vec<crate::tbcustom::Item>,
     pub toolbar_button: Option<i32>,
 }
 
@@ -176,6 +178,7 @@ impl Default for RegionOpts {
             screen_crosshair: false,
             compact_toolbar: false,
             toolbar_button: None,
+            toolbar: crate::tbcustom::items(None, &crate::tbcustom::region()),
         }
     }
 }
@@ -207,6 +210,7 @@ impl RegionOpts {
             center_crosshair: doc.bool(&k("ShowCenterCrosshair")),
             screen_crosshair: doc.bool(&k("ShowScreenCrosshair")),
             compact_toolbar: doc.bool(&k("CompactToolbar")),
+            toolbar: crate::tbcustom::items(doc.get(&k("ToolbarItems")), &crate::tbcustom::region()),
             toolbar_button: doc.bool(&k("UseCustomToolbarButtonSize")).then(|| (doc.num(&k("ToolbarButtonSize")) as i32).clamp(16, 96)),
         }
     }
@@ -237,6 +241,7 @@ impl RegionOpts {
         "CompactToolbar",
         "UseCustomToolbarButtonSize",
         "ToolbarButtonSize",
+        "ToolbarItems",
     ];
 
     /// The dim's alpha (RegionCaptureWindow: round(strength / 100 * 255)).
