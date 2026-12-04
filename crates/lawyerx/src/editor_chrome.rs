@@ -326,20 +326,32 @@ impl Editor {
     }
 
     fn top_toolbar(&mut self, ui: &mut egui::Ui, full: ERect, sx: &Sx) {
-        let (btn, pad, gap): (f32, f32, f32) = (40.0, 4.0, 4.0);
+        // CompactToolbar (ShareX 21's density): 28 px buttons, 1 px apart, the tool options in
+        // the same row when they fit.
+        let compact = self.styles.general.compact_toolbar;
+        let (btn, pad, gap): (f32, f32, f32) = if compact { (28.0, 2.0, 1.0) } else { (40.0, 4.0, 4.0) };
+        let file_w = if compact { 40.0 } else { 54.0 };
+        let icon = if compact { 16.0 } else { 20.0 };
         // Widths: drag handle, then the items (File is wider), group separators.
         let mut w = pad + 14.0 + gap;
         for (n, i) in ITEMS.iter().enumerate() {
             if i.group {
                 w += 1.0 + gap;
             }
-            w += if i.item == Item::File { 54.0 } else { btn };
+            w += if i.item == Item::File { file_w } else { btn };
             if n + 1 < ITEMS.len() {
                 w += gap;
             }
         }
         w += pad;
         let h = btn + 2.0 * pad;
+        // The tool options row, joined under the main row.
+        let opts = if self.text.as_ref().is_some_and(|t| t.balloon) { options_of(Tool::Balloon) } else if self.text.is_some() || self.tool != Tool::Select { options_of(self.tool) } else { self.selected.and_then(|id| self.doc.get(id)).map(|i| options_of(tool_of(&i.shape))).unwrap_or_default() };
+        // Compact: the options join the main row when the window has room for them.
+        let inline_w = if compact && !opts.is_empty() { gap + 1.0 + gap + options_width(&opts, true) } else { 0.0 };
+        let inline = inline_w > 0.0 && w + inline_w <= full.width();
+        let items_w = w - pad;
+        let w = if inline { w + inline_w } else { w };
         // Too narrow a window: the items scroll sideways (the wheel over the toolbar), as
         // ShareX's horizontal scroll viewer.
         let overflow = (w - full.width()).max(0.0);
@@ -351,8 +363,6 @@ impl Editor {
         bar = bar.translate(vec2(dx, dy));
         let docked = bar.min.y <= full.min.y + 0.5;
         let radius = if docked { CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 } } else { CornerRadius::same(4) };
-        // The tool options row, joined under the main row.
-        let opts = if self.text.as_ref().is_some_and(|t| t.balloon) { options_of(Tool::Balloon) } else if self.text.is_some() || self.tool != Tool::Select { options_of(self.tool) } else { self.selected.and_then(|id| self.doc.get(id)).map(|i| options_of(tool_of(&i.shape))).unwrap_or_default() };
         let painter = ui.painter().clone();
         let _ = ui.interact(bar, ui.scope_id().with("top-bar"), Sense::click());
         self.chrome.covers.push(bar);
@@ -413,7 +423,7 @@ impl Editor {
                 }
                 x += 1.0 + gap;
             }
-            let bw = if i.item == Item::File { 54.0 } else { btn };
+            let bw = if i.item == Item::File { file_w } else { btn };
             let r = ERect::from_min_size(pos2(x, y), vec2(bw, btn));
             let enabled = live(i);
             let typing = self.text.as_ref().map(|x| if x.balloon { Tool::Balloon } else { Tool::Text });
@@ -426,10 +436,11 @@ impl Editor {
                 let resp = tool_button(ui, sx, r, ui.scope_id().with(("bar-item", n)), active && i.item != Item::File, enabled);
                 let ink = if active && i.item != Item::File { sx.on_accent } else if enabled { sx.text } else { dim(sx.text) };
                 if i.item == Item::File {
-                    crate::icons::modern(&clip, i.icon, ERect::from_min_size(r.min + vec2(6.0, 8.0), vec2(24.0, 24.0)), 24.0, ink);
+                    let s = if compact { 16.0 } else { 24.0 };
+                    crate::icons::modern(&clip, i.icon, ERect::from_min_size(pos2(r.min.x + if compact { 4.0 } else { 6.0 }, r.center().y - s / 2.0), vec2(s, s)), s, ink);
                     chevron(&clip, pos2(r.max.x - 10.0, r.center().y), sx.text_secondary);
                 } else {
-                    crate::icons::modern(&clip, i.icon, r, 20.0, ink);
+                    crate::icons::modern(&clip, i.icon, r, icon, ink);
                 }
                 let tip = if !enabled {
                     format!("{}\n{NOT_YET}", i.name)
@@ -482,8 +493,12 @@ impl Editor {
                 self.chrome.effects_menu = if self.chrome.effects_menu.is_some() { None } else { Some(Self::effects_menu(ui, a)) };
             }
         }
-        if !opts.is_empty() {
-            self.options_row(ui, bar, &opts, sx);
+        if inline {
+            let sx_ = bar.min.x + items_w + gap;
+            clip.vline(sx_, (bar.min.y + pad + 3.0)..=(bar.max.y - pad - 3.0), Stroke::new(1.0, sx.separator));
+            self.options_row(ui, bar, &opts, sx, Some(pos2(sx_ + 1.0 + gap, bar.min.y + pad)));
+        } else if !opts.is_empty() {
+            self.options_row(ui, bar, &opts, sx, None);
         }
     }
 
@@ -525,46 +540,47 @@ impl Editor {
         Popup::new(ui.scope_id().with("effects-menu"), anchor, entries)
     }
 
-    /// The tool options row: centred under the main toolbar and joined to it.
-    fn options_row(&mut self, ui: &mut egui::Ui, bar: ERect, opts: &[(Opt, bool)], sx: &Sx) {
-        let (h, gap) = (40.0, 4.0);
-        let width_of = |o: Opt| match o {
-            Opt::BorderColor | Opt::FillColor | Opt::TextColor | Opt::Thickness | Opt::CornerRadius | Opt::StartNumber => 60.0,
-            Opt::FontSize => 70.0,
-            Opt::BorderStyle | Opt::ArrowStyle | Opt::StepType => 92.0,
-            Opt::Font => 180.0,
-            Opt::Align => 58.0,
-            Opt::Strength => 150.0,
-            Opt::SpotBlur => 40.0 + 4.0 + 150.0,
-            Opt::CursorType => 150.0,
-            _ => 40.0,
-        };
-        // The active tool indicator comes first.
-        let w = 4.0 + 40.0 + opts.iter().map(|(o, _)| gap + width_of(*o)).sum::<f32>() + 4.0;
-        let row = ERect::from_min_size(pos2(bar.center().x - w / 2.0, bar.max.y - 1.0), vec2(w, h + 4.0 + 1.0));
-        let radius = CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 };
+    /// The tool options row: centred under the main toolbar and joined to it, or (compact,
+    /// `inline` set) in the main row from that point, without the tool indicator.
+    fn options_row(&mut self, ui: &mut egui::Ui, bar: ERect, opts: &[(Opt, bool)], sx: &Sx, inline: Option<Pos2>) {
+        let compact = self.styles.general.compact_toolbar;
+        let (h, gap) = if compact { (28.0, 1.0) } else { (40.0, 4.0) };
+        let width_of = |o: Opt| opt_width(o, compact);
         let painter = ui.painter().clone();
-        let _ = ui.interact(row, ui.scope_id().with("options-row"), Sense::click());
-        self.chrome.covers.push(row);
-        painter.rect_filled(row, radius, sx.bg_toolbar);
-        // Border on the left, right and bottom only.
-        let b = Stroke::new(1.0, sx.border);
-        painter.line_segment([row.left_top(), row.left_bottom() - vec2(0.0, 4.0)], b);
-        painter.line_segment([row.right_top(), row.right_bottom() - vec2(0.0, 4.0)], b);
-        painter.rect_stroke(row, radius, b, StrokeKind::Inside);
-        painter.line_segment([row.left_top() + vec2(1.0, 0.0), row.right_top() - vec2(1.0, 0.0)], Stroke::new(1.0, sx.bg_toolbar));
-        let y = row.min.y + 1.0;
-        let mut x = row.min.x + 4.0;
-        // Active tool indicator: the tool's icon in the accent colour.
-        if let Some(i) = ITEMS.iter().find(|i| i.tool == Some(self.tool)) {
-            let r = ERect::from_min_size(pos2(x, y), vec2(40.0, 40.0));
-            crate::icons::modern(&painter, i.icon, r, 24.0, sx.accent_icon);
-            let _ = ui.interact(r, ui.scope_id().with("tool-indicator"), Sense::hover()).on_hover_text(i.name);
-        }
-        x += 40.0;
+        let (y, mut x) = if let Some(at) = inline {
+            (at.y, at.x)
+        } else {
+            // The active tool indicator comes first.
+            let pad = if compact { 2.0 } else { 4.0 };
+            let w = pad + h + opts.iter().map(|(o, _)| gap + width_of(*o)).sum::<f32>() + pad;
+            let row = ERect::from_min_size(pos2(bar.center().x - w / 2.0, bar.max.y - 1.0), vec2(w, h + pad + 1.0));
+            let radius = CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 };
+            let _ = ui.interact(row, ui.scope_id().with("options-row"), Sense::click());
+            self.chrome.covers.push(row);
+            painter.rect_filled(row, radius, sx.bg_toolbar);
+            // Border on the left, right and bottom only.
+            let b = Stroke::new(1.0, sx.border);
+            painter.line_segment([row.left_top(), row.left_bottom() - vec2(0.0, 4.0)], b);
+            painter.line_segment([row.right_top(), row.right_bottom() - vec2(0.0, 4.0)], b);
+            painter.rect_stroke(row, radius, b, StrokeKind::Inside);
+            painter.line_segment([row.left_top() + vec2(1.0, 0.0), row.right_top() - vec2(1.0, 0.0)], Stroke::new(1.0, sx.bg_toolbar));
+            let y = row.min.y + 1.0;
+            let x = row.min.x + pad;
+            // Active tool indicator: the tool's icon in the accent colour.
+            if let Some(i) = ITEMS.iter().find(|i| i.tool == Some(self.tool)) {
+                let r = ERect::from_min_size(pos2(x, y), vec2(h, h));
+                crate::icons::modern(&painter, i.icon, r, if compact { 18.0 } else { 24.0 }, sx.accent_icon);
+                let _ = ui.interact(r, ui.scope_id().with("tool-indicator"), Sense::hover()).on_hover_text(i.name);
+            }
+            (y, x + h - gap)
+        };
+        let icon = if compact { 16.0 } else { 20.0 };
+        let swatch = if compact { 18.0 } else { 24.0 };
         for (o, on) in opts {
-            x += gap;
-            let r = ERect::from_min_size(pos2(x, y), vec2(width_of(*o), 40.0));
+            if inline.is_none() || x > inline.map_or(0.0, |a| a.x) {
+                x += gap;
+            }
+            let r = ERect::from_min_size(pos2(x, y), vec2(width_of(*o), h));
             x += width_of(*o);
             let slider = matches!(o, Opt::Strength | Opt::SpotBlur);
             let resp = ui.interact(r, ui.scope_id().with(("opt", *o as u8)), if !*on { Sense::hover() } else if slider { Sense::click_and_drag() } else { Sense::click() });
@@ -592,13 +608,13 @@ impl Editor {
                 Opt::CursorType => {
                     // CursorTypePickerDropdown: the name (12, secondary), then a 24 x 24 preview.
                     let kind = self.cursor_kind();
-                    let pv = ERect::from_min_size(pos2(content.max.x - 24.0, r.center().y - 12.0), vec2(24.0, 24.0));
+                    let pv = ERect::from_min_size(pos2(content.max.x - swatch, r.center().y - swatch / 2.0), vec2(swatch, swatch));
                     let name = annotate::CURSOR_TYPES.get(kind as usize).map_or("", |c| c.1);
                     painter.with_clip_rect(ERect::from_min_max(content.min, pos2(pv.min.x - 6.0, content.max.y))).text(pos2(content.min.x, r.center().y), Align2::LEFT_CENTER, name, theme::ui(12.0), sx.text_secondary);
                     self.cursor_preview(&painter, pv, kind);
                 }
                 Opt::BorderColor | Opt::FillColor | Opt::TextColor => {
-                    let sw = ERect::from_min_size(pos2(content.min.x, r.center().y - 12.0), vec2(24.0, 24.0));
+                    let sw = ERect::from_min_size(pos2(content.min.x, r.center().y - swatch / 2.0), vec2(swatch, swatch));
                     checkerboard(&painter.with_clip_rect(sw), sw, self.dark);
                     let c = if *on { rgba(self.colour_of(*o)) } else { dim(sx.text_secondary) };
                     if *o == Opt::BorderColor {
@@ -624,9 +640,9 @@ impl Editor {
                 Opt::Strength | Opt::SpotBlur => {
                     // (Blur amount: the indicator, then the slider.)
                     let s = if *o == Opt::SpotBlur {
-                        let ind = ERect::from_min_size(r.min, vec2(40.0, 40.0));
-                        crate::icons::modern(&painter, "image-editor.blur", ind, 20.0, sx.text_secondary);
-                        ERect::from_min_max(pos2(r.min.x + 44.0, r.min.y), r.max)
+                        let ind = ERect::from_min_size(r.min, vec2(h, h));
+                        crate::icons::modern(&painter, "image-editor.blur", ind, icon, sx.text_secondary);
+                        ERect::from_min_max(pos2(r.min.x + h + gap, r.min.y), r.max)
                     } else {
                         r
                     };
@@ -653,17 +669,17 @@ impl Editor {
                         }
                     }
                 }
-                Opt::EllipseShape => crate::icons::modern(&painter, "image-editor.ellipse", r, 20.0, ink),
-                Opt::Bold => crate::icons::modern(&painter, "bold", r, 20.0, ink),
-                Opt::Italic => crate::icons::modern(&painter, "italic", r, 20.0, ink),
-                Opt::Align => crate::icons::modern(&painter, "align-left", content, 20.0, ink),
-                Opt::Rounded => crate::icons::modern(&painter, "image-effect.rounded-corner", r, 20.0, ink),
-                Opt::FreehandArrow => crate::icons::modern(&painter, "image-editor.arrow", r, 20.0, ink),
-                Opt::Tail => crate::icons::modern(&painter, "message-check", r, 20.0, ink),
-                Opt::AutoSize => crate::icons::modern(&painter, "shrink", r, 20.0, ink),
+                Opt::EllipseShape => crate::icons::modern(&painter, "image-editor.ellipse", r, icon, ink),
+                Opt::Bold => crate::icons::modern(&painter, "bold", r, icon, ink),
+                Opt::Italic => crate::icons::modern(&painter, "italic", r, icon, ink),
+                Opt::Align => crate::icons::modern(&painter, "align-left", content, icon, ink),
+                Opt::Rounded => crate::icons::modern(&painter, "image-effect.rounded-corner", r, icon, ink),
+                Opt::FreehandArrow => crate::icons::modern(&painter, "image-editor.arrow", r, icon, ink),
+                Opt::Tail => crate::icons::modern(&painter, "message-check", r, icon, ink),
+                Opt::AutoSize => crate::icons::modern(&painter, "shrink", r, icon, ink),
                 // Shown on the Canvas size and Background panels, not in this row.
                 Opt::CanvasFill | Opt::BgGrad1 | Opt::BgGrad2 | Opt::BgColor => {}
-                Opt::Shadow => crate::icons::modern(&painter, "theme", r, 20.0, ink),
+                Opt::Shadow => crate::icons::modern(&painter, "theme", r, icon, ink),
                 Opt::BorderStyle => {
                     let a = pos2(content.min.x, r.center().y);
                     stroke_path(&painter, &[a, a + vec2(40.0, 0.0)], false, Stroke::new(2.0, ink), self.style.dash, false);
@@ -1577,33 +1593,37 @@ impl Editor {
             B::Ocr,
             B::Sensitive,
         ];
+        // CompactToolbar: the smaller bottom bar (28 px buttons, 1 px apart).
+        let compact = self.styles.general.compact_toolbar;
+        let (btn, pad, gap, icon) = if compact { (28.0, 2.0, 1.0, 16.0) } else { (40.0, 4.0, 4.0, 20.0) };
         let width_of = |b: &B| match b {
-            B::Zoom => 80.0,
-            B::Sep => 1.0 + 8.0,
-            B::Task => 90.0 + 14.0,
-            _ => 40.0,
+            B::Zoom => if compact { 74.0 } else { 80.0 },
+            B::Sep => 1.0 + 2.0 * gap,
+            B::Task => if compact { 66.0 + 8.0 } else { 90.0 + 14.0 },
+            _ => btn,
         };
-        let w = 8.0 + items.iter().map(|b| width_of(b) + 4.0).sum::<f32>() - 4.0;
-        let bar = ERect::from_min_size(pos2(full.center().x - w / 2.0, full.max.y - 48.0), vec2(w, 48.0));
+        let w = 2.0 * pad + items.iter().map(|b| width_of(b) + gap).sum::<f32>() - gap;
+        let bh = btn + 2.0 * pad;
+        let bar = ERect::from_min_size(pos2(full.center().x - w / 2.0, full.max.y - bh), vec2(w, bh));
         let radius = CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 };
         let painter = ui.painter().clone();
         let _ = ui.interact(bar, ui.scope_id().with("bottom-bar"), Sense::click());
         self.chrome.covers.push(bar.expand2(vec2(0.0, 8.0)));
         painter.rect_filled(bar, radius, sx.bg_toolbar);
         painter.rect_stroke(bar, radius, Stroke::new(1.0, sx.border), StrokeKind::Inside);
-        let mut x = bar.min.x + 4.0;
-        let y = bar.min.y + 4.0;
+        let mut x = bar.min.x + pad;
+        let y = bar.min.y + pad;
         let mut request = None;
         let mut zoom_anchor = None;
         let mut ask = None;
         for (n, b) in items.iter().enumerate() {
             let bw = width_of(b);
-            let r = ERect::from_min_size(pos2(x, y), vec2(bw, 40.0));
+            let r = ERect::from_min_size(pos2(x, y), vec2(bw, btn));
             match b {
                 B::Zoom => {
                     let resp = tool_button(ui, sx, r, ui.scope_id().with("zoom"), false, true);
-                    crate::icons::modern(&painter, "zoom-in", ERect::from_min_size(r.min + vec2(6.0, 10.0), vec2(20.0, 20.0)), 20.0, sx.text_secondary);
-                    painter.text(pos2(r.min.x + 32.0, r.center().y), Align2::LEFT_CENTER, format!("{:.0}%", self.zoom * 100.0), theme::semibold(12.0), sx.text);
+                    crate::icons::modern(&painter, "zoom-in", ERect::from_min_size(pos2(r.min.x + 6.0, r.center().y - icon / 2.0), vec2(icon, icon)), icon, sx.text_secondary);
+                    painter.text(pos2(r.min.x + 12.0 + icon, r.center().y), Align2::LEFT_CENTER, format!("{:.0}%", self.zoom * 100.0), theme::semibold(12.0), sx.text);
                     chevron(&painter, pos2(r.max.x - 10.0, r.center().y), sx.text_secondary);
                     if resp.clicked() {
                         zoom_anchor = Some((pos2(r.min.x, r.min.y - 4.0), r));
@@ -1611,24 +1631,26 @@ impl Editor {
                     resp.on_hover_text("Zoom (Ctrl + Wheel)");
                 }
                 B::Sep => {
-                    painter.vline(x + 4.0, (bar.min.y + 5.0)..=(bar.max.y - 5.0), Stroke::new(1.0, sx.separator));
+                    painter.vline(x + gap, (bar.min.y + 5.0)..=(bar.max.y - 5.0), Stroke::new(1.0, sx.separator));
                 }
                 B::Task => {
                     // Cancel: 55 wide on the right, red; Continue: a 56 px green circle overlapping it.
-                    let group = ERect::from_min_size(pos2(x + 4.0, y), vec2(90.0, 40.0));
-                    let cancel = ERect::from_min_max(pos2(group.max.x - 55.0, group.min.y), group.max);
+                    // Compact: the same group, smaller (a 40 px circle over a 40 px Cancel).
+                    let (gw, cw, d, below) = if compact { (66.0, 40.0, 40.0, 4.0) } else { (90.0, 55.0, 56.0, 8.0) };
+                    let group = ERect::from_min_size(pos2(x + gap, y), vec2(gw, btn));
+                    let cancel = ERect::from_min_max(pos2(group.max.x - cw, group.min.y), group.max);
                     let cr = ui.interact(cancel, ui.scope_id().with("task-cancel"), Sense::click());
                     let (red, red_border) = (Color32::from_rgb(0xDC, 0x26, 0x26), Color32::from_rgb(0xEF, 0x44, 0x44));
                     let cradius = CornerRadius { nw: 0, ne: 4, sw: 0, se: 4 };
                     painter.rect_filled(cancel, cradius, if cr.hovered() { red_border } else { red });
                     painter.rect_stroke(cancel, cradius, Stroke::new(1.0, red_border), StrokeKind::Inside);
-                    crate::icons::modern(&painter, "close", ERect::from_min_max(pos2(cancel.min.x + 27.0, cancel.min.y), pos2(cancel.max.x - 10.0, cancel.max.y)), 20.0, Color32::WHITE);
-                    let circle = ERect::from_min_size(pos2(group.min.x, group.max.y + 8.0 - 56.0), vec2(56.0, 56.0));
+                    crate::icons::modern(&painter, "close", ERect::from_min_max(pos2(cancel.max.x - 10.0 - icon, cancel.min.y), pos2(cancel.max.x - 10.0, cancel.max.y)), icon, Color32::WHITE);
+                    let circle = ERect::from_min_size(pos2(group.min.x, group.max.y + below - d), vec2(d, d));
                     let go = ui.interact(circle, ui.scope_id().with("task-continue"), Sense::click());
                     let (green, green_border) = (Color32::from_rgb(0x10, 0xB9, 0x81), Color32::from_rgb(0x13, 0xDD, 0x9A));
-                    painter.circle_filled(circle.center(), 28.0, if go.hovered() { green_border } else { green });
-                    painter.circle_stroke(circle.center(), 27.5, Stroke::new(1.0, green_border));
-                    crate::icons::modern(&painter, "play", circle.translate(vec2(2.0, 0.0)), 20.0, Color32::WHITE);
+                    painter.circle_filled(circle.center(), d / 2.0, if go.hovered() { green_border } else { green });
+                    painter.circle_stroke(circle.center(), d / 2.0 - 0.5, Stroke::new(1.0, green_border));
+                    crate::icons::modern(&painter, "play", circle.translate(vec2(2.0, 0.0)), icon, Color32::WHITE);
                     if go.clicked() {
                         request = Some(Request::Copy { close: true });
                     }
@@ -1638,10 +1660,10 @@ impl Editor {
                     }
                     cr.on_hover_text("Cancel (Esc)");
                 }
-                B::Out(icon, tip, req) => {
+                B::Out(icon_name, tip, req) => {
                     let enabled = req.is_some();
                     let resp = tool_button(ui, sx, r, ui.scope_id().with(("out", n)), false, enabled);
-                    crate::icons::modern(&painter, icon, r, 20.0, if enabled { sx.text } else { dim(sx.text) });
+                    crate::icons::modern(&painter, icon_name, r, icon, if enabled { sx.text } else { dim(sx.text) });
                     if resp.clicked() {
                         request = *req;
                     }
@@ -1649,7 +1671,7 @@ impl Editor {
                 }
                 B::Ocr => {
                     let resp = tool_button(ui, sx, r, ui.scope_id().with("ocr"), false, true);
-                    crate::icons::modern(&painter, "text-recognition", r, 20.0, sx.text);
+                    crate::icons::modern(&painter, "text-recognition", r, icon, sx.text);
                     if resp.clicked() {
                         ask = Some(TextPurpose::Copy);
                     }
@@ -1658,14 +1680,14 @@ impl Editor {
                 B::Sensitive => {
                     let lit = !self.findings.is_empty();
                     let resp = tool_button(ui, sx, r, ui.scope_id().with("sensitive"), lit, true);
-                    crate::icons::modern(&painter, "shield", r, 20.0, if lit { sx.on_accent } else { sx.text });
+                    crate::icons::modern(&painter, "shield", r, icon, if lit { sx.on_accent } else { sx.text });
                     if resp.clicked() {
                         ask = Some(TextPurpose::FindSensitive);
                     }
                     resp.on_hover_text("Find sensitive information (LawyerX, Ctrl+R)");
                 }
             }
-            x += bw + 4.0;
+            x += bw + gap;
         }
         if let Some(r) = request {
             self.output(r);
@@ -1810,8 +1832,152 @@ impl Editor {
         self.selected = None;
     }
 
+    /// The crop drawn with Quick crop off (EditorInputController's crop chrome): the rest of
+    /// the image dimmed, the frame with its eight nodes, Apply and Cancel. Edges and corners
+    /// resize it, a press inside moves it, a press outside draws a new one; Enter or a
+    /// double-click inside applies it, Escape or a right click cancels.
+    pub(super) fn crop_ui(&mut self, ui: &mut egui::Ui, resp: &egui::Response, canvas: ERect, xf: Xf) {
+        let sx = Sx::of(self.dark);
+        let painter = ui.painter().with_clip_rect(canvas);
+        let Some(pc) = self.pending_crop.as_ref() else { return };
+        let f = pc.frame;
+        let (iw, ih) = (self.base.width() as i32, self.base.height() as i32);
+        let screen = |r: Rect| ERect::from_min_max(xf.p(Pt::new(r.x as f32, r.y as f32)), xf.p(Pt::new(r.right() as f32, r.bottom() as f32)));
+        let image = screen(Rect::new(0, 0, iw, ih));
+        let frame = screen(f);
+        for r in subtract(image, frame) {
+            painter.rect_filled(r, 0.0, Color32::from_black_alpha(140));
+        }
+        let lum = |c: Color32| (0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32) / 255.0;
+        let halo = if lum(sx.accent) > 0.5 { Color32::BLACK } else { Color32::WHITE };
+        painter.rect_stroke(frame.expand(1.0), 0.0, Stroke::new(4.0, halo), StrokeKind::Middle);
+        painter.rect_stroke(frame, 0.0, Stroke::new(2.0, sx.accent), StrokeKind::Middle);
+        let node_fill = if (lum(sx.accent) - 1.0).abs() < 0.3 { halo } else { Color32::WHITE };
+        let c = frame.center();
+        for n in [frame.left_top(), pos2(c.x, frame.min.y), frame.right_top(), pos2(frame.max.x, c.y), frame.right_bottom(), pos2(c.x, frame.max.y), frame.left_bottom(), pos2(frame.min.x, c.y)] {
+            let r = ERect::from_center_size(n, vec2(12.0, 12.0));
+            painter.rect_filled(r, CornerRadius::same(2), node_fill);
+            painter.rect_stroke(r, CornerRadius::same(2), Stroke::new(2.0, sx.accent), StrokeKind::Inside);
+        }
+        // The panel under the frame: the size, Apply and Cancel.
+        let size_text = format!("{} \u{d7} {}", f.w, f.h);
+        let size_w = painter.layout_no_wrap(size_text.clone(), theme::semibold(13.0), sx.text).size().x.max(80.0);
+        let bw = |t: &str| painter.layout_no_wrap(t.to_string(), theme::ui(13.0), sx.text).size().x + 28.0;
+        let (apply_w, cancel_w, h, gap) = (bw("Apply"), bw("Cancel"), 30.0, 8.0);
+        let (pw, ph) = (10.0 + size_w + gap + apply_w + gap + cancel_w + 10.0, h + 12.0);
+        let window = ui.max_rect();
+        let full = ERect::from_min_max(pos2(window.min.x, window.min.y + 92.0), pos2(window.max.x, window.max.y - 56.0));
+        let mut y = frame.max.y + 14.0;
+        if y + ph > full.max.y - 8.0 {
+            y = frame.min.y - 14.0 - ph;
+        }
+        if y < full.min.y + 8.0 {
+            y = full.max.y - ph - 8.0;
+        }
+        let x = (frame.center().x - pw / 2.0).clamp(full.min.x + 8.0, (full.max.x - pw - 8.0).max(full.min.x + 8.0));
+        let panel = ERect::from_min_size(pos2(x, y.clamp(full.min.y + 8.0, (full.max.y - ph - 8.0).max(full.min.y + 8.0))), vec2(pw, ph));
+        let p = ui.painter().clone();
+        p.rect_filled(panel, CornerRadius::same(6), sx.bg_toolbar);
+        p.rect_stroke(panel, CornerRadius::same(6), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+        let _ = ui.interact(panel, ui.scope_id().with("crop-panel"), Sense::click());
+        let by = panel.min.y + 6.0;
+        p.text(pos2(panel.min.x + 10.0, panel.center().y), Align2::LEFT_CENTER, size_text, theme::semibold(13.0), sx.text);
+        let ar = ERect::from_min_size(pos2(panel.min.x + 10.0 + size_w + gap, by), vec2(apply_w, h));
+        let kr = ERect::from_min_size(pos2(ar.max.x + gap, by), vec2(cancel_w, h));
+        let aresp = ui.interact(ar, ui.scope_id().with("crop-apply"), Sense::click());
+        let kresp = ui.interact(kr, ui.scope_id().with("crop-cancel"), Sense::click());
+        for (r, rs, t) in [(ar, &aresp, "Apply"), (kr, &kresp, "Cancel")] {
+            p.rect_filled(r, CornerRadius::same(4), if rs.hovered() { sx.control_hover } else { sx.control });
+            p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+            p.text(r.center(), Align2::CENTER_CENTER, t, theme::ui(13.0), sx.text);
+        }
+        if aresp.clicked() {
+            return self.apply_crop(f);
+        }
+        if kresp.clicked() || resp.secondary_clicked() {
+            self.pending_crop = None;
+            return;
+        }
+        let edges_at = |q: Pos2| -> u8 {
+            let near = 10.0;
+            let (inx, iny) = (q.x >= frame.min.x - near && q.x <= frame.max.x + near, q.y >= frame.min.y - near && q.y <= frame.max.y + near);
+            let mut e = 0;
+            if iny && (q.x - frame.min.x).abs() <= near {
+                e |= 1;
+            } else if iny && (q.x - frame.max.x).abs() <= near {
+                e |= 4;
+            }
+            if inx && (q.y - frame.min.y).abs() <= near {
+                e |= 2;
+            } else if inx && (q.y - frame.max.y).abs() <= near {
+                e |= 8;
+            }
+            if e == 0 && frame.contains(q) {
+                e = 16;
+            }
+            e
+        };
+        let hover = resp.hover_pos().filter(|q| !panel.contains(*q)).map(edges_at).unwrap_or(0);
+        let shown = self.pending_crop.as_ref().and_then(|c| c.drag.map(|d| d.0)).unwrap_or(hover);
+        ui.ctx().set_cursor_icon(match shown {
+            1 | 4 => egui::CursorIcon::ResizeHorizontal,
+            2 | 8 => egui::CursorIcon::ResizeVertical,
+            3 | 12 => egui::CursorIcon::ResizeNwSe,
+            6 | 9 => egui::CursorIcon::ResizeNeSw,
+            16 => egui::CursorIcon::Move,
+            _ => egui::CursorIcon::Crosshair,
+        });
+        if resp.double_clicked() && resp.interact_pointer_pos().is_some_and(|q| edges_at(q) == 16) {
+            return self.apply_crop(f);
+        }
+        if resp.drag_started_by(egui::PointerButton::Primary) && !self.chrome.press_blocked {
+            if let Some(q) = ui.input(|i| i.pointer.press_origin()).filter(|q| !panel.contains(*q)) {
+                let e = match edges_at(q) {
+                    0 => 32,
+                    e => e,
+                };
+                if let Some(c) = self.pending_crop.as_mut() {
+                    c.drag = Some((e, f, xf.inv(q)));
+                }
+            }
+        }
+        if resp.dragged_by(egui::PointerButton::Primary) {
+            if let (Some(cur), Some(c)) = (resp.interact_pointer_pos(), self.pending_crop.as_mut()) {
+                if let Some((e, start, press)) = c.drag {
+                    let at = xf.inv(cur);
+                    c.frame = crop_frame(start, e, press, at, iw, ih);
+                }
+            }
+        }
+        if resp.drag_stopped() {
+            if let Some(c) = self.pending_crop.as_mut() {
+                c.drag = None;
+                // A new frame too small to use is no crop at all.
+                if c.frame.w < 4 || c.frame.h < 4 {
+                    self.pending_crop = None;
+                }
+            }
+        }
+    }
+
     /// The keys (EditorView's KeyDown and KeyUp handlers), in ShareX's order.
     pub(super) fn keys(&mut self, ui: &mut egui::Ui) {
+        // A crop waiting for confirmation: Enter applies, Escape cancels.
+        if self.pending_crop.is_some() && !ui.ctx().text_edit_focused() {
+            let (enter, escape) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+            if enter {
+                self.swallow_enter = true;
+                if let Some(c) = self.pending_crop.take() {
+                    self.apply_crop(c.frame);
+                }
+            } else if escape {
+                self.chrome.esc_used = true;
+                self.pending_crop = None;
+            }
+            if enter || escape {
+                return;
+            }
+        }
         // The Canvas size tool: Enter applies, Escape cancels.
         if self.sizing.is_some() && !ui.ctx().text_edit_focused() {
             let (enter, escape) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
@@ -2062,6 +2228,68 @@ fn subtract(a: ERect, b: ERect) -> Vec<ERect> {
 
 /// The frame with `edges` moved by `d` image pixels (EV.CR ResizeCanvasFrame): rounded, each
 /// side 1..30000.
+/// The width of a tool option's control (compact: ShareX 21's smaller ones).
+fn opt_width(o: Opt, compact: bool) -> f32 {
+    let w: f32 = match o {
+        Opt::BorderColor | Opt::FillColor | Opt::TextColor | Opt::Thickness | Opt::CornerRadius | Opt::StartNumber => 60.0,
+        Opt::FontSize => 70.0,
+        Opt::BorderStyle | Opt::ArrowStyle | Opt::StepType => 92.0,
+        Opt::Font => 180.0,
+        Opt::Align => 58.0,
+        Opt::Strength => 150.0,
+        Opt::SpotBlur => 40.0 + 4.0 + 150.0,
+        Opt::CursorType => 150.0,
+        _ => 40.0,
+    };
+    if !compact {
+        return w;
+    }
+    match o {
+        Opt::SpotBlur => 28.0 + 1.0 + 120.0,
+        Opt::Strength | Opt::CursorType => 120.0,
+        _ if w == 40.0 => 28.0,
+        _ => w - 12.0,
+    }
+}
+
+/// Every option control and the gaps between them, compact or not.
+fn options_width(opts: &[(Opt, bool)], compact: bool) -> f32 {
+    let gap = if compact { 1.0 } else { 4.0 };
+    opts.iter().map(|(o, _)| opt_width(*o, compact)).sum::<f32>() + gap * opts.len().saturating_sub(1) as f32
+}
+
+/// A crop frame after a drag from `press` to `at` (image pixels), kept on the image: edges
+/// (1, 2, 4, 8) move, 16 moves the whole frame, 32 draws a new one from the press.
+pub(super) fn crop_frame(start: Rect, what: u8, press: Pt, at: Pt, iw: i32, ih: i32) -> Rect {
+    let (dx, dy) = ((at.x - press.x).round() as i32, (at.y - press.y).round() as i32);
+    match what {
+        16 => {
+            let x = (start.x + dx).clamp(0, (iw - start.w).max(0));
+            let y = (start.y + dy).clamp(0, (ih - start.h).max(0));
+            Rect::new(x, y, start.w, start.h)
+        }
+        32 => {
+            let cl = |p: Pt| ((p.x.round() as i32).clamp(0, iw), (p.y.round() as i32).clamp(0, ih));
+            let ((x0, y0), (x1, y1)) = (cl(press), cl(at));
+            Rect::new(x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs())
+        }
+        e => {
+            let (mut l, mut t, mut r, mut b) = (start.x, start.y, start.right(), start.bottom());
+            if e & 1 != 0 {
+                l = (l + dx).clamp(0, r - 1);
+            } else if e & 4 != 0 {
+                r = (r + dx).clamp(l + 1, iw);
+            }
+            if e & 2 != 0 {
+                t = (t + dy).clamp(0, b - 1);
+            } else if e & 8 != 0 {
+                b = (b + dy).clamp(t + 1, ih);
+            }
+            Rect::new(l, t, r - l, b - t)
+        }
+    }
+}
+
 fn resize_frame(start: Rect, edges: u8, d: Vec2) -> Rect {
     let (mut l, mut t, mut r, mut b) = (start.x, start.y, start.right(), start.bottom());
     let (min, max) = (1, 30000);

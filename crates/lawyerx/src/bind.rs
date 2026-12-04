@@ -105,7 +105,17 @@ impl<'a, D: SettingsDoc> Ctx<'a, D> {
     pub fn color(&mut self, p: &mut PageUi, label: &str, path: &str) {
         self.saw(path);
         let text = self.doc.value(path).and_then(Value::as_str).unwrap_or("").to_string();
-        let [a, r, g, b] = lx_core::mousehl::parse_color(&text).unwrap_or([0, 0, 0, 0]);
+        // The image editor keeps "#AARRGGBB"; the rest .NET colours.
+        let [a, r, g, b] = if path.ends_with("ColorHex") {
+            let h = text.trim().trim_start_matches('#');
+            match (u32::from_str_radix(h, 16), h.len()) {
+                (Ok(v), 8) => [(v >> 24) as u8, (v >> 16) as u8, (v >> 8) as u8, v as u8],
+                (Ok(v), 6) => [255, (v >> 16) as u8, (v >> 8) as u8, v as u8],
+                _ => [0, 0, 0, 0],
+            }
+        } else {
+            lx_core::mousehl::parse_color(&text).unwrap_or([0, 0, 0, 0])
+        };
         let live = D::honoured(path);
         let w = self.label_w;
         let clicked = p.row_w(label, w, if live { None } else { Some(NOT_YET) }, |p| {

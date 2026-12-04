@@ -45,6 +45,12 @@ pub(crate) struct General {
     pub auto_close_on_task: bool,
     pub auto_copy: bool,
     pub notifications: bool,
+    /// QuickCrop: a crop is applied as soon as it is drawn (off: adjust it, then confirm).
+    pub quick_crop: bool,
+    /// AutoExpandCanvas: the canvas grows when a shape or text goes past its edge.
+    pub auto_expand: bool,
+    /// CompactToolbar.
+    pub compact_toolbar: bool,
 }
 
 /// The styles the tools start with, as ImageEditorOptions keeps them.
@@ -242,6 +248,9 @@ impl ToolStyles {
             auto_close_on_task: flag("AutoCloseEditorOnTask", false),
             auto_copy: flag("AutoCopyImageToClipboard", false),
             notifications: flag("ShowNotifications", true),
+            quick_crop: flag("QuickCrop", true),
+            auto_expand: flag("AutoExpandCanvas", true),
+            compact_toolbar: flag("CompactToolbar", false),
         };
         let blur_strength = num("BlurStrength", 30.0).clamp(1.0, 200.0);
         let pixelate_strength = num("PixelateStrength", 20.0).clamp(1.0, 200.0);

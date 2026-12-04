@@ -852,10 +852,7 @@ fn image_editor_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
         ] {
             c.check(p, label, &k(key));
         }
-        let hex = c.doc.str(&k("CanvasFillColorHex")).to_string();
-        p.enabled(false, |p| {
-            p.row("Fill color for added canvas area:", Some(NOT_YET), |p| p.label(if hex.is_empty() { "#00000000" } else { &hex }));
-        });
+        c.color(p, "Fill color for added canvas area:", &k("CanvasFillColorHex"));
         c.check(p, "Show notifications", &k("ShowNotifications"));
         c.check(p, "Compact image editor toolbar", &k("CompactToolbar"));
         p.button_soon("Customize toolbar...");

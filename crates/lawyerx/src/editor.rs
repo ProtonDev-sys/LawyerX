@@ -147,6 +147,15 @@ pub(crate) struct Sizing {
     pub saved_zoom: Option<(f32, bool, Vec2)>,
 }
 
+/// A crop drawn with Quick crop off, waiting to be adjusted and confirmed.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PendingCrop {
+    pub frame: Rect,
+    /// What a drag moves (1 left, 2 top, 4 right, 8 bottom edges; 16 the whole frame; 32 a
+    /// new frame from the press), the frame and the pointer at the press (image pixels).
+    pub drag: Option<(u8, Rect, Pt)>,
+}
+
 /// The emoji picker's state: the search text and the group shown.
 #[derive(Default)]
 pub(crate) struct EmojiPicker {
@@ -367,6 +376,8 @@ pub struct Editor {
     bg_insets: Option<(Arc<Bitmap>, Option<Rect>)>,
     /// The Canvas size tool, while open, and a toolbar click asking to apply it.
     pub(crate) sizing: Option<Sizing>,
+    /// The crop being adjusted (Quick crop off).
+    pub(crate) pending_crop: Option<PendingCrop>,
     pending_sizing_apply: bool,
     /// Enter applied the Canvas size tool: its repeats do nothing until it is let go.
     swallow_enter: bool,
@@ -532,6 +543,16 @@ fn balloon_tail_node(item: &Item) -> Option<Pt> {
 }
 
 /// Measured size of a text item in image pixels.
+/// How far each side (left, top, right, bottom) grows so `mn`..`mx` fits a `w` x `h` canvas
+/// with 16 px to spare, as AutoExpandCanvasToFit; None when it fits (half a pixel of slack).
+fn expand_sides(mn: Pt, mx: Pt, w: f32, h: f32) -> Option<(i32, i32, i32, i32)> {
+    const MARGIN: f32 = 16.0;
+    const SLACK: f32 = 0.5;
+    let side = |over: bool, by: f32| if over { (by.ceil() as i32).clamp(0, 20000) } else { 0 };
+    let s = (side(mn.x < -SLACK, MARGIN - mn.x), side(mn.y < -SLACK, MARGIN - mn.y), side(mx.x > w + SLACK, mx.x + MARGIN - w), side(mx.y > h + SLACK, mx.y + MARGIN - h));
+    (s != (0, 0, 0, 0)).then_some(s)
+}
+
 fn text_size(painter: &egui::Painter, item: &Item) -> Option<(f32, f32)> {
     let Shape::Text { text, .. } = &item.shape else { return None };
     // Measure at a fixed scale so the answer does not depend on the current zoom.
@@ -997,6 +1018,7 @@ impl Editor {
             bg_tex: None,
             bg_insets: None,
             sizing: None,
+            pending_crop: None,
             pending_sizing_apply: false,
             swallow_enter: false,
             emoji: None,
@@ -1216,6 +1238,34 @@ impl Editor {
         self.after_transform.clear();
     }
 
+    /// AutoExpandCanvasToFit (EC:386-470): after a shape or text is drawn, moved or resized
+    /// past the edge, the canvas grows on the sides it crosses, 16 px past it, filled with the
+    /// canvas fill colour; annotations move with the image. One undo step. Effects, crops
+    /// and cut-outs never grow it.
+    fn auto_expand(&mut self, id: u64) {
+        if !self.styles.general.auto_expand || self.doc.crop().is_some() {
+            return;
+        }
+        let Some(index) = self.doc.items().iter().position(|i| i.id == id) else { return };
+        let item = &self.doc.items()[index];
+        if item.shape.is_effect() {
+            return;
+        }
+        let (mn, mx) = item.bounds(None);
+        if ![mn.x, mn.y, mx.x, mx.y].iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let Some((left, top, right, bottom)) = expand_sides(mn, mx, self.base.width() as f32, self.base.height() as f32) else { return };
+        let (w, h) = (self.base.width() as i32, self.base.height() as i32);
+        let view = (self.zoom, self.fit, self.pan, self.view.map(|v| v.0.scale).unwrap_or(1.0));
+        self.set_canvas(Rect::new(-left, -top, w + left + right, h + top + bottom), self.styles.canvas_fill, Rect::new(0, 0, w, h));
+        self.reset_view();
+        // The view stays where it was (unless it was fitting the window).
+        (self.zoom, self.fit) = (view.0, view.1);
+        self.pan = view.2 + vec2((right - left) as f32, (bottom - top) as f32) * view.3 / 2.0;
+        self.selected = self.doc.items().get(index).map(|i| i.id);
+    }
+
     /// Cut out (EC:747-794): the strip goes and the two parts join. Annotations inside it go,
     /// those after it move back, those across it are squeezed. One undo step.
     fn cut_out(&mut self, vertical: bool, start: i32, len: i32) {
@@ -1251,6 +1301,14 @@ impl Editor {
         self.reset_view();
         self.notify(format!("Image cut out.
 Size: {w}x{h}"), "image-editor.cut-out");
+    }
+
+    /// PerformCrop: the output becomes `rect` (one undo step).
+    fn apply_crop(&mut self, rect: Rect) {
+        self.pending_crop = None;
+        self.doc.checkpoint();
+        self.doc.set_crop(Some(rect));
+        self.fit = true;
     }
 
     /// Undo, reaching back past rotations and flips.
@@ -1298,6 +1356,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
         self.retired.extend(self.pictures.drain().flat_map(|(_, t)| t));
         // The Canvas size tool closes when the image changes under it.
         self.sizing = None;
+        self.pending_crop = None;
         self.pending_sizing_apply = false;
         self.selected = None;
         self.drag = None;
@@ -1465,6 +1524,10 @@ Size: {w}x{h}"), "image-editor.cut-out");
     }
     fn set_tool(&mut self, tool: Tool) {
         self.commit_text();
+        // Another tool cancels a crop waiting for confirmation (CancelCrop).
+        if tool != Tool::Crop {
+            self.pending_crop = None;
+        }
         self.tool = tool;
         if tool != Tool::Select {
             self.selected = None;
@@ -1692,6 +1755,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
                 self.doc.checkpoint();
                 let id = self.doc.add(Shape::Text { at: t.at, text }, self.style);
                 self.selected = Some(id);
+                self.auto_expand(id);
             }
             (None, true) => {}
         }
@@ -2186,6 +2250,11 @@ Size: {w}x{h}"), "image-editor.cut-out");
             self.sizing_ui(ui, &resp, canvas, xf);
             return;
         }
+        // ---- so does a crop being adjusted ----
+        if self.pending_crop.is_some() {
+            self.crop_ui(ui, &resp, canvas, xf);
+            return;
+        }
 
         // ---- pointer ----
         let pos_img = hover.map(|h| xf.inv(h));
@@ -2549,8 +2618,15 @@ Size: {w}x{h}"), "image-editor.cut-out");
 
     fn end_drag(&mut self) {
         match self.drag.take() {
-            Some(Drag::Move { id, .. }) => self.snap_picture(id),
-            Some(Drag::Resize { id, .. }) => self.redraw_emoji(id),
+            Some(Drag::Move { id, .. }) => {
+                self.snap_picture(id);
+                self.auto_expand(id);
+            }
+            Some(Drag::Resize { id, .. }) => {
+                self.redraw_emoji(id);
+                self.auto_expand(id);
+            }
+            Some(Drag::Handle { id, .. }) | Some(Drag::Tail { id }) => self.auto_expand(id),
             Some(Drag::Create { id, .. }) => {
                 // ShareX throws a shape away when it is under 5 px both ways (a click is not a
                 // shape; a 2 x 300 line is). Freehand keeps even one point.
@@ -2565,14 +2641,22 @@ Size: {w}x{h}"), "image-editor.cut-out");
                     // Selected after drawing (not freehand).
                     self.selected = Some(id);
                     self.start_balloon_text(id, true);
+                    if self.text.is_none() {
+                        self.auto_expand(id);
+                    }
+                } else {
+                    self.auto_expand(id);
                 }
             }
             Some(Drag::Crop { from, to }) => {
                 if let Some(rect) = annotate::pixel_rect(from, to, self.base.width(), self.base.height()) {
                     if rect.w >= 4 && rect.h >= 4 {
-                        self.doc.checkpoint();
-                        self.doc.set_crop(Some(rect));
-                        self.fit = true;
+                        if self.styles.general.quick_crop {
+                            self.apply_crop(rect);
+                        } else {
+                            // Quick crop off: handles to adjust it, then confirm.
+                            self.pending_crop = Some(PendingCrop { frame: rect, drag: None });
+                        }
                     }
                 }
             }
@@ -2798,6 +2882,64 @@ mod tests {
                 }
             }
         };
+    }
+
+    #[test]
+    fn with_quick_crop_off_the_crop_is_adjusted_then_confirmed() {
+        assert_eq!(chrome::crop_frame(Rect::new(10, 10, 50, 50), 16, Pt::new(20.0, 20.0), Pt::new(500.0, 30.0), 400, 300), Rect::new(350, 20, 50, 50));
+        assert_eq!(chrome::crop_frame(Rect::new(10, 10, 50, 50), 4 | 8, Pt::new(60.0, 60.0), Pt::new(70.0, 1000.0), 400, 300), Rect::new(10, 10, 60, 290));
+        assert_eq!(chrome::crop_frame(Rect::new(10, 10, 50, 50), 32, Pt::new(100.0, 100.0), Pt::new(-5.0, 40.0), 400, 300), Rect::new(0, 40, 100, 60));
+        let mut rig = rig!(white());
+        rig.editor.load_options(&serde_json::json!({ "QuickCrop": false }));
+        rig.editor.set_tool(Tool::Crop);
+        rig.frame(vec![]);
+        rig.drag(screen(50.0, 50.0), screen(250.0, 200.0));
+        assert_eq!(rig.editor.doc.crop(), None, "not applied yet");
+        assert_eq!(rig.editor.pending_crop.as_ref().unwrap().frame, Rect::new(50, 50, 200, 150));
+        // The right edge moves, then the whole frame.
+        rig.drag(screen(250.0, 120.0), screen(300.0, 120.0));
+        rig.drag(screen(100.0, 100.0), screen(90.0, 110.0));
+        assert_eq!(rig.editor.pending_crop.as_ref().unwrap().frame, Rect::new(40, 60, 250, 150));
+        rig.key(Key::Enter);
+        assert!(rig.editor.pending_crop.is_none());
+        assert_eq!(rig.editor.doc.crop(), Some(Rect::new(40, 60, 250, 150)));
+        rig.editor.undo();
+        assert_eq!(rig.editor.doc.crop(), None);
+        // Escape throws a waiting crop away.
+        rig.frame(vec![]);
+        rig.drag(screen(50.0, 50.0), screen(250.0, 200.0));
+        assert!(rig.editor.pending_crop.is_some());
+        rig.key(Key::Escape);
+        assert!(rig.editor.pending_crop.is_none());
+        assert_eq!(rig.editor.doc.crop(), None);
+    }
+
+    #[test]
+    fn the_canvas_grows_when_a_shape_goes_past_the_edge() {
+        assert_eq!(expand_sides(Pt::new(10.0, 10.0), Pt::new(400.4, 300.0), 400.0, 300.0), None);
+        assert_eq!(expand_sides(Pt::new(-5.0, 10.0), Pt::new(450.0, 320.0), 400.0, 300.0), Some((21, 0, 66, 36)));
+        let mut rig = rig!(white());
+        rig.editor.load_options(&serde_json::json!({ "LastUsedAnnotationTool": "Rectangle", "CanvasFillColorHex": "#FF00FF00" }));
+        rig.frame(vec![]);
+        rig.drag(screen(300.0, 100.0), screen(450.0, 200.0));
+        assert_eq!(rig.editor.doc.items().len(), 1);
+        // 450 plus half the border, plus 16.
+        let w = rig.editor.base.width();
+        assert!((466..=470).contains(&w), "{w}");
+        assert_eq!(rig.editor.base.height(), 300);
+        assert_eq!(rig.editor.base.pixel(w - 1, 10), [0, 255, 0, 255], "the added space has the fill colour");
+        assert!(rig.editor.selected.is_some());
+        // One undo step takes the growth back, the next the rectangle.
+        rig.editor.undo();
+        assert_eq!(rig.editor.base.width(), 400);
+        assert_eq!(rig.editor.doc.items().len(), 1);
+        rig.editor.undo();
+        assert!(rig.editor.doc.items().is_empty());
+        // Off: nothing grows.
+        rig.editor.load_options(&serde_json::json!({ "LastUsedAnnotationTool": "Rectangle", "AutoExpandCanvas": false }));
+        rig.frame(vec![]);
+        rig.drag(screen(300.0, 100.0), screen(450.0, 200.0));
+        assert_eq!(rig.editor.base.width(), 400);
     }
 
     #[test]

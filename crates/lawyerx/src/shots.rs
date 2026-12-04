@@ -344,6 +344,18 @@ fn shots_editor() {
 
 #[test]
 #[ignore]
+fn shots_editor_compact() {
+    use crate::editor::Editor;
+    let Some(mut rig) = Rig::new(1280.0, 720.0, true) else { return };
+    let mut ed = Editor::new(std::sync::Arc::new(fake_window(800, 480, [0x30, 0x8C, 0xF2, 255])), "test".into(), true);
+    ed.load_options(&serde_json::json!({ "CompactToolbar": true, "LastUsedAnnotationTool": "Rectangle" }));
+    rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    rig.save("editor-compact.png");
+}
+
+#[test]
+#[ignore]
 fn shots_overlay() {
     let (w, h) = (1280.0, 800.0);
     let Some(mut rig) = Rig::new(w, h, true) else { return };

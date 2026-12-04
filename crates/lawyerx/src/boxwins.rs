@@ -338,6 +338,9 @@ impl App {
             let text = if path.ends_with("AccentColorHex") {
                 // ThemeOptions.AccentColor is kept as "#RRGGBB" (opaque).
                 format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
+            } else if path.ends_with("ColorHex") {
+                // The image editor's colours: "#AARRGGBB".
+                format!("#{:02X}{:02X}{:02X}{:02X}", c[3], c[0], c[1], c[2])
             } else if *c == [0, 0, 0, 0] {
                 "Transparent".to_string()
             } else {
