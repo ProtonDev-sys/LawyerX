@@ -1126,6 +1126,9 @@ impl MainWin {
                 Err(e) => log::warn!("could not read {p}: {e}"),
             },
             TaskAction::DeleteFiles(files) => self.requests.push(Request::DeleteFiles(files)),
+            TaskAction::QrText(t) => self.requests.push(Request::Cmd(crate::commands::Cmd::QrText(t))),
+            TaskAction::Beautify(path) => self.requests.push(Request::Cmd(crate::commands::Cmd::ImageBeautifier(Some(path.into())))),
+            TaskAction::OpenIn(tool, paths) => self.requests.push(Request::Cmd(crate::commands::Cmd::OpenIn(tool, paths))),
             TaskAction::Effects(path) => self.requests.push(Request::Cmd(crate::commands::Cmd::Effects(crate::fxwin::FxCmd::ToolFile(std::path::PathBuf::from(path))))),
             TaskAction::Hide => {
                 self.hidden.extend(selected.iter().copied());
@@ -1180,6 +1183,12 @@ enum TaskAction {
     Pin(i64),
     /// Add image effects...: the image in the Image effects window (tool mode).
     Effects(String),
+    /// Show QR code...: the link in the QR code window.
+    QrText(String),
+    /// Beautify image...: the image in the editor with the Background panel.
+    Beautify(String),
+    /// Resize image..., Trim video..., Trim animated GIF...: the files in that tool.
+    OpenIn(crate::commands::Opener, Vec<std::path::PathBuf>),
     Hide,
     ClearList,
     SwitchView,
@@ -1307,16 +1316,17 @@ fn task_menu_entries(e: &Entry, sel: &[Entry], list_view: bool, has_items: bool)
     if any_image {
         v.push(item("layers", "Edit in Photo editor...", "", None));
         v.push(item("pixel-editor", "Edit in Pixel editor...", "", None));
-        v.push(item("resize", "Resize image...", "", None));
+        let images: Vec<std::path::PathBuf> = paths.iter().filter(|p| is_image(p)).map(std::path::PathBuf::from).collect();
+        v.push(item("resize", "Resize image...", "", (!images.is_empty()).then(|| act(TaskAction::OpenIn(crate::commands::Opener::ImageResizer, images)))));
     }
     if exists && is_video(&path) {
-        v.push(item("scissors", "Trim video...", "", None));
+        v.push(item("scissors", "Trim video...", "", Some(act(TaskAction::OpenIn(crate::commands::Opener::VideoTrimmer, vec![path.clone().into()])))));
     }
     if exists && extension(&path) == "gif" {
-        v.push(item("scissors", "Trim animated GIF...", "", None));
+        v.push(item("scissors", "Trim animated GIF...", "", Some(act(TaskAction::OpenIn(crate::commands::Opener::GifTrimmer, vec![path.clone().into()])))));
     }
     if image {
-        v.push(item("image-beautifier", "Beautify image...", "", None));
+        v.push(item("image-beautifier", "Beautify image...", "", exists.then(|| act(TaskAction::Beautify(path.clone())))));
         v.push(item("magic-wand", "Add image effects...", "", exists.then(|| act(TaskAction::Effects(path.clone())))));
         v.push(item("pin", "Pin to screen", "Ctrl+P", Some(act(TaskAction::Pin(e.id)))));
     }
@@ -1327,18 +1337,17 @@ fn task_menu_entries(e: &Entry, sel: &[Entry], list_view: bool, has_items: bool)
         v.push(item("file-delete", "Delete selected file...", "Shift+Delete", Some(act(TaskAction::DeleteFiles(files)))));
     }
     if image {
-        v.push(item("robot", "Analyze image...", "", None));
+        v.push(item("robot", "Analyze image...", "", exists.then(|| act(TaskAction::OpenIn(crate::commands::Opener::AnalyzeImage, vec![path.clone().into()])))));
     }
     if let Some(u) = &url {
         let enc: String = u.bytes().map(|c| if c.is_ascii_alphanumeric() || b"-_.~".contains(&c) { (c as char).to_string() } else { format!("%{c:02X}") }).collect();
         v.push(item("search", "Search with Google Lens...", "", Some(act(TaskAction::OpenUrl(format!("https://lens.google.com/uploadbyurl?url={enc}"))))));
         v.push(item("inspect-window", "Search with Bing Visual Search...", "", Some(act(TaskAction::OpenUrl(format!("https://www.bing.com/images/search?view=detailv2&iss=sbi&q=imgurl:{enc}"))))));
-        v.push(item("qr-code", "Show QR code...", "", None));
+        v.push(item("qr-code", "Show QR code...", "", Some(act(TaskAction::QrText(u.clone())))));
     }
     if image {
-        // LawyerX keeps the text it recognised in each capture: this copies it.
-        let ocr = (!e.text.is_empty()).then(|| act(TaskAction::CopyText(e.text.clone())));
-        v.push(item("text-recognition", "OCR image...", "", ocr));
+        // ShareX's OCR window on the file (TaskHelpers.OCRImage).
+        v.push(item("text-recognition", "OCR image...", "", exists.then(|| act(TaskAction::OpenIn(crate::commands::Opener::Ocr, vec![path.clone().into()])))));
     }
     if images > 1 {
         v.push(MenuEntry::sub("combine", "Combine images...", vec![
@@ -1392,9 +1401,9 @@ mod task_menu_tests {
         let e = entry(Some(f.display().to_string()), Some("https://i.example.com/a/shot.png"));
         let (v, menu) = task_menu_entries(&e, std::slice::from_ref(&e), false, true);
         assert_eq!(labels(&v), [
-            "Open >", "Copy >", "Upload selected file", "(Download selected URL)", "Edit image...", "(Edit in Photo editor...)", "(Edit in Pixel editor...)", "(Resize image...)",
-            "(Beautify image...)", "Add image effects...", "Pin to screen", "Delete selected item", "Delete selected file...", "(Analyze image...)",
-            "Search with Google Lens...", "Search with Bing Visual Search...", "(Show QR code...)", "(OCR image...)", "-", "Clear thumbnail view", "Switch to list view",
+            "Open >", "Copy >", "Upload selected file", "(Download selected URL)", "Edit image...", "(Edit in Photo editor...)", "(Edit in Pixel editor...)", "Resize image...",
+            "Beautify image...", "Add image effects...", "Pin to screen", "Delete selected item", "Delete selected file...", "Analyze image...",
+            "Search with Google Lens...", "Search with Bing Visual Search...", "Show QR code...", "OCR image...", "-", "Clear thumbnail view", "Switch to list view",
         ]);
         let MenuEntry::Sub { entries: copy, .. } = &v[1] else { panic!() };
         assert_eq!(labels(copy), ["URL", "-", "File", "Image", "Image dimensions", "-", "HTML link", "HTML image", "Forum link", "Forum image", "Markdown link", "Markdown image", "-", "File path", "File name", "File name with extension", "Folder"]);

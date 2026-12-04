@@ -332,6 +332,8 @@ pub struct App {
     /// their own number; and the next such number (kept apart from capture numbers).
     url_steps: HashMap<u64, UrlStep>,
     url_step_seq: u64,
+    /// The next editor opens with the Background panel (Image beautifier).
+    editor_bg_next: bool,
     /// The file to delete when this capture's upload ends ("Delete file locally").
     delete_after_upload: HashMap<u64, std::path::PathBuf>,
     palette: CommandPalette,
@@ -626,6 +628,7 @@ impl App {
             upload_tasks: None,
             url_steps: HashMap::new(),
             url_step_seq: 1 << 62,
+            editor_bg_next: false,
             delete_after_upload: HashMap::new(),
             palette: CommandPalette::new(),
             hotkey_errors: HashMap::new(),
@@ -2517,6 +2520,57 @@ impl App {
                 self.open_dialog(el, Dialog::Utility(crate::tools::Tool::QrCode));
             }
             Cmd::OpenImageEditor => self.open_image_file(el, false),
+            Cmd::ImageBeautifier(path) => {
+                let path = path.or_else(|| wins::pick_file(self.owner_hwnd(), "Image beautifier", "Images", "*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp"));
+                if let Some(path) = path.filter(|p| p.is_file()) {
+                    match os::image::load(&path) {
+                        Ok(bitmap) => {
+                            let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            let capture = Capture { rect: Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32), bitmap: Arc::new(bitmap), app: String::new(), title };
+                            self.editor_bg_next = true;
+                            self.open_editor(el, &capture);
+                            self.editor_bg_next = false;
+                        }
+                        Err(e) => log::warn!("could not open {}: {e}", path.display()),
+                    }
+                }
+            }
+            Cmd::OpenIn(tool, paths) => {
+                use crate::commands::Opener;
+                match tool {
+                    Opener::ImageResizer => {
+                        self.dialogs.tools.picked(crate::toolwin::Tool::ImageResizer, 0, paths);
+                        self.open_dialog(el, Dialog::Tool(crate::toolwin::Tool::ImageResizer));
+                    }
+                    Opener::VideoTrimmer => {
+                        self.dialogs.video.picked(Dialog::VideoTrimmer, "open", paths);
+                        self.open_dialog(el, Dialog::VideoTrimmer);
+                    }
+                    Opener::GifTrimmer => {
+                        self.dialogs.video.picked(Dialog::GifTrimmer, "open", paths);
+                        self.open_dialog(el, Dialog::GifTrimmer);
+                    }
+                    Opener::AnalyzeImage => {
+                        if let Some(p) = paths.into_iter().next() {
+                            self.dialogs.utility.set_waker(self.tool_waker());
+                            self.dialogs.utility.ai.restart();
+                            self.dialogs.utility.ai.picked(0, p);
+                            self.open_dialog(el, Dialog::Utility(crate::tools::Tool::AnalyzeImage));
+                        }
+                    }
+                    Opener::Ocr => {
+                        if let Some(p) = paths.into_iter().next() {
+                            self.dialogs.utility.set_waker(self.tool_waker());
+                            self.dialogs.utility.ocr.picked(0, p);
+                            self.open_dialog(el, Dialog::Utility(crate::tools::Tool::Ocr));
+                        }
+                    }
+                }
+            }
+            Cmd::QrText(text) => {
+                self.dialogs.utility.qr.start(crate::qrwin::Start::Text(text));
+                self.open_dialog(el, Dialog::Utility(crate::tools::Tool::QrCode));
+            }
             Cmd::PinFile => self.open_image_file(el, true),
             // From a menu: a capture waits for the menu to leave the screen, and for its delay.
             Cmd::Workflow(i) => match self.settings.workflows.get(i) {
@@ -5181,6 +5235,8 @@ impl App {
         let device = gfx.device_index_for_monitor(&m.id);
         let source = if capture.title.is_empty() { capture.app.clone() } else { capture.title.clone() };
         let mut editor = Editor::new(capture.bitmap.clone(), source.clone(), self.dark);
+        // The Image beautifier opens with the Background panel showing.
+        editor.bg_open = self.editor_bg_next;
         editor.beautify = self.settings.beautify_options();
         if let Some(v) = self.editor_options(row) {
             editor.load_options(&v);

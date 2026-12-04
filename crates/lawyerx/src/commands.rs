@@ -81,6 +81,16 @@ pub enum RecordArea {
     LastRegion,
 }
 
+/// A tool that takes files from the task menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opener {
+    ImageResizer,
+    VideoTrimmer,
+    GifTrimmer,
+    AnalyzeImage,
+    Ocr,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
     Capture(Action),
@@ -128,6 +138,13 @@ pub enum Cmd {
     UploadClipboard,
     OpenImageEditor,
     PinFile,
+    /// ShareX's Image beautifier: an image (picked first when none is given) in the editor
+    /// with the Background panel open (TaskHelpers.OpenImageBeautifier).
+    ImageBeautifier(Option<std::path::PathBuf>),
+    /// Files opened in one of the tools (the task menu's Resize image, Trim video, ...).
+    OpenIn(Opener, Vec<std::path::PathBuf>),
+    /// The QR code window showing this text (TaskHelpers.OpenQRCode).
+    QrText(String),
     Workflow(usize),
     Toggle(TaskFlag),
     SetDestination(Option<String>),
@@ -299,9 +316,9 @@ impl Builder {
                 self.item("screen-color-picker", "Screen color picker...", Cmd::ScreenColorPicker),
             ]),
             ("Images", vec![
-                Self::soon("background-remover", "Background remover..."),
+                self.item("background-remover", "Background remover...", Cmd::Dialog(Dialog::BackgroundRemover)),
                 self.item("icon-converter", "Icon converter...", Cmd::Dialog(Dialog::Tool(Tool::IconConverter))),
-                Self::soon("image-beautifier", "Image beautifier..."),
+                self.item("image-beautifier", "Image beautifier...", Cmd::ImageBeautifier(None)),
                 self.item("combine", "Image combiner...", Cmd::Dialog(Dialog::Tool(Tool::ImageCombiner))),
                 self.item("image-comparer", "Image comparer...", Cmd::Dialog(Dialog::Tool(Tool::ImageComparer))),
                 self.item("image-converter", "Image converter...", Cmd::Dialog(Dialog::Tool(Tool::ImageConverter))),
