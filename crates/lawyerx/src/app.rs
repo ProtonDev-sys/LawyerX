@@ -3132,7 +3132,7 @@ impl App {
         let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.capture_seq += 1;
         let kind = if video { lx_core::history::MediaKind::Video } else if crate::services::mime_for(&path) == "image/gif" { lx_core::history::MediaKind::Gif } else { lx_core::history::MediaKind::Image };
-        self.service(Job::AddFile { seq: self.capture_seq, path: path.clone(), kind, width: w, height: h, bytes, thumb: bitmap.clone(), app: String::new(), title: title.clone(), remember: self.settings.app().history, upload: Some(dest) });
+        self.service(Job::AddFile { seq: self.capture_seq, path: path.clone(), kind, width: w, height: h, bytes, thumb: bitmap.clone(), app: String::new(), title: title.clone(), remember: self.settings.app().history, upload: Some(dest), upload_name: self.file_upload_name(&path) });
         self.pending_upload = true;
         let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
         self.pending_toast = Some((Capture { bitmap, rect, app: String::new(), title }, false));
@@ -5953,9 +5953,22 @@ Would you like to save the changes before closing the image editor?".into(),
         out
     }
 
+    /// FileUploadUseNamePattern: an uploaded file goes up named by the name pattern, keeping
+    /// its extension.
+    fn file_upload_name(&self, path: &std::path::Path) -> Option<String> {
+        let v = self.capture_view();
+        if !self.settings.task_doc().bool("UploadSettings.FileUploadUseNamePattern") {
+            return None;
+        }
+        let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = crate::pipeline::name_with(&v.name_pattern, chrono::Local::now(), "", "", &ext, &crate::settings::name_opts(&v));
+        Some(if ext.is_empty() { name.trim_end_matches('.').to_string() } else { name })
+    }
+
     fn upload_limits(&self) {
         use std::sync::atomic::Ordering::Relaxed;
         let app = self.settings.app_doc();
+        crate::services::REPLACE_URL_CHARACTERS.store(self.settings.task_doc().bool("UploadSettings.FileUploadReplaceProblematicCharacters"), Relaxed);
         os::image::set_rotate_by_exif(app.bool("RotateImageByExifOrientationData"));
         os::clipboard::set_options(app.bool("UseAlternativeClipboardCopyImage"), app.bool("DefaultClipboardCopyImageFillBackground"), app.bool("UseAlternativeClipboardGetImage"));
         // ProxyInfo.GetWebProxy: none, the one given, or Windows' own.

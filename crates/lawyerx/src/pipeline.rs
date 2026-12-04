@@ -47,8 +47,35 @@ pub fn folder_from_pattern(pattern: &str, now: chrono::DateTime<chrono::Local>, 
 /// digits, `%rn{6}` digits (`%rn` alone gives four). Characters Windows does not allow in
 /// names are replaced, and the name is kept to 120 characters.
 pub fn name_from_pattern(pattern: &str, now: chrono::DateTime<chrono::Local>, app: &str, title: &str, ext: &str) -> String {
+    name_with(pattern, now, app, title, ext, &NameOpts::default())
+}
+
+/// NameParser's limits and time zone (AdvancedSettings.NamePatternMaxLength and
+/// NamePatternMaxTitleLength, UploadSettings.CustomTimeZone); 0 / None for none.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NameOpts {
+    pub max_name: usize,
+    pub max_title: usize,
+    /// Minutes east of UTC of the custom time zone, now.
+    pub utc_offset: Option<i32>,
+}
+
+fn truncate_chars(s: &str, n: usize) -> String {
+    if n == 0 { s.to_string() } else { s.chars().take(n).collect() }
+}
+
+/// `name_from_pattern` with a task's NameParser settings.
+pub fn name_with(pattern: &str, now: chrono::DateTime<chrono::Local>, app: &str, title: &str, ext: &str, o: &NameOpts) -> String {
+    use chrono::TimeZone;
     let pattern = if pattern.trim().is_empty() { DEFAULT_PATTERN } else { pattern };
-    let mut name = expand_pattern(pattern, now, app, title);
+    // The time as it is in that zone, read as if it were local time.
+    let now = o
+        .utc_offset
+        .and_then(|m| chrono::FixedOffset::east_opt(m * 60))
+        .and_then(|z| chrono::Local.from_local_datetime(&now.with_timezone(&z).naive_local()).earliest())
+        .unwrap_or(now);
+    let title = truncate_chars(title, o.max_title);
+    let mut name = truncate_chars(&expand_pattern(pattern, now, app, &title), o.max_name);
     if name.is_empty() {
         name = "LawyerX".into();
     }
@@ -324,6 +351,10 @@ mod tests {
         assert_eq!(name_from_pattern("   ", t, "", "", "png"), file_name(t));
         assert_eq!(name_from_pattern("%t", t, "", "", "png"), "LawyerX.png", "never an empty name");
         assert_eq!(name_from_pattern("%t", t, "", "nul", "png"), "_nul.png", "device names are avoided");
+        // NamePatternMaxTitleLength cuts the title, NamePatternMaxLength the whole name.
+        let o = NameOpts { max_name: 6, max_title: 3, utc_offset: None };
+        assert_eq!(name_with("%t", t, "", "abcdef", "png", &o), "abc.png");
+        assert_eq!(name_with("x%tx%t", t, "", "abcdef", "png", &o), "xabcxa.png");
         assert_eq!(name_from_pattern("COM3", t, "", "", "png"), "_COM3.png");
         assert_eq!(name_from_pattern("CONTRACT", t, "", "", "png"), "CONTRACT.png");
         let long = name_from_pattern(&"x".repeat(300), t, "", "", "png");

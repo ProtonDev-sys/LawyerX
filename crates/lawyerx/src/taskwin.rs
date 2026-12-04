@@ -676,11 +676,24 @@ fn naming_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     });
     p.card_enabled(live, "Time zone", |p| {
         c.check(p, "Use custom time zone", "UploadSettings.UseCustomTimeZone");
-        let name = c.doc.get("UploadSettings.CustomTimeZone").and_then(|z| z.get("DisplayName")).and_then(Value::as_str).unwrap_or("(UTC) Coordinated Universal Time").to_string();
-        let mut i = 0;
-        p.enabled(false, |p| {
-            p.row("Time zone:", Some(NOT_YET), |p| p.combo("time-zone", &mut i, &[name.as_str()], &[true]));
-        });
+        // TimeZoneInfo.GetSystemTimeZones, read once.
+        static ZONES: std::sync::OnceLock<Vec<lx_platform::os::timezone::Zone>> = std::sync::OnceLock::new();
+        let zones = ZONES.get_or_init(lx_platform::os::timezone::zones);
+        let id = c.doc.get("UploadSettings.CustomTimeZone").and_then(|z| z.get("Id")).and_then(Value::as_str).unwrap_or("UTC").to_string();
+        let names: Vec<&str> = zones.iter().map(|z| z.display.as_str()).collect();
+        let mut i = zones.iter().position(|z| z.id == id).unwrap_or(0);
+        let on = c.b("UploadSettings.UseCustomTimeZone");
+        let picked = p.enabled(on, |p| p.row("Time zone:", None, |p| p.combo("time-zone", &mut i, &names, &vec![true; names.len()])));
+        if picked == Some(true) {
+            if let Some(z) = zones.get(i) {
+                let off = z.base_offset;
+                let base = format!("{}{:02}:{:02}:00", if off < 0 { "-" } else { "" }, off.abs() / 60, off.abs() % 60);
+                c.doc.set(
+                    "UploadSettings.CustomTimeZone",
+                    serde_json::json!({ "Id": z.id, "DisplayName": z.display, "StandardName": z.standard, "DaylightName": z.daylight, "BaseUtcOffset": base, "AdjustmentRules": null, "SupportsDaylightSavingTime": z.standard != z.daylight }),
+                );
+            }
+        }
     });
     p.card_enabled(live, "URL replacement", |p| {
         c.check(p, "Replace result URL using a regular expression", "UploadSettings.URLRegexReplace");

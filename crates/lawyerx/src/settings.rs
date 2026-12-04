@@ -679,7 +679,7 @@ impl Settings {
     pub fn format_of(&self, v: &TaskView) -> crate::services::SaveFormat {
         let format = if v.jpeg { ImageFormat::Jpeg } else if v.auto_jpeg { ImageFormat::Auto } else { ImageFormat::Png };
         let thumbnail = v.save_thumbnail.then(|| v.thumbnail.clone());
-        crate::services::SaveFormat { pattern: v.name_pattern.clone(), format, jpeg_quality: v.jpeg_quality.clamp(1, 100), auto_jpeg_kb: v.auto_jpeg_kb.max(1), thumbnail, sub_folder: self.app().sub_folder.clone(), file_exist: v.file_exist.clone() }
+        crate::services::SaveFormat { pattern: v.name_pattern.clone(), format, jpeg_quality: v.jpeg_quality.clamp(1, 100), auto_jpeg_kb: v.auto_jpeg_kb.max(1), thumbnail, sub_folder: self.app().sub_folder.clone(), file_exist: v.file_exist.clone(), name: name_opts(v) }
     }
 
     /// The custom uploader uploads go to (the After capture task "Upload image to host"
@@ -954,4 +954,9 @@ mod backup_tests {
         assert!(dir.join("other.json").exists() && dir.join("settings.json").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+/// A task's NameParser settings, with its time zone's offset now.
+pub fn name_opts(v: &TaskView) -> crate::pipeline::NameOpts {
+    crate::pipeline::NameOpts { max_name: v.max_name, max_title: v.max_title, utc_offset: v.time_zone.as_deref().and_then(lx_platform::os::timezone::offset_now) }
 }

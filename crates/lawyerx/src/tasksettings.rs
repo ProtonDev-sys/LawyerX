@@ -329,6 +329,12 @@ pub const HONOURED: &[&str] = &[
     "AdvancedSettings.BalloonTipContentFormat",
     "AdvancedSettings.AutoClearClipboard",
     "AdvancedSettings.EarlyCopyURL",
+    "AdvancedSettings.NamePatternMaxLength",
+    "AdvancedSettings.NamePatternMaxTitleLength",
+    "UploadSettings.UseCustomTimeZone",
+    "UploadSettings.CustomTimeZone",
+    "UploadSettings.FileUploadUseNamePattern",
+    "UploadSettings.FileUploadReplaceProblematicCharacters",
 ];
 
 pub fn honoured(path: &str) -> bool {
@@ -456,6 +462,10 @@ pub struct TaskView {
     pub sound_upload: bool,
     pub sound_action: bool,
     pub custom_sounds: [Option<std::path::PathBuf>; 4],
+    /// NameParser's limits and the custom time zone's id (when it is used).
+    pub max_name: usize,
+    pub max_title: usize,
+    pub time_zone: Option<String>,
     /// What happens to an upload's result (WorkerTask.DoAfterUploadJobs).
     pub result: ResultOpts,
     pub delay_s: f32,
@@ -552,6 +562,9 @@ impl TaskView {
             transparent: doc.bool("CaptureSettings.CaptureTransparent"),
             shadow: doc.bool("CaptureSettings.CaptureShadow"),
             shadow_offset: doc.num("CaptureSettings.CaptureShadowOffset").clamp(0.0, 100.0) as i32,
+            max_name: doc.num("AdvancedSettings.NamePatternMaxLength").max(0.0) as usize,
+            max_title: doc.num("AdvancedSettings.NamePatternMaxTitleLength").max(0.0) as usize,
+            time_zone: doc.bool("UploadSettings.UseCustomTimeZone").then(|| doc.get("UploadSettings.CustomTimeZone").and_then(|z| z.get("Id")).and_then(serde_json::Value::as_str).unwrap_or("UTC").to_string()),
             result: ResultOpts {
                 regex: doc.bool("UploadSettings.URLRegexReplace").then(|| (doc.str("UploadSettings.URLRegexReplacePattern").to_string(), doc.str("UploadSettings.URLRegexReplaceReplacement").to_string())),
                 force_https: doc.bool("AdvancedSettings.ResultForceHTTPS"),

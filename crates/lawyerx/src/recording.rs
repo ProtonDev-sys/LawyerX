@@ -588,6 +588,7 @@ impl App {
                         title: capture.title.clone(),
                         remember: self.settings.app().history,
                         upload,
+                        upload_name: None,
                     });
                 }
                 self.show_toast_with(el, capture, copied, |t| {

@@ -34,6 +34,8 @@ pub struct SaveFormat {
     pub sub_folder: String,
     /// What to do when the file exists (ImageSettings.FileExistAction).
     pub file_exist: String,
+    /// The name pattern's limits and time zone.
+    pub name: pipeline::NameOpts,
 }
 
 /// ShareX's thumbnail settings (TaskSettingsImage.Thumbnail*).
@@ -110,7 +112,8 @@ pub enum Job {
     /// Record a finished screen recording (already on disk).
     /// A file that already exists (a recording, or an image chosen with Upload file): kept in
     /// history and, if asked, uploaded as its own bytes.
-    AddFile { seq: u64, path: PathBuf, kind: MediaKind, width: u32, height: u32, bytes: u64, thumb: Arc<Bitmap>, app: String, title: String, remember: bool, upload: Option<Destination> },
+    /// `upload_name`: the name it goes up as (FileUploadUseNamePattern), else its own.
+    AddFile { seq: u64, path: PathBuf, kind: MediaKind, width: u32, height: u32, bytes: u64, thumb: Arc<Bitmap>, app: String, title: String, remember: bool, upload: Option<Destination>, upload_name: Option<String> },
     Search { query: Query, serial: u64 },
     Thumbnail { id: i64 },
     /// Load the full image of a history entry (to edit or copy it).
@@ -280,7 +283,7 @@ impl Services {
                             let save_as = save_as.map(|(owner, _)| owner);
                             let encoded = if save_dir.is_some() || upload.is_some() || save_as.is_some() { format.encode(&capture.bitmap).map(|(v, ext, mime)| (Arc::new(v), ext, mime)) } else { None };
                             let now = chrono::Local::now();
-                            let name = encoded.as_ref().map(|(_, ext, _)| pipeline::name_from_pattern(&format.pattern, now, &capture.app, &capture.title, ext));
+                            let name = encoded.as_ref().map(|(_, ext, _)| pipeline::name_with(&format.pattern, now, &capture.app, &capture.title, ext, &format.name));
                             if let (Some(dir), Some((data, ext, _)), Some(name)) = (save_dir, encoded.as_ref(), name.as_ref()) {
                                 // The clipboard's "PNG" format can take the bytes only if they are PNG.
                                 let generation = clipboard_generation.filter(|_| *ext == "png");
@@ -413,7 +416,7 @@ impl Services {
                         Job::Recognize { tag, bitmap } => {
                             let _ = ocr_tx.send(OcrJob::Read(tag, bitmap));
                         }
-                        Job::AddFile { seq, path, kind, width, height, bytes, thumb, app, title, remember, upload } => {
+                        Job::AddFile { seq, path, kind, width, height, bytes, thumb, app, title, remember, upload, upload_name } => {
                             let mut id = None;
                             if let (true, Some(h)) = (remember, history.as_ref()) {
                                 let entry = NewEntry { created_ms: now_ms(), kind, path: Some(path.to_string_lossy().into_owned()), width, height, bytes, app, title };
@@ -427,7 +430,7 @@ impl Services {
                             if let Some(dest) = upload {
                                 match std::fs::read(&path) {
                                     Ok(data) => {
-                                        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                        let name = upload_name.clone().unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
                                         spawn_upload(seq, dest, name, Arc::new(data), mime_for(&path), id, upload_tx.clone(), proxy.clone());
                                     }
                                     Err(e) => reply(Reply::Uploaded { seq, destination: dest.name.clone(), result: Err(format!("could not read the file: {e}")) }),
@@ -740,6 +743,22 @@ fn mime_of(p: &Path) -> &'static str {
 /// failed upload is tried again (MaxUploadFailRetry). Set from the settings by the app.
 pub static UPLOAD_LIMIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub static UPLOAD_RETRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+/// UploadSettings.FileUploadReplaceProblematicCharacters.
+pub static REPLACE_URL_CHARACTERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// URLHelpers.ReplaceReservedCharacters(name, "_"): anything but letters, digits and "-._~"
+/// becomes one underscore per run.
+pub fn replace_reserved(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() || "-._~".contains(c) {
+            out.push(c);
+        } else if !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    out
+}
 
 /// Uploads running now, and the signal a finished one gives to those waiting (TaskManager's
 /// queue: a task over the limit waits in the queue until one ends).
@@ -775,6 +794,7 @@ impl Drop for Slot {
 fn spawn_upload(seq: u64, dest: Destination, name: String, png: Arc<Vec<u8>>, mime: &'static str, history_id: Option<i64>, store: Sender<Job>, proxy: EventLoopProxy<UserEvent>) {
     let _ = std::thread::Builder::new().name("lx-upload".into()).spawn(move || {
         let _slot = Slot::take();
+        let name = if REPLACE_URL_CHARACTERS.load(std::sync::atomic::Ordering::Relaxed) { replace_reserved(&name) } else { name };
         // The large file warning and Before upload, waited for as ShareX's DoUploadJob does.
         let Some(dest) = crate::uploadwins::before_upload(seq, &name, &png, dest) else {
             let _ = proxy.send_event(UserEvent::Service(Reply::UploadCancelled { seq }));
@@ -813,6 +833,12 @@ fn spawn_upload(seq: u64, dest: Destination, name: String, png: Arc<Vec<u8>>, mi
 #[cfg(test)]
 mod format_tests {
     use super::*;
+
+    #[test]
+    fn url_problematic_characters_become_one_underscore() {
+        assert_eq!(replace_reserved("my shot (1).png"), "my_shot_1_.png");
+        assert_eq!(replace_reserved("a~b-c_d.e"), "a~b-c_d.e");
+    }
 
     #[test]
     fn thumbnails_are_made_as_sharex_makes_them() {
