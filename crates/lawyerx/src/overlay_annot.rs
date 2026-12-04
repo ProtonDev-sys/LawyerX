@@ -148,7 +148,7 @@ fn tool_of(s: &Shape) -> Tool {
         Shape::Magnify { .. } => Tool::Magnify,
         Shape::SmartEraser { .. } => Tool::SmartEraser,
         Shape::Spotlight { .. } => Tool::Spotlight,
-        Shape::Picture { .. } => Tool::Select,
+        Shape::Picture { .. } | Shape::Balloon { .. } => Tool::Select,
     }
 }
 
