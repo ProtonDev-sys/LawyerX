@@ -1,22 +1,80 @@
-name: ci
+# Protects main: clippy and tests for the crates a change touches, on Windows (the only
+# platform LawyerX runs on today). Packaging lives in release.yml, not here.
+name: CI
+
 on:
   push:
+    branches: [main]
+    paths-ignore: ["docs/**", "**/*.md", "bench/results/**", "LICENSE"]
   pull_request:
+    paths-ignore: ["docs/**", "**/*.md", "bench/results/**", "LICENSE"]
+  workflow_dispatch:
+
+# A newer push to the same branch or PR replaces the run in progress.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # No debug info in CI: smaller cache, faster links.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  RUST_BACKTRACE: short
+
 jobs:
-  windows:
+  check:
+    name: Clippy and tests
     runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-      # Tests that need a GPU fall back to the software device (WARP) on the runner, and
-      # those that need a screen or a recording are #[ignore]d.
-      - run: cargo test --workspace --release
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: powershell -File tools/package.ps1
-      - uses: actions/upload-artifact@v4
+          fetch-depth: 0
+
+      # Only the crates a change can affect: lx-core feeds everything, lx-platform feeds the
+      # app, the app feeds nothing. Workspace files or CI changes test everything.
+      - name: Select crates
+        id: select
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            files="Cargo.toml"
+          else
+            files=$(git diff --name-only "$BASE" HEAD)
+          fi
+          echo "$files" | sed 's/^/  /'
+          if echo "$files" | grep -qE '^(Cargo\.(toml|lock)|rust-toolchain\.toml|\.github/|crates/lx-core/)'; then
+            pkgs="--workspace"
+          elif echo "$files" | grep -q '^crates/lx-platform/'; then
+            pkgs="-p lx-platform -p lawyerx"
+          elif echo "$files" | grep -q '^crates/lawyerx/'; then
+            pkgs="-p lawyerx"
+          else
+            pkgs=""
+          fi
+          echo "Testing: ${pkgs:-nothing}"
+          echo "pkgs=$pkgs" >> "$GITHUB_OUTPUT"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.select.outputs.pkgs != ''
         with:
-          name: lawyerx-windows-x64
-          path: dist/*.zip
+          # Only main writes the cache, so PRs cannot evict it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Clippy
+        if: steps.select.outputs.pkgs != ''
+        run: cargo clippy ${{ steps.select.outputs.pkgs }} --all-targets --locked -- -D warnings
+
+      # Tests that need a screen, a GPU or a recording are #[ignore]d; the rest run on the
+      # software D3D device (WARP) when the runner has no GPU.
+      - name: Tests
+        if: steps.select.outputs.pkgs != ''
+        run: cargo test ${{ steps.select.outputs.pkgs }} --locked
