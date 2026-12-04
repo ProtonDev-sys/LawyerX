@@ -1401,6 +1401,28 @@ fn shots_editor_blur_pixelate() {
 
 #[test]
 #[ignore]
+fn shots_editor_background() {
+    use crate::editor::Editor;
+    let Some(mut rig) = Rig::new(1280.0, 800.0, true) else { return };
+    let mut ed = Editor::new(std::sync::Arc::new(fake_window(1000, 560, [0x30, 0x8C, 0xF2, 255])), "test".into(), true);
+    let key = |pressed| vec![egui::Event::Key { key: egui::Key::V, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE }];
+    rig.frame(key(true), |ui, gpu| ed.ui(ui, gpu));
+    rig.frame(key(false), |ui, gpu| ed.ui(ui, gpu));
+    ed.bg_open = true;
+    ed.set_background_image(String::new());
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    }
+    // Pick the Gradient background, through the panel's own list.
+    ed.set_background_kind_for_test("Gradient");
+    for _ in 0..4 {
+        rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    }
+    rig.save("editor-background.png");
+}
+
+#[test]
+#[ignore]
 fn shots_editor_emoji() {
     use crate::editor::{EmojiPicker, Editor};
     let Some(mut rig) = Rig::new(1280.0, 720.0, true) else { return };

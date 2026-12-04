@@ -268,6 +268,9 @@ pub enum Request {
     /// The Image tool: pick an image file ("Select image"); the host answers with
     /// `insert_image`.
     PickImage,
+    /// The Background panel's "Browse background image..."; the host answers with
+    /// `set_background_image`.
+    PickBackground,
     Close,
 }
 
@@ -348,6 +351,14 @@ pub struct Editor {
     /// Where the window's client area is on screen (physical pixels), set by the host each
     /// frame, to find the centre of the monitor the pointer is on.
     pub window_origin: Option<(i32, i32)>,
+    /// The Background panel is open (its effects show and export only then), the output
+    /// ratio picked (index into `background::RATIOS`, not saved), the background picture and
+    /// its texture, and the smart padding found for the current image.
+    pub(crate) bg_open: bool,
+    bg_ratio: usize,
+    bg_picture: Option<(String, Arc<Bitmap>)>,
+    bg_tex: Option<(String, TextureId)>,
+    bg_insets: Option<(usize, Option<Rect>)>,
     /// The Canvas size tool, while open, and a toolbar click asking to apply it.
     pub(crate) sizing: Option<Sizing>,
     pending_sizing_apply: bool,
@@ -967,6 +978,11 @@ impl Editor {
             cursor_previews: HashMap::new(),
             insert_pending: None,
             window_origin: None,
+            bg_open: false,
+            bg_ratio: 0,
+            bg_picture: None,
+            bg_tex: None,
+            bg_insets: None,
             sizing: None,
             pending_sizing_apply: false,
             swallow_enter: false,
@@ -1080,6 +1096,18 @@ impl Editor {
         }
     }
 
+    /// The Background panel's picture, picked by the user.
+    pub fn set_background_image(&mut self, path: String) {
+        self.styles.bg.image = path;
+        self.styles.bg.kind = "Image".into();
+        self.styles.changed = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_background_kind_for_test(&mut self, kind: &str) {
+        self.styles.bg.kind = kind.into();
+    }
+
     /// The picked image could not be read.
     pub fn image_load_failed(&mut self, error: &str) {
         self.notify(format!("Failed to load image file.\n{error}"), "image-editor.image");
@@ -1153,7 +1181,15 @@ impl Editor {
         doc.copy_pictures_from(&self.doc);
         let (dx, dy) = (-(frame.x as f32), -(frame.y as f32));
         let shift = |p: Pt| Pt::new(p.x + dx, p.y + dy);
+        // Annotations wholly in a cropped-away part stay away.
+        let cropped = keep != Rect::new(0, 0, self.base.width() as i32, self.base.height() as i32);
         for item in self.doc.items() {
+            if cropped {
+                let (mn, mx) = item.bounds(None);
+                if mx.x <= keep.x as f32 || mn.x >= keep.right() as f32 || mx.y <= keep.y as f32 || mn.y >= keep.bottom() as f32 {
+                    continue;
+                }
+            }
             let mut shape = item.shape.clone();
             shape.map_points(shift);
             doc.add(shape, Style { sample: item.style.sample.map(shift), ..item.style });
@@ -1266,6 +1302,16 @@ Size: {w}x{h}"), "image-editor.cut-out");
         for id in stale {
             if let Some(e) = self.effects.remove(&id) {
                 gpu.free(e.tex);
+            }
+        }
+        // The Background panel's picture.
+        let want = self.bg_open.then(|| self.bg_picture.clone()).flatten();
+        if self.bg_tex.as_ref().map(|t| &t.0) != want.as_ref().map(|w| &w.0) {
+            self.retired.extend(self.bg_tex.take().map(|t| t.1));
+            if let Some((path, b)) = want {
+                if let Some(t) = gpu.upload(&b, false) {
+                    self.bg_tex = Some((path, t));
+                }
             }
         }
         // The emoji picker's previews: a few per frame, so it opens at once.
@@ -1459,6 +1505,122 @@ Size: {w}x{h}"), "image-editor.cut-out");
         }
     }
 
+    /// The Background panel's effect on the view: the background over the whole output, the
+    /// card's shadow and padding ring, then the image (its shown part) with rounded corners.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_background(&self, painter: &egui::Painter, xf: &Xf, o: &lx_core::background::Background, l: &lx_core::background::Layout, out: Rect, f0: Vec2, fsize: Vec2) {
+        use lx_core::background::Fill;
+        let s = xf.scale;
+        let frame = ERect::from_min_size(xf.origin + f0 * s, fsize * s);
+        let at = |x: i32, y: i32| frame.min + vec2(x as f32, y as f32) * s;
+        match &o.fill {
+            Fill::Transparent => checkerboard(&painter.with_clip_rect(frame.intersect(painter.clip_rect())), frame, self.dark),
+            Fill::Color(c) => {
+                painter.rect_filled(frame, 0.0, rgba(*c));
+            }
+            Fill::Gradient(c0, c1) => {
+                // Linear top-left to bottom-right: t at the other two corners follows the shape.
+                let (w, h) = (fsize.x, fsize.y);
+                let d2 = (w * w + h * h).max(1.0);
+                let mix = |t: f32| {
+                    let m = |k: usize| (c0[k] as f32 * (1.0 - t) + c1[k] as f32 * t).round() as u8;
+                    Color32::from_rgba_unmultiplied(m(0), m(1), m(2), m(3))
+                };
+                let mut mesh = egui::Mesh::default();
+                mesh.colored_vertex(frame.left_top(), mix(0.0));
+                mesh.colored_vertex(frame.right_top(), mix(w * w / d2));
+                mesh.colored_vertex(frame.right_bottom(), mix(1.0));
+                mesh.colored_vertex(frame.left_bottom(), mix(h * h / d2));
+                mesh.add_triangle(0, 1, 2);
+                mesh.add_triangle(0, 2, 3);
+                painter.add(mesh);
+            }
+            Fill::Image(b) => {
+                if let Some((_, tex)) = &self.bg_tex {
+                    // UniformToFill: the picture covers the frame, centred, the rest cropped.
+                    let sc = (fsize.x / b.width() as f32).max(fsize.y / b.height() as f32);
+                    let (uw, uh) = (fsize.x / (b.width() as f32 * sc), fsize.y / (b.height() as f32 * sc));
+                    let uv = ERect::from_center_size(pos2(0.5, 0.5), vec2(uw, uh));
+                    painter.image(*tex, frame, uv, Color32::WHITE);
+                }
+            }
+        }
+        let card = ERect::from_min_max(at(l.card.x, l.card.y), at(l.card.right(), l.card.bottom()));
+        let cr = |r: f32| CornerRadius::same((r * s).round().clamp(0.0, 255.0) as u8);
+        if o.shadow > 0 {
+            let shadow = egui::epaint::Shadow { offset: [0, (10.0 * s).round().clamp(-127.0, 127.0) as i8], blur: (o.shadow as f32 * s).round().clamp(0.0, 255.0) as u8, spread: 0, color: Color32::from_black_alpha(80) };
+            painter.add(shadow.as_shape(card, cr(o.radius as f32)));
+        }
+        if o.padding > 0 {
+            let c = self.base.pixel(out.x as u32, out.y as u32);
+            painter.rect_filled(card, cr(o.radius as f32), Color32::from_rgba_premultiplied(c[2], c[1], c[0], c[3]));
+        }
+        let shown = ERect::from_min_size(at(l.image_at.0, l.image_at.1), vec2(l.shown.w as f32, l.shown.h as f32) * s);
+        let (bw, bh) = (self.base.width() as f32, self.base.height() as f32);
+        let (sx0, sy0) = ((out.x + l.shown.x) as f32, (out.y + l.shown.y) as f32);
+        let uv = ERect::from_min_max(pos2(sx0 / bw, sy0 / bh), pos2((sx0 + l.shown.w as f32) / bw, (sy0 + l.shown.h as f32) / bh));
+        let irad = if o.padding == 0 { o.radius as f32 } else { (o.radius as f32 - o.padding as f32).max(0.0) };
+        if let Some([linear, nearest]) = self.base_tex {
+            let tex = if self.zoom >= 1.0 { nearest } else { linear };
+            painter.add(egui::epaint::RectShape::filled(shown, cr(irad), Color32::WHITE).with_texture(tex, uv));
+        }
+    }
+
+    /// The Background panel's effect, while it is open.
+    pub(crate) fn background(&mut self) -> Option<lx_core::background::Background> {
+        use lx_core::background::{Background, Fill, RATIOS};
+        if !self.bg_open {
+            return None;
+        }
+        let o = &self.styles.bg;
+        let fill = match o.kind.as_str() {
+            "Gradient" => Fill::Gradient(o.grad1, o.grad2),
+            "Color" => Fill::Color(o.color),
+            "Image" | "Wallpaper" => {
+                let path = if o.kind == "Image" { o.image.clone() } else { lx_platform::os::wins::wallpaper_path().unwrap_or_default() };
+                if self.bg_picture.as_ref().is_none_or(|(p, _)| *p != path) {
+                    let pic = (!path.is_empty()).then(|| lx_platform::os::image::load(std::path::Path::new(&path)).ok()).flatten().map(|mut b| {
+                        b.premultiply();
+                        Arc::new(b)
+                    });
+                    self.bg_picture = pic.map(|b| (path.clone(), b));
+                }
+                self.bg_picture.as_ref().map(|(_, b)| Fill::Image(b.clone())).unwrap_or(Fill::Transparent)
+            }
+            _ => Fill::Transparent,
+        };
+        let o = &self.styles.bg;
+        Some(Background { margin: o.margin as u32, padding: o.padding as u32, smart_padding: o.smart, radius: o.radius as u32, shadow: o.shadow as u32, ratio: RATIOS[self.bg_ratio.min(8)].1, fill })
+    }
+
+    /// The smart padding cut for the current image (found once per image); when there is
+    /// none, the option switches itself off.
+    fn background_insets(&mut self) -> Option<Rect> {
+        if !self.styles.bg.smart {
+            return None;
+        }
+        let id = Arc::as_ptr(&self.base) as usize;
+        if self.bg_insets.is_none_or(|(k, _)| k != id) {
+            self.bg_insets = Some((id, lx_core::background::smart_insets(&self.base)));
+        }
+        let found = self.bg_insets.and_then(|(_, r)| r);
+        if found.is_none() {
+            self.styles.bg.smart = false;
+            self.styles.changed = true;
+        }
+        found
+    }
+
+    /// The export with the Background panel's effect when it is open (what Copy, Save, Upload
+    /// and Pin hand out).
+    pub fn export(&mut self, painter: &mut Painter, fonts: &theme::Fonts) -> Option<Bitmap> {
+        let flat = self.export_flat(painter, fonts)?;
+        let Some(bg) = self.background() else { return Some(flat) };
+        let whole = self.doc.output_rect() == Rect::new(0, 0, self.base.width() as i32, self.base.height() as i32);
+        let insets = if bg.smart_padding && whole { self.background_insets() } else { None };
+        Some(lx_core::background::compose(&flat, insets, &bg))
+    }
+
     /// A moved picture lands on whole pixels, so it stays sharp.
     fn snap_picture(&mut self, id: u64) {
         if let Some(Shape::Picture { a, .. }) = self.doc.get(id).map(|i| &i.shape) {
@@ -1589,7 +1751,11 @@ Size: {w}x{h}"), "image-editor.cut-out");
         }
         // The canvas fills the window less an 8 px margin; the toolbars float over it, and the
         // image fits between them.
-        let canvas = full.shrink(8.0);
+        let mut canvas = full.shrink(8.0);
+        // The Background panel takes the left 282.
+        if self.bg_open {
+            canvas.min.x = (canvas.min.x + 282.0).min(canvas.max.x - 1.0);
+        }
         self.canvas(ui, canvas, &p);
         self.chrome_ui(ui, full);
         self.insert_dialog(ui, full);
@@ -1604,9 +1770,25 @@ Size: {w}x{h}"), "image-editor.cut-out");
     fn canvas(&mut self, ui: &mut egui::Ui, canvas: ERect, _p: &Palette) {
         let ppp = ui.ctx().pixels_per_point();
         let (iw, ih) = (self.base.width() as f32, self.base.height() as f32);
+        // With the Background panel open the view is the whole output: the frame (its
+        // top-left in image pixels, and its size) around the image.
+        let bg = self.background();
+        let out = self.doc.output_rect();
+        let whole = out == Rect::new(0, 0, iw as i32, ih as i32);
+        let bg_layout = match &bg {
+            Some(o) => {
+                let insets = if o.smart_padding && whole { self.background_insets() } else { None };
+                Some(lx_core::background::layout(out.w as u32, out.h as u32, insets, o))
+            }
+            None => None,
+        };
+        let (f0, fw, fh) = match bg_layout {
+            Some(l) => (vec2((out.x + l.shown.x - l.image_at.0) as f32, (out.y + l.shown.y - l.image_at.1) as f32), l.out_w as f32, l.out_h as f32),
+            None => (Vec2::ZERO, iw, ih),
+        };
         // ShareX's Zoom to Fit: the viewport less 24, never above 100% when opening.
         let margin = 12.0;
-        let fit_zoom = (((canvas.width() - margin * 2.0) * ppp / iw).min((canvas.height() - margin * 2.0) * ppp / ih)).clamp(0.02, 1.0);
+        let fit_zoom = (((canvas.width() - margin * 2.0) * ppp / fw).min((canvas.height() - margin * 2.0) * ppp / fh)).clamp(0.02, 1.0);
         if self.fit {
             self.zoom = fit_zoom;
             self.pan = Vec2::ZERO;
@@ -1647,8 +1829,8 @@ Size: {w}x{h}"), "image-editor.cut-out");
             )
         });
         let scale_before = self.zoom / ppp;
-        let size_before = vec2(iw, ih) * scale_before;
-        let origin_before = canvas.center() - size_before / 2.0 + self.pan;
+        let size_before = vec2(fw, fh) * scale_before;
+        let origin_before = canvas.center() - size_before / 2.0 + self.pan - f0 * scale_before;
         if resp.hovered() && zoom_delta != 1.0 {
             let anchor = hover.unwrap_or(canvas.center());
             let img = Xf { origin: origin_before, scale: scale_before }.inv(anchor);
@@ -1656,7 +1838,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
             self.fit = false;
             let s = self.zoom / ppp;
             let new_origin = pos2(anchor.x - img.x * s, anchor.y - img.y * s);
-            self.pan = new_origin - (canvas.center() - vec2(iw, ih) * s / 2.0);
+            self.pan = new_origin + f0 * s - (canvas.center() - vec2(fw, fh) * s / 2.0);
         } else if resp.hovered() && scroll != Vec2::ZERO && !cmd {
             self.pan += scroll;
             self.fit = false;
@@ -1673,7 +1855,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
         let scale = self.zoom / ppp;
         let size = vec2(iw, ih) * scale;
         // Snap the image origin to physical pixels so 100% zoom is pixel-exact.
-        let raw = canvas.center() - size / 2.0 + self.pan;
+        let raw = canvas.center() - vec2(fw, fh) * scale / 2.0 + self.pan - f0 * scale;
         let origin = pos2((raw.x * ppp).round() / ppp, (raw.y * ppp).round() / ppp);
         let xf = Xf { origin, scale };
         self.view = Some((xf, canvas));
@@ -1681,13 +1863,17 @@ Size: {w}x{h}"), "image-editor.cut-out");
         let image_rect = ERect::from_min_size(origin, size);
 
         // ---- paint ----
-        // The checkered board shows through transparent pixels, with a 1 px border.
-        checkerboard(&painter.with_clip_rect(image_rect.intersect(canvas)), image_rect, self.dark);
-        painter.rect_stroke(image_rect.expand(1.0), 0.0, Stroke::new(1.0, crate::sx::Sx::of(self.dark).border), StrokeKind::Inside);
-        if let Some([linear, nearest]) = self.base_tex {
-            // Nearest sampling when magnified shows true pixels; linear when reduced avoids shimmer.
-            let tex = if self.zoom >= 1.0 { nearest } else { linear };
-            painter.image(tex, image_rect, ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        if let (Some(o), Some(l)) = (&bg, bg_layout) {
+            self.paint_background(&painter, &xf, o, &l, out, f0, vec2(fw, fh));
+        } else {
+            // The checkered board shows through transparent pixels, with a 1 px border.
+            checkerboard(&painter.with_clip_rect(image_rect.intersect(canvas)), image_rect, self.dark);
+            painter.rect_stroke(image_rect.expand(1.0), 0.0, Stroke::new(1.0, crate::sx::Sx::of(self.dark).border), StrokeKind::Inside);
+            if let Some([linear, nearest]) = self.base_tex {
+                // Nearest sampling when magnified shows true pixels; linear when reduced avoids shimmer.
+                let tex = if self.zoom >= 1.0 { nearest } else { linear };
+                painter.image(tex, image_rect, ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            }
         }
         if let Some([linear, nearest]) = self.base_tex {
             let tex = if self.zoom >= 1.0 { nearest } else { linear };
@@ -2331,7 +2517,9 @@ Size: {w}x{h}"), "image-editor.cut-out");
     // ---- export ----
 
     /// Renders the document to a bitmap at one pixel per image pixel.
-    pub fn export(&self, painter: &mut Painter, fonts: &theme::Fonts) -> Option<Bitmap> {
+    /// The image and its annotations, without the Background panel's effect (rotate and
+    /// flip take this).
+    pub fn export_flat(&self, painter: &mut Painter, fonts: &theme::Fonts) -> Option<Bitmap> {
         let out = self.doc.output_rect();
         if out.is_empty() {
             return None;
@@ -2720,6 +2908,26 @@ mod tests {
         rig.frame(vec![egui::Event::Key { key: Key::Escape, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE }]);
         assert!(rig.editor.requests.iter().all(|r| *r != Request::Close), "its Escape does not close the editor");
         assert_eq!(rig.editor.base.width(), 400);
+    }
+
+    #[test]
+    fn background_panel_shapes_the_export_only_while_open() {
+        let mut rig = rig!(white());
+        rig.editor.styles.bg.kind = "Color".into();
+        rig.editor.styles.bg.color = [0x22, 0x22, 0x22, 0xFF];
+        rig.editor.styles.bg.smart = false;
+        let plain = rig.export();
+        assert_eq!((plain.width(), plain.height()), (400, 300));
+        rig.editor.bg_open = true;
+        rig.frame(vec![]);
+        let out = rig.export();
+        // Margin 80 and padding 40 on every side.
+        assert_eq!((out.width(), out.height()), (400 + 240, 300 + 240));
+        assert_eq!(out.pixel(2, 2), [0x22, 0x22, 0x22, 255]);
+        assert_eq!(out.pixel(320, 270), [255, 255, 255, 255]);
+        // Closing the panel takes it out again.
+        rig.editor.bg_open = false;
+        assert_eq!(rig.export().width(), 400);
     }
 
     #[test]

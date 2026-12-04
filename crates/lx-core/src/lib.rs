@@ -5,6 +5,7 @@
 #![allow(clippy::chunks_exact_to_as_chunks, clippy::too_many_arguments)]
 
 pub mod annotate;
+pub mod background;
 pub mod beautify;
 pub mod bgremove;
 pub mod emoji;

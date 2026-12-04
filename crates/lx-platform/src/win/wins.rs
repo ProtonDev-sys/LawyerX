@@ -646,6 +646,14 @@ pub fn show_no_activate(hwnd: isize) {
     }
 }
 
+/// The desktop wallpaper's file, if there is one.
+pub fn wallpaper_path() -> Option<String> {
+    let mut buf = [0u16; 1024];
+    unsafe { SystemParametersInfoW(SPI_GETDESKWALLPAPER, buf.len() as u32, Some(buf.as_mut_ptr() as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.ok()?;
+    let s = crate::win::from_wide(&buf);
+    (!s.is_empty()).then_some(s)
+}
+
 /// The whole monitor (taskbar included) containing `p`, or nearest to it.
 pub fn monitor_rect_at(p: lx_core::Point) -> Option<Rect> {
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};

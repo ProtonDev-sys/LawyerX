@@ -1066,14 +1066,22 @@ pub fn pixelate_cells(base: &Bitmap, rect: Rect, n: u32) -> Bitmap {
             (top * (1.0 - ty) + bottom * ty).round() as u8
         })
     };
+    // Nearest neighbour back up, sampling at pixel centres (as Skia does).
+    let cell = |p: u32, small: u32, big: u32| (((2 * p as u64 + 1) * small as u64) / (2 * big as u64)) as u32;
+    let cols: Vec<u32> = (0..rect.w as u32).map(|x| cell(rect.x as u32 + x, sw, w)).collect();
     let mut out = Bitmap::new(rect.w as u32, rect.h as u32);
-    let mut cache: std::collections::HashMap<(u32, u32), [u8; 4]> = std::collections::HashMap::new();
+    let mut row_j = u32::MAX;
+    let mut row: Vec<[u8; 4]> = Vec::new();
     for y in 0..rect.h as u32 {
-        let j = (((rect.y as u32 + y) as u64 * sh as u64) / h as u64) as u32;
-        for x in 0..rect.w as u32 {
-            let i = (((rect.x as u32 + x) as u64 * sw as u64) / w as u64) as u32;
-            let px = *cache.entry((i, j)).or_insert_with(|| sample(i, j));
-            out.set_pixel(x, y, px);
+        let j = cell(rect.y as u32 + y, sh, h);
+        if j != row_j {
+            // The cells of this row, sampled once.
+            row_j = j;
+            let (first, last) = (cols[0], *cols.last().unwrap_or(&cols[0]));
+            row = (first..=last).map(|i| sample(i, j)).collect();
+        }
+        for (x, i) in cols.iter().enumerate() {
+            out.set_pixel(x as u32, y, row[(i - cols[0]) as usize]);
         }
     }
     out

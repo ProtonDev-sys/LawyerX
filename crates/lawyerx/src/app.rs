@@ -5036,9 +5036,21 @@ impl App {
                         w.window.request_redraw();
                     }
                 }
+                Request::PickBackground => {
+                    let Some(w) = self.wins.get(&id) else { continue };
+                    let hwnd = hwnd_of(&w.window).0 as isize;
+                    if let Some(path) = wins::pick_file(hwnd, "Select background image", "Image files", "*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff") {
+                        if let Some(ed) = self.editors.get_mut(&eid) {
+                            ed.set_background_image(path.display().to_string());
+                        }
+                    }
+                    if let Some(w) = self.wins.get(&id) {
+                        w.window.request_redraw();
+                    }
+                }
                 Request::Transform(t) => {
                     // Annotations go into the image first, so they turn with it.
-                    if let Some(flat) = self.export_editor(eid, device) {
+                    if let Some(flat) = self.export_editor_flat(eid, device) {
                         let turned = t.apply(&flat);
                         if let Some(ed) = self.editors.get_mut(&eid) {
                             ed.replace_base(turned);
@@ -5101,8 +5113,15 @@ impl App {
         })
     }
 
-    fn export_editor(&mut self, eid: u64, device: usize) -> Option<lx_core::Bitmap> {
+    /// Without the Background panel's effect (rotate and flip).
+    fn export_editor_flat(&mut self, eid: u64, device: usize) -> Option<lx_core::Bitmap> {
         let editor = self.editors.get(&eid)?;
+        let fonts = self.fonts.as_ref()?;
+        editor.export_flat(&mut self.painters[device], fonts)
+    }
+
+    fn export_editor(&mut self, eid: u64, device: usize) -> Option<lx_core::Bitmap> {
+        let editor = self.editors.get_mut(&eid)?;
         let fonts = self.fonts.as_ref()?;
         let out = editor.export(&mut self.painters[device], fonts);
         if out.is_none() {

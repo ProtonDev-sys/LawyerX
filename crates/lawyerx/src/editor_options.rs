@@ -20,6 +20,22 @@ pub(super) fn hex(c: [u8; 4]) -> String {
     format!("#{:02X}{:02X}{:02X}{:02X}", c[3], c[0], c[1], c[2])
 }
 
+/// The Background panel's settings (BackgroundSettingsPanel; the ratio is not saved).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct BgOptions {
+    pub margin: f32,
+    pub padding: f32,
+    pub smart: bool,
+    pub radius: f32,
+    pub shadow: f32,
+    /// "Gradient", "Color", "Transparent", "Image" or "Wallpaper" (BackgroundType).
+    pub kind: String,
+    pub grad1: [u8; 4],
+    pub grad2: [u8; 4],
+    pub color: [u8; 4],
+    pub image: String,
+}
+
 /// The styles the tools start with, as ImageEditorOptions keeps them.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ToolStyles {
@@ -41,6 +57,8 @@ pub(super) struct ToolStyles {
     /// Blur's sigma (BlurStrength) and Pixelate's cell size (PixelateStrength).
     pub blur_strength: f32,
     pub pixelate_strength: f32,
+    /// The Background panel.
+    pub bg: BgOptions,
     /// What Canvas size fills added space with (CanvasFillColorHex, RGBA).
     pub canvas_fill: [u8; 4],
     /// Ask where an incoming image goes (ShowInsertImageDialog; read only here).
@@ -192,9 +210,22 @@ impl ToolStyles {
         let cursor = annotate::CURSOR_TYPES.iter().position(|(n, _)| *n == cursor_name).map(|k| k as u8).unwrap_or(annotate::DEFAULT_CURSOR);
         let show_insert_dialog = flag("ShowInsertImageDialog", true);
         let canvas_fill = colour("CanvasFillColorHex", [0, 0, 0, 0]);
+        let kind = text("BackgroundType", "Transparent");
+        let bg = BgOptions {
+            margin: num("BackgroundMargin", 80.0).clamp(0.0, 200.0),
+            padding: num("BackgroundPadding", 40.0).clamp(0.0, 200.0),
+            smart: flag("BackgroundSmartPadding", true),
+            radius: num("BackgroundRoundedCorner", 20.0).clamp(0.0, 50.0),
+            shadow: num("BackgroundShadowRadius", 30.0).clamp(0.0, 100.0),
+            kind: if ["Gradient", "Color", "Transparent", "Image", "Wallpaper"].contains(&kind.as_str()) { kind } else { "Transparent".into() },
+            grad1: colour("BackgroundGradientColor1Hex", [0xDD, 0x24, 0x76, 0xFF]),
+            grad2: colour("BackgroundGradientColor2Hex", [0xFF, 0x51, 0x2F, 0xFF]),
+            color: colour("BackgroundColorHex", [0x22, 0x22, 0x22, 0xFF]),
+            image: text("BackgroundImagePath", ""),
+        };
         let blur_strength = num("BlurStrength", 30.0).clamp(1.0, 200.0);
         let pixelate_strength = num("PixelateStrength", 20.0).clamp(1.0, 200.0);
-        Self { shape, text: text_style, step, highlight: [hl[0], hl[1], hl[2]], magnify, spotlight, balloon, cursor, blur_strength, pixelate_strength, canvas_fill, show_insert_dialog, last_tool, changed: false }
+        Self { shape, text: text_style, step, highlight: [hl[0], hl[1], hl[2]], magnify, spotlight, balloon, cursor, blur_strength, pixelate_strength, bg, canvas_fill, show_insert_dialog, last_tool, changed: false }
     }
 
     /// Writes the fields back into ImageEditorOptions (other fields are kept).
@@ -249,6 +280,17 @@ impl ToolStyles {
         o.insert("SpotlightBlur".into(), json!(sp.blur.round() as i64));
         o.insert("SpotlightEllipse".into(), json!(sp.ellipse));
         o.insert("CanvasFillColorHex".into(), json!(hex(self.canvas_fill)));
+        let bg = &self.bg;
+        o.insert("BackgroundMargin".into(), json!(bg.margin.round() as f64));
+        o.insert("BackgroundPadding".into(), json!(bg.padding.round() as f64));
+        o.insert("BackgroundSmartPadding".into(), json!(bg.smart));
+        o.insert("BackgroundRoundedCorner".into(), json!(bg.radius.round() as f64));
+        o.insert("BackgroundShadowRadius".into(), json!(bg.shadow.round() as f64));
+        o.insert("BackgroundType".into(), json!(bg.kind));
+        o.insert("BackgroundGradientColor1Hex".into(), json!(hex(bg.grad1)));
+        o.insert("BackgroundGradientColor2Hex".into(), json!(hex(bg.grad2)));
+        o.insert("BackgroundColorHex".into(), json!(hex(bg.color)));
+        o.insert("BackgroundImagePath".into(), json!(bg.image));
         o.insert("BlurStrength".into(), json!(self.blur_strength.round() as i64));
         o.insert("PixelateStrength".into(), json!(self.pixelate_strength.round() as i64));
         if let Some((n, _)) = annotate::CURSOR_TYPES.get(self.cursor as usize) {

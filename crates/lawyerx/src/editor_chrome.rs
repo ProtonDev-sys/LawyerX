@@ -87,7 +87,7 @@ pub(super) const ITEMS: &[ItemInfo] = &[
 
 /// Items that work in LawyerX (the rest are greyed: "Not in LawyerX yet").
 fn live(i: &ItemInfo) -> bool {
-    i.tool.is_some() || matches!(i.item, Item::File | Item::ImageEffects | Item::Image | Item::Emoji | Item::CanvasSize)
+    i.tool.is_some() || matches!(i.item, Item::File | Item::ImageEffects | Item::Image | Item::Emoji | Item::CanvasSize | Item::Background)
 }
 
 // Menu actions.
@@ -171,6 +171,10 @@ enum Opt {
     AutoSize,
     /// Canvas size: the fill for added space.
     CanvasFill,
+    /// Background panel: the gradient's two colours and the solid colour.
+    BgGrad1,
+    BgGrad2,
+    BgColor,
 }
 
 impl Opt {
@@ -200,6 +204,9 @@ impl Opt {
             Opt::CursorType => "Cursor type",
             Opt::AutoSize => "Auto size to text",
             Opt::CanvasFill => "Fill color for the added area",
+            Opt::BgGrad1 => "Edit gradient color 1",
+            Opt::BgGrad2 => "Edit gradient color 2",
+            Opt::BgColor => "Edit background color",
         }
     }
 }
@@ -297,10 +304,13 @@ impl Editor {
     pub(super) fn chrome_ui(&mut self, ui: &mut egui::Ui, full: ERect) {
         let sx = Sx::of(self.dark);
         self.chrome.covers.clear();
+        // With the Background panel open the toolbars centre over the rest.
+        let bars = if self.bg_open { ERect::from_min_max(pos2((full.min.x + 282.0).min(full.max.x), full.min.y), full.max) } else { full };
         if !self.chrome.hidden {
-            self.top_toolbar(ui, full, &sx);
-            self.bottom_toolbar(ui, full, &sx);
+            self.top_toolbar(ui, bars, &sx);
+            self.bottom_toolbar(ui, bars, &sx);
         }
+        self.background_panel(ui, full, &sx);
         self.option_popups(ui, &sx);
         self.menus(ui);
         self.toast(ui, full, &sx);
@@ -406,6 +416,7 @@ impl Editor {
             let active = i.tool.is_some_and(|t| t == self.tool && self.text.is_none() || Some(t) == typing)
                 || (i.item == Item::ImageEffects && self.chrome.effects_menu.is_some())
                 || (i.item == Item::CanvasSize && self.sizing.is_some())
+                || (i.item == Item::Background && self.bg_open)
                 || (i.item == Item::File && self.chrome.file_menu.is_some());
             if r.max.x <= bar.max.x - pad + 0.5 && r.min.x >= items_from - 0.5 {
                 let resp = tool_button(ui, sx, r, ui.scope_id().with(("bar-item", n)), active && i.item != Item::File, enabled);
@@ -442,6 +453,8 @@ impl Editor {
                         Item::Emoji if clicked => self.emoji = Some(EmojiPicker::default()),
                         // Opens the Canvas size tool; again applies it.
                         Item::CanvasSize if clicked => self.toggle_sizing(),
+                        // The Background panel opens and closes; its effect shows only while open.
+                        Item::Background if clicked => self.bg_open = !self.bg_open,
                         _ if clicked => chosen = i.tool,
                         _ => {}
                     }
@@ -644,8 +657,8 @@ impl Editor {
                 Opt::FreehandArrow => crate::icons::modern(&painter, "image-editor.arrow", r, 20.0, ink),
                 Opt::Tail => crate::icons::modern(&painter, "message-check", r, 20.0, ink),
                 Opt::AutoSize => crate::icons::modern(&painter, "shrink", r, 20.0, ink),
-                // Shown on the Canvas size panel, not in this row.
-                Opt::CanvasFill => {}
+                // Shown on the Canvas size and Background panels, not in this row.
+                Opt::CanvasFill | Opt::BgGrad1 | Opt::BgGrad2 | Opt::BgColor => {}
                 Opt::Shadow => crate::icons::modern(&painter, "theme", r, 20.0, ink),
                 Opt::BorderStyle => {
                     let a = pos2(content.min.x, r.center().y);
@@ -699,6 +712,9 @@ impl Editor {
             Opt::FillColor if self.current_tool() == Tool::Highlight => [st.rgb[0], st.rgb[1], st.rgb[2], 255],
             Opt::FillColor => st.fill,
             Opt::CanvasFill => self.styles.canvas_fill,
+            Opt::BgGrad1 => self.styles.bg.grad1,
+            Opt::BgGrad2 => self.styles.bg.grad2,
+            Opt::BgColor => self.styles.bg.color,
             Opt::TextColor => st.text,
             _ => [st.rgb[0], st.rgb[1], st.rgb[2], st.alpha],
         }
@@ -712,6 +728,15 @@ impl Editor {
             // Saved at once (EV.CR).
             Opt::CanvasFill => {
                 self.styles.canvas_fill = c;
+                self.styles.changed = true;
+            }
+            Opt::BgGrad1 | Opt::BgGrad2 | Opt::BgColor => {
+                let bg = &mut self.styles.bg;
+                match o {
+                    Opt::BgGrad1 => bg.grad1 = c,
+                    Opt::BgGrad2 => bg.grad2 = c,
+                    _ => bg.color = c,
+                }
                 self.styles.changed = true;
             }
             Opt::TextColor => self.apply_style(|s| s.text = c),
@@ -935,6 +960,154 @@ impl Editor {
             let g = painter.layout_no_wrap(if text.is_empty() { " ".into() } else { text.to_string() }, text_font_of(st, 1.0), Color32::WHITE);
             (if text.is_empty() { 0.0 } else { g.size().x }, g.size().y)
         });
+    }
+
+    /// The Background panel (BackgroundSettingsPanel): 282 wide on the left; a 250-wide column
+    /// with margin 16.
+    fn background_panel(&mut self, ui: &mut egui::Ui, full: ERect, sx: &Sx) {
+        use lx_core::background::{rgb, GRADIENTS, RATIOS};
+        if !self.bg_open {
+            return;
+        }
+        let panel = ERect::from_min_size(full.min, vec2(282.0, full.height()));
+        let p = ui.painter().clone();
+        p.rect_filled(panel, 0.0, sx.bg_panel);
+        p.line_segment([panel.right_top(), panel.right_bottom()], Stroke::new(1.0, sx.border));
+        let _ = ui.interact(panel, ui.scope_id().with("bg-panel"), Sense::click_and_drag());
+        self.chrome.covers.push(panel);
+        let detected = self.bg_insets.is_none_or(|(_, r)| r.is_some());
+        let mut o = self.styles.bg.clone();
+        let mut ratio = self.bg_ratio;
+        let mut popup: Option<(Opt, ERect)> = None;
+        let mut browse = false;
+        let inner = panel.shrink(16.0);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.set_width(250.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.label(egui::RichText::new("Background").size(20.0).color(sx.accent));
+                ui.add_space(8.0);
+                let slider = |ui: &mut egui::Ui, label: &str, v: &mut f32, max: f32| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(label).size(13.0).color(sx.text));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(egui::RichText::new(format!("{v:.0} px")).size(12.0).color(sx.text_secondary));
+                        });
+                    });
+                    ui.spacing_mut().slider_width = 250.0;
+                    ui.add(egui::Slider::new(v, 0.0..=max).show_value(false));
+                };
+                slider(ui, "Margin", &mut o.margin, 200.0);
+                slider(ui, "Padding", &mut o.padding, 200.0);
+                ui.add_enabled(detected, egui::Checkbox::new(&mut o.smart, "Smart padding"));
+                slider(ui, "Rounded Corner", &mut o.radius, 50.0);
+                slider(ui, "Shadow Radius", &mut o.shadow, 100.0);
+                ui.label(egui::RichText::new("Ratio").size(13.0).color(sx.text));
+                egui::Grid::new("bg-ratio").spacing(vec2(4.0, 4.0)).show(ui, |ui| {
+                    for (k, (name, _)) in RATIOS.iter().enumerate() {
+                        let (r, resp) = ui.allocate_exact_size(vec2(80.0, 30.0), Sense::click());
+                        let on = ratio == k;
+                        ui.painter().rect_filled(r, CornerRadius::same(4), if on { sx.accent } else if resp.hovered() { sx.control_hover } else { sx.control });
+                        ui.painter().rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, *name, theme::ui(13.0), if on { sx.on_accent } else { sx.text });
+                        if resp.clicked() {
+                            ratio = k;
+                        }
+                        if k % 3 == 2 {
+                            ui.end_row();
+                        }
+                    }
+                });
+                ui.label(egui::RichText::new("Background").size(13.0).color(sx.text));
+                egui::ComboBox::from_id_salt("bg-kind").width(250.0).selected_text(o.kind.clone()).show_ui(ui, |ui| {
+                    for k in ["Gradient", "Color", "Transparent", "Image", "Wallpaper"] {
+                        ui.selectable_value(&mut o.kind, k.to_string(), k);
+                    }
+                });
+                match o.kind.as_str() {
+                    "Gradient" => {
+                        // The preview with its two colour buttons.
+                        let (r, _) = ui.allocate_exact_size(vec2(250.0, 44.0), Sense::hover());
+                        let mut mesh = egui::Mesh::default();
+                        let c = |v: [u8; 4]| Color32::from_rgba_unmultiplied(v[0], v[1], v[2], v[3]);
+                        mesh.colored_vertex(r.left_top(), c(o.grad1));
+                        mesh.colored_vertex(r.right_top(), c(o.grad2));
+                        mesh.colored_vertex(r.right_bottom(), c(o.grad2));
+                        mesh.colored_vertex(r.left_bottom(), c(o.grad1));
+                        mesh.add_triangle(0, 1, 2);
+                        mesh.add_triangle(0, 2, 3);
+                        ui.painter().add(mesh);
+                        for (opt, at) in [(Opt::BgGrad1, r.left_center() + vec2(22.0, 0.0)), (Opt::BgGrad2, r.right_center() - vec2(22.0, 0.0))] {
+                            let b = ERect::from_center_size(at, vec2(28.0, 28.0));
+                            let resp = ui.interact(b, ui.scope_id().with(("bg-colour", opt as u8)), Sense::click());
+                            ui.painter().rect_filled(b, CornerRadius::same(4), c(if opt == Opt::BgGrad1 { o.grad1 } else { o.grad2 }));
+                            ui.painter().rect_stroke(b, CornerRadius::same(4), Stroke::new(2.0, Color32::WHITE), StrokeKind::Inside);
+                            if resp.clicked() {
+                                popup = Some((opt, b));
+                            }
+                            resp.on_hover_text(opt.tooltip());
+                        }
+                        // The 60 presets, 46 wide.
+                        egui::Grid::new("bg-presets").spacing(vec2(5.0, 5.0)).show(ui, |ui| {
+                            for (k, (name, a, b)) in GRADIENTS.iter().enumerate() {
+                                let (r, resp) = ui.allocate_exact_size(vec2(46.0, 30.0), Sense::click());
+                                let mut mesh = egui::Mesh::default();
+                                mesh.colored_vertex(r.left_top(), c(rgb(*a)));
+                                mesh.colored_vertex(r.right_top(), c(rgb(*b)));
+                                mesh.colored_vertex(r.right_bottom(), c(rgb(*b)));
+                                mesh.colored_vertex(r.left_bottom(), c(rgb(*a)));
+                                mesh.add_triangle(0, 1, 2);
+                                mesh.add_triangle(0, 2, 3);
+                                ui.painter().add(mesh);
+                                if resp.hovered() {
+                                    ui.painter().rect_stroke(r, CornerRadius::same(2), Stroke::new(2.0, Color32::WHITE), StrokeKind::Inside);
+                                }
+                                if resp.clicked() {
+                                    o.grad1 = rgb(*a);
+                                    o.grad2 = rgb(*b);
+                                    o.kind = "Gradient".into();
+                                }
+                                resp.on_hover_text(*name);
+                                if k % 5 == 4 {
+                                    ui.end_row();
+                                }
+                            }
+                        });
+                    }
+                    "Color" => {
+                        ui.horizontal(|ui| {
+                            let (b, resp) = ui.allocate_exact_size(vec2(36.0, 28.0), Sense::click());
+                            ui.painter().rect_filled(b, CornerRadius::same(4), Color32::from_rgba_unmultiplied(o.color[0], o.color[1], o.color[2], o.color[3]));
+                            ui.painter().rect_stroke(b, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+                            if resp.clicked() {
+                                popup = Some((Opt::BgColor, b));
+                            }
+                            ui.label(egui::RichText::new("Edit background color").size(13.0).color(sx.text));
+                        });
+                    }
+                    "Image" => {
+                        if ui.button("Browse background image...").clicked() {
+                            browse = true;
+                        }
+                        ui.label(egui::RichText::new("Background image").size(13.0).color(sx.text));
+                        ui.label(egui::RichText::new(if o.image.is_empty() { "-" } else { o.image.as_str() }).size(11.0).color(sx.text_secondary));
+                    }
+                    _ => {}
+                }
+            });
+        });
+        if o != self.styles.bg {
+            self.styles.bg = o;
+            self.styles.changed = true;
+        }
+        self.bg_ratio = ratio;
+        if let Some((opt, r)) = popup {
+            self.chrome.option_popup = if self.chrome.option_popup.is_some_and(|(x, _)| x == opt) { None } else { Some((opt, r)) };
+        }
+        if browse {
+            self.requests.push(Request::PickBackground);
+            self.chrome.esc_used = true;
+        }
     }
 
     /// The Canvas size item or X: opens the tool, or applies it when open.
