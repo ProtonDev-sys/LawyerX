@@ -37,6 +37,8 @@ pub enum TaskRequest {
     BrowseWatchFolder,
     /// A colour button: pick a colour for this field, starting from this one ([r, g, b, a]).
     PickColor(String, [u8; 4]),
+    /// A custom sound's "...": choose the sound file for this field.
+    PickSound(String),
 }
 
 pub struct TaskWin {
@@ -101,6 +103,7 @@ impl TaskWin {
         let mut wf = row.map(|i| s.workflows[i].clone());
         let destinations: Vec<String> = s.destinations.iter().map(|d| d.name.clone()).collect();
         let mut pick_folder = false;
+        let mut pick_sound: Option<String> = None;
         let mut select_region = false;
         let mut open_effects = false;
         let mut goto: Option<&'static str> = None;
@@ -117,7 +120,7 @@ impl TaskWin {
                 "general" => {
                     c.override_card(p, "UseDefaultGeneralSettings", "Override general settings");
                 }
-                "general-notifications" => notifications_page(p, &mut c),
+                "general-notifications" => notifications_page(p, &mut c, &mut pick_sound),
                 "image" => image_page(p, &mut c),
                 "image-effects" => effects_page(p, &mut c, &mut open_effects),
                 "image-thumbnail" => thumbnail_page(p, &mut c),
@@ -183,6 +186,9 @@ impl TaskWin {
         }
         if pick_folder {
             self.requests.push(TaskRequest::PickScreenshotsFolder);
+        }
+        if let Some(path) = pick_sound {
+            self.requests.push(TaskRequest::PickSound(path));
         }
         if select_region {
             self.requests.push(TaskRequest::SelectRegion);
@@ -330,7 +336,7 @@ fn task_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>, w: &mut Workflow, destination
     });
 }
 
-fn notifications_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
+fn notifications_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>, pick_sound: &mut Option<String>) {
     let live = c.own("UseDefaultGeneralSettings");
     p.card_enabled(live, "Sounds", |p| {
         c.check(p, "Play sound after capture is made", "GeneralSettings.PlaySoundAfterCapture");
@@ -381,9 +387,14 @@ fn notifications_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
         ] {
             c.check(p, label, flag);
             let mut v = c.doc.str(path).to_string();
-            p.enabled(false, |p| {
-                p.text_with_buttons(&mut v, &[("...", false)]);
-            });
+            let on = c.doc.bool(flag);
+            let (changed, button) = p.enabled(on, |p| p.text_with_buttons(&mut v, &[("...", true)]));
+            if changed {
+                c.doc.set(path, v);
+            }
+            if button.is_some() {
+                *pick_sound = Some(path.to_string());
+            }
         }
     });
 }
@@ -887,7 +898,7 @@ mod tests {
                     "general" => {
                         c.override_card(&mut p, "UseDefaultGeneralSettings", "Override general settings");
                     }
-                    "general-notifications" => notifications_page(&mut p, &mut c),
+                    "general-notifications" => notifications_page(&mut p, &mut c, &mut None),
                     "image" => image_page(&mut p, &mut c),
                     "image-effects" => effects_page(&mut p, &mut c, &mut false),
                     "image-thumbnail" => thumbnail_page(&mut p, &mut c),

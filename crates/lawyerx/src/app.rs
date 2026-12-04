@@ -75,6 +75,15 @@ pub enum UserEvent {
 mod uploads;
 mod backups;
 
+/// ShareX's notification sounds (NotificationSound).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sound {
+    Capture,
+    TaskCompleted,
+    ActionCompleted,
+    Error,
+}
+
 /// Started with `-silent` (StartupOptions.SilentRun).
 pub static STARTED_SILENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 use uploads::{AfterUpload, UrlStage, UrlStep};
@@ -2236,6 +2245,8 @@ impl App {
     }
 
     fn deliver(&mut self, capture: Capture, since: Instant) {
+        // CaptureBase: the capture sound, once there is an image.
+        self.play_sound(Sound::Capture);
         // Only this capture is a window capture.
         let window_capture = std::mem::take(&mut self.window_capture);
         // A workflow's own steps, or the defaults from After capture.
@@ -5159,6 +5170,17 @@ impl App {
                     self.pending_pick_region = true;
                     let _ = self.proxy.send_event(UserEvent::Wake);
                 }
+                R::PickSound(row, path) => {
+                    if let Some(file) = wins::pick_file(self.owner_hwnd(), "Choose sound", "Sound files (*.wav)", "*.wav") {
+                        let value = file.to_string_lossy().into_owned();
+                        match row.and_then(|i| self.settings.workflows.get_mut(i)) {
+                            Some(w) => w.task.set(&path, value),
+                            None => self.settings.task_mut().set(&path, value),
+                        }
+                        self.settings_changed();
+                        self.redraw_dialogs();
+                    }
+                }
                 R::PickTaskFolder(row) => {
                     let current = self.settings.save_dir();
                     if let Some(dir) = wins::pick_folder(self.owner_hwnd(), "Screenshots folder", Some(&current)) {
@@ -5401,6 +5423,10 @@ impl App {
                 }
                 if let Some(e) = &error {
                     log::error!("save failed: {e}");
+                    self.play_sound(Sound::Error);
+                } else if path.is_some() && seq != 0 && !self.uploads_in_flight.borrow().contains(&seq) {
+                    // TaskManager: a task with a result (here, its file) and no upload to wait for.
+                    self.play_sound(Sound::TaskCompleted);
                 }
                 // Only the card of the capture this reply is about may show it.
                 if self.toast.as_ref().is_some_and(|t| t.seq == seq) {
@@ -5930,6 +5956,24 @@ Would you like to save the changes before closing the image editor?".into(),
         lx_core::net::set_proxy(proxy);
         crate::services::UPLOAD_LIMIT.store(app.num("UploadLimit").clamp(0.0, 25.0) as u32, Relaxed);
         crate::services::UPLOAD_RETRIES.store(app.num("MaxUploadFailRetry").clamp(0.0, 5.0) as u32, Relaxed);
+    }
+
+    /// TaskHelpers.PlayNotificationSoundAsync for the current task's settings.
+    pub(super) fn play_sound(&self, sound: Sound) {
+        let v = self.capture_view();
+        let (on, wav, i): (bool, &'static [u8], usize) = match sound {
+            Sound::Capture => (v.sound_capture, include_bytes!("../res/sounds/CaptureSound.wav"), 0),
+            Sound::TaskCompleted => (v.sound_upload, include_bytes!("../res/sounds/TaskCompletedSound.wav"), 1),
+            Sound::ActionCompleted => (v.sound_action, include_bytes!("../res/sounds/ActionCompletedSound.wav"), 2),
+            Sound::Error => (v.sound_upload, include_bytes!("../res/sounds/ErrorSound.wav"), 3),
+        };
+        if !on || cfg!(test) || std::env::var_os("LAWYERX_TEST_NOSOUND").is_some() {
+            return;
+        }
+        match &v.custom_sounds[i] {
+            Some(p) => os::sound::play_file(p),
+            None => os::sound::play_wav(wav),
+        }
     }
 
     /// RecentTaskManager.Add: kept (if asked) and listed in the tray.

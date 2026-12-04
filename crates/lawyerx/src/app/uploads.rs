@@ -568,6 +568,7 @@ impl App {
     /// The upload is complete: copy, open, the toast, the QR code window, After upload.
     pub(super) fn upload_done(&mut self, el: &ActiveEventLoop, seq: u64, destination: &str, result: Result<String, String>, after: AfterUpload) {
         let ok = result.is_ok();
+        self.play_sound(if ok { Sound::TaskCompleted } else { Sound::Error });
         let mut copied = false;
         if let Ok(url) = &result {
             let file = self.toast.as_ref().filter(|t| t.seq == seq).and_then(|t| t.saved.as_ref()).map(|p| p.to_string_lossy().into_owned());

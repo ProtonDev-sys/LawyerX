@@ -566,6 +566,8 @@ impl App {
         match result {
             Ok(rec) => {
                 log::info!("recording saved: {} ({:.1} s, {} KB)", rec.path.display(), rec.duration.as_secs_f64(), rec.bytes / 1024);
+                // ScreenRecordManager: the recording is done.
+                self.play_sound(Sound::ActionCompleted);
                 // As a file on the clipboard it pastes as an attachment in chat and mail.
                 let copied = self.settings.task().copy_image && os::clipboard::set_files(std::slice::from_ref(&rec.path));
                 let upload = self.settings.upload_destination().filter(|_| self.settings.task().upload).cloned();

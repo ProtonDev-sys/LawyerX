@@ -15,6 +15,7 @@ New-Item -ItemType Directory -Force $home_ | Out-Null
 '@ | Set-Content (Join-Path $home_ 'settings.json') -Encoding utf8
 $env:LAWYERX_HOME = $home_
 $env:LAWYERX_TEST_NOTRAY = '1'
+$env:LAWYERX_TEST_NOSOUND = '1'
 $env:LAWYERX_TEST_NOFOCUS = '1'
 $p = Start-Process -FilePath $exe -PassThru -WindowStyle Hidden
 Start-Sleep -Seconds $Settle

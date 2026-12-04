@@ -49,6 +49,8 @@ pub enum Request {
     BrowseWatchFolder,
     /// Browse... for a task's own screenshots folder (a hotkey row, or the defaults).
     PickTaskFolder(Option<usize>),
+    /// A custom notification sound for this task settings field.
+    PickSound(Option<usize>, String),
     /// Open the colour picker for a colour setting; OK writes it to that field.
     PickColor { target: crate::boxes::ColorTarget, path: String, current: [u8; 4] },
     /// From the Mouse highlighter window.

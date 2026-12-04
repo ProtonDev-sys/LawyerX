@@ -303,6 +303,21 @@ pub const HONOURED: &[&str] = &[
     "CaptureSettings.CaptureTransparent",
     "CaptureSettings.CaptureShadow",
     "CaptureSettings.CaptureShadowOffset",
+    // The OCR window (ocrwin.rs) reads and keeps these itself.
+    "CaptureSettings.OCROptions.AutoCopy",
+    "CaptureSettings.OCROptions.Silent",
+    "CaptureSettings.OCROptions.CloseWindowAfterOpeningServiceLink",
+    "GeneralSettings.PlaySoundAfterCapture",
+    "GeneralSettings.PlaySoundAfterUpload",
+    "GeneralSettings.PlaySoundAfterAction",
+    "GeneralSettings.UseCustomCaptureSound",
+    "GeneralSettings.UseCustomTaskCompletedSound",
+    "GeneralSettings.UseCustomActionCompletedSound",
+    "GeneralSettings.UseCustomErrorSound",
+    "GeneralSettings.CustomCaptureSoundPath",
+    "GeneralSettings.CustomTaskCompletedSoundPath",
+    "GeneralSettings.CustomActionCompletedSoundPath",
+    "GeneralSettings.CustomErrorSoundPath",
 ];
 
 pub fn honoured(path: &str) -> bool {
@@ -394,6 +409,13 @@ pub struct TaskView {
     pub transparent: bool,
     pub shadow: bool,
     pub shadow_offset: i32,
+    /// GeneralSettings' sounds: after capture, after upload (task completed and error), after
+    /// an action; and each one's own sound file, when it is set to use one (Capture,
+    /// TaskCompleted, ActionCompleted, Error).
+    pub sound_capture: bool,
+    pub sound_upload: bool,
+    pub sound_action: bool,
+    pub custom_sounds: [Option<std::path::PathBuf>; 4],
     pub delay_s: f32,
     pub fps: u32,
     pub gif_fps: u32,
@@ -488,6 +510,13 @@ impl TaskView {
             transparent: doc.bool("CaptureSettings.CaptureTransparent"),
             shadow: doc.bool("CaptureSettings.CaptureShadow"),
             shadow_offset: doc.num("CaptureSettings.CaptureShadowOffset").clamp(0.0, 100.0) as i32,
+            sound_capture: doc.bool("GeneralSettings.PlaySoundAfterCapture"),
+            sound_upload: doc.bool("GeneralSettings.PlaySoundAfterUpload"),
+            sound_action: doc.bool("GeneralSettings.PlaySoundAfterAction"),
+            custom_sounds: ["Capture", "TaskCompleted", "ActionCompleted", "Error"].map(|k| {
+                let path = doc.str(&format!("GeneralSettings.Custom{k}SoundPath")).trim().to_string();
+                (doc.bool(&format!("GeneralSettings.UseCustom{k}Sound")) && !path.is_empty()).then(|| std::path::PathBuf::from(path))
+            }),
             delay_s: doc.num("CaptureSettings.ScreenshotDelay").clamp(0.0, 60.0) as f32,
             // The recorder takes up to 120.
             fps: (doc.num("CaptureSettings.ScreenRecordFPS") as u32).clamp(1, 120),

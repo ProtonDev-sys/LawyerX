@@ -16,6 +16,7 @@ pub mod jobobj;
 pub mod keyrec;
 pub mod backdrop;
 pub mod mousehl;
+pub mod sound;
 pub mod ocr;
 pub mod pick;
 pub mod player;
