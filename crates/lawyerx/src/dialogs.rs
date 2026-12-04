@@ -38,6 +38,7 @@ pub fn title(d: Dialog) -> &'static str {
         // Set from the window's content when it opens (UploadWins::title).
         Dialog::Upload(_) => "LawyerX",
         Dialog::Tool(t) => t.title(),
+        Dialog::Utility(t) => t.title(),
         d @ (Dialog::VideoConverter | Dialog::VideoThumbnailer | Dialog::FFmpegOptions | Dialog::GifMaker | Dialog::GifTrimmer | Dialog::VideoPlayer | Dialog::VideoTrimmer) => crate::videotools::title(d),
         Dialog::QuickTaskEditor => "LawyerX - Quick task menu editor",
         Dialog::StartScreen => crate::startscreen::TITLE,
@@ -56,6 +57,7 @@ pub fn title(d: Dialog) -> &'static str {
 pub fn min_size(d: Dialog) -> (f32, f32) {
     match d {
         Dialog::Tool(t) => t.min_size(),
+        Dialog::Utility(t) => t.min_size(),
         d if crate::videotools::min_size(d).is_some() => crate::videotools::min_size(d).unwrap_or_default(),
         Dialog::About => (650.0, 500.0),
         Dialog::DebugLog => (600.0, 420.0),
@@ -99,6 +101,7 @@ pub fn size(d: Dialog) -> (f32, f32) {
         Dialog::ImportShareX => (640.0, 600.0),
         Dialog::Upload(w) => crate::uploadwins::attrs(w).size,
         Dialog::Tool(t) => t.size(),
+        Dialog::Utility(t) => t.size(),
         d @ (Dialog::VideoConverter | Dialog::VideoThumbnailer | Dialog::FFmpegOptions | Dialog::GifMaker | Dialog::GifTrimmer | Dialog::VideoPlayer | Dialog::VideoTrimmer) => crate::videotools::size(d),
         Dialog::QuickTaskEditor => (760.0, 640.0),
         Dialog::StartScreen => (crate::startscreen::WIDTH, crate::startscreen::height()),
@@ -180,6 +183,8 @@ pub struct Dialogs {
     start_screen: crate::startscreen::StartScreen,
     /// ShareX's image effects windows.
     pub fx: crate::fxwin::Fx,
+    /// ShareX's utility tool windows (tools.rs).
+    pub utility: crate::tools::Tools,
 }
 
 /// Search serials for History are offset so replies can be routed.
@@ -267,6 +272,7 @@ impl Dialogs {
             desktop: lx_core::Rect::default(),
             tools: Default::default(),
             video: Default::default(),
+            utility: Default::default(),
             image_history_title: String::new(),
             up: Default::default(),
             quick_editor: Default::default(),
@@ -324,6 +330,7 @@ impl Dialogs {
             Dialog::Tool(t) => self.tools.closed(t),
             // The clicker is never saved: a new game with every window.
             Dialog::About => self.aboutwin = Default::default(),
+            Dialog::Utility(t) => self.utility.closed(t),
             Dialog::AutoCapture => self.autocapture = Default::default(),
             Dialog::QuickTaskEditor => self.quick_editor = Default::default(),
             Dialog::StartScreen => self.start_screen = Default::default(),
@@ -453,6 +460,7 @@ impl Dialogs {
                 }
             }
             Dialog::ImportShareX => self.import_sharex(ui, full, s, &p),
+            Dialog::Utility(t) => self.utility.show(t, ui, s, dark, &mut self.requests),
             Dialog::Upload(w) => {
                 self.up.show(w, ui, s, dark);
                 self.requests.extend(self.up.requests.drain(..).map(Request::Upload));

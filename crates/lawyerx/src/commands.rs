@@ -58,6 +58,8 @@ pub enum Dialog {
     DisplayDiagnostics,
     /// ShareX's icon pack prompt, shown once with the main window.
     IconPackPrompt,
+    /// One of ShareX's utility tool windows (tools.rs).
+    Utility(crate::tools::Tool),
 }
 
 /// A flag in "After capture tasks" or "After upload tasks" (ShareX's flag name), or Capture >
@@ -88,9 +90,16 @@ pub enum Cmd {
     /// Region capture whose result is pinned / read as text / used for its colour.
     PinRegion,
     OcrRegion,
+    /// A region for the tool window that asked for it (OCR, QR code, Analyze image): no
+    /// capture delay, and the window hears back even if no region could start.
+    ToolRegion(crate::tools::Tool),
+    /// The Analyze image window, started afresh (TaskHelpers.AnalyzeImage).
+    AnalyzeImage,
     QrScan,
-    /// A QR code of the clipboard's text, pinned to the screen.
+    /// The QR code window, with the clipboard's text (TaskHelpers.OpenQRCode).
     QrFromClipboard,
+    /// The QR code window, scanning the screen (OpenQRCodeScanScreen).
+    QrScanScreen,
     ScreenColorPicker,
     /// Region capture over the live screen (ShareX's transparent region window).
     RegionTransparent,
@@ -125,6 +134,12 @@ pub enum Cmd {
     Dialog(Dialog),
     ScreenshotsFolder,
     DebugLog,
+    /// Pick a folder, index it and upload the index (ShareX's UploadManager.IndexFolder).
+    IndexFolder,
+    /// Make the active window borderless, or give its border back (MakeActiveWindowBorderless).
+    ActiveWindowBorderless,
+    /// Pick a file and remove its metadata (TaskHelpers.StripMetadata).
+    StripMetadata,
     ToggleHotkeys,
     OpenMain,
     /// Task settings for this hotkey row.
@@ -280,7 +295,7 @@ impl Builder {
                 self.item("measure", "Measure...", Cmd::Ruler),
                 Self::soon("mouse-highlighter", "Mouse highlighter..."),
                 self.item("pin", "Pin to screen...", Cmd::PinRegion),
-                Self::soon("ruler", "Ruler..."),
+                self.item("ruler", "Ruler...", Cmd::Dialog(Dialog::Utility(crate::tools::Tool::ClassicRuler))),
                 self.item("screen-color-picker", "Screen color picker...", Cmd::ScreenColorPicker),
             ]),
             ("Images", vec![
@@ -309,20 +324,20 @@ impl Builder {
                 self.item("scissors", "Video trimmer...", Cmd::Dialog(Dialog::VideoTrimmer)),
             ]),
             ("Data & text", vec![
-                Self::soon("robot", "Analyze image..."),
-                Self::soon("hash", "Hash checker..."),
-                Self::soon("folder-tree", "Index folder..."),
-                Self::soon("tag", "Metadata..."),
+                self.item("robot", "Analyze image...", Cmd::AnalyzeImage),
+                self.item("hash", "Hash checker...", Cmd::Dialog(Dialog::Utility(crate::tools::Tool::HashChecker))),
+                self.item("folder-tree", "Index folder...", Cmd::Dialog(Dialog::Utility(crate::tools::Tool::DirectoryIndexer))),
+                self.item("tag", "Metadata...", Cmd::Dialog(Dialog::Utility(crate::tools::Tool::Metadata))),
                 self.item("text-recognition", "OCR...", Cmd::OcrRegion),
-                self.item("qr-code", "QR code...", Cmd::QrScan),
+                self.item("qr-code", "QR code...", Cmd::QrFromClipboard),
                 Self::soon("remote-storage-browser", "Remote storage browser..."),
             ]),
             ("System", vec![
-                Self::soon("borderless-window", "Borderless window..."),
-                Self::soon("clipboard-viewer", "Clipboard viewer..."),
-                Self::soon("inspect-window", "Inspect window..."),
-                Self::soon("monitor-test", "Monitor test..."),
-                Self::soon("activity", "Network monitor..."),
+                self.item("borderless-window", "Borderless window...", Cmd::Dialog(Dialog::Utility(crate::tools::Tool::BorderlessWindow))),
+                self.item("clipboard-viewer", "Clipboard viewer...", Cmd::Dialog(Dialog::Utility(crate::tools::Tool::ClipboardViewer))),
+                self.item("inspect-window", "Inspect window...", Cmd::Dialog(Dialog::Utility(crate::tools::Tool::InspectWindow))),
+                self.item("monitor-test", "Monitor test...", Cmd::Dialog(Dialog::Utility(crate::tools::Tool::MonitorTest))),
+                self.item("activity", "Network monitor...", Cmd::Dialog(Dialog::Utility(crate::tools::Tool::NetworkMonitor))),
             ]),
         ]
     }

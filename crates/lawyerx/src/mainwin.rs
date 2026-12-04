@@ -47,6 +47,8 @@ pub enum Request {
     UploadPath(String),
     /// Upload this text as a text file (Debug log's Upload log...).
     UploadText(String),
+    /// Upload this text as a file with this extension (Directory indexer's index).
+    UploadTextFile(String, String),
     /// From the Auto capture window.
     Auto(crate::autocapture::AutoRequest),
     /// The Actions toolbar's list changed: rebuild it and save.
@@ -74,6 +76,14 @@ pub enum Request {
     WorkflowsReplaced,
     /// Close this dialog window (Escape in Hotkey settings, as ShareX).
     CloseDialog(crate::commands::Dialog),
+    /// A tool window asks for a file or folder (answered through `Tools::picked`).
+    UtilityPick(crate::tools::Pick),
+    /// Make this dialog window this many points high (ShareX's SizeToContent="Height").
+    FitDialog(crate::commands::Dialog, f32),
+    /// Inspect window: hide it and pick a window (true) or a control on screen.
+    InspectPick(bool),
+    /// Show (true) or hide a dialog window without closing it.
+    ShowDialog(crate::commands::Dialog, bool),
     /// What an upload window asks for (crate::uploadwins).
     Upload(crate::uploadwins::UpRequest),
     /// A file or folder picker for an image tool; the answer goes back to `tool`.
