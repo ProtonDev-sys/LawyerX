@@ -236,7 +236,15 @@ impl App {
         let target = if r.area == r.monitor.rect { Target::Monitor(r.monitor.id.clone()) } else { Target::Region(r.area) };
         let t = &r.view;
         let gif = r.gif;
-        let options = Options { fps: if gif { t.gif_fps.max(10) * 2 } else { t.fps }, bitrate_kbps: (!gif).then_some(t.bitrate_kbps), cursor: t.record_cursor, system_audio: t.system_audio && !gif, path: r.path.clone() };
+        let options = Options { fps: if gif { t.gif_fps.max(10) * 2 } else { t.fps }, bitrate_kbps: (!gif).then_some(t.bitrate_kbps), cursor: t.record_cursor,
+            system_audio: t.system_audio && !gif,
+            system_audio_device: Some(t.system_audio_device.clone()).filter(|d| !d.is_empty()),
+            system_audio_gain: t.system_audio_gain,
+            // ShareX: no audio in a GIF.
+            microphone: (t.microphone && !gif).then(|| Some(t.microphone_device.clone()).filter(|d| !d.is_empty())),
+            microphone_gain: t.microphone_gain,
+            path: r.path.clone(),
+        };
         log::info!("recording {}x{} at ({}, {}) to {}", r.area.w, r.area.h, r.area.x, r.area.y, r.path.display());
         match Recorder::start(target, options) {
             Ok(rec) => r.recorder = Some(rec),

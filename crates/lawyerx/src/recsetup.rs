@@ -4,9 +4,9 @@
 //! the task's capture settings, written back on Record and on Cancel alike.
 //! Spec: docs/port/small-windows-spec.md section 6.
 //!
-//! Microphone, camera, audio device choice and volume, and the mouse highlighter's own panel
-//! are not in LawyerX's recorder yet: they are shown in place, greyed out. The highlighter's
-//! switch works (its settings are in Task settings and the Mouse highlighter window).
+//! System audio and the microphone have their device menus; the camera's is in Task settings.
+//! The highlighter's switch works (its settings are in Task settings and the Mouse highlighter
+//! window).
 
 use crate::sx::Sx;
 use crate::tasksettings::TaskDoc;
@@ -20,7 +20,9 @@ const NOT_YET: &str = "Not in LawyerX yet";
 pub struct Draft {
     pub show_bar: bool,
     pub system_audio: bool,
+    pub system_audio_device: String,
     pub microphone: bool,
+    pub microphone_device: String,
     pub camera: bool,
     pub show_cursor: bool,
     pub highlighter: bool,
@@ -41,7 +43,9 @@ impl Draft {
         Self {
             show_bar: doc.bool(&c("ScreenRecordShowBar")),
             system_audio: doc.bool(&c("ScreenRecordSystemAudio")),
+            system_audio_device: doc.str(&c("ScreenRecordSystemAudioDeviceId")).to_string(),
             microphone: doc.bool(&c("ScreenRecordMicrophone")),
+            microphone_device: doc.str(&c("ScreenRecordMicrophoneDeviceId")).to_string(),
             camera: doc.bool(&c("ScreenRecordCamera")),
             show_cursor: doc.bool(&c("ScreenRecordShowCursor")),
             highlighter: doc.bool(&c("ScreenRecordMouseHighlighter")),
@@ -62,6 +66,10 @@ impl Draft {
         let c = |k: &str| format!("CaptureSettings.{k}");
         doc.set(&c("ScreenRecordShowBar"), self.show_bar);
         doc.set(&c("ScreenRecordSystemAudio"), self.system_audio);
+        doc.set(&c("ScreenRecordSystemAudioDeviceId"), self.system_audio_device.clone());
+        doc.set(&c("ScreenRecordMicrophone"), self.microphone);
+        doc.set(&c("ScreenRecordMicrophoneDeviceId"), self.microphone_device.clone());
+        doc.set(&c("ScreenRecordCamera"), self.camera);
         doc.set(&c("ScreenRecordShowCursor"), self.show_cursor);
         doc.set(&c("ScreenRecordMouseHighlighter"), self.highlighter);
         doc.set(&c("ScreenRecordStartDelayEnabled"), self.start_delay_on);
@@ -74,6 +82,14 @@ impl Draft {
         doc.set(&c("ScreenRecordShowTimer"), self.show_timer);
         doc.set(&c("ScreenRecordShowButtonLabels"), self.labels);
     }
+}
+
+/// AudioCaptureDevices: the output devices and the microphones, (endpoint id, name), read once.
+pub type Devices = Vec<(String, String)>;
+
+pub fn audio_devices() -> &'static (Devices, Devices) {
+    static DEVICES: std::sync::OnceLock<(Devices, Devices)> = std::sync::OnceLock::new();
+    DEVICES.get_or_init(|| (lx_platform::os::record::audio_devices(false), lx_platform::os::record::audio_devices(true)))
 }
 
 /// `<n> second(s)`, with up to two decimals for a delay set elsewhere.
@@ -119,6 +135,8 @@ pub struct RecSetup {
     /// The Options panel is open, on this tab (0 Recording, 1 Bar).
     options: Option<usize>,
     delay_menu: bool,
+    /// A device menu is open: the microphone's (true) or system audio's, under this arrow.
+    device_menu: Option<(bool, ERect)>,
     pub error: Option<String>,
     /// The size the content needs, in points.
     pub want: (f32, f32),
@@ -151,6 +169,7 @@ impl RecSetup {
     pub fn close_panel(&mut self) {
         self.options = None;
         self.delay_menu = false;
+        self.device_menu = None;
     }
 
     fn ctl_width(&self, ui: &egui::Ui, c: &Ctl) -> f32 {
@@ -261,13 +280,33 @@ impl RecSetup {
             self.options = None;
         }
         if !self.gif {
-            let (t, _, _) = split(self, ui, &mut x, Ctl { icon: if d.system_audio { "volume" } else { "mute" }, label: "System audio", toggle: Some(d.system_audio), enabled: true, tip: "System audio\nDefault output device".into() }, false, "audio");
+            let (outs, mics) = audio_devices();
+            let name = |id: &str, all: &[(String, String)], default: &str| all.iter().find(|(i, _)| i == id).map(|(_, n)| n.clone()).unwrap_or_else(|| default.to_string());
+            let tip = format!("System audio\n{}", name(&d.system_audio_device, outs, "Default output device"));
+            let (t, a, r) = split(self, ui, &mut x, Ctl { icon: if d.system_audio { "volume" } else { "mute" }, label: "System audio", toggle: Some(d.system_audio), enabled: true, tip }, true, "audio");
             if t {
                 d.system_audio = !d.system_audio;
             }
-            split(self, ui, &mut x, Ctl { icon: "microphone-off", label: "Microphone", toggle: Some(false), enabled: false, tip: format!("Microphone\n{NOT_YET}") }, false, "mic");
+            if a {
+                self.device_menu = if matches!(self.device_menu, Some((false, _))) { None } else { Some((false, r)) };
+                self.delay_menu = false;
+                self.options = None;
+            }
+            let tip = format!("Microphone\n{}", name(&d.microphone_device, mics, "Default microphone"));
+            let (t, a, r) = split(self, ui, &mut x, Ctl { icon: if d.microphone { "microphone" } else { "microphone-off" }, label: "Microphone", toggle: Some(d.microphone), enabled: true, tip }, true, "mic");
+            if t {
+                d.microphone = !d.microphone;
+            }
+            if a {
+                self.device_menu = if matches!(self.device_menu, Some((true, _))) { None } else { Some((true, r)) };
+                self.delay_menu = false;
+                self.options = None;
+            }
         }
-        split(self, ui, &mut x, Ctl { icon: "webcam-off", label: "Camera", toggle: Some(false), enabled: false, tip: format!("Camera\n{NOT_YET}") }, false, "camera");
+        let (t, _, _) = split(self, ui, &mut x, Ctl { icon: if d.camera { "webcam" } else { "webcam-off" }, label: "Camera", toggle: Some(d.camera), enabled: true, tip: "Camera".into() }, false, "camera");
+        if t {
+            d.camera = !d.camera;
+        }
         let cursor = Ctl { icon: "pointer", label: "Cursor", toggle: Some(d.show_cursor), enabled: true, tip: "Cursor".into() };
         let w = self.ctl_width(ui, &cursor);
         let r = ERect::from_min_size(pos2(x + 3.0, top), vec2(w, H));
@@ -328,6 +367,43 @@ impl RecSetup {
                 if resp.clicked() {
                     d.start_delay = n as f64;
                     self.delay_menu = false;
+                }
+            }
+            height = m.max.y - full.min.y + 3.0;
+            width = width.max(m.max.x - full.min.x + 3.0);
+        }
+
+        // A device menu: the default, then each device; the chosen one has a dot.
+        if let Some((mic, arrow)) = self.device_menu {
+            let (outs, mics) = audio_devices();
+            let all = if mic { mics } else { outs };
+            let current = if mic { d.microphone_device.clone() } else { d.system_audio_device.clone() };
+            let mut items: Vec<(String, String)> = vec![(String::new(), if mic { "Default microphone".into() } else { "Default output device".into() })];
+            items.extend(all.iter().cloned());
+            let w = items.iter().map(|(_, n)| p.layout_no_wrap(n.clone(), theme::ui(13.0), Color32::WHITE).size().x).fold(150.0f32, f32::max) + 40.0;
+            let m = ERect::from_min_size(pos2(arrow.max.x - w, full.min.y + height + 6.0), vec2(w, items.len() as f32 * 30.0 + 8.0));
+            let m = m.translate(vec2((full.min.x + 3.0 - m.min.x).max(0.0), 0.0));
+            p.rect_filled(m, CornerRadius::same(6), sx.bg_panel);
+            p.rect_stroke(m, CornerRadius::same(6), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+            for (n, (id, label)) in items.iter().enumerate() {
+                let r = ERect::from_min_size(pos2(m.min.x + 4.0, m.min.y + 4.0 + n as f32 * 30.0), vec2(m.width() - 8.0, 30.0));
+                let resp = ui.interact(r, ui.scope_id().with(("rs-device", mic, n)), Sense::click());
+                if resp.hovered() {
+                    p.rect_filled(r, CornerRadius::same(4), sx.control_hover);
+                }
+                if *id == current {
+                    p.circle_filled(pos2(r.min.x + 12.0, r.center().y), 3.5, sx.text);
+                }
+                p.text(pos2(r.min.x + 26.0, r.center().y), Align2::LEFT_CENTER, label, theme::ui(13.0), sx.text);
+                if resp.clicked() {
+                    if mic {
+                        d.microphone_device = id.clone();
+                        d.microphone = true;
+                    } else {
+                        d.system_audio_device = id.clone();
+                        d.system_audio = true;
+                    }
+                    self.device_menu = None;
                 }
             }
             height = m.max.y - full.min.y + 3.0;
@@ -401,7 +477,7 @@ impl RecSetup {
 
         // Escape: the open panel or menu, else cancel.
         if ui.input(|i| i.key_pressed(Key::Escape)) && !ui.ctx().text_edit_focused() {
-            if self.options.is_some() || self.delay_menu {
+            if self.options.is_some() || self.delay_menu || self.device_menu.is_some() {
                 self.close_panel();
             } else {
                 action = Some(SetupAction::Cancel);

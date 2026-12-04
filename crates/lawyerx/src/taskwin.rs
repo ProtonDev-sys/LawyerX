@@ -597,9 +597,14 @@ fn recorder_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) -> bool {
         c.check(p, "Use built-in screen recorder", &k("ScreenRecordUseNative"));
         p.enabled(native, |p| {
             c.check(p, "Record system audio", &k("ScreenRecordSystemAudio"));
-            c.combo(p, "System audio device:", &k("ScreenRecordSystemAudioDeviceId"), &[("", "Default output device")], None);
+            // AudioCaptureDevices, read when the page is drawn the first time.
+            let (outs, mics) = crate::recsetup::audio_devices();
+            let list = |first: &'static str, all: &'static [(String, String)]| -> Vec<(&'static str, &'static str)> { std::iter::once(("", first)).chain(all.iter().map(|(id, n)| (id.as_str(), n.as_str()))).collect() };
+            let sa = c.b(&k("ScreenRecordSystemAudio"));
+            p.enabled(sa, |p| c.combo(p, "System audio device:", &k("ScreenRecordSystemAudioDeviceId"), &list("Default output device", outs), None));
             c.check(p, "Record microphone", &k("ScreenRecordMicrophone"));
-            c.combo(p, "Microphone:", &k("ScreenRecordMicrophoneDeviceId"), &[("", "Default microphone")], None);
+            let mic = c.b(&k("ScreenRecordMicrophone"));
+            p.enabled(mic, |p| c.combo(p, "Microphone:", &k("ScreenRecordMicrophoneDeviceId"), &list("Default microphone", mics), None));
             c.check(p, "Require hardware video encoding", &k("ScreenRecordRequireHardwareEncoder"));
             c.number(p, "Video bitrate (kbps):", &k("ScreenRecordVideoBitrate"), 100.0, 200000.0, 100.0, 0, None);
             c.check(p, "HDR tone mapping", &k("ScreenRecordHDRToneMapping"));

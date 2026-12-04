@@ -39,7 +39,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::Media::Audio::{
-    eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator,
+    eCapture, eCommunications, eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator,
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX,
     WAVE_FORMAT_PCM,
@@ -78,6 +78,14 @@ pub struct Options {
     pub cursor: bool,
     /// WASAPI loopback of the default output device, as AAC 48 kHz stereo in the same file.
     pub system_audio: bool,
+    /// The output device to record (an endpoint id from `audio_devices`); None for the default.
+    pub system_audio_device: Option<String>,
+    /// Volume of the system audio, 1.0 as it plays.
+    pub system_audio_gain: f32,
+    /// Record a microphone too (its endpoint id, or the default one), mixed into the same
+    /// track at this volume.
+    pub microphone: Option<Option<String>>,
+    pub microphone_gain: f32,
     /// Output .mp4. The parent folder must exist; an existing file is replaced.
     pub path: PathBuf,
 }
@@ -1088,7 +1096,7 @@ impl Encoder {
         unsafe { writer.SetInputMediaType(video, &input, &params) }
             .map_err(enc("SetInputMediaType video"))?;
 
-        let audio = if job.options.system_audio {
+        let audio = if job.options.system_audio || job.options.microphone.is_some() {
             let aout = unsafe { MFCreateMediaType() }.map_err(enc("MFCreateMediaType"))?;
             let ain = unsafe { MFCreateMediaType() }.map_err(enc("MFCreateMediaType"))?;
             (|| unsafe {
@@ -1401,7 +1409,8 @@ struct Session {
     job: Job,
     cap: Capture,
     encoder: Encoder,
-    audio: Option<AudioCapture>,
+    /// Each audio source (system audio, microphone) with what it delivered and not yet mixed.
+    audio: Vec<(AudioCapture, std::collections::VecDeque<i16>)>,
     audio_written: u64,
     /// Silence the worker itself wrote (stop tail, dead loopback thread), in frames.
     audio_tail_padded: u64,
@@ -1432,20 +1441,25 @@ impl Session {
                 }
                 None => Encoder::open(&job, &cap, false)?,
             };
-        let audio = match job
-            .options
-            .system_audio
-            .then(|| AudioCapture::start(shared.clone()))
-        {
-            None => None,
-            Some(Ok(a)) => Some(a),
-            Some(Err(e)) => {
-                // The encoder already created the file; leave nothing half-made behind.
-                encoder.close();
-                let _ = std::fs::remove_file(&job.options.path);
-                return Err(e);
+        let mut sources = Vec::new();
+        if job.options.system_audio {
+            sources.push(AudioSource { loopback: true, device: job.options.system_audio_device.clone(), gain: job.options.system_audio_gain });
+        }
+        if let Some(mic) = &job.options.microphone {
+            sources.push(AudioSource { loopback: false, device: mic.clone(), gain: job.options.microphone_gain });
+        }
+        let mut audio = Vec::new();
+        for src in sources {
+            match AudioCapture::start(shared.clone(), src) {
+                Ok(a) => audio.push((a, std::collections::VecDeque::new())),
+                Err(e) => {
+                    // The encoder already created the file; leave nothing half-made behind.
+                    encoder.close();
+                    let _ = std::fs::remove_file(&job.options.path);
+                    return Err(e);
+                }
             }
-        };
+        }
         Ok(Session {
             shared,
             job,
@@ -1553,34 +1567,57 @@ impl Session {
     }
 
     fn pump_audio(&mut self) -> R<()> {
-        let Some(a) = &self.audio else { return Ok(()) };
-        let mut chunks = Vec::new();
-        let mut dead = false;
-        loop {
-            match a.rx.try_recv() {
-                Ok(c) => chunks.push(c),
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    dead = true;
-                    break;
+        if self.audio.is_empty() {
+            return Ok(());
+        }
+        let clock = self.shared.clock();
+        let now = (clock.timeline(Instant::now()).as_nanos() * AUDIO_RATE as u128 / 1_000_000_000) as u64;
+        let ch = AUDIO_CHANNELS as u64;
+        for (a, queue) in &mut self.audio {
+            let mut dead = false;
+            loop {
+                match a.rx.try_recv() {
+                    Ok(c) => queue.extend(c),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        dead = true;
+                        break;
+                    }
+                }
+            }
+            if dead {
+                // The source's thread ended early (device removed or reset). Keep its part
+                // level with the video, as silence, so players do not stall or drift.
+                if !a.warned.swap(true, Ordering::Relaxed) {
+                    log::warn!("recording: an audio source stopped; continuing with silence");
+                }
+                let have = self.audio_written + queue.len() as u64 / ch;
+                let target = now.saturating_sub(AudioPlacer::MARGIN);
+                if target > have {
+                    queue.extend(std::iter::repeat_n(0i16, ((target - have) * ch) as usize));
+                    self.audio_tail_padded += target - have;
                 }
             }
         }
-        for c in chunks {
-            self.encoder.write_audio(&c, self.audio_written)?;
-            self.audio_written += (c.len() / AUDIO_CHANNELS as usize) as u64;
+        self.mix_ready()
+    }
+
+    /// Writes what every source has delivered, mixed (summed, clamped).
+    fn mix_ready(&mut self) -> R<()> {
+        let n = self.audio.iter().map(|(_, q)| q.len()).min().unwrap_or(0);
+        let n = n - n % AUDIO_CHANNELS as usize;
+        if n == 0 {
+            return Ok(());
         }
-        if dead {
-            // The loopback thread ended early (output device removed or reset). Keep the
-            // track level with the video so players do not stall or drift.
-            if !a.warned.swap(true, Ordering::Relaxed) {
-                log::warn!("recording: system audio stopped; continuing with silence");
+        let mut mixed = vec![0i32; n];
+        for (_, q) in &mut self.audio {
+            for (m, s) in mixed.iter_mut().zip(q.drain(..n)) {
+                *m += s as i32;
             }
-            let clock = self.shared.clock();
-            let now = (clock.timeline(Instant::now()).as_nanos() * AUDIO_RATE as u128
-                / 1_000_000_000) as u64;
-            self.pad_audio_to(now.saturating_sub(AudioPlacer::MARGIN))?;
         }
+        let out: Vec<i16> = mixed.into_iter().map(|v| v.clamp(i16::MIN as i32, i16::MAX as i32) as i16).collect();
+        self.encoder.write_audio(&out, self.audio_written)?;
+        self.audio_written += (n / AUDIO_CHANNELS as usize) as u64;
         Ok(())
     }
 
@@ -1604,21 +1641,30 @@ impl Session {
         }
         let end_hns = slot_time(self.next, fps);
         let mut audio_sources = None;
-        if let Some(mut a) = self.audio.take() {
-            a.stop();
-            let rest: Vec<Vec<i16>> = a.rx.try_iter().collect();
-            for c in rest {
-                self.encoder.write_audio(&c, self.audio_written)?;
-                self.audio_written += (c.len() / AUDIO_CHANNELS as usize) as u64;
+        if !self.audio.is_empty() {
+            let end = (end_hns as u128 * AUDIO_RATE as u128 / 10_000_000) as u64;
+            for (a, q) in &mut self.audio {
+                a.stop();
+                for c in a.rx.try_iter() {
+                    q.extend(c);
+                }
+                // Loopback sends nothing while nothing plays; pad each source to the end so
+                // they mix to the full length and the tracks end together.
+                let have = self.audio_written + q.len() as u64 / AUDIO_CHANNELS as u64;
+                if end > have {
+                    q.extend(std::iter::repeat_n(0i16, ((end - have) * AUDIO_CHANNELS as u64) as usize));
+                }
             }
-            // Loopback sends nothing while nothing plays; pad so both tracks end together.
-            self.pad_audio_to((end_hns as u128 * AUDIO_RATE as u128 / 10_000_000) as u64)?;
+            self.mix_ready()?;
+            self.pad_audio_to(end)?;
             let ms = |frames: u64| frames * 1000 / AUDIO_RATE as u64;
+            let a = &self.audio[0].0;
             audio_sources = Some(AudioSources {
                 device_ms: ms(a.stats.device.load(Ordering::Relaxed)),
                 flagged_silent_ms: ms(a.stats.flagged_silent.load(Ordering::Relaxed)),
                 padded_ms: ms(a.stats.padded.load(Ordering::Relaxed) + self.audio_tail_padded),
             });
+            self.audio.clear();
         }
         self.encoder.finalize()?;
         let bytes = std::fs::metadata(&self.job.options.path)
@@ -1691,6 +1737,15 @@ struct AudioStats {
     padded: AtomicU64,
 }
 
+/// One audio source: the output device's loopback or a microphone, by endpoint id (None:
+/// the default one), at a volume.
+#[derive(Clone, Debug)]
+struct AudioSource {
+    loopback: bool,
+    device: Option<String>,
+    gain: f32,
+}
+
 struct AudioCapture {
     rx: mpsc::Receiver<Vec<i16>>,
     stop: Arc<AtomicBool>,
@@ -1700,7 +1755,7 @@ struct AudioCapture {
 }
 
 impl AudioCapture {
-    fn start(shared: Arc<Shared>) -> R<AudioCapture> {
+    fn start(shared: Arc<Shared>, src: AudioSource) -> R<AudioCapture> {
         let (tx, rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel::<R<()>>();
         let stop = Arc::new(AtomicBool::new(false));
@@ -1712,7 +1767,7 @@ impl AudioCapture {
             .spawn(move || {
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-                    let r = loopback(&shared, &stop2, &stats2, &tx, &ready_tx);
+                    let r = capture_audio(&shared, &src, &stop2, &stats2, &tx, &ready_tx);
                     unsafe { CoUninitialize() };
                     r
                 }));
@@ -1760,8 +1815,9 @@ impl Drop for AudioCapture {
     }
 }
 
-fn loopback(
+fn capture_audio(
     shared: &Shared,
+    src: &AudioSource,
     stop: &AtomicBool,
     stats: &AudioStats,
     tx: &mpsc::Sender<Vec<i16>>,
@@ -1770,8 +1826,16 @@ fn loopback(
     let enumerator: IMMDeviceEnumerator =
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
             .map_err(aud("MMDeviceEnumerator"))?;
-    let device = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }
-        .map_err(|e| RecordError::Unsupported(format!("no default audio output device: {e}")))?;
+    let device = match &src.device {
+        Some(id) if !id.is_empty() => unsafe { enumerator.GetDevice(&HSTRING::from(id.as_str())) }
+            .map_err(|e| RecordError::Unsupported(format!("the audio device is not available: {e}")))?,
+        _ if src.loopback => unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }
+            .map_err(|e| RecordError::Unsupported(format!("no default audio output device: {e}")))?,
+        // AudioCaptureDevices.GetDefaultMicrophone: the communications microphone, else the default one.
+        _ => unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications) }
+            .or_else(|_| unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) })
+            .map_err(|e| RecordError::Unsupported(format!("no microphone: {e}")))?,
+    };
     let client: IAudioClient =
         unsafe { device.Activate(CLSCTX_ALL, None) }.map_err(aud("Activate IAudioClient"))?;
     let block = (AUDIO_CHANNELS * 2) as u16;
@@ -1789,7 +1853,7 @@ fn loopback(
     unsafe {
         client.Initialize(
             AUDCLNT_SHAREMODE_SHARED,
-            AUDCLNT_STREAMFLAGS_LOOPBACK
+            (if src.loopback { AUDCLNT_STREAMFLAGS_LOOPBACK } else { 0 })
                 | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
                 | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
             2_000_000,
@@ -1825,9 +1889,12 @@ fn loopback(
                 batch.resize(batch.len() + len, 0);
                 silent += frames as u64;
             } else {
-                batch.extend_from_slice(unsafe {
-                    std::slice::from_raw_parts(data as *const i16, len)
-                });
+                let pcm = unsafe { std::slice::from_raw_parts(data as *const i16, len) };
+                if (src.gain - 1.0).abs() < 0.001 {
+                    batch.extend_from_slice(pcm);
+                } else {
+                    batch.extend(pcm.iter().map(|s| (*s as f32 * src.gain).clamp(i16::MIN as f32, i16::MAX as f32) as i16));
+                }
             }
             unsafe { capture.ReleaseBuffer(frames) }.map_err(aud("ReleaseBuffer"))?;
         }
@@ -1858,6 +1925,42 @@ fn loopback(
         let _ = client.Stop();
     }
     Ok(())
+}
+
+/// AudioCaptureDevices.GetMicrophones / GetSystemAudioDevices: the active microphones
+/// (`capture`) or output devices, as (endpoint id, name).
+pub fn audio_devices(capture: bool) -> Vec<(String, String)> {
+    use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+    use windows::Win32::Media::Audio::DEVICE_STATE_ACTIVE;
+    use windows::Win32::System::Com::STGM_READ;
+    let mut out = Vec::new();
+    unsafe {
+        let inited = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let list = (|| -> windows::core::Result<()> {
+            let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let devices = enumerator.EnumAudioEndpoints(if capture { eCapture } else { eRender }, DEVICE_STATE_ACTIVE)?;
+            for i in 0..devices.GetCount()? {
+                let Ok(d) = devices.Item(i) else { continue };
+                let Ok(id) = d.GetId() else { continue };
+                let id_text = id.to_string().unwrap_or_default();
+                windows::Win32::System::Com::CoTaskMemFree(Some(id.0 as *const _));
+                let name = d
+                    .OpenPropertyStore(STGM_READ)
+                    .and_then(|p| p.GetValue(&PKEY_Device_FriendlyName))
+                    .map(|v| v.to_string())
+                    .unwrap_or_default();
+                out.push((id_text, if name.is_empty() { "Audio device".into() } else { name }));
+            }
+            Ok(())
+        })();
+        if let Err(e) = list {
+            log::warn!("audio devices could not be listed: {e}");
+        }
+        if inited {
+            CoUninitialize();
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -2029,6 +2132,10 @@ mod tests {
             bitrate_kbps: None,
             cursor: true,
             system_audio: false,
+            system_audio_device: None,
+            system_audio_gain: 1.0,
+            microphone: None,
+            microphone_gain: 1.0,
             path: rec_dir().join(name),
         }
     }

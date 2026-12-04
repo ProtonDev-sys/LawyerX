@@ -363,6 +363,11 @@ pub const HONOURED: &[&str] = &[
     "ImageSettings.ImageWebPCompressionEffort",
     "ImageSettings.ImageAutoJPEGQuality",
     "UploadSettings.UploaderFilters",
+    "CaptureSettings.ScreenRecordSystemAudioDeviceId",
+    "CaptureSettings.ScreenRecordSystemAudioGain",
+    "CaptureSettings.ScreenRecordMicrophone",
+    "CaptureSettings.ScreenRecordMicrophoneDeviceId",
+    "CaptureSettings.ScreenRecordMicrophoneGain",
 ];
 
 pub fn honoured(path: &str) -> bool {
@@ -511,6 +516,13 @@ pub struct TaskView {
     /// Highlight the mouse while recording (ScreenRecordMouseHighlighter).
     pub record_highlighter: bool,
     pub system_audio: bool,
+    /// The native recorder's audio: the output device (empty: default) and volume, and the
+    /// microphone (on, device, volume).
+    pub system_audio_device: String,
+    pub system_audio_gain: f32,
+    pub microphone: bool,
+    pub microphone_device: String,
+    pub microphone_gain: f32,
     pub name_pattern: String,
     /// The name pattern of window captures.
     pub name_pattern_window: String,
@@ -621,6 +633,11 @@ impl TaskView {
             custom_uploader: doc.bool("OverrideCustomUploader").then(|| doc.num("CustomUploaderIndex").max(0.0) as usize),
             screenshots_folder: (doc.bool("OverrideScreenshotsFolder") && !doc.str("ScreenshotsFolder").trim().is_empty()).then(|| std::path::PathBuf::from(crate::pipeline::expand_folder_vars(doc.str("ScreenshotsFolder").trim()))),
             system_audio: doc.bool("CaptureSettings.ScreenRecordSystemAudio"),
+            system_audio_device: doc.str("CaptureSettings.ScreenRecordSystemAudioDeviceId").to_string(),
+            system_audio_gain: doc.get("CaptureSettings.ScreenRecordSystemAudioGain").and_then(serde_json::Value::as_f64).unwrap_or(1.0).clamp(0.0, 4.0) as f32,
+            microphone: doc.bool("CaptureSettings.ScreenRecordMicrophone"),
+            microphone_device: doc.str("CaptureSettings.ScreenRecordMicrophoneDeviceId").to_string(),
+            microphone_gain: doc.get("CaptureSettings.ScreenRecordMicrophoneGain").and_then(serde_json::Value::as_f64).unwrap_or(1.0).clamp(0.0, 4.0) as f32,
             name_pattern: doc.str("UploadSettings.NameFormatPattern").to_string(),
             name_pattern_window: doc.str("UploadSettings.NameFormatPatternActiveWindow").to_string(),
             region: crate::overlay::RegionOpts::of(doc),
