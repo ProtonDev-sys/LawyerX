@@ -95,6 +95,9 @@ pub enum Opener {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
+    /// The tray's Recent items: copy or open one (RecentTask.Copy / Open), by index.
+    RecentCopy(usize),
+    RecentOpen(usize),
     Capture(Action),
     CaptureMonitor(usize),
     CaptureWindow(u64),
@@ -482,7 +485,7 @@ impl Builder {
         let after_capture = self.after_capture(s);
         let after_upload = self.after_upload(s);
         let destinations = self.destinations(s);
-        vec![
+        let mut out = vec![
             Entry::sub("camera", "Capture", capture),
             Entry::sub("upload", "Upload", upload),
             Entry::sub("workflows", "Workflows", workflows),
@@ -504,10 +507,27 @@ impl Builder {
             self.item("image-history", "Image history...", Cmd::Dialog(Dialog::ImageHistory)),
             Entry::Sep,
             Self::soon("restart-as-admin", "Restart as administrator"),
+        ];
+        // Recent items, when they are kept and shown here and there are some.
+        let app = s.app_doc();
+        let recent = crate::recent::list(app);
+        if app.bool("RecentTasksSave") && app.bool("RecentTasksShowInTrayMenu") && !recent.is_empty() {
+            let mut order: Vec<usize> = (0..recent.len()).collect();
+            if app.bool("RecentTasksTrayMenuMostRecentFirst") {
+                order.reverse();
+            }
+            let items = order.into_iter().map(|i| {
+                let t = &recent[i];
+                Entry::sub(t.icon(), t.tray_text(), vec![self.item("copy", "Copy", Cmd::RecentCopy(i)), self.item("external-link", "Open", Cmd::RecentOpen(i))])
+            }).collect();
+            out.push(Entry::sub("recent-items", "Recent items", items));
+        }
+        out.extend([
             self.item("toolbar", "Actions toolbar", Cmd::ToggleActionsToolbar),
             self.item("window", "Show LawyerX", Cmd::OpenMain),
             self.item("exit", "Exit", Cmd::Exit),
-        ]
+        ]);
+        out
     }
 }
 

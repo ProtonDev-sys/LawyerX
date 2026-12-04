@@ -570,6 +570,8 @@ impl App {
         let ok = result.is_ok();
         let mut copied = false;
         if let Ok(url) = &result {
+            let file = self.toast.as_ref().filter(|t| t.seq == seq).and_then(|t| t.saved.as_ref()).map(|p| p.to_string_lossy().into_owned());
+            self.recent_task(file.as_deref(), Some(url));
             // If another capture was taken meanwhile, the clipboard is its; leave it.
             if after.copy_link && seq == self.capture_seq {
                 copied = os::clipboard::set_text(url);

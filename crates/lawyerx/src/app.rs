@@ -2630,6 +2630,16 @@ impl App {
                     }
                 }
             }
+            Cmd::RecentCopy(i) => {
+                if let Some(t) = crate::recent::list(self.settings.app_doc()).get(i) {
+                    os::clipboard::set_text(t.text());
+                }
+            }
+            Cmd::RecentOpen(i) => {
+                if let Some(t) = crate::recent::list(self.settings.app_doc()).get(i) {
+                    wins::shell_open(std::path::Path::new(t.open_target()));
+                }
+            }
             Cmd::QrText(text) => {
                 self.dialogs.utility.qr.start(crate::qrwin::Start::Text(text));
                 self.open_dialog(el, Dialog::Utility(crate::tools::Tool::QrCode));
@@ -5261,6 +5271,7 @@ impl App {
                     self.last_capture = None;
                 }
                 if let Some(p) = &path {
+                    self.recent_task(Some(&p.to_string_lossy()), None);
                     log::info!("saved {} ({ms:.1} ms){}", p.display(), id.map(|i| format!(", history entry {i}")).unwrap_or_default());
                     // After capture steps that need the file, in ShareX's order (after the
                     // actions, when there are any).
@@ -5740,6 +5751,16 @@ impl App {
             log::error!("editor export failed");
         }
         out
+    }
+
+    /// RecentTaskManager.Add: kept (if asked) and listed in the tray.
+    pub(super) fn recent_task(&mut self, file: Option<&str>, url: Option<&str>) {
+        if crate::recent::add(self.settings.app_mut(), file, url) {
+            if let Err(e) = self.settings.save() {
+                log::error!("could not save settings: {e}");
+            }
+            self.refresh_tray();
+        }
     }
 
     /// SaveWindowBounds: the main window's place and size (points), when it is neither

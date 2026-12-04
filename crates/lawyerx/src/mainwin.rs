@@ -170,6 +170,9 @@ struct Layout {
     title: bool,
     title_top: bool,
     columns: bool,
+    /// 0 show, 1 hide, 2 automatic (ImagePreviewVisibility).
+    preview: u8,
+    preview_bottom: bool,
 }
 
 /// MainWindow_HotkeyHint.
@@ -368,7 +371,7 @@ impl MainWin {
             selected: HashSet::new(),
             last_clicked: None,
             view: View::Thumbnails,
-            layout: Layout { thumb: vec2(200.0, 150.0), title: true, title_top: true, columns: true },
+            layout: Layout { thumb: vec2(200.0, 150.0), title: true, title_top: true, columns: true, preview: 0, preview_bottom: false },
             menu: None,
             grid: None,
             hidden_tools: Vec::new(),
@@ -422,7 +425,12 @@ impl MainWin {
         self.hidden_tools.clone_from(&settings.app().hidden_tools);
         let app = settings.app();
         self.view = if app.list_view { View::List } else { View::Thumbnails };
-        self.layout = Layout { thumb: vec2(app.thumb_size.0, app.thumb_size.1), title: app.thumb_title, title_top: app.thumb_title_top, columns: app.show_columns };
+        let preview = match app.image_preview.as_str() {
+            "Hide" => 1,
+            "Automatic" => 2,
+            _ => 0,
+        };
+        self.layout = Layout { thumb: vec2(app.thumb_size.0, app.thumb_size.1), title: app.thumb_title, title_top: app.thumb_title_top, columns: app.show_columns, preview, preview_bottom: app.preview_bottom };
         let full = ui.max_rect();
         // WindowFrame: the main background inside a 1 px border.
         ui.painter().rect_filled(full, 0.0, sx.bg_main);
@@ -431,6 +439,8 @@ impl MainWin {
         let nav = ERect::from_min_max(body.min, pos2(body.min.x + sx::nav_min_w(), body.max.y));
         let content = ERect::from_min_max(pos2(nav.max.x + 1.0, body.min.y), body.max);
         self.navigation(ui, nav, settings, monitors, &sx);
+        // Newest first, as ShareX 22.5 inserts new tasks at the top (MainWindow.axaml.cs:1395;
+        // its ShowMostRecentTaskFirst setting is read by nothing).
         let visible: Vec<Entry> = self.visible().into_iter().cloned().collect();
         if self.loaded && visible.is_empty() {
             self.empty_state(ui, content, settings, &sx);
@@ -784,11 +794,31 @@ impl MainWin {
 
     /// The list view: ShareX's task list columns, with the image preview beside it.
     fn list(&mut self, ui: &mut egui::Ui, full: ERect, entries: &[Entry], sx: &Sx) {
-        let preview_w = if full.width() >= 640.0 { (full.width() * 0.32).clamp(220.0, 360.0) } else { 0.0 };
-        let area = ERect::from_min_max(full.min, pos2(full.max.x - preview_w, full.max.y));
-        if preview_w > 0.0 {
-            self.preview(ui, ERect::from_min_max(pos2(area.max.x, full.min.y), full.max), entries, sx);
-        }
+        // UpdateImagePreview: shown always, never, or when the selected task is an image file.
+        let selected = self.last_clicked.and_then(|id| entries.iter().find(|e| e.id == id)).or(entries.first());
+        let is_image = selected.and_then(|e| e.path.as_deref()).is_some_and(|p| crate::imageviewer::is_image_file(std::path::Path::new(p)) && std::path::Path::new(p).is_file());
+        let shown = match self.layout.preview {
+            1 => false,
+            2 => is_image,
+            _ => true,
+        };
+        let area = if !shown {
+            full
+        } else if self.layout.preview_bottom {
+            let h = if full.height() >= 360.0 { (full.height() * 0.4).clamp(140.0, 320.0) } else { 0.0 };
+            let area = ERect::from_min_max(full.min, pos2(full.max.x, full.max.y - h));
+            if h > 0.0 {
+                self.preview(ui, ERect::from_min_max(pos2(full.min.x, area.max.y), full.max), entries, sx);
+            }
+            area
+        } else {
+            let w = if full.width() >= 640.0 { (full.width() * 0.32).clamp(220.0, 360.0) } else { 0.0 };
+            let area = ERect::from_min_max(full.min, pos2(full.max.x - w, full.max.y));
+            if w > 0.0 {
+                self.preview(ui, ERect::from_min_max(pos2(area.max.x, full.min.y), full.max), entries, sx);
+            }
+            area
+        };
         let order: Vec<i64> = entries.iter().map(|e| e.id).collect();
         // TaskListColumnLayout: a 22 px status icon column, then these defaults; URL takes the rest.
         let names = ["Filename", "Status", "Progress", "Speed", "Elapsed", "Remaining", "URL"];
@@ -861,7 +891,11 @@ impl MainWin {
     /// The image preview beside the list: a checkered, rounded frame 6 px in.
     fn preview(&mut self, ui: &mut egui::Ui, pane: ERect, entries: &[Entry], sx: &Sx) {
         ui.painter().rect_filled(pane, 0.0, sx.bg_panel);
-        ui.painter().vline(pane.min.x + 0.5, pane.y_range(), Stroke::new(1.0, sx.separator));
+        if self.layout.preview_bottom {
+            ui.painter().hline(pane.x_range(), pane.min.y + 0.5, Stroke::new(1.0, sx.separator));
+        } else {
+            ui.painter().vline(pane.min.x + 0.5, pane.y_range(), Stroke::new(1.0, sx.separator));
+        }
         let Some(e) = self.last_clicked.and_then(|id| entries.iter().find(|e| e.id == id)).or(entries.first()) else { return };
         let state = self.thumbs.entry(e.id).or_insert(Thumb { tex: None, size: vec2(1.0, 1.0), requested: false });
         if !state.requested {

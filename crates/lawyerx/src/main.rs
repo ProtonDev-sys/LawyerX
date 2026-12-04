@@ -22,6 +22,7 @@ mod bind;
 mod classicruler;
 mod borderless;
 mod backup;
+mod recent;
 mod boxes;
 mod clipedit;
 mod codemenu;

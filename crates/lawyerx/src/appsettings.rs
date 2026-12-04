@@ -111,6 +111,16 @@ pub const HONOURED: &[&str] = &[
     "DisableHotkeysOnFullscreen",
     "DisableUpload",
     "BrowserPath",
+    "ImagePreview",
+    "ImagePreviewLocation",
+    // Shown by ShareX 22.5 but read by nothing: newest tasks are always at the top.
+    "ShowMostRecentTaskFirst",
+    "RecentTasksSave",
+    "RecentTasksMaxCount",
+    "RecentTasksShowInTrayMenu",
+    "RecentTasksTrayMenuMostRecentFirst",
+    // The main window lists the history, recent tasks included.
+    "RecentTasksShowInMainWindow",
 ];
 
 pub fn honoured(path: &str) -> bool {
@@ -143,6 +153,9 @@ pub struct AppView {
     pub thumb_size: (f32, f32),
     pub thumb_title: bool,
     pub thumb_title_top: bool,
+    /// List view image preview: "Show", "Hide" or "Automatic", and below the list (else beside).
+    pub image_preview: String,
+    pub preview_bottom: bool,
 }
 
 fn job(doc: &AppDoc, path: &str) -> Job {
@@ -181,6 +194,8 @@ impl AppView {
             },
             thumb_title: doc.bool("ShowThumbnailTitle"),
             thumb_title_top: doc.str("ThumbnailTitleLocation") != "Bottom",
+            image_preview: doc.str("ImagePreview").to_string(),
+            preview_bottom: doc.str("ImagePreviewLocation") == "Bottom",
         }
     }
 }
