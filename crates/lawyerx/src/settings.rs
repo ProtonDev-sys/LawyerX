@@ -329,6 +329,14 @@ pub struct Tasks {
     pub delete_file: bool,
     /// "Save image to file as...": ask where to save it as well.
     pub save_as: bool,
+    /// Analyze image and Scan QR code, on the saved file (WorkerTask.DoFileJobs).
+    pub analyze_image: bool,
+    pub scan_qr: bool,
+    /// After upload, before the link is copied or opened: URL shortener, sharing service;
+    /// then the QR code window (WorkerTask.DoAfterUploadJobs).
+    pub use_shortener: bool,
+    pub share_url: bool,
+    pub show_qr: bool,
     /// "Perform actions": programs run on the saved file before anything else uses it.
     #[serde(skip)]
     pub actions: Vec<crate::pipeline::ExternalProgram>,
@@ -339,7 +347,8 @@ impl Tasks {
     pub fn of(v: &TaskView, upload_to: Option<&str>) -> Self {
         Self {
             copy_image: v.copy_image,
-            save: v.save,
+            // Analyze image needs the file, so ShareX saves it for that too (WorkerTask.cs:638).
+            save: v.save || v.analyze_image,
             upload: upload_to.filter(|_| v.upload).map(str::to_string),
             open_editor: v.open_editor,
             pin: v.pin,
@@ -356,13 +365,18 @@ impl Tasks {
             delete_file: v.delete_file,
             actions: v.actions.clone(),
             save_as: v.save_as,
+            analyze_image: v.analyze_image,
+            scan_qr: v.scan_qr,
+            use_shortener: v.use_shortener,
+            share_url: v.share_url,
+            show_qr: v.show_qr,
         }
     }
 }
 
 impl Default for Tasks {
     fn default() -> Self {
-        Self { copy_image: true, save: true, upload: None, open_editor: false, pin: false, print: false, copy_text: false, show_card: true, copy_file: false, copy_path: false, show_in_folder: false, beautify: false, copy_link: true, open_link: false, copy_folder: false, delete_file: false, actions: Vec::new(), save_as: false }
+        Self { copy_image: true, save: true, upload: None, open_editor: false, pin: false, print: false, copy_text: false, show_card: true, copy_file: false, copy_path: false, show_in_folder: false, beautify: false, copy_link: true, open_link: false, copy_folder: false, delete_file: false, actions: Vec::new(), save_as: false, analyze_image: false, scan_qr: false, use_shortener: false, share_url: false, show_qr: false }
     }
 }
 

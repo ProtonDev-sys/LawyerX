@@ -70,6 +70,7 @@ pub enum UserEvent {
 }
 
 mod uploads;
+use uploads::{AfterUpload, UrlStage, UrlStep};
 
 /// Command codes shared by the command line and the control channel.
 pub mod command {
@@ -326,7 +327,11 @@ pub struct App {
     /// File steps (copy file, copy path, show in folder) waiting for this capture's save.
     file_tasks: HashMap<u64, crate::settings::Tasks>,
     /// After upload steps of the capture with this number (copy link, open link).
-    upload_tasks: Option<(u64, bool, bool)>,
+    upload_tasks: Option<(u64, AfterUpload)>,
+    /// Uploads that are a step after another upload (URL shortener, sharing service), by
+    /// their own number; and the next such number (kept apart from capture numbers).
+    url_steps: HashMap<u64, UrlStep>,
+    url_step_seq: u64,
     /// The file to delete when this capture's upload ends ("Delete file locally").
     delete_after_upload: HashMap<u64, std::path::PathBuf>,
     palette: CommandPalette,
@@ -619,6 +624,8 @@ impl App {
             pending_tray_menu: false,
             file_tasks: HashMap::new(),
             upload_tasks: None,
+            url_steps: HashMap::new(),
+            url_step_seq: 1 << 62,
             delete_after_upload: HashMap::new(),
             palette: CommandPalette::new(),
             hotkey_errors: HashMap::new(),
@@ -2177,10 +2184,10 @@ impl App {
             ms(since.elapsed()),
         );
         let upload = tasks.upload.as_ref().and_then(|name| self.settings.destinations.iter().find(|d| &d.name == name)).cloned();
-        self.upload_tasks = Some((seq, tasks.copy_link, tasks.open_link));
+        self.upload_tasks = Some((seq, AfterUpload::of(&tasks)));
         self.note_upload_task(seq, workflow.as_ref());
         let saved = tasks.save || tasks.save_as;
-        if saved && (tasks.copy_file || tasks.copy_path || tasks.copy_folder || tasks.show_in_folder || tasks.delete_file) {
+        if saved && (tasks.copy_file || tasks.copy_path || tasks.copy_folder || tasks.show_in_folder || tasks.delete_file || tasks.analyze_image || tasks.scan_qr) {
             self.file_tasks.insert(seq, tasks.clone());
         }
         // With a save dialog or actions, the file steps wait for the file those leave.
@@ -4873,6 +4880,22 @@ impl App {
         if tasks.show_in_folder {
             wins::reveal_in_folder(p);
         }
+        // Analyze image, then Scan QR code, on the saved image (TaskHelpers.AnalyzeImage,
+        // OpenQRCodeScanFromImageFile).
+        if tasks.analyze_image {
+            self.dialogs.utility.set_waker(self.tool_waker());
+            self.dialogs.utility.ai.restart();
+            self.dialogs.utility.ai.picked(0, p.to_path_buf());
+            self.pending_cmds.push(Cmd::Dialog(Dialog::Utility(crate::tools::Tool::AnalyzeImage)));
+        }
+        if tasks.scan_qr {
+            self.dialogs.utility.set_waker(self.tool_waker());
+            self.dialogs.utility.qr.picked(0, p.to_path_buf());
+            self.pending_cmds.push(Cmd::Dialog(Dialog::Utility(crate::tools::Tool::QrCode)));
+        }
+        if tasks.analyze_image || tasks.scan_qr {
+            let _ = self.proxy.send_event(UserEvent::Wake);
+        }
         // "Delete file locally" runs when the task is done: now, or after the upload.
         if tasks.delete_file {
             if tasks.upload.is_some() {
@@ -4981,47 +5004,27 @@ impl App {
             }
             Reply::Uploaded { seq, destination, result } => {
                 self.uploads_in_flight.borrow_mut().remove(&seq);
-                let ok = result.is_ok();
-                if let Some(p) = self.delete_after_upload.remove(&seq) {
-                    if let Err(e) = std::fs::remove_file(&p) {
-                        log::warn!("could not delete {}: {e}", p.display());
-                    }
-                }
-                let mut copied = false;
-                if let Ok(url) = &result {
-                    // If another capture was taken meanwhile, the clipboard is its; leave it.
-                    let (copy_link, open_link) = match self.upload_tasks {
-                        Some((s, c, o)) if s == seq => (c, o),
-                        _ => (self.settings.task().copy_link, self.settings.task().open_link),
-                    };
-                    if copy_link && seq == self.capture_seq {
-                        copied = os::clipboard::set_text(url);
-                    }
-                    if open_link && (url.starts_with("https://") || url.starts_with("http://")) {
-                        wins::shell_open(std::path::Path::new(url));
-                    }
-                }
-                let _ = ok;
-                if self.toast.as_ref().is_some_and(|t| t.seq == seq) {
-                    match result {
-                        Ok(url) => {
-                            if let Some(t) = self.toast.as_mut() {
-                                t.uploading = false;
-                                t.link_copied = copied;
-                                t.link = Some(url);
-                                // The task is complete now: its duration starts (ShareX shows the toast here).
-                                t.shown_at = Instant::now();
-                                t.fade_from = None;
-                            }
-                            if let Some(w) = self.toast_window().and_then(|id| self.wins.get(&id)) {
-                                wins::set_window_alpha(hwnd_of(&w.window).0 as isize, 1.0);
-                            }
-                            self.redraw_toast();
+                if let Some(step) = self.url_steps.remove(&seq) {
+                    // A URL shortener or sharing step of an earlier upload: carry on with that one.
+                    self.url_step_done(el, step, result);
+                } else {
+                    if let Some(p) = self.delete_after_upload.remove(&seq) {
+                        if let Err(e) = std::fs::remove_file(&p) {
+                            log::warn!("could not delete {}: {e}", p.display());
                         }
-                        Err(_) => self.show_error_toast(el, format!("Upload to {destination} failed")),
+                    }
+                    let after = match self.upload_tasks {
+                        Some((s, a)) if s == seq => a,
+                        _ => AfterUpload::of_view(self.settings.task()),
+                    };
+                    let next = match &result {
+                        Ok(url) => self.next_url_step(UrlStep { orig: seq, destination: destination.clone(), url: url.clone(), shortened: None, stage: UrlStage::Upload, after }),
+                        Err(_) => false,
+                    };
+                    if !next {
+                        self.upload_done(el, seq, &destination, result, after);
                     }
                 }
-                self.upload_finished(el, seq, ok);
             }
             Reply::UploadInfo(record) => self.dialogs.up.record(*record),
             Reply::UploadCancelled { seq } => self.upload_cancelled(seq),

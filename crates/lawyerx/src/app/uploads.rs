@@ -456,3 +456,134 @@ impl App {
         }
     }
 }
+
+/// What happens once an upload's link is known (WorkerTask.DoAfterUploadJobs).
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct AfterUpload {
+    pub copy_link: bool,
+    pub open_link: bool,
+    pub shorten: bool,
+    pub share: bool,
+    pub show_qr: bool,
+}
+
+impl AfterUpload {
+    pub(super) fn of(t: &crate::settings::Tasks) -> Self {
+        Self { copy_link: t.copy_link, open_link: t.open_link, shorten: t.use_shortener, share: t.share_url, show_qr: t.show_qr }
+    }
+
+    pub(super) fn of_view(v: &crate::tasksettings::TaskView) -> Self {
+        Self { copy_link: v.copy_link, open_link: v.open_link, shorten: v.use_shortener, share: v.share_url, show_qr: v.show_qr }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum UrlStage {
+    Upload,
+    Shorten,
+    Share,
+}
+
+/// An upload on its way through the URL shortener and the sharing service.
+#[derive(Clone, Debug)]
+pub(super) struct UrlStep {
+    /// The upload (capture) this belongs to.
+    pub orig: u64,
+    pub destination: String,
+    pub url: String,
+    pub shortened: Option<String>,
+    /// The step that was sent last.
+    pub stage: UrlStage,
+    pub after: AfterUpload,
+}
+
+impl UrlStep {
+    /// UploadResult.ToString: the shortened URL if there is one, else the URL.
+    fn link(&self) -> String {
+        self.shortened.clone().unwrap_or_else(|| self.url.clone())
+    }
+}
+
+impl App {
+    /// Sends the next step an upload asks for: the URL shortener, then the sharing service.
+    /// False when there is none left (or no custom uploader for it).
+    pub(super) fn next_url_step(&mut self, mut step: UrlStep) -> bool {
+        let (stage, kind, input) = if step.stage < UrlStage::Shorten && step.after.shorten {
+            (UrlStage::Shorten, Type::Shortener, step.url.clone())
+        } else if step.stage < UrlStage::Share && step.after.share {
+            (UrlStage::Share, Type::Sharing, step.link())
+        } else {
+            return false;
+        };
+        let Some(dest) = crate::customuploaders::destination_for(&self.settings, kind).cloned() else {
+            // LawyerX has no built-in shorteners or sharing services: without a custom uploader
+            // for it the step is skipped, and the next one is tried.
+            log::warn!("no custom uploader is set for {}; skipped", kind.label());
+            step.stage = stage;
+            return self.next_url_step(step);
+        };
+        self.url_step_seq += 1;
+        let seq = self.url_step_seq;
+        if stage == UrlStage::Shorten {
+            self.dialogs.up.note_shorten(seq);
+        }
+        step.stage = stage;
+        self.url_steps.insert(seq, step);
+        self.uploads_in_flight.borrow_mut().insert(seq);
+        self.service(Job::UploadBytes { seq, name: String::new(), mime: "text/plain", bytes: input.into_bytes(), dest });
+        true
+    }
+
+    /// A shortener or sharing step came back: on to the next, or finish the upload.
+    pub(super) fn url_step_done(&mut self, el: &ActiveEventLoop, mut step: UrlStep, result: Result<String, String>) {
+        match (step.stage, result) {
+            (UrlStage::Shorten, Ok(short)) if !short.trim().is_empty() => step.shortened = Some(short),
+            (_, Err(e)) => log::warn!("after upload step failed: {e}"),
+            _ => {}
+        }
+        if !self.next_url_step(step.clone()) {
+            let link = step.link();
+            self.upload_done(el, step.orig, &step.destination, Ok(link), step.after);
+        }
+    }
+
+    /// The upload is complete: copy, open, the toast, the QR code window, After upload.
+    pub(super) fn upload_done(&mut self, el: &ActiveEventLoop, seq: u64, destination: &str, result: Result<String, String>, after: AfterUpload) {
+        let ok = result.is_ok();
+        let mut copied = false;
+        if let Ok(url) = &result {
+            // If another capture was taken meanwhile, the clipboard is its; leave it.
+            if after.copy_link && seq == self.capture_seq {
+                copied = os::clipboard::set_text(url);
+            }
+            if after.open_link && (url.starts_with("https://") || url.starts_with("http://")) {
+                wins::shell_open(std::path::Path::new(url));
+            }
+            if after.show_qr {
+                self.dialogs.utility.qr.start(crate::qrwin::Start::Text(url.clone()));
+                self.pending_cmds.push(Cmd::Dialog(Dialog::Utility(crate::tools::Tool::QrCode)));
+                let _ = self.proxy.send_event(UserEvent::Wake);
+            }
+        }
+        if self.toast.as_ref().is_some_and(|t| t.seq == seq) {
+            match result {
+                Ok(url) => {
+                    if let Some(t) = self.toast.as_mut() {
+                        t.uploading = false;
+                        t.link_copied = copied;
+                        t.link = Some(url);
+                        // The task is complete now: its duration starts (ShareX shows the toast here).
+                        t.shown_at = Instant::now();
+                        t.fade_from = None;
+                    }
+                    if let Some(w) = self.toast_window().and_then(|id| self.wins.get(&id)) {
+                        wins::set_window_alpha(hwnd_of(&w.window).0 as isize, 1.0);
+                    }
+                    self.redraw_toast();
+                }
+                Err(_) => self.show_error_toast(el, format!("Upload to {destination} failed")),
+            }
+        }
+        self.upload_finished(el, seq, ok);
+    }
+}

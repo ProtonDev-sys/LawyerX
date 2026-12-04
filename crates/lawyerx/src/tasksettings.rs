@@ -222,9 +222,9 @@ pub const AFTER_UPLOAD_INFO: &[(&str, &str, &str)] = &[
 
 /// The after capture tasks LawyerX carries out; the others are listed greyed out.
 pub const AFTER_CAPTURE_DONE: &[&str] = &[
-    "ShowQuickTaskMenu", "ShowAfterCaptureWindow", "BeautifyImage", "AnnotateImage", "CopyImageToClipboard", "PinToScreen", "SaveImageToFile", "SaveImageToFileWithDialog", "SaveThumbnailImageToFile", "PerformActions", "CopyFileToClipboard", "CopyFilePathToClipboard", "CopyFolderPathToClipboard", "ShowInExplorer", "DoOCR", "UploadImageToHost", "DeleteFile", "ShowBeforeUploadWindow", "AddImageEffects", "SendImageToPrinter",
+    "ShowQuickTaskMenu", "ShowAfterCaptureWindow", "BeautifyImage", "AnnotateImage", "CopyImageToClipboard", "PinToScreen", "SaveImageToFile", "SaveImageToFileWithDialog", "SaveThumbnailImageToFile", "PerformActions", "CopyFileToClipboard", "CopyFilePathToClipboard", "CopyFolderPathToClipboard", "ShowInExplorer", "DoOCR", "UploadImageToHost", "DeleteFile", "ShowBeforeUploadWindow", "AddImageEffects", "SendImageToPrinter", "AnalyzeImage", "ScanQRCode",
 ];
-pub const AFTER_UPLOAD_DONE: &[&str] = &["CopyURLToClipboard", "OpenURL", "ShowAfterUploadWindow"];
+pub const AFTER_UPLOAD_DONE: &[&str] = &["UseURLShortener", "ShareURL", "CopyURLToClipboard", "OpenURL", "ShowAfterUploadWindow", "ShowQRCode"];
 
 /// Every field `TaskView` reads. The settings window greys out the rest.
 pub const HONOURED: &[&str] = &[
@@ -322,6 +322,13 @@ pub struct TaskView {
     pub effects_random: bool,
     pub copy_folder: bool,
     pub delete_file: bool,
+    /// After capture: Analyze image and Scan QR code, on the saved file.
+    pub analyze_image: bool,
+    pub scan_qr: bool,
+    /// After upload: URL shortener, sharing service, QR code window.
+    pub use_shortener: bool,
+    pub share_url: bool,
+    pub show_qr: bool,
     pub save_thumbnail: bool,
     pub thumbnail: crate::services::ThumbSpec,
     pub copy_link: bool,
@@ -400,6 +407,11 @@ impl TaskView {
             effects_random: doc.bool("ImageSettings.UseRandomImageEffect"),
             copy_folder: has("CopyFolderPathToClipboard"),
             delete_file: has("DeleteFile"),
+            analyze_image: has("AnalyzeImage"),
+            scan_qr: has("ScanQRCode"),
+            use_shortener: au.contains(&"UseURLShortener"),
+            share_url: au.contains(&"ShareURL"),
+            show_qr: au.contains(&"ShowQRCode"),
             save_thumbnail: has("SaveThumbnailImageToFile"),
             thumbnail: crate::services::ThumbSpec {
                 width: doc.num("ImageSettings.ThumbnailWidth").clamp(0.0, 10000.0) as u32,
@@ -507,6 +519,19 @@ mod tests {
         d.set_flag("AfterCaptureJob", AFTER_CAPTURE, "PinToScreen", false);
         d.set_flag("AfterCaptureJob", AFTER_CAPTURE, "SaveImageToFile", false);
         assert_eq!(d.str("AfterCaptureJob"), "None");
+    }
+
+    #[test]
+    fn the_newer_after_tasks_are_read_and_analyze_saves_the_file() {
+        let mut d = TaskDoc::default();
+        d.set("AfterCaptureJob", "AnalyzeImage, ScanQRCode");
+        d.set("AfterUploadJob", "UseURLShortener, ShareURL, ShowQRCode");
+        let v = TaskView::of(&d);
+        assert!(v.analyze_image && v.scan_qr && v.use_shortener && v.share_url && v.show_qr);
+        assert!(!v.save, "not saved by its own flag");
+        let t = crate::settings::Tasks::of(&v, None);
+        assert!(t.save, "Analyze image needs the file, as ShareX");
+        assert!(t.analyze_image && t.scan_qr && t.use_shortener && t.share_url && t.show_qr);
     }
 
     #[test]
