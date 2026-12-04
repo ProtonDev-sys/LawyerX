@@ -189,6 +189,7 @@ impl App {
                     let _ = win.window.drag_window();
                 }
             }
+            UpRequest::UploadProcessed(path, t, delete) => self.upload_typed(path, t, delete),
             UpRequest::UploadFiles(files) => {
                 for f in files {
                     self.upload_one_file(f);
@@ -270,12 +271,61 @@ impl App {
 
     /// One file, to the custom uploader for its kind (ShareX's FindDataType).
     fn upload_one_file(&mut self, path: PathBuf) {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let t = match crate::prompt::DataKind::of_name(&name) {
-            crate::prompt::DataKind::Image => Type::Image,
-            crate::prompt::DataKind::Text => Type::Text,
-            _ => Type::File,
+        let doc = self.settings.task_doc();
+        // TaskHelpers.FindDataType with the task's ImageExtensions and TextExtensions.
+        let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        let listed = |k: &str| doc.get(k).and_then(serde_json::Value::as_array).is_some_and(|a| a.iter().filter_map(serde_json::Value::as_str).any(|x| x.trim().trim_start_matches('.').eq_ignore_ascii_case(&ext)));
+        let t = if listed("AdvancedSettings.ImageExtensions") {
+            Type::Image
+        } else if listed("AdvancedSettings.TextExtensions") {
+            Type::Text
+        } else {
+            Type::File
         };
+        // ProcessImagesDuringFileUpload: an image goes through the after capture tasks.
+        if t == Type::Image && doc.bool("AdvancedSettings.ProcessImagesDuringFileUpload") {
+            match os::image::load(&path) {
+                Ok(b) => {
+                    self.process_image(Arc::new(b), path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                    return;
+                }
+                Err(e) => log::warn!("{} could not be read as an image ({e}); uploaded as a file", path.display()),
+            }
+        }
+        // UseAfterCaptureTasksDuringFileUpload: Perform actions on the file first (off this
+        // thread), and Delete file after the upload.
+        let view = self.capture_view();
+        let mut delete = false;
+        if doc.bool("AdvancedSettings.UseAfterCaptureTasksDuringFileUpload") {
+            let tasks = crate::settings::Tasks::of(&view, None);
+            let actions: Vec<_> = tasks.actions.iter().filter(|a| a.active).cloned().collect();
+            delete = tasks.delete_file;
+            if !actions.is_empty() {
+                let proxy = self.proxy.clone();
+                let _ = std::thread::Builder::new().name("lx-file-actions".into()).spawn(move || {
+                    let mut current = path;
+                    for a in &actions {
+                        if let Some((out, _)) = a.run(&current) {
+                            if !out.is_file() {
+                                log::warn!("action result file does not exist: {}", out.display());
+                                return;
+                            }
+                            current = out;
+                        }
+                    }
+                    let _ = proxy.send_event(UserEvent::Service(Reply::Upload(UpRequest::UploadProcessed(current, t, delete))));
+                });
+                return;
+            }
+        }
+        self.upload_typed(path, t, delete);
+    }
+
+    /// One file to the custom uploader for its type; `delete`: the file goes once uploaded.
+    fn upload_typed(&mut self, path: PathBuf, t: Type, delete: bool) {
+        if delete {
+            self.delete_after_upload.insert(self.capture_seq + 1, path.clone());
+        }
         match crate::customuploaders::destination_for(&self.settings, t).cloned() {
             Some(dest) => {
                 self.upload_path(dest, path.clone());
@@ -287,6 +337,10 @@ impl App {
 
     /// An image from the clipboard viewer: an image task with the upload (UploadManager.ProcessImageUpload).
     fn upload_image(&mut self, bitmap: Arc<lx_core::Bitmap>) {
+        // ProcessImagesDuringClipboardUpload: through the after capture tasks.
+        if self.settings.task_doc().bool("AdvancedSettings.ProcessImagesDuringClipboardUpload") {
+            return self.process_image(bitmap, "Clipboard".into());
+        }
         let Some(dest) = self.settings.upload_destination().cloned() else {
             self.open_custom_uploaders();
             return;

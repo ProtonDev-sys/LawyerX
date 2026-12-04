@@ -3225,6 +3225,8 @@ impl App {
             return;
         }
         match os::clipboard::get_image() {
+            // UploadManager.ProcessImageUpload: through the after capture tasks when asked.
+            Some(bitmap) if self.settings.task_doc().bool("AdvancedSettings.ProcessImagesDuringClipboardUpload") => self.process_image(Arc::new(bitmap), "Clipboard".into()),
             Some(bitmap) => {
                 let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
                 let capture = Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: "Clipboard".into() };
@@ -5186,15 +5188,7 @@ impl App {
                     self.dialogs.tools.picked(tool, slot, got);
                     self.redraw_dialogs();
                 }
-                R::RunImageTask(bitmap) => {
-                    // Not a capture: the default tasks, placed around the cursor (pin, card), and
-                    // the last capture and any pending hotkey left as they were.
-                    let (w, h, c) = (bitmap.width() as i32, bitmap.height() as i32, wins::cursor_pos());
-                    let rect = Rect::new(c.x - w / 2, c.y - h / 2, w, h);
-                    let kept = (self.active_workflow.take(), self.forced_tasks.take(), self.last_capture.take(), self.last_capture_at.take(), self.last_capture_rect.take());
-                    self.deliver(Capture { bitmap, rect, app: String::new(), title: String::new() }, Instant::now());
-                    (self.active_workflow, self.forced_tasks, self.last_capture, self.last_capture_at, self.last_capture_rect) = kept;
-                }
+                R::RunImageTask(bitmap) => self.process_image(bitmap, String::new()),
                 R::BrowseWatchFolder => {
                     if let Some(p) = wins::pick_folder(self.owner_hwnd(), "Choose watch folder", None) {
                         if let Some(e) = self.dialogs.taskwin.watch.edit.as_mut() {
@@ -6022,6 +6016,17 @@ Would you like to save the changes before closing the image editor?".into(),
         lx_core::net::set_proxy(proxy);
         crate::services::UPLOAD_LIMIT.store(app.num("UploadLimit").clamp(0.0, 25.0) as u32, Relaxed);
         crate::services::UPLOAD_RETRIES.store(app.num("MaxUploadFailRetry").clamp(0.0, 5.0) as u32, Relaxed);
+    }
+
+    /// UploadManager.RunImageTask: an image that is not a capture through the default tasks,
+    /// placed around the cursor (pin, card), with the last capture and any pending hotkey left
+    /// as they were.
+    pub(super) fn process_image(&mut self, bitmap: Arc<lx_core::Bitmap>, title: String) {
+        let (w, h, c) = (bitmap.width() as i32, bitmap.height() as i32, wins::cursor_pos());
+        let rect = Rect::new(c.x - w / 2, c.y - h / 2, w, h);
+        let kept = (self.active_workflow.take(), self.forced_tasks.take(), self.last_capture.take(), self.last_capture_at.take(), self.last_capture_rect.take());
+        self.deliver(Capture { bitmap, rect, app: String::new(), title }, Instant::now());
+        (self.active_workflow, self.forced_tasks, self.last_capture, self.last_capture_at, self.last_capture_rect) = kept;
     }
 
     /// AutoClearClipboard: an upload task starts with an empty clipboard.

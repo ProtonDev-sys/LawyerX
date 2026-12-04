@@ -345,6 +345,13 @@ pub const HONOURED: &[&str] = &[
     "AdvancedSettings.TextTaskSaveAsFile",
     // Pastebin-style syntax for built-in text services; custom uploaders do not use it.
     "AdvancedSettings.TextFormat",
+    "AdvancedSettings.ImageExtensions",
+    "AdvancedSettings.TextExtensions",
+    "AdvancedSettings.ProcessImagesDuringFileUpload",
+    "AdvancedSettings.ProcessImagesDuringClipboardUpload",
+    "AdvancedSettings.UseAfterCaptureTasksDuringFileUpload",
+    // For the browser extension, which LawyerX leaves out.
+    "AdvancedSettings.ProcessImagesDuringExtensionUpload",
 ];
 
 pub fn honoured(path: &str) -> bool {

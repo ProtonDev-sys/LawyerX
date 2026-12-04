@@ -102,6 +102,9 @@ pub enum UpRequest {
     Resize(Win, (f32, f32)),
     /// Upload these files (already confirmed when more than ten).
     UploadFiles(Vec<PathBuf>),
+    /// A file whose actions have run (UseAfterCaptureTasksDuringFileUpload): upload it as it
+    /// is now, with the type it had.
+    UploadProcessed(PathBuf, crate::customuploaders::Type, bool),
     UploadText(String),
     UploadImage(Arc<Bitmap>),
     Shorten(String),
