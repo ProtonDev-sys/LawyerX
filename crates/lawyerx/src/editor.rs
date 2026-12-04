@@ -356,9 +356,12 @@ pub struct Editor {
     /// its texture, and the smart padding found for the current image.
     pub(crate) bg_open: bool,
     bg_ratio: usize,
-    bg_picture: Option<(String, Arc<Bitmap>)>,
+    /// The background picture per path (None: it could not be read; not tried again).
+    bg_picture: Option<(String, Option<Arc<Bitmap>>)>,
     bg_tex: Option<(String, TextureId)>,
-    bg_insets: Option<(usize, Option<Rect>)>,
+    /// The smart padding found, with the image it was found in (held, so it cannot be
+    /// mistaken for a later image).
+    bg_insets: Option<(Arc<Bitmap>, Option<Rect>)>,
     /// The Canvas size tool, while open, and a toolbar click asking to apply it.
     pub(crate) sizing: Option<Sizing>,
     pending_sizing_apply: bool,
@@ -1305,7 +1308,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
             }
         }
         // The Background panel's picture.
-        let want = self.bg_open.then(|| self.bg_picture.clone()).flatten();
+        let want = self.bg_open.then(|| self.bg_picture.clone().and_then(|(p, b)| b.map(|b| (p, b)))).flatten();
         if self.bg_tex.as_ref().map(|t| &t.0) != want.as_ref().map(|w| &w.0) {
             self.retired.extend(self.bg_tex.take().map(|t| t.1));
             if let Some((path, b)) = want {
@@ -1583,14 +1586,14 @@ Size: {w}x{h}"), "image-editor.cut-out");
                         b.premultiply();
                         Arc::new(b)
                     });
-                    self.bg_picture = pic.map(|b| (path.clone(), b));
+                    self.bg_picture = Some((path.clone(), pic));
                 }
-                self.bg_picture.as_ref().map(|(_, b)| Fill::Image(b.clone())).unwrap_or(Fill::Transparent)
+                self.bg_picture.as_ref().and_then(|(_, b)| b.clone()).map(Fill::Image).unwrap_or(Fill::Transparent)
             }
             _ => Fill::Transparent,
         };
         let o = &self.styles.bg;
-        Some(Background { margin: o.margin as u32, padding: o.padding as u32, smart_padding: o.smart, radius: o.radius as u32, shadow: o.shadow as u32, ratio: RATIOS[self.bg_ratio.min(8)].1, fill })
+        Some(Background { margin: o.margin.round() as u32, padding: o.padding.round() as u32, smart_padding: o.smart, radius: o.radius.round() as u32, shadow: o.shadow.round() as u32, ratio: RATIOS[self.bg_ratio.min(8)].1, fill })
     }
 
     /// The smart padding cut for the current image (found once per image); when there is
@@ -1599,11 +1602,10 @@ Size: {w}x{h}"), "image-editor.cut-out");
         if !self.styles.bg.smart {
             return None;
         }
-        let id = Arc::as_ptr(&self.base) as usize;
-        if self.bg_insets.is_none_or(|(k, _)| k != id) {
-            self.bg_insets = Some((id, lx_core::background::smart_insets(&self.base)));
+        if self.bg_insets.as_ref().is_none_or(|(b, _)| !Arc::ptr_eq(b, &self.base)) {
+            self.bg_insets = Some((self.base.clone(), lx_core::background::smart_insets(&self.base)));
         }
-        let found = self.bg_insets.and_then(|(_, r)| r);
+        let found = self.bg_insets.as_ref().and_then(|(_, r)| *r);
         if found.is_none() {
             self.styles.bg.smart = false;
             self.styles.changed = true;
@@ -1875,9 +1877,17 @@ Size: {w}x{h}"), "image-editor.cut-out");
                 painter.image(tex, image_rect, ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
         }
+        // With the Background panel open, annotations show only on the card's image.
+        let item_painter = match bg_layout {
+            Some(l) => {
+                let r = Rect::new(out.x + l.shown.x, out.y + l.shown.y, l.shown.w, l.shown.h);
+                ui.painter().with_clip_rect(xf.rect(r).intersect(canvas))
+            }
+            None => painter.clone(),
+        };
         if let Some([linear, nearest]) = self.base_tex {
             let tex = if self.zoom >= 1.0 { nearest } else { linear };
-            paint_spotlights(&painter, self.doc.items(), &xf, tex, Rect::new(0, 0, self.base.width() as i32, self.base.height() as i32), self.spot_blur.map(|s| s.1));
+            paint_spotlights(&item_painter, self.doc.items(), &xf, tex, Rect::new(0, 0, self.base.width() as i32, self.base.height() as i32), self.spot_blur.map(|s| s.1));
         }
         let editing_id = self.text.as_ref().and_then(|t| t.id);
         for pass_effects in [true, false] {
@@ -1888,7 +1898,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
                 // A balloon being typed into shows its body under the text box.
                 if Some(item.id) == editing_id {
                     if let Shape::Balloon { a, b, tail, .. } = &item.shape {
-                        paint_balloon(&painter, &item.style, &xf, *a, *b, *tail, "", false);
+                        paint_balloon(&item_painter, &item.style, &xf, *a, *b, *tail, "", false);
                     }
                     continue;
                 }
@@ -1900,12 +1910,14 @@ Size: {w}x{h}"), "image-editor.cut-out");
                     }),
                     _ => self.effects.get(&item.id).map(|e| (e.tex, e.key.0)),
                 };
-                paint_item(&painter, item, &xf, effect);
+                paint_item(&item_painter, item, &xf, effect);
             }
         }
-        // Outside the crop is dimmed rather than hidden, so the crop can be reconsidered.
+        // Outside the crop is dimmed rather than hidden, so the crop can be reconsidered
+        // (with the Background panel open the crop is the card, so nothing is dimmed).
         let crop = match &self.drag {
             Some(Drag::Crop { from, to }) => annotate::pixel_rect(*from, *to, self.base.width(), self.base.height()),
+            _ if bg.is_some() => None,
             _ => self.doc.crop(),
         };
         // Clone: the box being taken (EIC:363-375).

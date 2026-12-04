@@ -148,7 +148,8 @@ pub fn coverage(x: f32, y: f32, r: Rect, rad: f32) -> f32 {
             return (rad - d + 0.5).clamp(0.0, 1.0);
         }
     }
-    inside(fx - 0.5, l, rr - 1.0).min(inside(fy - 0.5, t, b - 1.0))
+    // At pixel centres: the first and last rows and columns are fully inside.
+    inside(fx, l, rr).min(inside(fy, t, b))
 }
 
 fn blur_mask(mask: &mut [f32], w: usize, h: usize, sigma: f32) {
@@ -319,5 +320,12 @@ mod tests {
         assert!(shadow[0] < 0x22, "darker below the card: {shadow:?}");
         let clear = compose(&img, None, &Background { fill: Fill::Transparent, shadow: 0, ..opts() });
         assert_eq!(clear.pixel(2, 2)[3], 0);
+        // The image's own edge pixels are whole, not half see-through.
+        let bare = compose(&img, None, &Background { padding: 0, radius: 0, shadow: 0, fill: Fill::Transparent, ..opts() });
+        for (x, y) in [(80, 80), (279, 80), (80, 179), (279, 179)] {
+            assert_eq!(bare.pixel(x, y), [10, 20, 30, 255], "({x}, {y})");
+        }
+        assert_eq!(bare.pixel(79, 80)[3], 0);
+        assert_eq!(bare.pixel(280, 80)[3], 0);
     }
 }

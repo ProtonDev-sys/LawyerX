@@ -975,7 +975,8 @@ impl Editor {
         p.line_segment([panel.right_top(), panel.right_bottom()], Stroke::new(1.0, sx.border));
         let _ = ui.interact(panel, ui.scope_id().with("bg-panel"), Sense::click_and_drag());
         self.chrome.covers.push(panel);
-        let detected = self.bg_insets.is_none_or(|(_, r)| r.is_some());
+        // Disabled only when the current image was searched and had no uniform border.
+        let detected = self.bg_insets.as_ref().is_none_or(|(b, r)| !Arc::ptr_eq(b, &self.base) || r.is_some());
         let mut o = self.styles.bg.clone();
         let mut ratio = self.bg_ratio;
         let mut popup: Option<(Opt, ERect)> = None;

@@ -5,115 +5,115 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 
 ## Summary
 
-- Windows: 16 of 89 ported, 4 more exist in the old look
-- Hotkey tasks: 44 of 85
-- After capture tasks: 16 of 23
-- After upload tasks: 2 of 6
+- Windows: 81 of 89 ported, 2 more exist in the old look
+- Hotkey tasks: 80 of 85
+- After capture tasks: 20 of 23
+- After upload tasks: 3 of 6
 
-## Windows (16 of 89 ported)
+## Windows (81 of 89 ported)
 
 | Window | ShareX project | LawyerX |
 |---|---|---|
-| MessageBox | ShareX.Avalonia | Missing |
+| MessageBox | ShareX.Avalonia | Ported |
 | ScreenColorPickerWindow | ShareX.Avalonia | Ported |
-| ColorPickerWindow | ShareX.HelpersLib | Missing |
-| ErrorWindow | ShareX.HelpersLib | Missing |
-| ImageViewerWindow | ShareX.HelpersLib | Missing |
-| InputBoxWindow | ShareX.HelpersLib | Missing |
-| OutputBoxWindow | ShareX.HelpersLib | Missing |
-| PrintWindow | ShareX.HelpersLib | Missing |
-| DownloaderWindow | ShareX.HelpersLib | Missing |
-| UpdateMessageWindow | ShareX.HelpersLib | Missing |
+| ColorPickerWindow | ShareX.HelpersLib | Ported |
+| ErrorWindow | ShareX.HelpersLib | Ported |
+| ImageViewerWindow | ShareX.HelpersLib | Ported |
+| InputBoxWindow | ShareX.HelpersLib | Ported |
+| OutputBoxWindow | ShareX.HelpersLib | Ported |
+| PrintWindow | ShareX.HelpersLib | Ported |
+| DownloaderWindow | ShareX.HelpersLib | Not needed |
+| UpdateMessageWindow | ShareX.HelpersLib | Not needed |
 | HistoryWindow | ShareX.HistoryLib | Ported |
 | ImageHistoryWindow | ShareX.HistoryLib | Ported |
-| StatsWindow | ShareX.HistoryLib | Missing |
+| StatsWindow | ShareX.HistoryLib | Ported |
 | EditorWindow | ShareX.ImageEditor | Old |
-| ImageEffectPackagerWindow | ShareX.ImageEffectsLib | Missing |
-| ImageEffectsConfirmationWindow | ShareX.ImageEffectsLib | Missing |
-| ImageEffectsWindow | ShareX.ImageEffectsLib | Missing |
-| FFmpegOptionsWindow | ShareX.ScreenCaptureLib | Missing |
+| ImageEffectPackagerWindow | ShareX.ImageEffectsLib | Ported |
+| ImageEffectsConfirmationWindow | ShareX.ImageEffectsLib | Ported |
+| ImageEffectsWindow | ShareX.ImageEffectsLib | Ported |
+| FFmpegOptionsWindow | ShareX.ScreenCaptureLib | Ported |
 | RegionCaptureWindow | ShareX.ScreenCaptureLib | Old |
 | ScreenRecordWindow | ShareX.ScreenCaptureLib | Ported |
-| ScrollingCaptureRegionWindow | ShareX.ScreenCaptureLib | Missing |
-| ScrollingCaptureWindow | ShareX.ScreenCaptureLib | Old |
-| AnalyzeImageOptionsWindow | ShareX.Tools | Missing |
-| AnalyzeImageWindow | ShareX.Tools | Missing |
-| AnimatedGifMakerWindow | ShareX.Tools | Missing |
-| AnimatedGifTrimmerWindow | ShareX.Tools | Missing |
-| BackgroundRemoverWindow | ShareX.Tools | Missing |
-| BorderlessWindowWindow | ShareX.Tools | Missing |
-| ClassicRulerWindow | ShareX.Tools | Missing |
-| ClipboardViewerWindow | ShareX.Tools | Missing |
-| DirectoryIndexerWindow | ShareX.Tools | Missing |
-| HashCheckerWindow | ShareX.Tools | Missing |
-| IconConverterWindow | ShareX.Tools | Missing |
-| ImageCombinerWindow | ShareX.Tools | Missing |
-| ImageComparerWindow | ShareX.Tools | Missing |
-| ImageConverterWindow | ShareX.Tools | Missing |
-| ImageResizerWindow | ShareX.Tools | Missing |
-| ImageSplitterWindow | ShareX.Tools | Missing |
-| ImageThumbnailerWindow | ShareX.Tools | Missing |
-| ImageWatermarkWindow | ShareX.Tools | Missing |
-| InspectWindowPickerOverlay | ShareX.Tools | Missing |
-| InspectWindowWindow | ShareX.Tools | Missing |
-| MetadataWindow | ShareX.Tools | Missing |
-| MonitorTestWindow | ShareX.Tools | Missing |
-| NetworkMonitorWindow | ShareX.Tools | Missing |
-| OCRWindow | ShareX.Tools | Missing |
-| PinToScreenOptionsWindow | ShareX.Tools | Missing |
-| PinToScreenStartupWindow | ShareX.Tools | Missing |
-| PinToScreenWindow | ShareX.Tools | Missing |
-| QRCodeWindow | ShareX.Tools | Missing |
+| ScrollingCaptureRegionWindow | ShareX.ScreenCaptureLib | Ported |
+| ScrollingCaptureWindow | ShareX.ScreenCaptureLib | Ported |
+| AnalyzeImageOptionsWindow | ShareX.Tools | Ported |
+| AnalyzeImageWindow | ShareX.Tools | Ported |
+| AnimatedGifMakerWindow | ShareX.Tools | Ported |
+| AnimatedGifTrimmerWindow | ShareX.Tools | Ported |
+| BackgroundRemoverWindow | ShareX.Tools | Ported |
+| BorderlessWindowWindow | ShareX.Tools | Ported |
+| ClassicRulerWindow | ShareX.Tools | Ported |
+| ClipboardViewerWindow | ShareX.Tools | Ported |
+| DirectoryIndexerWindow | ShareX.Tools | Ported |
+| HashCheckerWindow | ShareX.Tools | Ported |
+| IconConverterWindow | ShareX.Tools | Ported |
+| ImageCombinerWindow | ShareX.Tools | Ported |
+| ImageComparerWindow | ShareX.Tools | Ported |
+| ImageConverterWindow | ShareX.Tools | Ported |
+| ImageResizerWindow | ShareX.Tools | Ported |
+| ImageSplitterWindow | ShareX.Tools | Ported |
+| ImageThumbnailerWindow | ShareX.Tools | Ported |
+| ImageWatermarkWindow | ShareX.Tools | Ported |
+| InspectWindowPickerOverlay | ShareX.Tools | Ported |
+| InspectWindowWindow | ShareX.Tools | Ported |
+| MetadataWindow | ShareX.Tools | Ported |
+| MonitorTestWindow | ShareX.Tools | Ported |
+| NetworkMonitorWindow | ShareX.Tools | Ported |
+| OCRWindow | ShareX.Tools | Ported |
+| PinToScreenOptionsWindow | ShareX.Tools | Ported |
+| PinToScreenStartupWindow | ShareX.Tools | Ported |
+| PinToScreenWindow | ShareX.Tools | Ported |
+| QRCodeWindow | ShareX.Tools | Ported |
 | RemoteStorageBrowserWindow | ShareX.Tools | Missing |
-| RulerWindow | ShareX.Tools | Missing |
-| VideoConverterWindow | ShareX.Tools | Missing |
-| VideoPlayerWindow | ShareX.Tools | Missing |
-| VideoThumbnailerWindow | ShareX.Tools | Missing |
-| VideoTrimmerWindow | ShareX.Tools | Missing |
-| DestinationSettingsWindow | ShareX.UploadersLib | Missing |
+| RulerWindow | ShareX.Tools | Ported |
+| VideoConverterWindow | ShareX.Tools | Ported |
+| VideoPlayerWindow | ShareX.Tools | Ported |
+| VideoThumbnailerWindow | ShareX.Tools | Ported |
+| VideoTrimmerWindow | ShareX.Tools | Ported |
+| DestinationSettingsWindow | ShareX.UploadersLib | Ported |
 | EmailWindow | ShareX.UploadersLib | Missing |
 | OAuthListenerWindow | ShareX.UploadersLib | Missing |
-| ParserSelectWindow | ShareX.UploadersLib | Missing |
-| ResponseWindow | ShareX.UploadersLib | Missing |
-| TextUploadWindow | ShareX.UploadersLib | Missing |
+| ParserSelectWindow | ShareX.UploadersLib | Ported |
+| ResponseWindow | ShareX.UploadersLib | Ported |
+| TextUploadWindow | ShareX.UploadersLib | Ported |
 | YouTubeVideoOptionsWindow | ShareX.UploadersLib | Missing |
 | AboutWindow | ShareX | Ported |
 | ActionsToolbarEditorWindow | ShareX | Ported |
 | ActionsToolbarWindow | ShareX | Ported |
 | AfterCaptureWindow | ShareX | Ported |
-| AfterUploadWindow | ShareX | Missing |
+| AfterUploadWindow | ShareX | Ported |
 | ApplicationSettingsWindow | ShareX | Ported |
 | AutoCaptureWindow | ShareX | Ported |
-| BeforeUploadWindow | ShareX | Missing |
-| ClipboardUploadWindow | ShareX | Missing |
-| CustomUploaderSettingsWindow | ShareX | Old |
+| BeforeUploadWindow | ShareX | Ported |
+| ClipboardUploadWindow | ShareX | Ported |
+| CustomUploaderSettingsWindow | ShareX | Ported |
 | DebugLogWindow | ShareX | Ported |
-| DisplayDiagnosticsWindow | ShareX | Missing |
-| DragDropUploadWindow | ShareX | Missing |
-| FileExistWindow | ShareX | Missing |
+| DisplayDiagnosticsWindow | ShareX | Ported |
+| DragDropUploadWindow | ShareX | Ported |
+| FileExistWindow | ShareX | Ported |
 | HotkeySettingsWindow | ShareX | Ported |
-| IconPackPromptWindow | ShareX | Missing |
+| IconPackPromptWindow | ShareX | Ported |
 | MainWindow | ShareX | Ported |
 | NotificationWindow | ShareX | Ported |
-| QuickTaskMenuEditorWindow | ShareX | Missing |
+| QuickTaskMenuEditorWindow | ShareX | Ported |
 | ScreenRecorderBarWindow | ShareX | Ported |
-| ShortenURLWindow | ShareX | Missing |
-| StartScreenWindow | ShareX | Missing |
+| ShortenURLWindow | ShareX | Ported |
+| StartScreenWindow | ShareX | Ported |
 | TaskSettingsWindow | ShareX | Ported |
-| LargeFileUploadWarningWindow | ShareX | Missing |
-| MultiUploadConfirmationWindow | ShareX | Missing |
-| URLUploadWindow | ShareX | Missing |
+| LargeFileUploadWarningWindow | ShareX | Ported |
+| MultiUploadConfirmationWindow | ShareX | Ported |
+| URLUploadWindow | ShareX | Ported |
 
-## Hotkey tasks (44 of 85)
+## Hotkey tasks (80 of 85)
 
 - [x] FileUpload
-- [ ] FolderUpload
+- [x] FolderUpload
 - [x] ClipboardUpload
-- [ ] ClipboardUploadWithContentViewer
-- [ ] UploadText
-- [ ] UploadURL
-- [ ] DragDropUpload
-- [ ] ShortenURL
+- [x] ClipboardUploadWithContentViewer
+- [x] UploadText
+- [x] UploadURL
+- [x] DragDropUpload
+- [x] ShortenURL
 - [ ] StopUploads
 - [x] PrintScreen
 - [x] ActiveWindow
@@ -138,12 +138,12 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 - [x] StopScreenRecording
 - [x] PauseScreenRecording
 - [x] AbortScreenRecording
-- [ ] ColorPicker
+- [x] ColorPicker
 - [x] ScreenColorPicker
 - [x] Ruler
-- [ ] ClassicRuler
+- [x] ClassicRuler
 - [ ] MouseHighlighter
-- [ ] PinToScreen
+- [x] PinToScreen
 - [x] PinToScreenFromScreen
 - [x] PinToScreenFromClipboard
 - [x] PinToScreenFromFile
@@ -152,36 +152,36 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 - [ ] PhotoEditor
 - [ ] PixelEditor
 - [ ] ImageBeautifier
-- [ ] ImageEffects
-- [ ] ImageViewer
-- [ ] BackgroundRemover
-- [ ] ImageComparer
-- [ ] IconConverter
-- [ ] ImageCombiner
-- [ ] ImageSplitter
-- [ ] ImageResizer
-- [ ] ImageConverter
-- [ ] ImageWatermark
-- [ ] ImageThumbnailer
-- [ ] VideoConverter
-- [ ] VideoTrimmer
-- [ ] VideoThumbnailer
-- [ ] AnalyzeImage
+- [x] ImageEffects
+- [x] ImageViewer
+- [x] BackgroundRemover
+- [x] ImageComparer
+- [x] IconConverter
+- [x] ImageCombiner
+- [x] ImageSplitter
+- [x] ImageResizer
+- [x] ImageConverter
+- [x] ImageWatermark
+- [x] ImageThumbnailer
+- [x] VideoConverter
+- [x] VideoTrimmer
+- [x] VideoThumbnailer
+- [x] AnalyzeImage
 - [x] OCR
 - [x] QRCode
-- [ ] QRCodeDecodeFromScreen
+- [x] QRCodeDecodeFromScreen
 - [x] QRCodeScanRegion
-- [ ] HashCheck
-- [ ] Metadata
-- [ ] StripMetadata
-- [ ] IndexFolder
-- [ ] ClipboardViewer
-- [ ] BorderlessWindow
-- [ ] ActiveWindowBorderless
+- [x] HashCheck
+- [x] Metadata
+- [x] StripMetadata
+- [x] IndexFolder
+- [x] ClipboardViewer
+- [x] BorderlessWindow
+- [x] ActiveWindowBorderless
 - [x] ActiveWindowTopMost
-- [ ] InspectWindow
-- [ ] NetworkMonitor
-- [ ] MonitorTest
+- [x] InspectWindow
+- [x] NetworkMonitor
+- [x] MonitorTest
 - [x] DisableHotkeys
 - [x] OpenMainWindow
 - [x] OpenScreenshotsFolder
@@ -190,19 +190,19 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 - [x] ToggleActionsToolbar
 - [x] ToggleTrayMenu
 - [x] ExitShareX
-- [ ] AnimatedGifTrimmer
+- [x] AnimatedGifTrimmer
 
-## After capture tasks (16 of 23)
+## After capture tasks (20 of 23)
 
-- [ ] ShowQuickTaskMenu
+- [x] ShowQuickTaskMenu
 - [x] ShowAfterCaptureWindow
 - [x] BeautifyImage
-- [ ] AddImageEffects
+- [x] AddImageEffects
 - [x] AnnotateImage
 - [ ] OpenInPhotoEditor
 - [x] CopyImageToClipboard
 - [x] PinToScreen
-- [ ] SendImageToPrinter
+- [x] SendImageToPrinter
 - [x] SaveImageToFile
 - [x] SaveImageToFileWithDialog
 - [x] SaveThumbnailImageToFile
@@ -214,13 +214,13 @@ Ported/Yes, and LawyerX at least five times as fast as ShareX on the timed actio
 - [ ] AnalyzeImage
 - [ ] ScanQRCode
 - [x] DoOCR
-- [ ] ShowBeforeUploadWindow
+- [x] ShowBeforeUploadWindow
 - [x] UploadImageToHost
 - [x] DeleteFile
 
-## After upload tasks (2 of 6)
+## After upload tasks (3 of 6)
 
-- [ ] ShowAfterUploadWindow
+- [x] ShowAfterUploadWindow
 - [ ] UseURLShortener
 - [ ] ShareURL
 - [x] CopyURLToClipboard
