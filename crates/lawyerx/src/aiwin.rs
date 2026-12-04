@@ -166,6 +166,16 @@ impl AiWin {
         out
     }
 
+    /// Starts over as a new window would (InitializeAsync runs again), unless it is busy or its
+    /// options window is open.
+    pub fn restart(&mut self) {
+        if self.is_busy() || self.options_win.is_some() || self.region_at.is_some() {
+            return;
+        }
+        let waker = self.waker.take();
+        *self = Self { waker, ..Default::default() };
+    }
+
     /// The options window closed.
     pub fn options_closed(&mut self) {
         self.options_win = None;
@@ -855,6 +865,26 @@ mod tests {
         assert!(w.background().is_empty(), "not before 250 ms");
         w.region_at = Some(Instant::now());
         assert!(matches!(w.background()[..], [Request::Cmd(Cmd::ToolRegion(Tool::AnalyzeImage))]));
+    }
+
+    #[test]
+    fn region_on_open_waits_for_the_second_frame() {
+        let ctx = egui::Context::default();
+        let mut w = AiWin::default();
+        let mut s = Settings::default();
+        let hides = |o: &Out| o.requests.iter().any(|r| matches!(r, Request::ShowDialog(Dialog::Tool(Tool::AnalyzeImage), false)));
+        let mut out = Out::default();
+        let mut frame = |w: &mut AiWin, out: &mut Out| {
+            let mut done = ctx.run_ui(egui::RawInput::default(), |ui| w.show(ui, &mut s, true, out));
+            done.textures_delta.clear();
+        };
+        frame(&mut w, &mut out);
+        assert!(!hides(&out), "the first frame is drawn before the window shows");
+        frame(&mut w, &mut out);
+        assert!(hides(&out), "then the window steps aside for the region");
+        // A restart while the region is pending changes nothing.
+        w.restart();
+        assert!(w.region_at.is_some());
     }
 
     #[test]

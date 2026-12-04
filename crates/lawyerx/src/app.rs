@@ -1986,10 +1986,12 @@ impl App {
                     crate::tools::Tool::QrCode => Purpose::QrCode,
                     _ => Purpose::AnalyzeImage,
                 };
-                if self.overlay.is_none() {
+                // Started only when no other overlay is open and one opens now.
+                let started = self.overlay.is_none() && {
                     self.begin_region(el, purpose);
-                }
-                if self.overlay.is_none() {
+                    self.overlay.is_some()
+                };
+                if !started {
                     self.no_tool_region(purpose);
                 }
             }
@@ -2011,6 +2013,12 @@ impl App {
                     self.dialogs.tools.qr.start(crate::qrwin::Start::Text(t));
                 }
                 self.open_dialog(el, Dialog::Tool(crate::tools::Tool::QrCode));
+            }
+            // TaskHelpers.AnalyzeImage: ShareX opens a new window each time; the one window starts
+            // over (unless it is busy or its options are open) and is brought forward.
+            Cmd::AnalyzeImage => {
+                self.dialogs.tools.ai.restart();
+                self.open_dialog(el, Dialog::Tool(crate::tools::Tool::AnalyzeImage));
             }
             // OpenQRCodeScanScreen.
             Cmd::QrScanScreen => {

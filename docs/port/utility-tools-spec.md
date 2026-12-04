@@ -750,6 +750,8 @@ Opened by the Analyze image hotkey (`TaskHelpers.AnalyzeImage`) and Tools > "Ana
 - The window hides (rather than minimizes) while a region is picked. The options window is a window of its own; the
   analyze window's controls are disabled while it is open.
 - The hotkey uses the default task settings' options, not a hotkey row's own.
+- ShareX opens a new window for each hotkey press; LawyerX's one window starts over (a new image, region capture if
+  set) unless it is working or its options are open, and is brought forward.
 
 ## 13. Across the tool windows (LawyerX)
 

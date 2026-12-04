@@ -57,6 +57,8 @@ pub enum Cmd {
     /// A region for the tool window that asked for it (OCR, QR code, Analyze image): no
     /// capture delay, and the window hears back even if no region could start.
     ToolRegion(crate::tools::Tool),
+    /// The Analyze image window, started afresh (TaskHelpers.AnalyzeImage).
+    AnalyzeImage,
     QrScan,
     /// The QR code window, with the clipboard's text (TaskHelpers.OpenQRCode).
     QrFromClipboard,
@@ -266,7 +268,7 @@ impl Builder {
                 Self::soon("scissors", "Video trimmer..."),
             ]),
             ("Data & text", vec![
-                self.item("robot", "Analyze image...", Cmd::Dialog(Dialog::Tool(Tool::AnalyzeImage))),
+                self.item("robot", "Analyze image...", Cmd::AnalyzeImage),
                 self.item("hash", "Hash checker...", Cmd::Dialog(Dialog::Tool(Tool::HashChecker))),
                 self.item("folder-tree", "Index folder...", Cmd::Dialog(Dialog::Tool(Tool::DirectoryIndexer))),
                 self.item("tag", "Metadata...", Cmd::Dialog(Dialog::Tool(Tool::Metadata))),
