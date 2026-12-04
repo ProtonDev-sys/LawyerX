@@ -173,6 +173,8 @@ struct Layout {
     /// 0 show, 1 hide, 2 automatic (ImagePreviewVisibility).
     preview: u8,
     preview_bottom: bool,
+    /// ThumbnailViewClickAction, as named in the settings ("Default", "Select", ...).
+    click: &'static str,
 }
 
 /// MainWindow_HotkeyHint.
@@ -371,7 +373,7 @@ impl MainWin {
             selected: HashSet::new(),
             last_clicked: None,
             view: View::Thumbnails,
-            layout: Layout { thumb: vec2(200.0, 150.0), title: true, title_top: true, columns: true, preview: 0, preview_bottom: false },
+            layout: Layout { thumb: vec2(200.0, 150.0), title: true, title_top: true, columns: true, preview: 0, preview_bottom: false, click: "Default" },
             menu: None,
             grid: None,
             hidden_tools: Vec::new(),
@@ -430,7 +432,15 @@ impl MainWin {
             "Automatic" => 2,
             _ => 0,
         };
-        self.layout = Layout { thumb: vec2(app.thumb_size.0, app.thumb_size.1), title: app.thumb_title, title_top: app.thumb_title_top, columns: app.show_columns, preview, preview_bottom: app.preview_bottom };
+        self.layout = Layout { thumb: vec2(app.thumb_size.0, app.thumb_size.1), title: app.thumb_title, title_top: app.thumb_title_top, columns: app.show_columns, preview, preview_bottom: app.preview_bottom, click: match app.thumb_click.as_str() {
+            "Select" => "Select",
+            "OpenImageViewer" => "OpenImageViewer",
+            "OpenFile" => "OpenFile",
+            "OpenFolder" => "OpenFolder",
+            "OpenURL" => "OpenURL",
+            "EditImage" => "EditImage",
+            _ => "Default",
+        } };
         let full = ui.max_rect();
         // WindowFrame: the main background inside a 1 px border.
         ui.painter().rect_filled(full, 0.0, sx.bg_main);
@@ -767,10 +777,13 @@ impl MainWin {
                 if resp.secondary_clicked() {
                     context = Some(e.id);
                 }
-                if resp.hovered() && double {
-                    if let Some(path) = &e.path {
-                        self.requests.push(Request::OpenPath(path.clone()));
-                    }
+                // HandleTaskPointerReleased: a plain click runs the click action (Select only
+                // selects; then a double click opens the file).
+                let plain = !mods.ctrl && !mods.shift;
+                if resp.clicked() && plain && self.layout.click != "Select" {
+                    self.thumbnail_click(e, entries, self.layout.click);
+                } else if resp.hovered() && double && plain && self.layout.click == "Select" {
+                    self.thumbnail_click(e, entries, "OpenFile");
                 }
                 if resp.drag_started() {
                     clicked_empty = false;
@@ -885,6 +898,41 @@ impl MainWin {
         });
         if let Some(id) = context {
             self.open_task_menu(ui, id);
+        }
+    }
+
+    /// ExecuteThumbnailClick.
+    fn thumbnail_click(&mut self, e: &Entry, entries: &[Entry], action: &str) {
+        let path = e.path.clone().filter(|p| std::path::Path::new(p).is_file());
+        let image = path.as_deref().is_some_and(|p| crate::imageviewer::is_image_file(std::path::Path::new(p)));
+        match action {
+            "Default" => match path {
+                Some(p) if image => {
+                    let images: Vec<std::path::PathBuf> = entries.iter().filter_map(|x| x.path.as_deref()).map(std::path::PathBuf::from).filter(|q| q.is_file() && crate::imageviewer::is_image_file(q)).collect();
+                    let at = images.iter().position(|q| q.as_os_str() == std::ffi::OsStr::new(&p)).unwrap_or(0);
+                    self.requests.push(Request::Show(crate::boxes::Ask::ViewImages(images, at)));
+                }
+                Some(p) => self.requests.push(Request::OpenPath(p)),
+                None => {}
+            },
+            "OpenImageViewer" if image => self.requests.push(Request::Show(crate::boxes::Ask::ViewImage(path.map(std::path::PathBuf::from).unwrap_or_default()))),
+            "OpenFile" => {
+                if let Some(p) = e.path.clone() {
+                    self.requests.push(Request::OpenPath(p));
+                }
+            }
+            "OpenFolder" => {
+                if let Some(p) = e.path.clone() {
+                    self.requests.push(Request::Reveal(p));
+                }
+            }
+            "OpenURL" => {
+                if let Some(u) = e.url.clone() {
+                    self.requests.push(Request::OpenPath(u));
+                }
+            }
+            "EditImage" if image => self.requests.push(Request::Open(e.id, LoadPurpose::Edit)),
+            _ => {}
         }
     }
 

@@ -532,6 +532,18 @@ impl<'a> PageUi<'a> {
         text_box(ui, &sx, value, w, en)
     }
 
+    /// A PasswordBox: the text shown as dots.
+    pub fn password(&mut self, value: &mut String) -> bool {
+        if !self.drawing() {
+            return false;
+        }
+        let sx = self.sx;
+        let en = self.enabled;
+        let ui = self.ui();
+        let w = ui.available_width().max(d::TEXT_MIN_W);
+        text_box_impl(ui, &sx, value, w, en, true).changed()
+    }
+
     /// A text box that fills the line, with buttons after it (InputWithButton: columns *,
     /// Auto). `buttons` are (text, enabled). Returns whether the text changed, and the button
     /// clicked.
@@ -832,8 +844,13 @@ pub(crate) fn text_box(ui: &mut egui::Ui, sx: &Sx, value: &mut String, w: f32, e
 }
 
 pub(crate) fn text_box_response(ui: &mut egui::Ui, sx: &Sx, value: &mut String, w: f32, enabled: bool) -> egui::Response {
+    text_box_impl(ui, sx, value, w, enabled, false)
+}
+
+fn text_box_impl(ui: &mut egui::Ui, sx: &Sx, value: &mut String, w: f32, enabled: bool, password: bool) -> egui::Response {
     let (r, _) = ui.allocate_exact_size(vec2(w, d::control_h()), Sense::hover());
     let edit = egui::TextEdit::singleline(value)
+        .password(password)
         .font(theme::ui(sx::FONT))
         .text_color(if enabled { sx.text } else { dim(sx.text) })
         .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(d::control_pad().0 as i8, d::control_pad().1 as i8)))

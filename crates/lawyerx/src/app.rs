@@ -5784,6 +5784,14 @@ impl App {
     fn upload_limits(&self) {
         use std::sync::atomic::Ordering::Relaxed;
         let app = self.settings.app_doc();
+        // ProxyInfo.GetWebProxy: none, the one given, or Windows' own.
+        let (user, password) = (app.str("ProxySettings.Username"), app.str("ProxySettings.Password"));
+        let proxy = match app.str("ProxySettings.ProxyMethod") {
+            "Manual" => lx_core::net::proxy_url(app.str("ProxySettings.Host"), app.num("ProxySettings.Port").clamp(0.0, 65535.0) as u16, user, password),
+            "Automatic" => wins::system_proxy().and_then(|h| lx_core::net::proxy_url(&h, 0, user, password)),
+            _ => None,
+        };
+        lx_core::net::set_proxy(proxy);
         crate::services::UPLOAD_LIMIT.store(app.num("UploadLimit").clamp(0.0, 25.0) as u32, Relaxed);
         crate::services::UPLOAD_RETRIES.store(app.num("MaxUploadFailRetry").clamp(0.0, 5.0) as u32, Relaxed);
     }

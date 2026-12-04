@@ -1282,3 +1282,36 @@ pub fn system_accent() -> Option<[u8; 3]> {
     let v = super::display::reg_dword(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\DWM", "AccentColor")?;
     Some([v as u8, (v >> 8) as u8, (v >> 16) as u8])
 }
+
+/// Windows' proxy (Settings > Network > Proxy, manual setup) as "host:port", when one is on:
+/// ShareX's Automatic proxy (WebRequest.GetSystemWebProxy). Read only.
+pub fn system_proxy() -> Option<String> {
+    use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+    const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+    if super::display::reg_dword(HKEY_CURRENT_USER, KEY, "ProxyEnable")? == 0 {
+        return None;
+    }
+    let server = super::display::reg_string(HKEY_CURRENT_USER, KEY, "ProxyServer")?;
+    parse_proxy_server(&server)
+}
+
+/// "host:port", or "http=host:port;https=host:port;..." (the https one first).
+pub fn parse_proxy_server(s: &str) -> Option<String> {
+    let s = s.trim();
+    if !s.contains('=') {
+        return (!s.is_empty()).then(|| s.to_string());
+    }
+    let parts: Vec<(&str, &str)> = s.split(';').filter_map(|p| p.split_once('=')).map(|(k, v)| (k.trim(), v.trim())).collect();
+    ["https", "http"].iter().find_map(|want| parts.iter().find(|(k, v)| k.eq_ignore_ascii_case(want) && !v.is_empty()).map(|(_, v)| v.to_string()))
+}
+
+#[cfg(test)]
+mod proxy_tests {
+    #[test]
+    fn proxy_server_values_are_read() {
+        assert_eq!(super::parse_proxy_server("10.0.0.1:3128").as_deref(), Some("10.0.0.1:3128"));
+        assert_eq!(super::parse_proxy_server("http=a:80;https=b:443;ftp=c:21").as_deref(), Some("b:443"));
+        assert_eq!(super::parse_proxy_server("http=a:80").as_deref(), Some("a:80"));
+        assert_eq!(super::parse_proxy_server("socks=s:1080"), None);
+    }
+}

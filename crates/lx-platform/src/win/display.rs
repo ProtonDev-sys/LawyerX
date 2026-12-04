@@ -78,7 +78,7 @@ fn wide(s: &[u16]) -> String {
     String::from_utf16_lossy(&s[..s.iter().position(|c| *c == 0).unwrap_or(s.len())])
 }
 
-fn reg_string(root: HKEY, key: &str, value: &str) -> Option<String> {
+pub(crate) fn reg_string(root: HKEY, key: &str, value: &str) -> Option<String> {
     let (k, v) = (HSTRING::from(key), HSTRING::from(value));
     let mut len = 0u32;
     // SAFETY: the first call sizes the buffer, the second fills it.

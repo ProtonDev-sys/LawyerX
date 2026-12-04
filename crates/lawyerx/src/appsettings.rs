@@ -127,6 +127,14 @@ pub const HONOURED: &[&str] = &[
     "UseWhiteShareXIcon",
     "UploadLimit",
     "MaxUploadFailRetry",
+    // The upload stream's buffer: ureq sizes its own, so this only keeps ShareX's value.
+    "BufferSizePower",
+    "ProxySettings.ProxyMethod",
+    "ProxySettings.Host",
+    "ProxySettings.Port",
+    "ProxySettings.Username",
+    "ProxySettings.Password",
+    "ThumbnailClickAction",
 ];
 
 pub fn honoured(path: &str) -> bool {
@@ -162,6 +170,8 @@ pub struct AppView {
     /// List view image preview: "Show", "Hide" or "Automatic", and below the list (else beside).
     pub image_preview: String,
     pub preview_bottom: bool,
+    /// ThumbnailClickAction: what a click on a thumbnail does.
+    pub thumb_click: String,
 }
 
 fn job(doc: &AppDoc, path: &str) -> Job {
@@ -202,6 +212,7 @@ impl AppView {
             thumb_title_top: doc.str("ThumbnailTitleLocation") != "Bottom",
             image_preview: doc.str("ImagePreview").to_string(),
             preview_bottom: doc.str("ImagePreviewLocation") == "Bottom",
+            thumb_click: doc.str("ThumbnailClickAction").to_string(),
         }
     }
 }

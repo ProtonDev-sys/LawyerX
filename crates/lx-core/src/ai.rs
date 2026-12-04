@@ -527,6 +527,7 @@ pub fn send(req: &Request) -> Result<Reply, String> {
         b = b.header(k.as_str(), v.as_str());
     }
     let agent: ureq::Agent = ureq::Agent::config_builder()
+        .proxy(crate::net::proxy())
         .timeout_global(Some(Duration::from_secs(100)))
         .http_status_as_error(false)
         .user_agent(concat!("LawyerX/", env!("CARGO_PKG_VERSION")))

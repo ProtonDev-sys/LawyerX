@@ -17,6 +17,7 @@ pub mod stitch;
 pub mod textlinks;
 pub mod yuv;
 pub mod effects;
+pub mod net;
 pub mod encode;
 pub mod geom;
 pub mod gifanim;

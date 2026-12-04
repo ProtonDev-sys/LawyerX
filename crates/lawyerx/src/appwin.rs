@@ -4,7 +4,7 @@
 //! yet are shown in place, greyed out.
 
 use crate::appsettings::AppDoc;
-use crate::bind::{Ctx, NOT_YET};
+use crate::bind::Ctx;
 use crate::jobs::Job;
 use crate::settings::Settings;
 use crate::settingsui::{NavItem, PageUi, SettingsUi};
@@ -470,10 +470,26 @@ fn main_window_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
         c.label_w = 180.0;
         c.check(p, "Show title", "ShowThumbnailTitle");
         c.combo(p, "Title location:", "ThumbnailTitleLocation", &[("Top", "Top"), ("Bottom", "Bottom")], None);
+        // Width x height, 50 to 500 each, and Reset (200 x 150).
         let size = c.doc.str("ThumbnailSize").to_string();
-        p.enabled(false, |p| {
-            p.row_w("Thumbnail size:", 180.0, Some(NOT_YET), |p| p.label(&size.replace(", ", " \u{d7} ")));
+        let mut it = size.split(',').map(|x| x.trim().parse::<i64>().unwrap_or(0));
+        let (mut w, mut h) = (it.next().unwrap_or(200).clamp(50, 500) as f64, it.next().unwrap_or(150).clamp(50, 500) as f64);
+        let mut reset = false;
+        let changed = p.row_w("Thumbnail size:", 180.0, None, |p| {
+            let mut ch = false;
+            p.line(|p| {
+                ch |= p.number(&mut w, 50.0, 500.0, 1.0, 0);
+                p.label("\u{d7}");
+                ch |= p.number(&mut h, 50.0, 500.0, 1.0, 0);
+                reset = p.button("Reset");
+            });
+            ch
         });
+        if reset {
+            c.doc.set("ThumbnailSize", "200, 150");
+        } else if changed == Some(true) {
+            c.doc.set("ThumbnailSize", format!("{}, {}", w.round() as i64, h.round() as i64));
+        }
         c.combo(
             p,
             "Thumbnail click action:",
@@ -500,9 +516,9 @@ fn upload_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
         let mut i = c.doc.num("BufferSizePower").clamp(0.0, 13.0) as usize;
         let texts: Vec<&str> = sizes.iter().map(String::as_str).collect();
         let _ = values;
-        p.enabled(false, |p| {
-            p.row_w("Buffer size:", 240.0, Some(NOT_YET), |p| p.combo("buffer-size", &mut i, &texts, &[true; 14]));
-        });
+        if p.row_w("Buffer size:", 240.0, None, |p| p.combo("buffer-size", &mut i, &texts, &[true; 14])) == Some(true) {
+            c.doc.set("BufferSizePower", i as i64);
+        }
         c.number(p, "Number of times to retry if upload fails:", "MaxUploadFailRetry", 0.0, 5.0, 1.0, 0, None);
     });
 }
@@ -547,10 +563,10 @@ fn proxy_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
         p.enabled(method != "None", |p| {
             c.text(p, "Username:", "ProxySettings.Username");
             // The password is never shown as text here.
-            let mut dots = "\u{25cf}".repeat(c.doc.str("ProxySettings.Password").chars().count());
-            p.enabled(false, |p| {
-                p.row_w("Password:", 170.0, Some(NOT_YET), |p| p.text(&mut dots));
-            });
+            let mut password = c.doc.str("ProxySettings.Password").to_string();
+            if p.row_w("Password:", 170.0, None, |p| p.password(&mut password)) == Some(true) {
+                c.doc.set("ProxySettings.Password", password);
+            }
         });
         p.enabled(method == "Manual", |p| {
             c.text(p, "Host:", "ProxySettings.Host");

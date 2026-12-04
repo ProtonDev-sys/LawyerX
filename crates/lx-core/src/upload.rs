@@ -1104,6 +1104,7 @@ pub fn upload_with(
     }
 
     let agent: ureq::Agent = ureq::Agent::config_builder()
+        .proxy(crate::net::proxy())
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
         .max_redirects(10)
@@ -1237,6 +1238,7 @@ pub struct Downloaded {
 /// Blocking GET of an http or https URL, at most `max_bytes`. Called from a worker thread.
 pub fn download(url: &str, timeout: Duration, max_bytes: u64) -> Result<Downloaded, UploadError> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
+        .proxy(crate::net::proxy())
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
         .max_redirects(10)
