@@ -362,6 +362,7 @@ pub const HONOURED: &[&str] = &[
     "ImageSettings.ImageWebPLossless",
     "ImageSettings.ImageWebPCompressionEffort",
     "ImageSettings.ImageAutoJPEGQuality",
+    "UploadSettings.UploaderFilters",
 ];
 
 pub fn honoured(path: &str) -> bool {

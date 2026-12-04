@@ -2348,6 +2348,8 @@ impl App {
             ms(since.elapsed()),
         );
         let upload = tasks.upload.as_ref().and_then(|name| self.settings.destinations.iter().find(|d| &d.name == name)).cloned();
+        // Uploader filters, by the extension the image will be written with.
+        let upload = upload.map(|d| self.filtered_destination(&format!("x.{}", view.image.opts.format.extension())).unwrap_or(d));
         self.upload_tasks = Some((seq, AfterUpload::of(&tasks)));
         self.note_upload_task(seq, workflow.as_ref());
         let saved = tasks.save || tasks.save_as;

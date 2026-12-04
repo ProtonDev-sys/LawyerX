@@ -49,6 +49,8 @@ pub struct TaskWin {
     /// The Actions page's selection and action editor.
     pub actions: crate::actionedit::ActionsUi,
     pub watch: crate::watchedit::WatchUi,
+    /// The Uploader filters page: the selected filter, and the uploader and extensions being edited.
+    pub filters: FilterUi,
 }
 
 fn nav(row: bool) -> Vec<NavItem> {
@@ -79,7 +81,7 @@ pub fn title(s: &Settings, row: Option<usize>) -> String {
 
 impl TaskWin {
     pub fn new(row: Option<usize>) -> Self {
-        Self { ui: SettingsUi::new(if row.is_some() { "task" } else { "general-notifications" }), row, requests: Vec::new(), actions: Default::default(), watch: Default::default() }
+        Self { ui: SettingsUi::new(if row.is_some() { "task" } else { "general-notifications" }), row, requests: Vec::new(), actions: Default::default(), watch: Default::default(), filters: Default::default() }
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, s: &mut Settings, dark: bool) {
@@ -137,7 +139,7 @@ impl TaskWin {
                 }
                 "upload-file-naming" => naming_page(p, &mut c),
                 "upload-clipboard" => clipboard_page(p, &mut c),
-                "upload-filters" => filters_page(p, &mut c),
+                "upload-filters" => filters_page(p, &mut c, &mut self.filters, &destinations),
                 "tools" => tools_page(p, &mut c),
                 "tools-image-editor" => image_editor_page(p, &mut c),
                 "tools-mouse-highlighter" => highlighter_page(p, &mut c),
@@ -714,48 +716,102 @@ fn clipboard_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     });
 }
 
-/// A read-only list box (ListBox.settings-list) of `rows`.
-fn list_box(p: &mut PageUi, rows: &[String], min_h: f32) {
-    let words: Vec<&str> = rows.iter().map(String::as_str).collect();
-    p.custom(&words, |ui, sx, enabled| {
-        let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), min_h), egui::Sense::hover());
-        ui.painter().rect_filled(r, 0.0, sx.bg_main);
-        ui.painter().rect_stroke(r, 0.0, egui::Stroke::new(1.0, sx.border), egui::StrokeKind::Inside);
-        let font = crate::settingsui::label_font();
-        let ink = if enabled { sx.text } else { sx.text.gamma_multiply(0.45) };
-        for (i, t) in rows.iter().enumerate() {
-            let y = r.min.y + 6.0 + i as f32 * 26.0;
-            if y + 26.0 > r.max.y {
-                break;
-            }
-            ui.painter().text(egui::pos2(r.min.x + 8.0, y + 13.0), egui::Align2::LEFT_CENTER, t, font.clone(), ink);
-        }
-    });
+#[derive(Default)]
+pub struct FilterUi {
+    pub selected: Option<usize>,
+    pub uploader: usize,
+    pub extensions: String,
 }
 
-fn filters_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
+/// UploaderFilter.ServiceIdentifier of the custom file uploader; the others are custom
+/// uploaders by name (LawyerX has no built-in services).
+pub const CUSTOM_FILE_UPLOADER: &str = "CustomFileUploader";
+
+/// TaskSettingsPageBuilder.BuildUploaderFiltersPage: the filters, and Add / Update / Remove of
+/// the uploader and extensions above them.
+fn filters_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>, st: &mut FilterUi, destinations: &[String]) {
     let live = c.own("UseDefaultUploadSettings");
-    let rows: Vec<String> = c
-        .doc
-        .get("UploadSettings.UploaderFilters")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().map(|f| format!("{} \u{2014} {}", f.get("Uploader").and_then(Value::as_str).unwrap_or(""), f.get("Extensions").and_then(Value::as_array).map(|e| e.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default())).collect())
-        .unwrap_or_default();
+    let mut list: Vec<Value> = c.doc.get("UploadSettings.UploaderFilters").and_then(Value::as_array).cloned().unwrap_or_default();
+    let uploader_of = |f: &Value| f.get("Uploader").and_then(Value::as_str).unwrap_or("").to_string();
+    let exts_of = |f: &Value| f.get("Extensions").and_then(Value::as_array).map(|e| e.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+    let mut choices: Vec<(String, String)> = vec![(CUSTOM_FILE_UPLOADER.to_string(), "Custom file uploader".to_string())];
+    choices.extend(destinations.iter().map(|d| (d.clone(), d.clone())));
+    let label = |id: &str| choices.iter().find(|c| c.0 == id).map(|c| c.1.clone()).unwrap_or_else(|| id.to_string());
+    let rows: Vec<String> = list.iter().map(|f| format!("{} \u{2014} {}", label(&uploader_of(f)), exts_of(f))).collect();
+    let mut changed = false;
     p.card_enabled(live, "Filters", |p| {
-        p.enabled(false, |p| {
-            list_box(p, &rows, 180.0);
-            let mut i = 0;
-            p.row("Uploader:", Some(NOT_YET), |p| p.combo("filter-uploader", &mut i, &["Custom file uploader"], &[true]));
-            let mut ext = String::new();
-            p.row("Extensions:", Some(NOT_YET), |p| p.text(&mut ext));
+        let words: Vec<&str> = rows.iter().map(String::as_str).collect();
+        p.custom(&words, |ui, sx, enabled| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 180.0), egui::Sense::hover());
+            ui.painter().rect_filled(r, 0.0, sx.bg_main);
+            ui.painter().rect_stroke(r, 0.0, egui::Stroke::new(1.0, sx.border), egui::StrokeKind::Inside);
+            let font = crate::settingsui::label_font();
+            for (i, t) in rows.iter().enumerate() {
+                let row = egui::Rect::from_min_size(egui::pos2(r.min.x + 2.0, r.min.y + 2.0 + i as f32 * 28.0), egui::vec2(r.width() - 4.0, 26.0));
+                if row.max.y > r.max.y {
+                    break;
+                }
+                let resp = ui.interact(row, egui::Id::NULL.with(("uploader-filter", i)), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+                if resp.clicked() {
+                    st.selected = Some(i);
+                    // LoadSelection: the filter's uploader and extensions go into the boxes.
+                    let id = uploader_of(&list[i]);
+                    st.uploader = choices.iter().position(|c| c.0 == id).unwrap_or(0);
+                    st.extensions = exts_of(&list[i]);
+                }
+                if st.selected == Some(i) {
+                    ui.painter().rect_filled(row, egui::CornerRadius::same(4), sx.control_hover);
+                }
+                ui.painter().text(egui::pos2(row.min.x + 6.0, row.center().y), egui::Align2::LEFT_CENTER, t, font.clone(), sx.text);
+            }
         });
+        let names: Vec<&str> = choices.iter().map(|c| c.1.as_str()).collect();
+        st.uploader = st.uploader.min(names.len() - 1);
+        p.row("Uploader:", None, |p| p.combo("filter-uploader", &mut st.uploader, &names, &vec![true; names.len()]));
+        p.row("Extensions:", None, |p| p.text(&mut st.extensions));
         p.hint("Separate extensions with commas, for example: png, jpg, jpeg");
+        // UploaderFilter.SetExtensions: split on commas, trimmed, empties dropped.
+        let filter = |st: &FilterUi| {
+            let exts: Vec<Value> = st.extensions.split(',').map(str::trim).filter(|x| !x.is_empty()).map(|x| Value::from(x.to_string())).collect();
+            serde_json::json!({ "Uploader": choices[st.uploader.min(choices.len() - 1)].0, "Extensions": exts })
+        };
+        let (mut add, mut update, mut remove) = (false, false, false);
+        let selected = st.selected.is_some();
         p.line(|p| {
-            p.button_soon("Add");
-            p.button_soon("Update");
-            p.button_soon("Remove");
+            add = p.button("Add");
+            update = p.enabled(selected, |p| p.button("Update"));
+            remove = p.enabled(selected, |p| p.button("Remove"));
         });
+        if add {
+            list.push(filter(st));
+            st.selected = Some(list.len() - 1);
+            changed = true;
+        } else if update {
+            if let Some(i) = st.selected.filter(|i| *i < list.len()) {
+                list[i] = filter(st);
+                changed = true;
+            }
+        } else if remove {
+            if let Some(i) = st.selected.filter(|i| *i < list.len()) {
+                list.remove(i);
+                st.selected = None;
+                changed = true;
+            }
+        }
     });
+    if changed {
+        c.doc.set("UploadSettings.UploaderFilters", Value::Array(list));
+    }
+}
+
+/// UploaderFilter.IsValidFilter over a task's filters: the uploader of the first filter whose
+/// extensions take this file name (CustomFileUploader or a custom uploader's name).
+pub fn filter_uploader(doc: &TaskDoc, file_name: &str) -> Option<String> {
+    let ext = std::path::Path::new(file_name).extension()?.to_string_lossy().to_string();
+    doc.get("UploadSettings.UploaderFilters")?.as_array()?.iter().find_map(|f| {
+        let hit = f.get("Extensions")?.as_array()?.iter().filter_map(Value::as_str).any(|x| x.trim_start_matches('.').eq_ignore_ascii_case(&ext));
+        if hit { f.get("Uploader").and_then(Value::as_str).map(str::to_string) } else { None }
+    })
 }
 
 fn tools_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
@@ -925,7 +981,7 @@ mod tests {
                     }
                     "upload-file-naming" => naming_page(&mut p, &mut c),
                     "upload-clipboard" => clipboard_page(&mut p, &mut c),
-                    "upload-filters" => filters_page(&mut p, &mut c),
+                    "upload-filters" => filters_page(&mut p, &mut c, &mut Default::default(), &[]),
                     "tools" => tools_page(&mut p, &mut c),
                     "tools-image-editor" => image_editor_page(&mut p, &mut c),
                     "tools-mouse-highlighter" => highlighter_page(&mut p, &mut c),
@@ -944,6 +1000,17 @@ mod tests {
             }
         }
         assert!(total > 150, "only {total} bound fields seen");
+    }
+
+    #[test]
+    fn uploader_filters_pick_by_extension() {
+        let mut doc = TaskDoc::sharex();
+        doc.set("UploadSettings.UploaderFilters", serde_json::json!([{ "Uploader": "Host A", "Extensions": ["png", ".JPG"] }, { "Uploader": CUSTOM_FILE_UPLOADER, "Extensions": ["zip"] }]));
+        assert_eq!(filter_uploader(&doc, "shot.PNG").as_deref(), Some("Host A"));
+        assert_eq!(filter_uploader(&doc, "photo.jpg").as_deref(), Some("Host A"));
+        assert_eq!(filter_uploader(&doc, "a.zip").as_deref(), Some(CUSTOM_FILE_UPLOADER));
+        assert_eq!(filter_uploader(&doc, "a.txt"), None);
+        assert_eq!(filter_uploader(&doc, "noext"), None);
     }
 
     /// The format page shows the other format panels too (each is reached by the combo).

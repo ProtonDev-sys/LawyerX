@@ -321,12 +321,23 @@ impl App {
         self.upload_typed(path, t, delete);
     }
 
+    /// WorkerTask.CheckUploadFilters: the uploader a filter names for this file name.
+    pub(super) fn filtered_destination(&self, file_name: &str) -> Option<lx_core::upload::Destination> {
+        let id = crate::taskwin::filter_uploader(self.settings.task_doc(), file_name)?;
+        if id == crate::taskwin::CUSTOM_FILE_UPLOADER {
+            return crate::customuploaders::destination_for(&self.settings, Type::File).cloned();
+        }
+        self.settings.destinations.iter().find(|d| d.name == id).cloned()
+    }
+
     /// One file to the custom uploader for its type; `delete`: the file goes once uploaded.
     fn upload_typed(&mut self, path: PathBuf, t: Type, delete: bool) {
         if delete {
             self.delete_after_upload.insert(self.capture_seq + 1, path.clone());
         }
-        match crate::customuploaders::destination_for(&self.settings, t).cloned() {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let dest = self.filtered_destination(&name).or_else(|| crate::customuploaders::destination_for(&self.settings, t).cloned());
+        match dest {
             Some(dest) => {
                 self.upload_path(dest, path.clone());
                 self.dialogs.up.note_path(self.capture_seq, path);
