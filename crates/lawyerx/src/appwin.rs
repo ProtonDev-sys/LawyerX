@@ -368,14 +368,7 @@ fn integration_page(p: &mut PageUi, integ: &mut Integration, _out: &mut Vec<AppR
         p.check("Show \"Edit with LawyerX Image editor\" button in Windows Explorer context menu", &mut integ.edit_menu);
         p.check("Show LawyerX in \"Send to\" menu", &mut integ.send_to);
     });
-    p.card("Chrome extension", |p| {
-        p.check_soon("Enable Chrome extension support", false);
-        p.button_soon("Install ShareX Chrome extension...");
-    });
-    p.card("Firefox addon", |p| {
-        p.check_soon("Enable Firefox addon support", false);
-        p.button_soon("Install ShareX Firefox addon...");
-    });
+    // ShareX's Chrome extension and Firefox addon cards are left out: no browser extension.
 }
 
 fn paths_page(p: &mut PageUi, c: &mut Ctx<AppDoc>, screenshots: &std::path::Path, recordings: (&std::path::Path, bool), out: &mut Vec<AppRequest>) {

@@ -94,6 +94,23 @@ pub const HONOURED: &[&str] = &[
     "ThemeOptions.SettingsSpacing",
     "ThemeOptions.UseSystemAccentColor",
     "ThemeOptions.AccentColorHex",
+    "BinaryUnits",
+    "DevMode",
+    "DropSize",
+    "DropOffset",
+    "DropOpacity",
+    "DropHoverOpacity",
+    "ShowClipboardContentViewer",
+    "ShowFileDeleteConfirmation",
+    "ShowLargeFileSizeWarning",
+    "ShowMultiUploadWarning",
+    "SilentRun",
+    "RememberMainFormPosition",
+    "RememberMainFormSize",
+    "HotkeyRepeatLimit",
+    "DisableHotkeysOnFullscreen",
+    "DisableUpload",
+    "BrowserPath",
 ];
 
 pub fn honoured(path: &str) -> bool {

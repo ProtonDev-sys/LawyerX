@@ -659,6 +659,10 @@ impl Settings {
 
     /// Where a task uploads: its own custom uploader when it overrides it, else the chosen one.
     pub fn upload_target(&self, v: &TaskView) -> Option<&str> {
+        // Application settings > Upload > Disable upload: captures are never uploaded.
+        if self.app.bool("DisableUpload") {
+            return None;
+        }
         v.custom_uploader.and_then(|i| self.destinations.get(i)).map(|d| d.name.as_str()).or(self.upload_to.as_deref())
     }
 

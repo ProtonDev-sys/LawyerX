@@ -608,9 +608,30 @@ pub fn scroll_wheel(notches: i32) -> bool {
 }
 
 /// Opens a folder or file with the shell's default handler.
+/// Application settings > Advanced > Browser path (HelpersOptions.BrowserPath): web links
+/// open with this program instead of the default browser. Empty for the default.
+static BROWSER_PATH: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+pub fn set_browser_path(path: &str) {
+    if let Ok(mut b) = BROWSER_PATH.write() {
+        *b = path.trim().to_string();
+    }
+}
+
 pub fn shell_open(path: &std::path::Path) {
     use windows::Win32::UI::Shell::ShellExecuteW;
-    let wide = super::wide(&path.to_string_lossy());
+    let text = path.to_string_lossy();
+    let browser = BROWSER_PATH.read().map(|b| b.clone()).unwrap_or_default();
+    let lower = text.to_ascii_lowercase();
+    if !browser.is_empty() && (lower.starts_with("http://") || lower.starts_with("https://")) {
+        // URLHelpers.OpenURL: the browser with the link as its argument.
+        let (exe, arg) = (super::wide(&browser), super::wide(&format!("\"{text}\"")));
+        unsafe {
+            ShellExecuteW(None, windows::core::w!("open"), windows::core::PCWSTR(exe.as_ptr()), windows::core::PCWSTR(arg.as_ptr()), None, SW_SHOWNORMAL);
+        }
+        return;
+    }
+    let wide = super::wide(&text);
     unsafe {
         ShellExecuteW(None, windows::core::w!("open"), windows::core::PCWSTR(wide.as_ptr()), None, None, SW_SHOWNORMAL);
     }
@@ -706,7 +727,8 @@ pub fn set_autostart(enabled: bool) -> bool {
             return true;
         }
         let Ok(exe) = std::env::current_exe() else { return false };
-        let value = super::wide(&format!("\"{}\"", exe.display()));
+        // StartupOptions.SilentRun: started by Windows, the main window stays closed.
+        let value = super::wide(&format!("\"{}\" -silent", exe.display()));
         RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE, REG_SZ.0, Some(value.as_ptr() as *const _), (value.len() * 2) as u32).is_ok()
     }
 }

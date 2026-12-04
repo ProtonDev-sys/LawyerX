@@ -74,6 +74,9 @@ pub enum UserEvent {
 
 mod uploads;
 mod backups;
+
+/// Started with `-silent` (StartupOptions.SilentRun).
+pub static STARTED_SILENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 use uploads::{AfterUpload, UrlStage, UrlStep};
 
 /// Command codes shared by the command line and the control channel.
@@ -342,6 +345,8 @@ pub struct App {
     /// The watch folders running, and the settings they were made from.
     watches: Vec<os::watch::Watch>,
     watch_sig: String,
+    /// When the last hotkey was taken (WindowsHotkeyHost.CheckRepeatLimitTime).
+    last_hotkey: Option<Instant>,
     /// The mouse highlighter while it runs; on by hand, on for a recording.
     mouse_hl: Option<os::mousehl::Highlighter>,
     mh_manual: bool,
@@ -647,6 +652,7 @@ impl App {
             mouse_hl: None,
             watches: Vec::new(),
             watch_sig: String::new(),
+            last_hotkey: None,
             mh_manual: false,
             mh_recording: false,
             delete_after_upload: HashMap::new(),
@@ -751,6 +757,7 @@ impl App {
         self.ready = true;
         crate::spacing::apply(self.settings.app_doc());
         crate::accent::apply(crate::accent::from_settings(self.settings.app_doc()));
+        wins::set_browser_path(self.settings.app_doc().str("BrowserPath"));
         self.settings.load_counter();
         self.update_watches();
         // CleanupManager.CleanupAsync.
@@ -772,6 +779,13 @@ impl App {
         if !self.settings.welcomed {
             // First run: ShareX's start screen, then the main window with its list of hotkeys.
             self.first_run(el);
+        } else if !(STARTED_SILENT.load(std::sync::atomic::Ordering::Relaxed) || self.settings.app_doc().bool("SilentRun")) || !self.settings.app().show_tray {
+            // Program.cs: the main window, unless started silently with a tray icon to come back to.
+            self.open_main(el);
+        }
+        // A sign-in entry from before `-silent` gets it.
+        if wins::autostart_enabled() {
+            let _ = wins::set_autostart(true);
         }
         log::info!(
             "ready in {:.1} ms since process start (devices and renderer {:.1} on their own thread; meanwhile fonts {:.1}, history and hotkeys {:.1}; then waited {:.1} for the device, tray {:.1})",
@@ -2923,6 +2937,7 @@ impl App {
 
     fn settings_changed(&mut self) {
         self.settings.sync_counter();
+        wins::set_browser_path(self.settings.app_doc().str("BrowserPath"));
         let accent = crate::accent::apply(crate::accent::from_settings(self.settings.app_doc()));
         if crate::spacing::apply(self.settings.app_doc()) | accent {
             for w in self.wins.values() {
@@ -2951,6 +2966,9 @@ impl App {
 
     /// "Upload file...": picks a file and sends it to the chosen destination.
     fn upload_file(&mut self, el: &ActiveEventLoop) {
+        if !self.upload_allowed() {
+            return;
+        }
         if self.settings.upload_destination().is_none() {
             // Nowhere to upload to yet: show where to add a destination.
             self.open_dialog(el, Dialog::CustomUploaders);
@@ -2986,6 +3004,9 @@ impl App {
 
     /// Text goes up as a file with this extension (the Directory indexer's index).
     fn upload_text_as(&mut self, dest: lx_core::upload::Destination, text: String, title: &str, ext: &str) {
+        if !self.upload_allowed() {
+            return;
+        }
         self.capture_seq += 1;
         let name = crate::pipeline::name_from_pattern(&self.settings.task().name_pattern, chrono::Local::now(), "", "", ext);
         let mime = match ext {
@@ -3004,6 +3025,9 @@ impl App {
     /// "Upload from clipboard": files copied in Explorer go up as they are; an image is
     /// uploaded in the chosen format; text goes up as a text file.
     fn upload_clipboard(&mut self, el: &ActiveEventLoop) {
+        if !self.upload_allowed() {
+            return;
+        }
         let Some(dest) = self.settings.upload_destination().cloned() else {
             self.open_dialog(el, Dialog::CustomUploaders);
             return;
@@ -4431,12 +4455,32 @@ impl App {
         // ShareX 22.5's main window: 900 wide (760 at least), as tall as its navigation
         // (6 + 21 x 30 + 4 separators x 5) under the 38 px title bar, with its own title bar
         // instead of the system's.
-        match self.open_app_window(el, WinKind::Main, "LawyerX", (900.0, 696.0), (760.0, 560.0)) {
+        // RestoreWindowBounds: the saved size (in points) and position, if asked to remember them.
+        let app = self.settings.app_doc();
+        let pair = |k: &str| -> Option<(i32, i32)> {
+            let s = app.str(k);
+            let mut it = s.split(',').map(|x| x.trim().parse::<i32>().ok());
+            match (it.next().flatten(), it.next().flatten()) {
+                (Some(a), Some(b)) if (a, b) != (0, 0) => Some((a, b)),
+                _ => None,
+            }
+        };
+        let size = pair("MainFormSize").filter(|_| app.bool("RememberMainFormSize")).map(|(w, h)| ((w as f32).max(760.0), (h as f32).max(560.0))).unwrap_or((900.0, 696.0));
+        let position = pair("MainFormPosition").filter(|_| app.bool("RememberMainFormPosition"));
+        match self.open_app_window(el, WinKind::Main, "LawyerX", size, (760.0, 560.0)) {
             Some(id) => {
                 if let Some(w) = self.wins.get(&id) {
                     use winit::platform::windows::WindowExtWindows;
                     w.window.set_decorations(false);
                     w.window.set_undecorated_shadow(true);
+                    // Only where some screen's work area would show it.
+                    if let Some((x, y)) = position {
+                        let s = w.window.outer_size();
+                        let r = Rect::new(x, y, s.width as i32, s.height as i32);
+                        if self.gfx.as_ref().is_some_and(|g| g.monitors().iter().any(|m| m.rect.intersect(&r).is_some())) {
+                            w.window.set_outer_position(PhysicalPosition::new(x, y));
+                        }
+                    }
                 }
                 self.show_new(id);
                 // IconPackPromptWindow.ShowOnceWithMainWindow.
@@ -5698,7 +5742,27 @@ impl App {
         out
     }
 
+    /// SaveWindowBounds: the main window's place and size (points), when it is neither
+    /// minimised nor maximised.
+    fn save_main_bounds(&mut self) {
+        let Some(w) = self.main_window().and_then(|id| self.wins.get(&id)) else { return };
+        if w.window.is_minimized() == Some(true) || w.window.is_maximized() {
+            return;
+        }
+        let (Ok(pos), size, scale) = (w.window.outer_position(), w.window.inner_size(), w.window.scale_factor()) else { return };
+        let (pw, ph) = ((size.width as f64 / scale).round() as i64, (size.height as f64 / scale).round() as i64);
+        let app = self.settings.app_mut();
+        app.set("MainFormPosition", format!("{}, {}", pos.x, pos.y));
+        app.set("MainFormSize", format!("{pw}, {ph}"));
+    }
+
     fn close_window(&mut self, id: WindowId) {
+        if self.wins.get(&id).is_some_and(|w| w.kind == WinKind::Main) {
+            self.save_main_bounds();
+            if let Err(e) = self.settings.save() {
+                log::error!("could not save settings: {e}");
+            }
+        }
         if let Some(win) = self.wins.remove(&id) {
             if let WinKind::Editor(eid) = win.kind {
                 self.editors.remove(&eid);
@@ -5769,6 +5833,18 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Hotkey(id) => {
+                // HotkeyRepeatLimit: presses closer together than this (ms) are dropped.
+                let limit = self.settings.app_doc().num("HotkeyRepeatLimit").max(0.0) as u64;
+                if limit > 0 {
+                    if self.last_hotkey.is_some_and(|t| t.elapsed() < Duration::from_millis(limit)) {
+                        return;
+                    }
+                    self.last_hotkey = Some(Instant::now());
+                }
+                // DisableHotkeysOnFullscreen (HotkeyManager): a game or video in front keeps its keys.
+                if self.settings.app_doc().bool("DisableHotkeysOnFullscreen") && wins::foreground_is_fullscreen() {
+                    return;
+                }
                 if let Some(action) = self.hotkey_actions.get(&id).copied() {
                     self.run_action(el, action);
                 }
@@ -6133,6 +6209,10 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
+        if self.main_window().is_some() {
+            self.save_main_bounds();
+            let _ = self.settings.save();
+        }
         // An open Image effects window keeps its presets.
         self.fx_exit();
         // The `%i` counter moved with the names it made.

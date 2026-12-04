@@ -153,7 +153,15 @@ fn main() {
         Some("--uninstall") => return uninstall(),
         _ => {}
     }
-    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let mut args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    // `-silent` / `-s` (the sign-in start): no main window at start.
+    args.retain(|a| {
+        let silent = matches!(a.to_string_lossy().to_ascii_lowercase().as_str(), "-silent" | "--silent" | "-s");
+        if silent {
+            app::STARTED_SILENT.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        !silent
+    });
     // ShareX's plain `ShareX.exe <files>` (Explorer's Upload entry, Send to): upload them.
     // (A bare word that is a command, such as `lawyerx region`, stays a command unless a file of
     // that name is there.)

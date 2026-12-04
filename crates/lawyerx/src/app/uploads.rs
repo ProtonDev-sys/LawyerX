@@ -250,7 +250,19 @@ impl App {
     }
 
     /// Files to upload: confirmed first when there are more than ten.
+    /// TaskHelpers.IsUploadAllowed: with Disable upload on, says so and refuses.
+    pub(super) fn upload_allowed(&mut self) -> bool {
+        if !self.settings.app_doc().bool("DisableUpload") {
+            return true;
+        }
+        self.boxes.ask(crate::boxes::Ask::message("This feature will not work when the \"Disable upload\" option is enabled.", "LawyerX", crate::msgbox::Icon::Information), crate::boxes::Then::Nothing);
+        false
+    }
+
     pub(super) fn upload_files(&mut self, files: Vec<PathBuf>) {
+        if !self.upload_allowed() {
+            return;
+        }
         self.dialogs.up.upload_files(files, &self.settings);
         self.upload_requests();
     }
@@ -290,6 +302,9 @@ impl App {
 
     /// UploadManager.ShortenURL: the URL goes to the URL shortener as `{input}`.
     fn shorten(&mut self, url: String) {
+        if !self.upload_allowed() {
+            return;
+        }
         let Some(dest) = crate::customuploaders::destination_for(&self.settings, Type::Shortener).cloned() else {
             self.open_custom_uploaders();
             return;
@@ -305,6 +320,9 @@ impl App {
 
     /// UploadManager.DownloadAndUploadFile: saved in the screenshots folder, then uploaded.
     fn download_upload(&mut self, url: String) {
+        if !self.upload_allowed() {
+            return;
+        }
         let dir = self.settings.save_dir();
         let action = self.settings.task_doc().str("ImageSettings.FileExistAction").to_string();
         let proxy = self.proxy.clone();
