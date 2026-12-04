@@ -44,6 +44,8 @@ pub enum Purpose {
     Ocr,
     /// QR codes in the area are read and copied.
     QrCode,
+    /// The area goes to the Analyze image window.
+    AnalyzeImage,
     /// The area (or window) is scrolled and captured whole.
     Scroll,
     /// A click copies the colour under the pointer; there is no selection.

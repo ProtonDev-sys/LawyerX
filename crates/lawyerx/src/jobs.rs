@@ -186,6 +186,7 @@ impl Job {
             Job::ClassicRuler => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::ClassicRuler)),
             Job::Metadata => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::Metadata)),
             Job::QRCodeDecodeFromScreen => Cmd::QrScanScreen,
+            Job::AnalyzeImage => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::AnalyzeImage)),
             Job::StripMetadata => Cmd::StripMetadata,
             Job::ActiveWindowBorderless => Cmd::ActiveWindowBorderless,
             Job::ExitShareX => Cmd::Exit,

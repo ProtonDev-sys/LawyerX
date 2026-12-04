@@ -333,3 +333,46 @@ mod tests {
         assert_eq!(hex_upper(&d.finish()), of(HashKind::Sha256, b"abc"));
     }
 }
+
+/// DPAPI.Encrypt in ShareX: CryptProtectData for the current user with no entropy, as base64.
+/// ShareX writes `$DPAPIEncrypted$` before it in the settings file ([JsonEncrypt]).
+pub fn dpapi_encrypt(text: &str) -> Option<String> {
+    dpapi(text.as_bytes(), true).map(|b| lx_core::ai::base64(&b))
+}
+
+/// DPAPI.Decrypt: base64, then CryptUnprotectData. None when it was made for another user
+/// or another PC, or is not DPAPI data at all.
+pub fn dpapi_decrypt(base64: &str) -> Option<String> {
+    let data = lx_core::ai::unbase64(base64)?;
+    String::from_utf8(dpapi(&data, false)?).ok()
+}
+
+fn dpapi(data: &[u8], protect: bool) -> Option<Vec<u8>> {
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::Win32::Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
+    let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as *mut u8 };
+    let mut out = CRYPT_INTEGER_BLOB::default();
+    unsafe {
+        let r = if protect {
+            CryptProtectData(&input, PCWSTR::null(), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+        } else {
+            CryptUnprotectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+        };
+        r.ok()?;
+        let bytes = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        LocalFree(Some(HLOCAL(out.pbData as *mut _)));
+        Some(bytes)
+    }
+}
+
+#[cfg(test)]
+mod dpapi_tests {
+    #[test]
+    fn dpapi_round_trips() {
+        let enc = super::dpapi_encrypt("sk-test é").unwrap();
+        assert_ne!(enc, "sk-test é");
+        assert_eq!(super::dpapi_decrypt(&enc).as_deref(), Some("sk-test é"));
+        assert_eq!(super::dpapi_decrypt("AQID"), None);
+        assert_eq!(super::dpapi_decrypt("not base64!"), None);
+    }
+}

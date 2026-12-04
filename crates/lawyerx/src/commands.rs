@@ -54,6 +54,8 @@ pub enum Cmd {
     /// Region capture whose result is pinned / read as text / used for its colour.
     PinRegion,
     OcrRegion,
+    /// A region for the Analyze image window that asked for it.
+    AnalyzeRegion,
     QrScan,
     /// The QR code window, with the clipboard's text (TaskHelpers.OpenQRCode).
     QrFromClipboard,
@@ -263,7 +265,7 @@ impl Builder {
                 Self::soon("scissors", "Video trimmer..."),
             ]),
             ("Data & text", vec![
-                Self::soon("robot", "Analyze image..."),
+                self.item("robot", "Analyze image...", Cmd::Dialog(Dialog::Tool(Tool::AnalyzeImage))),
                 self.item("hash", "Hash checker...", Cmd::Dialog(Dialog::Tool(Tool::HashChecker))),
                 self.item("folder-tree", "Index folder...", Cmd::Dialog(Dialog::Tool(Tool::DirectoryIndexer))),
                 self.item("tag", "Metadata...", Cmd::Dialog(Dialog::Tool(Tool::Metadata))),

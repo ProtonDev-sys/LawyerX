@@ -391,7 +391,7 @@ fn takes_screen(cmd: &Cmd, s: &Settings) -> bool {
     match cmd {
         Cmd::Workflow(i) => s.workflows.get(*i).is_some_and(row_takes_screen),
         Cmd::Capture(Action::Palette | Action::Workflow(_)) => false,
-        _ => matches!(cmd, Cmd::Capture(_) | Cmd::CaptureMonitor(_) | Cmd::CaptureWindow(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::ScrollingCapture | Cmd::RegionTransparent | Cmd::CustomRegion),
+        _ => matches!(cmd, Cmd::Capture(_) | Cmd::CaptureMonitor(_) | Cmd::CaptureWindow(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::AnalyzeRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::ScrollingCapture | Cmd::RegionTransparent | Cmd::CustomRegion),
     }
 }
 
@@ -1632,6 +1632,10 @@ impl App {
                     self.dialogs.tools.set_waker(self.tool_waker());
                     self.dialogs.tools.ocr.region_result(None);
                 }
+                if ov.session.purpose == Purpose::AnalyzeImage && self.dialog_window(Dialog::Tool(crate::tools::Tool::AnalyzeImage)).is_some() {
+                    self.dialogs.tools.set_waker(self.tool_waker());
+                    self.dialogs.tools.ai.region_result(None);
+                }
             }
         }
         let completed = std::mem::take(&mut ov.session.completed);
@@ -1651,6 +1655,11 @@ impl App {
                         self.dialogs.tools.set_waker(self.tool_waker());
                         self.dialogs.tools.ocr.region_result(Some(c.bitmap.clone()));
                     }
+                }
+                // The Analyze image window that asked for the region gets it.
+                Purpose::AnalyzeImage => {
+                    self.dialogs.tools.set_waker(self.tool_waker());
+                    self.dialogs.tools.ai.region_result(Some(c.bitmap.clone()));
                 }
                 // The QR code window reads the area and shows what it found.
                 Purpose::QrCode => {
@@ -1978,7 +1987,7 @@ impl App {
         match cmd {
             Cmd::Capture(a @ (Action::Region | Action::Fullscreen | Action::ActiveWindow | Action::LastRegion)) => self.schedule_capture(Cmd::Capture(a), Duration::ZERO),
             Cmd::Capture(a) => self.run_action(el, a),
-            Cmd::CaptureMonitor(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::ScrollingCapture | Cmd::RegionTransparent | Cmd::CustomRegion => self.schedule_capture(cmd, Duration::ZERO),
+            Cmd::CaptureMonitor(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::AnalyzeRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::ScrollingCapture | Cmd::RegionTransparent | Cmd::CustomRegion => self.schedule_capture(cmd, Duration::ZERO),
             Cmd::CaptureWindow(id) => {
                 // As ShareX: bring the window forward, give it a moment to draw, then capture it.
                 wins::bring_to_front(id as isize);
@@ -2161,6 +2170,7 @@ impl App {
             },
             Cmd::PinRegion => self.begin_region(el, Purpose::Pin),
             Cmd::OcrRegion => self.begin_region(el, Purpose::Ocr),
+            Cmd::AnalyzeRegion => self.begin_region(el, Purpose::AnalyzeImage),
             Cmd::QrScan => self.begin_region(el, Purpose::QrCode),
             Cmd::ScreenColorPicker => self.begin_region(el, Purpose::ColorPicker),
             Cmd::Ruler => self.begin_region(el, Purpose::Ruler),

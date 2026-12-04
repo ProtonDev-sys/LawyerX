@@ -4,6 +4,7 @@
 // entry points genuinely take many independent values.
 #![allow(clippy::chunks_exact_to_as_chunks, clippy::too_many_arguments)]
 
+pub mod ai;
 pub mod annotate;
 pub mod beautify;
 pub mod bitmap;

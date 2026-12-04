@@ -21,6 +21,8 @@ pub enum Tool {
     Metadata,
     QrCode,
     Ocr,
+    AnalyzeImage,
+    AnalyzeImageOptions,
 }
 
 /// What a borderless, topmost tool window covers.
@@ -55,6 +57,8 @@ impl Tool {
             Tool::Metadata => "LawyerX - Metadata",
             Tool::QrCode => "LawyerX - QR Code",
             Tool::Ocr => "LawyerX - Optical character recognition",
+            Tool::AnalyzeImage => "LawyerX - Analyze image",
+            Tool::AnalyzeImageOptions => "LawyerX - Analyze image options",
         }
     }
 
@@ -72,6 +76,8 @@ impl Tool {
             Tool::Metadata => (900.0, 650.0),
             Tool::QrCode => (940.0, 610.0),
             Tool::Ocr => (1100.0, 680.0),
+            Tool::AnalyzeImage => (1000.0, 650.0),
+            Tool::AnalyzeImageOptions => (650.0, 590.0),
         }
     }
 
@@ -89,6 +95,8 @@ impl Tool {
             Tool::Metadata => (700.0, 500.0),
             Tool::QrCode => (760.0, 520.0),
             Tool::Ocr => (820.0, 520.0),
+            Tool::AnalyzeImage => (820.0, 560.0),
+            Tool::AnalyzeImageOptions => (580.0, 540.0),
         }
     }
 }
@@ -168,6 +176,9 @@ pub struct Tools {
     pub qr: crate::qrwin::QrWin,
     /// The OCR window (the app hands it region captures).
     pub ocr: crate::ocrwin::OcrWin,
+    /// The Analyze image window and its options window (the app hands it region captures).
+    pub ai: crate::aiwin::AiWin,
+
 }
 
 impl Tools {
@@ -185,6 +196,8 @@ impl Tools {
             Tool::Metadata => self.metadata.show(ui, dark, &mut out),
             Tool::QrCode => self.qr.show(ui, dark, &mut out),
             Tool::Ocr => self.ocr.show(ui, s, dark, &mut out),
+            Tool::AnalyzeImage => self.ai.show(ui, s, dark, &mut out),
+            Tool::AnalyzeImageOptions => self.ai.show_options(ui, s, dark, &mut out),
         }
         requests.append(&mut out.requests);
     }
@@ -214,6 +227,12 @@ impl Tools {
                 self.ocr = Default::default();
                 self.ocr.waker = waker;
             }
+            Tool::AnalyzeImage => {
+                let waker = self.ai.waker.take();
+                self.ai = Default::default();
+                self.ai.waker = waker;
+            }
+            Tool::AnalyzeImageOptions => self.ai.options_closed(),
         }
     }
 
@@ -255,13 +274,15 @@ impl Tools {
         let mut r = self.inspect.finish_pick(ctx);
         r.extend(self.qr.background());
         r.extend(self.ocr.background());
+        r.extend(self.ai.background());
         r
     }
 
     /// How a tool's worker wakes the app when its window is hidden or not open.
     pub fn set_waker(&mut self, waker: crate::qrwin::Waker) {
         self.qr.waker = Some(waker.clone());
-        self.ocr.waker = Some(waker);
+        self.ocr.waker = Some(waker.clone());
+        self.ai.waker = Some(waker);
     }
 
     /// The answer to a `Pick`.
@@ -272,6 +293,7 @@ impl Tools {
             Tool::Metadata => self.metadata.picked(slot, path),
             Tool::QrCode => self.qr.picked(slot, path),
             Tool::Ocr => self.ocr.picked(slot, path),
+            Tool::AnalyzeImage => self.ai.picked(slot, path),
             _ => {}
         }
     }

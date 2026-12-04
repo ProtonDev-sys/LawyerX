@@ -659,3 +659,92 @@ options > Silent, which only copies the text) the window with the image. Options
 - The window hides (rather than minimizes) while a region is picked. Its size and place are not remembered yet; the
   result panel's width is.
 - With OCR options > Silent, the text is copied without a window, as ShareX; LawyerX shows no toast then.
+
+## 12. Analyze image
+
+Sources: `ShareX.Tools/Tools/AnalyzeImage/` — `AnalyzeImageWindow.axaml` (`AW`), `AnalyzeImageOptionsWindow.axaml`
+(`AOW`), `AnalyzeImageViewModel.cs` (`AVM`), `AnalyzeImageOptionsViewModel.cs` (`AOVM`), `AnalyzeImageService.cs`
+(`AS`), `AIOptions.cs`, `OpenAIProvider.cs`, `OpenAILegacyProvider.cs`, `GeminiProvider.cs`, `OpenRouterProvider.cs`.
+Opened by the Analyze image hotkey (`TaskHelpers.AnalyzeImage`) and Tools > "Analyze image...". Settings:
+`ToolsSettings.AIOptions` of the task settings.
+
+### 12.1 The window (`AW`)
+
+- "ShareX - Analyze image", 1000x650 (min 820x560), margin 16, columns 360 and the rest, 12 apart.
+- Left, rows (the rest, Auto) 12 apart:
+  - The image `tool-panel` (padding 0): "Image" heading with the file name, or "Captured region", after it
+    (`path-text`); "Select region..." (`crop`) and "Select image..." (`image`), 8 apart, enabled while idle; the
+    preview (control fill, `Border`, 4 px corners, margin 12) with the image fitted (margin 8), or the `image-upload`
+    icon (42, `Text.Secondary`) over "Select or drop an image", 10 apart.
+  - The prompt `tool-panel`: "Prompt" heading; a combo of the four preset prompts (placeholder "Choose a preset
+    prompt"; picking one replaces the prompt); a 110 high multi-line text box holding the prompt.
+- Right, a `tool-panel` (padding 0): "Result" heading with "Options..." (`settings`, enabled while idle) and "Copy
+  all" (`copy`, enabled with a result) at the right, margin 12; a 4 px moving progress bar while working; the result
+  in a read-only multi-line text box (font 15, wrapping), margin 12,0,12,12, with the error over it (`warning` 38 in
+  red over the message, centred, at most 430 wide); at the bottom the time ("Time: 1,234 ms", `Text.Secondary`) and
+  "Analyze image" (`sparkles`), enabled with an image and a key while idle.
+- Presets: "What is in this image?", "Thoroughly describe this image.", "Transcribe the image's text. Do not write
+  anything else.", "Translate this text into English. Do not write anything else."
+
+### 12.2 Behaviour (`AVM`, `AS`)
+
+- On opening: with no image and Capture a region when opened on, the window steps aside (250 ms) for region capture;
+  then, with an image and Analyze automatically on, it analyzes.
+- Select region captures and then analyzes; Select image loads and analyzes; a dropped file only loads.
+- Analyze with no key shows "Configure an API key in Options before analyzing.". Otherwise the result shows
+  "Thinking...", the time and error clear, and the reply replaces it (line ends as CRLF); Copy result automatically
+  copies it. A failure clears the result and shows its message.
+- The prompt is `AIOptions.Input` and is kept.
+- Requests (all with HttpClient's 100 s timeout):
+  - OpenAI: POST `{base}/v1/responses` (base `https://api.openai.com` or the custom URL; the path is not added twice),
+    Bearer key, `{model, reasoning:{effort}, input:[{role:"user", content:[{type:"input_text", text}, {type:
+    "input_image", image_url:"data:image/jpeg;base64,..."}]}], text:{verbosity}, store:false}`. The image is a JPEG
+    at quality 90. An empty prompt is "What is in this image?". For models starting `gpt-5.`, effort minimal is sent
+    as `none`. The text is the first output item whose first content part has text. A failure status throws
+    "Response status code does not indicate success: 401 (Unauthorized).".
+  - OpenAI (legacy): POST `{base}/v1/chat/completions`, `{model, messages:[{role:"user", content:[{type:"text",
+    text}, {type:"image_url", image_url:{url}}]}]}`; the text is `choices[0].message.content`.
+  - Gemini: POST `https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}`,
+    `{contents:[{parts:[{text}, {inline_data:{mime_type:"image/png", data}}]}]}`; the text is
+    `candidates[0].content.parts[0].text`; a failure is "Error from Gemini API: {body}".
+  - OpenRouter: POST `https://openrouter.ai/api/v1/chat/completions`, Bearer key, the legacy body with
+    `data:image/png;base64,...` and `max_tokens: 1024`; a failure is "Error from OpenRouter API: {body}".
+  - Gemini and OpenRouter send a PNG, or a file's own bytes (still called image/png).
+
+### 12.3 The options window (`AOW`, `AOVM`)
+
+- "ShareX - Analyze image options", 650x590 (min 580x540), modal to the analyze window, margin 16, rows 12 apart.
+- A `tool-panel`: "Provider" (label column 100), a combo (OpenAI, Gemini, OpenRouter, OpenAI (legacy)) and "API key
+  page..." (`key`, tooltip "Get API key"; opens platform.openai.com/api-keys, aistudio.google.com/app/apikey or
+  openrouter.ai/keys).
+- Scrolled, 12 apart:
+  - OpenAI (for both OpenAI providers): "API key" (password box), "Model" (editable combo; gpt-5.2, gpt-5.1, gpt-5,
+    gpt-5-mini, gpt-5-nano and the current one) with "Load models" (`refresh`, enabled while idle), "Custom base URL"
+    (placeholder "https://api.openai.com"), "Reasoning" (Minimal, Low, Medium, High) and "Verbosity" (Low, Medium,
+    High) side by side; label column 120, rows 10 apart.
+  - Google Gemini: API key, Model (gemini-2.0-flash, gemini-2.0-flash-lite, gemini-1.5-flash, gemini-1.5-pro).
+  - OpenRouter: API key, Model (openai/gpt-4o, anthropic/claude-3.5-sonnet, google/gemini-pro-1.5).
+  - Behavior: toggle rows "Capture a region when opened without an image", "Analyze automatically when opened",
+    "Copy result automatically".
+- At the bottom: "Test connection" (`plug`), the status (`Text.Secondary`, ellipsis), "Save", "Cancel"; the buttons
+  are disabled while a test or model load runs.
+- Test connection lists the provider's models (GET `{base}/v1/models`, Gemini `.../v1beta/models?key=`, OpenRouter
+  `https://openrouter.ai/api/v1/models`): "Testing...", then "Connection OK." or the reason with up to 200
+  characters of the reply. A missing key says "Missing OpenAI API key." (Gemini, OpenRouter alike).
+- Load models (OpenAI): "Loading models...", the `data[].id` list sorted ignoring case, "{n} models loaded." (the
+  model kept when listed, else the first) or "No models found.".
+- Save keeps the analyze window's prompt and stores the rest; Cancel drops the changes.
+- Defaults: OpenAI, gpt-5-mini, minimal, medium; gemini-1.5-flash-latest; google/gemini-flash-1.5; both auto
+  options on, auto copy off. Keys are stored `[JsonEncrypt]`: `$DPAPIEncrypted$` then base64 of
+  `ProtectedData.Protect(UTF-8, no entropy, CurrentUser)`; one that cannot be decrypted reads as empty.
+
+### 12.4 LawyerX
+
+- Keys are stored the same way, so ShareX settings with keys carry over on the same PC and user. Keys never appear
+  in logs or errors: Gemini's URL holds the key, so errors that could show the URL are replaced and the key is
+  blanked out of server replies.
+- No sound plays when a result comes back or is copied (LawyerX has no notification sounds yet).
+- A click on the preview does nothing (ShareX opens its Image viewer, which LawyerX does not have yet).
+- The window hides (rather than minimizes) while a region is picked. The options window is a window of its own; the
+  analyze window's controls are disabled while it is open.
+- The hotkey uses the default task settings' options, not a hotkey row's own.

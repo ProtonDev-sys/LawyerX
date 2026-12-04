@@ -1201,3 +1201,36 @@ fn shots_ocr_window() {
         rig.save(name);
     }
 }
+
+#[test]
+#[ignore]
+fn shots_analyze_image_window() {
+    let text = "The image shows a code editor with a build error.\n\nThe compiler reports **error[E0308]: mismatched types**: a function expected a `u32` but was given an `f64`.\n\nThe last line suggests running `cargo fix` to apply the suggested changes.";
+    let cases = [
+        ("analyze-image.png", true, text, "", false, true),
+        ("analyze-image-empty.png", false, "", "", false, false),
+        ("analyze-image-thinking.png", true, "", "", true, true),
+        ("analyze-image-error.png", true, "", "Response status code does not indicate success: 401 (Unauthorized).", false, false),
+    ];
+    for (name, image, result, error, busy, dark) in cases {
+        let Some(mut rig) = Rig::new(1000.0, 650.0, dark) else { return };
+        let img = image.then(|| fake_window(640, 300, [0x60, 0x40, 0xC0, 255]));
+        let mut w = crate::aiwin::AiWin::sample(img, result, error, busy, true);
+        let mut s = settings();
+        let mut out = crate::tools::Out::default();
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| w.show(ui, &mut s, dark, &mut out));
+        }
+        rig.save(name);
+    }
+    for (name, provider, status, dark) in [("analyze-image-options.png", lx_core::ai::Provider::OpenAI, "Connection OK.", true), ("analyze-image-options-gemini.png", lx_core::ai::Provider::Gemini, "", false)] {
+        let Some(mut rig) = Rig::new(650.0, 590.0, dark) else { return };
+        let mut w = crate::aiwin::AiWin::sample_options(provider, status);
+        let mut s = settings();
+        let mut out = crate::tools::Out::default();
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| w.show_options(ui, &mut s, dark, &mut out));
+        }
+        rig.save(name);
+    }
+}

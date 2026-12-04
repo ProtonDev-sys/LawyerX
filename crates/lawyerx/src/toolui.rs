@@ -103,6 +103,8 @@ pub struct BoxOpts<'a> {
     pub read_only: bool,
     pub mono: bool,
     pub disabled: bool,
+    /// PasswordChar: the text shows as dots.
+    pub password: bool,
 }
 
 /// A TextBox (40 high, padding 8,6, control fill, 4 px corners) holding one line.
@@ -119,9 +121,11 @@ pub fn text_box(ui: &mut Ui, sx: &Sx, r: Rect, id: Id, value: &mut String, o: Bo
     child.visuals_mut().selection.bg_fill = sx.accent;
     child.visuals_mut().selection.stroke = Stroke::new(1.0, sx.on_accent);
     let hint = egui::RichText::new(o.hint).font(font.clone()).color(sx.text_secondary.gamma_multiply(0.6));
-    fn edit<'t>(v: &'t mut dyn egui::TextBuffer, id: Id, font: FontId, ink: Color32, hint: egui::RichText, r: Rect) -> egui::TextEdit<'t> {
+    #[allow(clippy::too_many_arguments)]
+    fn edit<'t>(v: &'t mut dyn egui::TextBuffer, id: Id, font: FontId, ink: Color32, hint: egui::RichText, r: Rect, password: bool) -> egui::TextEdit<'t> {
         egui::TextEdit::singleline(v)
             .id(id)
+            .password(password)
             .font(font)
             .text_color(ink)
             .hint_text(hint)
@@ -132,9 +136,9 @@ pub fn text_box(ui: &mut Ui, sx: &Sx, r: Rect, id: Id, value: &mut String, o: Bo
     }
     if o.read_only || o.disabled {
         let mut shown: &str = value.as_str();
-        child.add_enabled(!o.disabled, edit(&mut shown, id, font, ink, hint, r))
+        child.add_enabled(!o.disabled, edit(&mut shown, id, font, ink, hint, r, o.password))
     } else {
-        child.add(edit(value, id, font, ink, hint, r))
+        child.add(edit(value, id, font, ink, hint, r, o.password))
     }
 }
 
@@ -197,6 +201,19 @@ pub fn combo(ui: &mut Ui, sx: &Sx, r: Rect, id: Id, shown: &str, enabled: bool) 
     p.text(pos2(r.min.x + 8.0 + 4.0, r.center().y), Align2::LEFT_CENTER, truncate(p, shown, font(), r.width() - 44.0), font(), ink);
     icons::modern(p, "chevron-down", Rect::from_min_size(pos2(r.max.x - 12.0 - 12.0, r.min.y), vec2(12.0, r.height())), 12.0, ink);
     resp
+}
+
+/// An editable ComboBox: a text box with the drop-down arrow at its right. Returns the text
+/// box's response and whether the arrow was clicked (open the choices with `Menus`).
+pub fn combo_edit(ui: &mut Ui, sx: &Sx, r: Rect, id: Id, value: &mut String, enabled: bool) -> (Response, bool) {
+    let arrow = Rect::from_min_max(pos2(r.max.x - 36.0, r.min.y), r.max);
+    let resp = text_box(ui, sx, Rect::from_min_max(r.min, pos2(arrow.min.x + 4.0, r.max.y)), id, value, BoxOpts { disabled: !enabled, ..Default::default() });
+    let a = ui.interact(arrow, id.with("arrow"), if enabled { Sense::click() } else { Sense::hover() });
+    let p = ui.painter();
+    p.rect_filled(arrow, CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 }, if enabled && a.hovered() { sx.control_hover } else { sx.control });
+    p.rect_stroke(arrow, CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 }, Stroke::new(1.0, sx.border), StrokeKind::Inside);
+    icons::modern(p, "chevron-down", arrow, 12.0, if enabled { sx.text } else { dim(sx.text) });
+    (resp, a.clicked())
 }
 
 /// A Fluent ProgressBar: a rounded track with the done part in the accent.
