@@ -68,15 +68,33 @@ const ITEMS: &[Info] = &[
     Info { item: Item::Spotlight, name: "Spotlight", icon: "image-editor.spotlight", keys: &[K::S], key_names: "S", group: false, tool: None },
 ];
 
-const BTN: f32 = 40.0;
-const GAP: f32 = 4.0;
-const PAD: f32 = 4.0;
+/// The toolbar's measures: button, gap, padding, icon, corner radius. Compact is ShareX 21's
+/// short row (AnnotationToolbar:compact); a custom button size scales the whole bar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Bar {
+    btn: f32,
+    gap: f32,
+    pad: f32,
+    icon: f32,
+    radius: u8,
+}
+
+fn bar_metrics(compact: bool, custom: Option<i32>) -> Bar {
+    let base = if compact { Bar { btn: 28.0, gap: 1.0, pad: 2.0, icon: 16.0, radius: 2 } } else { Bar { btn: 40.0, gap: 4.0, pad: 4.0, icon: 20.0, radius: 4 } };
+    match custom {
+        Some(size) => {
+            let k = size.clamp(16, 96) as f32 / base.btn;
+            Bar { btn: base.btn * k, gap: (base.gap * k).round(), pad: (base.pad * k).round(), icon: (base.icon * k).round(), radius: base.radius }
+        }
+        None => base,
+    }
+}
 
 /// The toolbar's size in points: handle, items, the one group separator.
-fn bar_size() -> Vec2 {
+fn bar_size(m: Bar) -> Vec2 {
     let n = ITEMS.len() as f32;
     let seps = ITEMS.iter().filter(|i| i.group).count() as f32;
-    vec2(PAD + 14.0 + GAP + n * BTN + (n - 1.0) * GAP + seps * (1.0 + GAP) + PAD + 2.0, BTN + 2.0 * PAD + 2.0)
+    vec2(m.pad + 14.0 + m.gap + n * m.btn + (n - 1.0) * m.gap + seps * (1.0 + m.gap) + m.pad + 2.0, m.btn + 2.0 * m.pad + 2.0)
 }
 
 /// A shape being drawn or moved.
@@ -393,22 +411,40 @@ pub(super) fn toolbar(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo,
         return BarInput { over: false };
     }
     let full = ui.max_rect();
-    let size = bar_size();
+    let m = bar_metrics(s.opts.compact_toolbar, s.opts.toolbar_button);
+    let size = bar_size(m);
     let top_centre = pos2((anchor.x - origin.x) as f32 / ppp, (anchor.y - origin.y) as f32 / ppp);
     let left = (top_centre.x - size.x / 2.0).clamp(full.min.x, (full.max.x - size.x).max(full.min.x));
     let top = top_centre.y.clamp(full.min.y, (full.max.y - size.y).max(full.min.y));
     let bar = ERect::from_min_size(pos2(left, top), size);
+    // OnCaptureToolbarPointerWheelChanged: Ctrl + wheel over the bar makes it bigger or
+    // smaller in steps of 4, kept as the custom button size for the next capture.
+    // One step per wheel notch (the raw wheel events, not the smoothed scroll).
+    let step: i32 = ui.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::MouseWheel { delta, modifiers, .. } if modifiers.ctrl && delta.y != 0.0 => Some(if delta.y > 0.0 { 4 } else { -4 }),
+                _ => None,
+            })
+            .sum()
+    });
+    if step != 0 && ui.rect_contains_pointer(bar) {
+        let current = s.opts.toolbar_button.unwrap_or(m.btn.round() as i32);
+        s.opts.toolbar_button = Some((current + step).clamp(16, 96));
+        s.opts_changed = true;
+    }
     let sx = crate::sx::Sx::of(s.dark);
     let painter = ui.painter().clone();
     let docked = top <= full.min.y + 0.5;
-    let radius = if docked { CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 } } else { CornerRadius::same(4) };
+    let radius = if docked { CornerRadius { nw: 0, ne: 0, sw: m.radius, se: m.radius } } else { CornerRadius::same(m.radius) };
     painter.rect_filled(bar, radius, sx.bg_toolbar);
     painter.rect_stroke(bar, radius, Stroke::new(1.0, sx.border), StrokeKind::Inside);
     let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| bar.contains(p)) || (s.annot.bar_drag.is_some() && origin.contains(s.cursor));
-    let mut x = bar.min.x + 1.0 + PAD;
-    let y = bar.min.y + 1.0 + PAD;
+    let mut x = bar.min.x + 1.0 + m.pad;
+    let y = bar.min.y + 1.0 + m.pad;
     // The drag handle: 8 squares of 2 x 2.
-    let handle = ERect::from_min_size(pos2(x, y), vec2(14.0, BTN));
+    let handle = ERect::from_min_size(pos2(x, y), vec2(14.0, m.btn));
     let hr = ui.interact(handle, ui.scope_id().with("rc-bar-handle"), egui::Sense::click_and_drag()).on_hover_text("Drag to move the toolbar, double-click to reset its position");
     let grip = if hr.hovered() || hr.dragged() { sx.text } else { sx.text_secondary };
     let g0 = handle.center() - vec2(3.0, 7.0);
@@ -426,15 +462,15 @@ pub(super) fn toolbar(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo,
     } else if hr.drag_stopped() {
         s.annot.bar_drag = None;
     }
-    x += 14.0 + GAP;
+    x += 14.0 + m.gap;
     let mut chosen: Option<Option<Tool>> = None;
     for (n, it) in ITEMS.iter().enumerate() {
         if it.group {
-            painter.vline(x, (bar.min.y + PAD + 1.0)..=(bar.max.y - PAD - 1.0), Stroke::new(1.0, sx.separator));
-            x += 1.0 + GAP;
+            painter.vline(x, (bar.min.y + m.pad + 1.0)..=(bar.max.y - m.pad - 1.0), Stroke::new(1.0, sx.separator));
+            x += 1.0 + m.gap;
         }
-        let r = ERect::from_min_size(pos2(x, y), vec2(BTN, BTN));
-        x += BTN + GAP;
+        let r = ERect::from_min_size(pos2(x, y), vec2(m.btn, m.btn));
+        x += m.btn + m.gap;
         let live = it.item == Item::RegionRectangle || it.tool.is_some();
         let active = match it.item {
             Item::RegionRectangle => s.annot.tool.is_none(),
@@ -442,7 +478,7 @@ pub(super) fn toolbar(ui: &mut egui::Ui, s: &mut Session, monitor: &MonitorInfo,
         };
         let resp = crate::editor::tool_button(ui, &sx, r, ui.scope_id().with(("rc-bar", n)), active, live);
         let ink = if active { sx.on_accent } else if live { sx.text } else { sx.text.gamma_multiply(0.4) };
-        crate::icons::modern(&painter, it.icon, r, 20.0, ink);
+        crate::icons::modern(&painter, it.icon, r, m.icon, ink);
         let tip = if !live { format!("{}\nNot in LawyerX yet", it.name) } else { format!("{} ({})", it.name, it.key_names) };
         let clicked = resp.clicked();
         resp.on_hover_text(tip);
@@ -548,8 +584,12 @@ mod tests {
 
     #[test]
     fn the_toolbar_is_sharex_size_and_its_icons_exist() {
-        let s = bar_size();
+        let s = bar_size(bar_metrics(false, None));
         assert_eq!((s.x, s.y), (909.0, 50.0), "region capture spec 5.3: 909 x 50");
+        // Compact: 28 px buttons, 2 px padding; a custom size scales the bar to it.
+        assert_eq!(bar_size(bar_metrics(true, None)).y, 28.0 + 4.0 + 2.0);
+        assert_eq!(bar_metrics(false, Some(20)).btn, 20.0);
+        assert_eq!(bar_metrics(true, Some(200)).btn, 96.0, "at most 96");
         for it in ITEMS {
             assert!(crate::icons::modern_exists(it.icon), "missing {}", it.icon);
         }

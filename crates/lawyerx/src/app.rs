@@ -2060,6 +2060,11 @@ impl App {
             };
             doc.set("CaptureSettings.RegionCaptureOptions.MagnifierSize", o.magnifier_size);
             doc.set("CaptureSettings.RegionCaptureOptions.MagnifierPixelCount", o.magnifier_count);
+            // Ctrl + wheel over the toolbar sets a custom button size.
+            if let Some(size) = o.toolbar_button {
+                doc.set("CaptureSettings.RegionCaptureOptions.UseCustomToolbarButtonSize", true);
+                doc.set("CaptureSettings.RegionCaptureOptions.ToolbarButtonSize", size);
+            }
         }
         let t = Instant::now();
         let mut capture = None;

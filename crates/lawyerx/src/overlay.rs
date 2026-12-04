@@ -145,6 +145,10 @@ pub struct RegionOpts {
     pub magnifier_count: i32,
     pub center_crosshair: bool,
     pub screen_crosshair: bool,
+    /// The toolbar: compact (ShareX 21's short row), and its buttons this tall (16-96) when a
+    /// custom size is set (CompactToolbar, UseCustomToolbarButtonSize, ToolbarButtonSize).
+    pub compact_toolbar: bool,
+    pub toolbar_button: Option<i32>,
 }
 
 impl Default for RegionOpts {
@@ -170,6 +174,8 @@ impl Default for RegionOpts {
             magnifier_count: 15,
             center_crosshair: true,
             screen_crosshair: false,
+            compact_toolbar: false,
+            toolbar_button: None,
         }
     }
 }
@@ -200,6 +206,8 @@ impl RegionOpts {
             magnifier_count: doc.num(&k("MagnifierPixelCount")) as i32,
             center_crosshair: doc.bool(&k("ShowCenterCrosshair")),
             screen_crosshair: doc.bool(&k("ShowScreenCrosshair")),
+            compact_toolbar: doc.bool(&k("CompactToolbar")),
+            toolbar_button: doc.bool(&k("UseCustomToolbarButtonSize")).then(|| (doc.num(&k("ToolbarButtonSize")) as i32).clamp(16, 96)),
         }
     }
 
@@ -226,6 +234,9 @@ impl RegionOpts {
         "MagnifierPixelCount",
         "ShowCenterCrosshair",
         "ShowScreenCrosshair",
+        "CompactToolbar",
+        "UseCustomToolbarButtonSize",
+        "ToolbarButtonSize",
     ];
 
     /// The dim's alpha (RegionCaptureWindow: round(strength / 100 * 255)).
