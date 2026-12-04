@@ -87,7 +87,7 @@ pub(super) const ITEMS: &[ItemInfo] = &[
 
 /// Items that work in LawyerX (the rest are greyed: "Not in LawyerX yet").
 fn live(i: &ItemInfo) -> bool {
-    i.tool.is_some() || matches!(i.item, Item::File | Item::ImageEffects | Item::Image | Item::Emoji)
+    i.tool.is_some() || matches!(i.item, Item::File | Item::ImageEffects | Item::Image | Item::Emoji | Item::CanvasSize)
 }
 
 // Menu actions.
@@ -169,6 +169,8 @@ enum Opt {
     CursorType,
     /// Speech balloon: "Auto size to text".
     AutoSize,
+    /// Canvas size: the fill for added space.
+    CanvasFill,
 }
 
 impl Opt {
@@ -197,6 +199,7 @@ impl Opt {
             Opt::EllipseShape => "Toggle ellipse shape",
             Opt::CursorType => "Cursor type",
             Opt::AutoSize => "Auto size to text",
+            Opt::CanvasFill => "Fill color for the added area",
         }
     }
 }
@@ -402,6 +405,7 @@ impl Editor {
             let typing = self.text.as_ref().map(|x| if x.balloon { Tool::Balloon } else { Tool::Text });
             let active = i.tool.is_some_and(|t| t == self.tool && self.text.is_none() || Some(t) == typing)
                 || (i.item == Item::ImageEffects && self.chrome.effects_menu.is_some())
+                || (i.item == Item::CanvasSize && self.sizing.is_some())
                 || (i.item == Item::File && self.chrome.file_menu.is_some());
             if r.max.x <= bar.max.x - pad + 0.5 && r.min.x >= items_from - 0.5 {
                 let resp = tool_button(ui, sx, r, ui.scope_id().with(("bar-item", n)), active && i.item != Item::File, enabled);
@@ -436,6 +440,8 @@ impl Editor {
                         Item::Image if clicked => self.ask_for_image(),
                         // Emoji opens the picker; the tool stays (MVM:1142-1147).
                         Item::Emoji if clicked => self.emoji = Some(EmojiPicker::default()),
+                        // Opens the Canvas size tool; again applies it.
+                        Item::CanvasSize if clicked => self.toggle_sizing(),
                         _ if clicked => chosen = i.tool,
                         _ => {}
                     }
@@ -638,6 +644,8 @@ impl Editor {
                 Opt::FreehandArrow => crate::icons::modern(&painter, "image-editor.arrow", r, 20.0, ink),
                 Opt::Tail => crate::icons::modern(&painter, "message-check", r, 20.0, ink),
                 Opt::AutoSize => crate::icons::modern(&painter, "shrink", r, 20.0, ink),
+                // Shown on the Canvas size panel, not in this row.
+                Opt::CanvasFill => {}
                 Opt::Shadow => crate::icons::modern(&painter, "theme", r, 20.0, ink),
                 Opt::BorderStyle => {
                     let a = pos2(content.min.x, r.center().y);
@@ -690,6 +698,7 @@ impl Editor {
         match o {
             Opt::FillColor if self.current_tool() == Tool::Highlight => [st.rgb[0], st.rgb[1], st.rgb[2], 255],
             Opt::FillColor => st.fill,
+            Opt::CanvasFill => self.styles.canvas_fill,
             Opt::TextColor => st.text,
             _ => [st.rgb[0], st.rgb[1], st.rgb[2], st.alpha],
         }
@@ -700,6 +709,11 @@ impl Editor {
         match o {
             Opt::FillColor if highlight => self.apply_style(|s| s.rgb = [c[0], c[1], c[2]]),
             Opt::FillColor => self.apply_style(|s| s.fill = c),
+            // Saved at once (EV.CR).
+            Opt::CanvasFill => {
+                self.styles.canvas_fill = c;
+                self.styles.changed = true;
+            }
             Opt::TextColor => self.apply_style(|s| s.text = c),
             _ => self.apply_style(|s| {
                 s.rgb = [c[0], c[1], c[2]];
@@ -921,6 +935,247 @@ impl Editor {
             let g = painter.layout_no_wrap(if text.is_empty() { " ".into() } else { text.to_string() }, text_font_of(st, 1.0), Color32::WHITE);
             (if text.is_empty() { 0.0 } else { g.size().x }, g.size().y)
         });
+    }
+
+    /// The Canvas size item or X: opens the tool, or applies it when open.
+    fn toggle_sizing(&mut self) {
+        if self.sizing.is_some() {
+            self.pending_sizing_apply = true;
+            return;
+        }
+        self.commit_text();
+        self.drag = None;
+        self.selected = None;
+        let frame = self.doc.output_rect();
+        // A big image is zoomed out so every edge and handle shows (fit to 70% of the view).
+        let mut saved_zoom = None;
+        if let Some((xf, area)) = self.view {
+            let fit = (area.width() * 0.7 / frame.w as f32).min(area.height() * 0.7 / frame.h as f32);
+            if fit < xf.scale * 0.99 {
+                let zoom = (((self.zoom * fit / xf.scale) * 100.0).floor() / 100.0).max(0.25);
+                if zoom < self.zoom {
+                    saved_zoom = Some(self.zoom);
+                    self.zoom = zoom;
+                    self.fit = false;
+                    self.pan = Vec2::ZERO;
+                }
+            }
+        }
+        self.sizing = Some(Sizing { frame, drag: None, saved_zoom });
+    }
+
+    /// Closes the Canvas size tool without a change, putting the zoom back.
+    pub(super) fn close_sizing(&mut self) {
+        if let Some(s) = self.sizing.take() {
+            if let Some(z) = s.saved_zoom {
+                self.zoom = z;
+                self.pan = Vec2::ZERO;
+            }
+        }
+        if self.chrome.option_popup.is_some_and(|(o, _)| o == Opt::CanvasFill) {
+            self.chrome.option_popup = None;
+        }
+    }
+
+    /// Apply: the frame becomes the canvas (added space filled with the fill colour, the rest
+    /// cut); the new top-left stays where it was on screen. Nothing changed: just closes.
+    fn apply_sizing(&mut self, ui: &egui::Ui) {
+        let Some(s) = self.sizing.as_ref() else { return };
+        let frame = s.frame;
+        let saved = s.saved_zoom;
+        let before = self.doc.output_rect();
+        let anchor = self.view.map(|(xf, _)| xf.p(Pt::new(frame.x as f32, frame.y as f32)));
+        self.sizing = None;
+        if self.chrome.option_popup.is_some_and(|(o, _)| o == Opt::CanvasFill) {
+            self.chrome.option_popup = None;
+        }
+        if frame == before {
+            if let Some(z) = saved {
+                self.zoom = z;
+                self.pan = Vec2::ZERO;
+            }
+            return;
+        }
+        let fill = self.styles.canvas_fill;
+        self.set_canvas(frame, fill);
+        self.reset_view();
+        self.fit = false;
+        if let Some(z) = saved {
+            self.zoom = z;
+            self.pan = Vec2::ZERO;
+        } else if let (Some(anchor), Some((_, area))) = (anchor, self.view) {
+            // origin = centre - size / 2 + pan, so the new top-left lands on the anchor.
+            let ppp = ui.ctx().pixels_per_point();
+            let size = vec2(self.base.width() as f32, self.base.height() as f32) * (self.zoom / ppp);
+            self.pan = anchor - (area.center() - size / 2.0);
+        }
+    }
+
+    /// The Canvas size tool on the canvas: added space shown filled, what will be cut
+    /// darkened, the frame and its 8 handles, the size panel; edge drags, Apply and Cancel.
+    pub(super) fn sizing_ui(&mut self, ui: &mut egui::Ui, resp: &egui::Response, canvas: ERect, xf: Xf) {
+        if self.pending_sizing_apply {
+            self.pending_sizing_apply = false;
+            self.apply_sizing(ui);
+            return;
+        }
+        let sx = Sx::of(self.dark);
+        let painter = ui.painter().with_clip_rect(canvas);
+        let Some(s) = self.sizing.as_ref() else { return };
+        let f = s.frame;
+        let screen = |r: Rect| ERect::from_min_max(xf.p(Pt::new(r.x as f32, r.y as f32)), xf.p(Pt::new(r.right() as f32, r.bottom() as f32)));
+        let image = screen(Rect::new(0, 0, self.base.width() as i32, self.base.height() as i32));
+        let frame = screen(f);
+        // Added space: the fill (transparent shows the checkerboard); cut: darkened.
+        let fill = self.styles.canvas_fill;
+        for r in subtract(frame, image) {
+            if fill[3] == 0 {
+                checkerboard(&painter.with_clip_rect(r.intersect(canvas)), r, self.dark);
+            } else {
+                painter.rect_filled(r, 0.0, rgba(fill));
+            }
+        }
+        for r in subtract(image, frame) {
+            painter.rect_filled(r, 0.0, Color32::from_black_alpha(140));
+        }
+        // The frame: 2 px accent over a 4 px halo that stands out from it.
+        let lum = |c: Color32| (0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32) / 255.0;
+        let halo = if lum(sx.accent) > 0.5 { Color32::BLACK } else { Color32::WHITE };
+        painter.rect_stroke(frame.expand(1.0), 0.0, Stroke::new(4.0, halo), StrokeKind::Middle);
+        painter.rect_stroke(frame, 0.0, Stroke::new(2.0, sx.accent), StrokeKind::Middle);
+        let node_fill = if (lum(sx.accent) - 1.0).abs() < 0.3 { halo } else { Color32::WHITE };
+        let c = frame.center();
+        let nodes = [frame.left_top(), pos2(c.x, frame.min.y), frame.right_top(), pos2(frame.max.x, c.y), frame.right_bottom(), pos2(c.x, frame.max.y), frame.left_bottom(), pos2(frame.min.x, c.y)];
+        for n in nodes {
+            let r = ERect::from_center_size(n, vec2(12.0, 12.0));
+            painter.rect_filled(r, CornerRadius::same(2), node_fill);
+            painter.rect_stroke(r, CornerRadius::same(2), Stroke::new(2.0, sx.accent), StrokeKind::Inside);
+        }
+
+        // The panel: the size, the fill colour, Apply and Cancel.
+        let size_text = format!("{} \u{d7} {}", f.w, f.h);
+        let size_w = painter.layout_no_wrap(size_text.clone(), theme::semibold(13.0), sx.text).size().x.max(96.0);
+        let bw = |t: &str| painter.layout_no_wrap(t.to_string(), theme::ui(13.0), sx.text).size().x + 28.0;
+        let (apply_w, cancel_w) = (bw("Apply"), bw("Cancel"));
+        let (h, gap) = (30.0, 8.0);
+        let pw = 10.0 + size_w + gap + 60.0 + gap + apply_w + gap + cancel_w + 10.0;
+        let ph = h + 12.0;
+        let full = ui.max_rect();
+        let mut y = frame.max.y + 14.0;
+        if y + ph > full.max.y - 8.0 {
+            y = frame.min.y - 14.0 - ph;
+        }
+        if y < full.min.y + 8.0 {
+            y = full.max.y - ph - 8.0;
+        }
+        let x = (frame.center().x - pw / 2.0).clamp(full.min.x + 8.0, (full.max.x - pw - 8.0).max(full.min.x + 8.0));
+        let y = y.clamp(full.min.y + 8.0, (full.max.y - ph - 8.0).max(full.min.y + 8.0));
+        let panel = ERect::from_min_size(pos2(x, y), vec2(pw, ph));
+        let p = ui.painter().clone();
+        p.rect_filled(panel, CornerRadius::same(6), sx.bg_toolbar);
+        p.rect_stroke(panel, CornerRadius::same(6), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+        let _ = ui.interact(panel, ui.scope_id().with("sizing-panel"), Sense::click());
+        let mut bx = panel.min.x + 10.0;
+        let by = panel.min.y + 6.0;
+        p.text(pos2(bx, panel.center().y), Align2::LEFT_CENTER, size_text, theme::semibold(13.0), sx.text);
+        bx += size_w + gap;
+        // The colour dropdown.
+        let cr = ERect::from_min_size(pos2(bx, by), vec2(60.0, h));
+        let cresp = ui.interact(cr, ui.scope_id().with("sizing-fill"), Sense::click());
+        let open = self.chrome.option_popup.is_some_and(|(o, _)| o == Opt::CanvasFill);
+        p.rect_filled(cr, CornerRadius::same(4), if cresp.hovered() || open { sx.control_hover } else { sx.control });
+        p.rect_stroke(cr, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+        let sw = ERect::from_min_size(pos2(cr.min.x + 8.0, cr.center().y - 10.0), vec2(20.0, 20.0));
+        checkerboard(&p.with_clip_rect(sw), sw, self.dark);
+        p.rect_filled(sw, CornerRadius::same(4), rgba(fill));
+        chevron(&p, pos2(cr.max.x - 11.0, cr.center().y), sx.text_secondary);
+        if cresp.clicked() {
+            self.chrome.option_popup = if open { None } else { Some((Opt::CanvasFill, cr)) };
+        }
+        cresp.on_hover_text(Opt::CanvasFill.tooltip());
+        bx += 60.0 + gap;
+        let ar = ERect::from_min_size(pos2(bx, by), vec2(apply_w, h));
+        let aresp = ui.interact(ar, ui.scope_id().with("sizing-apply"), Sense::click());
+        p.rect_filled(ar, CornerRadius::same(4), if aresp.hovered() { sx.control_hover } else { sx.bg_popup });
+        p.rect_stroke(ar, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+        p.text(ar.center(), Align2::CENTER_CENTER, "Apply", theme::ui(13.0), sx.text);
+        bx += apply_w + gap;
+        let kr = ERect::from_min_size(pos2(bx, by), vec2(cancel_w, h));
+        let kresp = ui.interact(kr, ui.scope_id().with("sizing-cancel"), Sense::click());
+        p.rect_filled(kr, CornerRadius::same(4), if kresp.hovered() { sx.control_hover } else { sx.control });
+        p.rect_stroke(kr, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+        p.text(kr.center(), Align2::CENTER_CENTER, "Cancel", theme::ui(13.0), sx.text);
+        self.chrome.covers.push(panel);
+        if aresp.clicked() {
+            return self.apply_sizing(ui);
+        }
+        if kresp.clicked() {
+            return self.close_sizing();
+        }
+
+        // Edge drags: a press within 10 of an edge or corner moves those edges, rounded to whole
+        // image pixels, 1..30000 per side.
+        let edges_at = |q: Pos2| -> u8 {
+            let near = 10.0;
+            let (inx, iny) = (q.x >= frame.min.x - near && q.x <= frame.max.x + near, q.y >= frame.min.y - near && q.y <= frame.max.y + near);
+            let mut e = 0;
+            if iny && (q.x - frame.min.x).abs() <= near {
+                e |= 1;
+            } else if iny && (q.x - frame.max.x).abs() <= near {
+                e |= 4;
+            }
+            if inx && (q.y - frame.min.y).abs() <= near {
+                e |= 2;
+            } else if inx && (q.y - frame.max.y).abs() <= near {
+                e |= 8;
+            }
+            e
+        };
+        let hover_edges = resp.hover_pos().filter(|q| !panel.contains(*q)).map(edges_at).unwrap_or(0);
+        let drag_edges = self.sizing.as_ref().and_then(|s| s.drag.map(|d| d.0));
+        let shown = drag_edges.unwrap_or(hover_edges);
+        if shown != 0 {
+            ui.ctx().set_cursor_icon(match shown {
+                1 | 4 => egui::CursorIcon::ResizeHorizontal,
+                2 | 8 => egui::CursorIcon::ResizeVertical,
+                3 | 12 => egui::CursorIcon::ResizeNwSe,
+                _ => egui::CursorIcon::ResizeNeSw,
+            });
+        }
+        let middle = ui.input(|i| i.pointer.middle_down());
+        if middle && resp.dragged() {
+            self.pan += resp.drag_delta();
+            self.fit = false;
+            return;
+        }
+        if resp.drag_started_by(egui::PointerButton::Primary) {
+            if let Some(q) = ui.input(|i| i.pointer.press_origin()).filter(|q| !panel.contains(*q)) {
+                let e = edges_at(q);
+                if let Some(s) = self.sizing.as_mut() {
+                    s.drag = (e != 0).then_some((e, f, q));
+                }
+            }
+        }
+        if resp.dragged_by(egui::PointerButton::Primary) {
+            if let (Some(cur), Some(s)) = (resp.interact_pointer_pos(), self.sizing.as_mut()) {
+                if let Some((e, start, press)) = s.drag {
+                    let d = (cur - press) / xf.scale;
+                    s.frame = resize_frame(start, e, d);
+                }
+            }
+        }
+        if resp.drag_stopped() {
+            if let Some(s) = self.sizing.as_mut() {
+                s.drag = None;
+            }
+        }
+        // Right click cancels; a double-click away from the frame's edges applies.
+        if resp.secondary_clicked() {
+            return self.close_sizing();
+        }
+        if resp.double_clicked() && resp.interact_pointer_pos().is_some_and(|q| edges_at(q) == 0 && !panel.contains(q)) {
+            self.apply_sizing(ui);
+        }
     }
 
     /// The cursor type the picker shows: a selected cursor's, else the remembered one.
@@ -1361,6 +1616,19 @@ impl Editor {
 
     /// The keys (EditorView's KeyDown and KeyUp handlers), in ShareX's order.
     pub(super) fn keys(&mut self, ui: &mut egui::Ui) {
+        // The Canvas size tool: Enter applies, Escape cancels.
+        if self.sizing.is_some() && !ui.ctx().text_edit_focused() {
+            let (enter, escape) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+            if enter {
+                self.apply_sizing(ui);
+            } else if escape && self.chrome.option_popup.is_none() {
+                self.chrome.esc_used = true;
+                self.close_sizing();
+            }
+            if enter || escape {
+                return;
+            }
+        }
         if self.text.is_some() {
             // Enter or Escape commit the text; Shift/Ctrl+Enter make a new line.
             let commit = ui.input(|i| i.key_released(Key::Escape) || (i.key_pressed(Key::Enter) && !i.modifiers.shift && !i.modifiers.command));
@@ -1378,6 +1646,7 @@ impl Editor {
         let mut text_purpose = None;
         let mut toggle_bars = false;
         let mut open_emoji = false;
+        let mut toggle_sizing = false;
         let mut esc_used = self.chrome.esc_used;
         let focused_widget = ui.ctx().memory(|m| m.focused().is_some());
         let (undo, redo, delete, delete_all, nudge, width_step, escape, enter) = ui.input(|i| {
@@ -1389,6 +1658,8 @@ impl Editor {
                             requests.push(Request::PickImage);
                         } else if t.item == Item::Emoji {
                             open_emoji = true;
+                        } else if t.item == Item::CanvasSize {
+                            toggle_sizing = true;
                         } else {
                             tool = t.tool;
                         }
@@ -1444,6 +1715,9 @@ impl Editor {
         let _ = esc_used;
         if open_emoji {
             self.emoji = Some(EmojiPicker::default());
+        }
+        if toggle_sizing {
+            self.toggle_sizing();
         }
         if requests.contains(&Request::PickImage) {
             requests.retain(|r| *r != Request::PickImage);
@@ -1557,6 +1831,47 @@ pub(super) fn tool_of(shape: &Shape) -> Tool {
 }
 
 const NOT_YET: &str = "Not in LawyerX yet";
+
+/// The parts of `a` outside `b` (up to four rectangles).
+fn subtract(a: ERect, b: ERect) -> Vec<ERect> {
+    let i = a.intersect(b);
+    if !i.is_positive() {
+        return vec![a];
+    }
+    let mut out = Vec::new();
+    if i.min.y > a.min.y {
+        out.push(ERect::from_min_max(a.min, pos2(a.max.x, i.min.y)));
+    }
+    if i.max.y < a.max.y {
+        out.push(ERect::from_min_max(pos2(a.min.x, i.max.y), a.max));
+    }
+    if i.min.x > a.min.x {
+        out.push(ERect::from_min_max(pos2(a.min.x, i.min.y), pos2(i.min.x, i.max.y)));
+    }
+    if i.max.x < a.max.x {
+        out.push(ERect::from_min_max(pos2(i.max.x, i.min.y), pos2(a.max.x, i.max.y)));
+    }
+    out
+}
+
+/// The frame with `edges` moved by `d` image pixels (EV.CR ResizeCanvasFrame): rounded, each
+/// side 1..30000.
+fn resize_frame(start: Rect, edges: u8, d: Vec2) -> Rect {
+    let (mut l, mut t, mut r, mut b) = (start.x, start.y, start.right(), start.bottom());
+    let (min, max) = (1, 30000);
+    if edges & 1 != 0 {
+        l = ((start.x as f32 + d.x).round() as i32).clamp(r - max, r - min);
+    } else if edges & 4 != 0 {
+        r = ((start.right() as f32 + d.x).round() as i32).clamp(l + min, l + max);
+    }
+    if edges & 2 != 0 {
+        t = ((start.y as f32 + d.y).round() as i32).clamp(b - max, b - min);
+    } else if edges & 8 != 0 {
+        b = ((start.bottom() as f32 + d.y).round() as i32).clamp(t + min, t + max);
+    }
+    Rect::new(l, t, r - l, b - t)
+}
+
 
 #[cfg(test)]
 mod tests {

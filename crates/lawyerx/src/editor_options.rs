@@ -38,6 +38,8 @@ pub(super) struct ToolStyles {
     pub balloon: Style,
     /// The cursor type (CursorType), as `annotate::CURSOR_TYPES` lists them.
     pub cursor: u8,
+    /// What Canvas size fills added space with (CanvasFillColorHex, RGBA).
+    pub canvas_fill: [u8; 4],
     /// Ask where an incoming image goes (ShowInsertImageDialog; read only here).
     pub show_insert_dialog: bool,
     /// The tool the editor opens with (LastUsedAnnotationTool).
@@ -186,7 +188,8 @@ impl ToolStyles {
         let cursor_name = text("CursorType", "Default");
         let cursor = annotate::CURSOR_TYPES.iter().position(|(n, _)| *n == cursor_name).map(|k| k as u8).unwrap_or(annotate::DEFAULT_CURSOR);
         let show_insert_dialog = flag("ShowInsertImageDialog", true);
-        Self { shape, text: text_style, step, highlight: [hl[0], hl[1], hl[2]], magnify, spotlight, balloon, cursor, show_insert_dialog, last_tool, changed: false }
+        let canvas_fill = colour("CanvasFillColorHex", [0, 0, 0, 0]);
+        Self { shape, text: text_style, step, highlight: [hl[0], hl[1], hl[2]], magnify, spotlight, balloon, cursor, canvas_fill, show_insert_dialog, last_tool, changed: false }
     }
 
     /// Writes the fields back into ImageEditorOptions (other fields are kept).
@@ -240,6 +243,7 @@ impl ToolStyles {
         o.insert("SpotlightStrength".into(), json!(sp.strength.round() as i64));
         o.insert("SpotlightBlur".into(), json!(sp.blur.round() as i64));
         o.insert("SpotlightEllipse".into(), json!(sp.ellipse));
+        o.insert("CanvasFillColorHex".into(), json!(hex(self.canvas_fill)));
         if let Some((n, _)) = annotate::CURSOR_TYPES.get(self.cursor as usize) {
             o.insert("CursorType".into(), json!(n));
         }
