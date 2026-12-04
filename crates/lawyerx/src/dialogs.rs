@@ -395,6 +395,8 @@ impl Dialogs {
                         A::PickRecordingsFolder(false) => Request::DefaultRecordingsFolder,
                         A::SetAutostart(on) => Request::SetAutostart(on),
                         A::SetExplorerMenu(on) => Request::SetExplorerMenu(on),
+                        A::SetEditMenu(on) => Request::SetEditMenu(on),
+                        A::SetSendTo(on) => Request::SetSendTo(on),
                         A::PickScreenshotsFolder => Request::PickFolder(false),
                         A::OpenScreenshotsFolder => Request::OpenFolder,
                         A::ImportShareX => Request::Cmd(crate::commands::Cmd::Dialog(Dialog::ImportShareX)),

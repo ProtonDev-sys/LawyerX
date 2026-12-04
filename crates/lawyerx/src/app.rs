@@ -115,7 +115,8 @@ pub mod command {
             "record" => RECORD,
             "gif" | "record-gif" => RECORD_GIF,
             "pin" => PIN,
-            "edit-file" | "edit-image" | "e" => EDIT_FILE,
+            // ShareX's `-ImageEditor "<file>"`, which its Explorer entry runs.
+            "edit-file" | "edit-image" | "e" | "ImageEditor" | "imageeditor" => EDIT_FILE,
             "upload-file" | "upload" | "u" => UPLOAD_FILE,
             "pin-file" | "p" => PIN_FILE,
             "image-effect" | "imageeffect" | "ImageEffect" => IMAGE_EFFECT,
@@ -3042,6 +3043,28 @@ impl App {
             log::warn!("network paths are not opened: {}", path.display());
             return;
         }
+        // UploadManager.UploadFile: a folder uploads every file in it.
+        if code == command::UPLOAD_FILE && path.is_dir() {
+            let mut files = Vec::new();
+            let mut stack = vec![path];
+            while let Some(d) = stack.pop() {
+                for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                    let p = e.path();
+                    if p.is_dir() {
+                        stack.push(p);
+                    } else {
+                        files.push(p);
+                    }
+                }
+            }
+            files.sort();
+            match self.settings.upload_destination() {
+                Some(_) if !files.is_empty() => self.upload_files(files),
+                Some(_) => {}
+                None => self.open_dialog(el, Dialog::CustomUploaders),
+            }
+            return;
+        }
         if !path.is_file() {
             log::warn!("no such file: {}", path.display());
             self.show_notice(el, format!("File not found: {}", path.display()));
@@ -3054,12 +3077,7 @@ impl App {
             return;
         }
         if code == command::UPLOAD_FILE {
-            // Another program can send this command; only images and videos are uploaded this way.
-            if !matches!(crate::services::mime_for(&path), m if m.starts_with("image/") || m.starts_with("video/")) {
-                log::warn!("upload refused: {} is not an image or video", path.display());
-                self.show_notice(el, "Only images and videos can be uploaded from Explorer".into());
-                return;
-            }
+            // Any file, as ShareX: images to the image uploader, text and other files to theirs.
             match self.settings.upload_destination() {
                 Some(_) => self.upload_files(vec![path]),
                 None => self.open_dialog(el, Dialog::CustomUploaders),
@@ -4465,7 +4483,7 @@ impl App {
             self.dialogs.autostart = wins::autostart_enabled();
             self.dialogs.explorer_menu = wins::explorer_menu_enabled();
             self.dialogs.appwin = crate::appwin::AppWin::new();
-            self.dialogs.appwin.integration = crate::appwin::Integration { autostart: self.dialogs.autostart, explorer_menu: self.dialogs.explorer_menu };
+            self.dialogs.appwin.integration = crate::appwin::Integration { autostart: self.dialogs.autostart, explorer_menu: self.dialogs.explorer_menu, edit_menu: wins::shell_entry_enabled(wins::ShellEntry::Edit), send_to: wins::send_to_enabled() };
         }
         if matches!(d, Dialog::History | Dialog::ImageHistory) {
             self.dialogs.refresh();
@@ -5003,6 +5021,18 @@ impl App {
                     }
                     self.dialogs.explorer_menu = wins::explorer_menu_enabled();
                     self.dialogs.appwin.integration.explorer_menu = self.dialogs.explorer_menu;
+                }
+                R::SetEditMenu(on) => {
+                    if !wins::set_shell_entry(wins::ShellEntry::Edit, on) {
+                        log::warn!("could not change Explorer's Edit entry");
+                    }
+                    self.dialogs.appwin.integration.edit_menu = wins::shell_entry_enabled(wins::ShellEntry::Edit);
+                }
+                R::SetSendTo(on) => {
+                    if !wins::set_send_to(on) {
+                        log::warn!("could not change the Send to shortcut");
+                    }
+                    self.dialogs.appwin.integration.send_to = wins::send_to_enabled();
                 }
                 R::DefaultRecordingsFolder => {
                     self.settings.recording.dir = None;

@@ -153,10 +153,20 @@ fn main() {
         Some("--uninstall") => return uninstall(),
         _ => {}
     }
-    let command = std::env::args().nth(1).and_then(|a| app::command::parse(&a));    // `lawyerx --edit-file <file>` and friends carry a path.
-    let path = command.filter(|c| app::command::takes_path(*c)).and_then(|_| std::env::args_os().nth(2)).map(std::path::PathBuf::from)
-        // The resident instance has its own working directory: send an absolute path.
-        .map(|p| std::path::absolute(&p).unwrap_or(p));
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    // ShareX's plain `ShareX.exe <files>` (Explorer's Upload entry, Send to): upload them.
+    // (A bare word that is a command, such as `lawyerx region`, stays a command unless a file of
+    // that name is there.)
+    let bare = args.first().is_some_and(|a| !a.to_string_lossy().starts_with('-') && (app::command::parse(&a.to_string_lossy()).is_none() || std::path::Path::new(a).exists()));
+    let command = if bare { Some(app::command::UPLOAD_FILE) } else { args.first().and_then(|a| app::command::parse(&a.to_string_lossy())) };
+    // `lawyerx --edit-file <file>` and friends carry a path; bare paths may be several.
+    let raw: Vec<std::path::PathBuf> = if bare {
+        args.iter().map(std::path::PathBuf::from).collect()
+    } else {
+        command.filter(|c| app::command::takes_path(*c)).and_then(|_| args.get(1)).map(std::path::PathBuf::from).into_iter().collect()
+    };
+    // The resident instance has its own working directory: send absolute paths.
+    let paths: Vec<std::path::PathBuf> = raw.into_iter().map(|p| std::path::absolute(&p).unwrap_or(p)).collect();
     lx_platform::os::init_process();
     // One resident instance per settings folder. The mutex decides who that is, so two
     // launches at the same moment cannot both win.
@@ -169,11 +179,19 @@ fn main() {
                 // Retry only while the instance is still starting; once it is there, one send
                 // (even one that timed out) is final, so a file is never handled twice.
                 let running = lx_platform::os::ipc::is_running();
-                let sent = match &path {
-                    Some(p) => lx_platform::os::ipc::send_text(code, &p.to_string_lossy()),
-                    None => lx_platform::os::ipc::send(code),
+                let sent = if paths.is_empty() {
+                    lx_platform::os::ipc::send(code)
+                } else {
+                    // Once the first is through, the rest go to the same instance.
+                    let first = lx_platform::os::ipc::send_text(code, &paths[0].to_string_lossy());
+                    if first || running {
+                        for p in &paths[1..] {
+                            lx_platform::os::ipc::send_text(code, &p.to_string_lossy());
+                        }
+                    }
+                    first
                 };
-                if sent || (running && path.is_some()) {
+                if sent || (running && !paths.is_empty()) {
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
@@ -197,10 +215,12 @@ fn main() {
     let proxy = event_loop.create_proxy();
     if let Some(code) = command {
         // Runs as soon as the app is ready.
-        let _ = proxy.send_event(match path {
-            Some(p) => app::UserEvent::CommandPath(code, p),
-            None => app::UserEvent::Command(code),
-        });
+        if paths.is_empty() {
+            let _ = proxy.send_event(app::UserEvent::Command(code));
+        }
+        for p in paths {
+            let _ = proxy.send_event(app::UserEvent::CommandPath(code, p));
+        }
     }
     let mut app = app::App::new(proxy, start, gfx_init);
     if let Err(e) = event_loop.run_app(&mut app) {

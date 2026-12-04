@@ -63,6 +63,8 @@ pub enum Request {
     ActionsToolbarChanged,
     /// Add or remove Explorer's right-click entries.
     SetExplorerMenu(bool),
+    SetEditMenu(bool),
+    SetSendTo(bool),
     ThemeChanged,
     WorkflowRemoved(usize),
     DragOut(String),

@@ -27,6 +27,10 @@ pub enum AppRequest {
     PickRecordingsFolder(bool),
     SetAutostart(bool),
     SetExplorerMenu(bool),
+    /// "Edit with LawyerX Image editor" in Explorer.
+    SetEditMenu(bool),
+    /// LawyerX in Explorer's "Send to" menu.
+    SetSendTo(bool),
     PickScreenshotsFolder,
     OpenScreenshotsFolder,
     /// LawyerX's import of a ShareX setup.
@@ -63,6 +67,8 @@ impl Default for BackupUi {
 pub struct Integration {
     pub autostart: bool,
     pub explorer_menu: bool,
+    pub edit_menu: bool,
+    pub send_to: bool,
 }
 
 pub struct AppWin {
@@ -141,6 +147,12 @@ impl AppWin {
         }
         if integ.explorer_menu != self.integration.explorer_menu {
             out.push(AppRequest::SetExplorerMenu(integ.explorer_menu));
+        }
+        if integ.edit_menu != self.integration.edit_menu {
+            out.push(AppRequest::SetEditMenu(integ.edit_menu));
+        }
+        if integ.send_to != self.integration.send_to {
+            out.push(AppRequest::SetSendTo(integ.send_to));
         }
         self.integration = integ;
         self.backup = backup;
@@ -353,9 +365,8 @@ fn integration_page(p: &mut PageUi, integ: &mut Integration, _out: &mut Vec<AppR
     p.card("Windows", |p| {
         p.check("Run LawyerX when Windows starts", &mut integ.autostart);
         p.check("Show \"Upload with LawyerX\" button in Windows Explorer context menu", &mut integ.explorer_menu);
-        p.check_soon("Show \"Edit with LawyerX Image editor\" button in Windows Explorer context menu", false);
-        p.check_soon("Show \"Edit with LawyerX Photo editor\" button in Windows Explorer context menu", false);
-        p.check_soon("Show LawyerX in \"Send to\" menu", false);
+        p.check("Show \"Edit with LawyerX Image editor\" button in Windows Explorer context menu", &mut integ.edit_menu);
+        p.check("Show LawyerX in \"Send to\" menu", &mut integ.send_to);
     });
     p.card("Chrome extension", |p| {
         p.check_soon("Enable Chrome extension support", false);

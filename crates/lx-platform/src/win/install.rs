@@ -67,8 +67,26 @@ fn write_values(path: &str, values: &[(&str, Value)]) -> bool {
     }
 }
 
+/// Where a shortcut (.lnk) points (ShortcutHelpers.GetShortcutTargetPath).
+pub(crate) fn shortcut_target(link: &Path) -> Option<String> {
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, STGM_READ};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    if !link.exists() {
+        return None;
+    }
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let file: IPersistFile = shell.cast().ok()?;
+        file.Load(&HSTRING::from(link.as_os_str()), STGM_READ).ok()?;
+        let mut buf = [0u16; 1024];
+        shell.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
+        Some(super::from_wide(&buf))
+    }
+}
+
 /// Creates a shortcut (.lnk) to `target`.
-fn create_shortcut(link: &Path, target: &Path) -> windows::core::Result<()> {
+pub(crate) fn create_shortcut(link: &Path, target: &Path) -> windows::core::Result<()> {
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
     use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
     unsafe {
@@ -115,7 +133,9 @@ pub fn uninstall() -> Result<(), String> {
         let _ = std::fs::remove_file(link);
     }
     let _ = super::wins::set_autostart(false);
-    let _ = super::wins::set_explorer_menu(false);
+    let _ = super::wins::set_shell_entry(super::wins::ShellEntry::Upload, false);
+    let _ = super::wins::set_shell_entry(super::wins::ShellEntry::Edit, false);
+    let _ = super::wins::set_send_to(false);
     let k = super::wide(UNINSTALL_KEY);
     unsafe {
         let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()));

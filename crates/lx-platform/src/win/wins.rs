@@ -879,26 +879,68 @@ pub fn bring_to_front(hwnd: isize) -> bool {
     unsafe { SetForegroundWindow(HWND(hwnd as *mut _)).as_bool() }
 }
 
-/// Explorer's right-click entries for image files, as ShareX offers: (key, label, flag).
-const EXPLORER_VERBS: [(&str, &str, &str); 3] = [
-    ("LawyerX.Edit", "Edit with LawyerX", "--edit-file"),
-    ("LawyerX.Upload", "Upload with LawyerX", "--upload-file"),
-    ("LawyerX.Pin", "Pin with LawyerX", "--pin-file"),
-];
-/// Under the current user only; applies to every image type Windows knows.
-const EXPLORER_MENU_ROOT: &str = r"Software\Classes\SystemFileAssociations\image\shell";
-
-/// The command line Explorer runs for one entry.
-pub fn explorer_command(exe: &std::path::Path, flag: &str) -> String {
-    format!("\"{}\" {flag} \"%1\"", exe.display())
+/// Explorer's right-click entries, as ShareX's IntegrationHelpers: "Upload with LawyerX" on
+/// every file and folder, and "Edit with LawyerX" on images. Under the current user only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellEntry {
+    Upload,
+    Edit,
 }
 
-pub fn explorer_menu_enabled() -> bool {
+impl ShellEntry {
+    fn keys(self) -> &'static [&'static str] {
+        match self {
+            ShellEntry::Upload => &[r"Software\Classes\*\shell\LawyerX", r"Software\Classes\Directory\shell\LawyerX"],
+            ShellEntry::Edit => &[r"Software\Classes\SystemFileAssociations\image\shell\LawyerXImageEditor"],
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            ShellEntry::Upload => "Upload with LawyerX",
+            ShellEntry::Edit => "Edit with LawyerX",
+        }
+    }
+
+    fn flag(self) -> &'static str {
+        match self {
+            ShellEntry::Upload => "",
+            ShellEntry::Edit => "-ImageEditor",
+        }
+    }
+}
+
+/// The entries earlier LawyerX versions made (one menu of three verbs on images).
+const OLD_EXPLORER_VERBS: [&str; 3] = [
+    r"Software\Classes\SystemFileAssociations\image\shell\LawyerX.Edit",
+    r"Software\Classes\SystemFileAssociations\image\shell\LawyerX.Upload",
+    r"Software\Classes\SystemFileAssociations\image\shell\LawyerX.Pin",
+];
+
+/// The command line Explorer runs for an entry (ShellExtPath, ShellExtEditPath).
+pub fn explorer_command(exe: &std::path::Path, flag: &str) -> String {
+    if flag.is_empty() {
+        format!("\"{}\" \"%1\"", exe.display())
+    } else {
+        format!("\"{}\" {flag} \"%1\"", exe.display())
+    }
+}
+
+fn reg_default(path: &str) -> Option<String> {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    let p = super::wide(path);
+    let mut buf = vec![0u16; 1024];
+    let mut size = (buf.len() * 2) as u32;
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, windows::core::PCWSTR(p.as_ptr()), windows::core::PCWSTR::null(), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut size)) };
+    r.is_ok().then(|| super::from_wide(&buf))
+}
+
+fn reg_exists(path: &str) -> bool {
     use windows::Win32::System::Registry::{RegCloseKey, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ};
-    let path = super::wide(&format!(r"{EXPLORER_MENU_ROOT}\{}\command", EXPLORER_VERBS[0].0));
+    let p = super::wide(path);
     let mut key = HKEY::default();
     unsafe {
-        let ok = RegOpenKeyExW(HKEY_CURRENT_USER, windows::core::PCWSTR(path.as_ptr()), Some(0), KEY_READ, &mut key).is_ok();
+        let ok = RegOpenKeyExW(HKEY_CURRENT_USER, windows::core::PCWSTR(p.as_ptr()), Some(0), KEY_READ, &mut key).is_ok();
         if ok {
             let _ = RegCloseKey(key);
         }
@@ -906,76 +948,115 @@ pub fn explorer_menu_enabled() -> bool {
     }
 }
 
-/// If the right-click entries are on but the program they run no longer exists (LawyerX was
-/// moved), points them at this copy. Another copy that still exists (an installed one,
-/// while a development build runs) is left alone. Does nothing when they are off.
-pub fn refresh_explorer_menu() {
-    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
-    if !explorer_menu_enabled() {
-        return;
-    }
-    let Ok(exe) = std::env::current_exe() else { return };
-    let path = super::wide(&format!(r"{EXPLORER_MENU_ROOT}\{}\command", EXPLORER_VERBS[0].0));
-    let mut buf = vec![0u16; 1024];
-    let mut size = (buf.len() * 2) as u32;
-    let current = unsafe { RegGetValueW(HKEY_CURRENT_USER, windows::core::PCWSTR(path.as_ptr()), windows::core::PCWSTR::null(), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut size)) };
-    let stored = if current.is_ok() { super::from_wide(&buf) } else { String::new() };
-    // The command starts with the program's path in quotes.
-    let program = stored.strip_prefix('"').and_then(|s| s.split('"').next()).map(std::path::PathBuf::from);
-    if program.as_deref().is_some_and(|p| p.exists()) || stored == explorer_command(&exe, EXPLORER_VERBS[0].2) {
-        return;
-    }
-    {
-        log::info!("Explorer entries pointed at another copy of LawyerX; updating them");
-        let _ = set_explorer_menu(true);
+fn reg_delete_tree(path: &str) -> bool {
+    use windows::Win32::System::Registry::{RegDeleteTreeW, HKEY_CURRENT_USER};
+    let p = super::wide(path);
+    let r = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, windows::core::PCWSTR(p.as_ptr())) };
+    // Already absent counts as done.
+    r.is_ok() || r == windows::Win32::Foundation::ERROR_FILE_NOT_FOUND
+}
+
+fn reg_set(path: &str, name: Option<&str>, value: &str) -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ};
+    let p = super::wide(path);
+    let mut key = HKEY::default();
+    unsafe {
+        if RegCreateKeyExW(HKEY_CURRENT_USER, PCWSTR(p.as_ptr()), Some(0), PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_WRITE, None, &mut key, None).is_err() {
+            return false;
+        }
+        let v = super::wide(value);
+        let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 2);
+        let n = name.map(super::wide);
+        let ok = RegSetValueExW(key, n.as_ref().map(|n| PCWSTR(n.as_ptr())).unwrap_or(PCWSTR::null()), Some(0), REG_SZ, Some(bytes)).is_ok();
+        let _ = RegCloseKey(key);
+        ok
     }
 }
 
-/// Adds or removes the right-click entries. Returns true if every change was made.
-pub fn set_explorer_menu(enabled: bool) -> bool {
-    use windows::core::PCWSTR;
-    use windows::Win32::System::Registry::{RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ};
+/// CheckShellContextMenuButton / CheckEditShellContextMenuButton: the entry is there (for any
+/// copy of LawyerX).
+pub fn shell_entry_enabled(e: ShellEntry) -> bool {
+    reg_exists(&format!(r"{}\command", e.keys()[0]))
+}
+
+/// Adds or removes an entry; true if every change was made.
+pub fn set_shell_entry(e: ShellEntry, enabled: bool) -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
-    let set = |path: &str, name: Option<&str>, value: &str| -> bool {
-        let p = super::wide(path);
-        let mut key = HKEY::default();
-        unsafe {
-            if RegCreateKeyExW(HKEY_CURRENT_USER, PCWSTR(p.as_ptr()), Some(0), PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_WRITE, None, &mut key, None).is_err() {
-                return false;
-            }
-            let v = super::wide(value);
-            let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 2);
-            let n = name.map(super::wide);
-            let ok = RegSetValueExW(key, n.as_ref().map(|n| PCWSTR(n.as_ptr())).unwrap_or(PCWSTR::null()), Some(0), REG_SZ, Some(bytes)).is_ok();
-            let _ = RegCloseKey(key);
-            ok
-        }
-    };
     let mut all = true;
-    for (key, label, flag) in EXPLORER_VERBS {
-        let verb = format!(r"{EXPLORER_MENU_ROOT}\{key}");
+    for old in OLD_EXPLORER_VERBS {
+        all &= reg_delete_tree(old);
+    }
+    for key in e.keys() {
+        all &= reg_delete_tree(key);
         if enabled {
-            all &= set(&verb, Some("MUIVerb"), label);
-            all &= set(&verb, Some("Icon"), &format!("\"{}\",0", exe.display()));
-            all &= set(&format!(r"{verb}\command"), None, &explorer_command(&exe, flag));
-        } else {
-            let p = super::wide(&verb);
-            unsafe {
-                let r = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(p.as_ptr()));
-                // Already absent counts as done.
-                all &= r.is_ok() || r == windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
-            }
+            all &= reg_set(key, None, e.label());
+            all &= reg_set(key, Some("Icon"), &format!("\"{}\",0", exe.display()));
+            all &= reg_set(&format!(r"{key}\command"), None, &explorer_command(&exe, e.flag()));
         }
     }
     all
+}
+
+/// "Upload with LawyerX" (kept under its old name for the callers).
+pub fn explorer_menu_enabled() -> bool {
+    shell_entry_enabled(ShellEntry::Upload)
+}
+
+pub fn set_explorer_menu(enabled: bool) -> bool {
+    set_shell_entry(ShellEntry::Upload, enabled)
+}
+
+/// After start: the entries of an earlier LawyerX become ShareX's two, and entries whose
+/// program no longer exists (LawyerX was moved) point at this copy. Another copy that still
+/// exists (an installed one, while a development build runs) is left alone.
+pub fn refresh_explorer_menu() {
+    if OLD_EXPLORER_VERBS.iter().any(|k| reg_exists(k)) {
+        log::info!("Explorer entries from an earlier LawyerX; replacing them with Upload and Edit");
+        let _ = set_shell_entry(ShellEntry::Upload, true);
+        let _ = set_shell_entry(ShellEntry::Edit, true);
+        return;
+    }
+    for e in [ShellEntry::Upload, ShellEntry::Edit] {
+        let Some(stored) = reg_default(&format!(r"{}\command", e.keys()[0])) else { continue };
+        let program = stored.strip_prefix('"').and_then(|s| s.split('"').next()).map(std::path::PathBuf::from);
+        if !program.as_deref().is_some_and(|p| p.exists()) {
+            log::info!("Explorer entry pointed at a missing copy of LawyerX; updating it");
+            let _ = set_shell_entry(e, true);
+        }
+    }
+}
+
+/// The Send to folder's shortcut (ShortcutHelpers with SpecialFolder.SendTo, named after the app).
+fn send_to_link() -> Option<std::path::PathBuf> {
+    std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join(r"Microsoft\Windows\SendTo\LawyerX.lnk"))
+}
+
+/// CheckSendToMenuButton: the shortcut exists and points at this program.
+pub fn send_to_enabled() -> bool {
+    let (Some(link), Ok(exe)) = (send_to_link(), std::env::current_exe()) else { return false };
+    super::install::shortcut_target(&link).is_some_and(|t| t.eq_ignore_ascii_case(&exe.to_string_lossy()))
+}
+
+/// CreateSendToMenuButton.
+pub fn set_send_to(enabled: bool) -> bool {
+    let Some(link) = send_to_link() else { return false };
+    if enabled {
+        let Ok(exe) = std::env::current_exe() else { return false };
+        super::install::create_shortcut(&link, &exe).is_ok()
+    } else {
+        std::fs::remove_file(&link).is_ok() || !link.exists()
+    }
 }
 
 #[cfg(test)]
 mod explorer_tests {
     #[test]
     fn the_explorer_command_quotes_the_program_and_the_file() {
-        let c = super::explorer_command(std::path::Path::new(r"C:\Program Files\LawyerX\lawyerx.exe"), "--edit-file");
-        assert_eq!(c, r#""C:\Program Files\LawyerX\lawyerx.exe" --edit-file "%1""#);
+        let c = super::explorer_command(std::path::Path::new(r"C:\Program Files\LawyerX\lawyerx.exe"), "-ImageEditor");
+        assert_eq!(c, r#""C:\Program Files\LawyerX\lawyerx.exe" -ImageEditor "%1""#);
+        let c = super::explorer_command(std::path::Path::new(r"C:\LawyerX\lawyerx.exe"), "");
+        assert_eq!(c, r#""C:\LawyerX\lawyerx.exe" "%1""#);
     }
 }
 
