@@ -84,6 +84,9 @@ pub const HONOURED: &[&str] = &[
     "ShowThumbnailTitle",
     "ThumbnailTitleLocation",
     "ThumbnailSize",
+    "AutoCleanupBackupFiles",
+    "AutoCleanupLogFiles",
+    "CleanupKeepFileCount",
 ];
 
 pub fn honoured(path: &str) -> bool {

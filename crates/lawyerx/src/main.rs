@@ -22,6 +22,8 @@ mod classicruler;
 mod borderless;
 mod backup;
 mod boxes;
+mod clipedit;
+mod codemenu;
 mod colorpicker;
 mod colors;
 mod clipview;

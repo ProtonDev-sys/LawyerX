@@ -737,6 +737,27 @@ fn shots_app_settings() {
             rig.save(&format!("{}app-{page}.png", if dark { "" } else { "light-" }));
         }
     }
+    // The clipboard formats page, its editor, and the status line over the Settings page.
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut aw = AppWin::new();
+    aw.ui.selected = "clipboard-formats";
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| aw.show(ui, &mut s, true));
+    }
+    rig.save("app-clipboard-formats.png");
+    aw.clip.add();
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| aw.show(ui, &mut s, true));
+    }
+    rig.save("app-clipboard-format-editor.png");
+    aw.clip.edit = None;
+    aw.ui.selected = "settings";
+    aw.ui.status = Some((r"Backup exported to C:\Users\me\Documents\LawyerX-1.0.0-pc-backup.sxb".into(), false));
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| aw.show(ui, &mut s, true));
+    }
+    rig.save("app-settings-status.png");
 }
 
 /// How long the region overlay takes to draw one frame of one monitor: building the shapes,

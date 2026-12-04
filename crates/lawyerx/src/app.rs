@@ -750,6 +750,9 @@ impl App {
         self.ready = true;
         self.settings.load_counter();
         self.update_watches();
+        // CleanupManager.CleanupAsync.
+        let app_doc = self.settings.app_doc().clone();
+        let _ = std::thread::Builder::new().name("lx-cleanup".into()).spawn(move || crate::settings::cleanup(&app_doc));
         // MouseHighlighterManager.ActivateOnStartup.
         if self.mouse_hl_options().auto_activate {
             self.set_mouse_highlighter(Some(true), None);

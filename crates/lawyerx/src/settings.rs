@@ -501,21 +501,40 @@ impl Settings {
         home().join("settings.json")
     }
 
-    /// Loads settings. A missing file gives defaults; a broken file gives defaults too
-    /// and is kept aside as `settings.broken.json` rather than being overwritten.
+    /// ShareX's SettingManager.BackupFolder: the copy kept by each save and the weekly copies.
+    pub fn backup_folder() -> PathBuf {
+        home().join("Backup")
+    }
+
+    /// Loads settings. A missing file gives defaults. A broken file is kept aside as
+    /// `settings.broken.json` rather than being overwritten, and, as ShareX's
+    /// SettingsBase.Load, the temporary file, the last save's copy and the newest weekly copy
+    /// are tried in turn before the defaults.
     pub fn load() -> Self {
         let path = Self::path();
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return Self::default();
-        };
-        match Self::parse(&text) {
-            Ok(s) => s,
-            Err(e) => {
-                log::error!("settings.json is not valid ({e}); using defaults");
-                let _ = std::fs::rename(&path, path.with_file_name("settings.broken.json"));
-                Self::default()
+        let backups = Self::backup_folder();
+        let mut tries = vec![path.clone(), path.with_extension("json.tmp"), backups.join("settings.json")];
+        if let Some(weekly) = weekly_backups(&backups).into_iter().max() {
+            tries.push(weekly);
+        }
+        for (i, p) in tries.iter().enumerate() {
+            let Ok(text) = std::fs::read_to_string(p) else { continue };
+            match Self::parse(&text) {
+                Ok(s) => {
+                    if i > 0 {
+                        log::warn!("settings loaded from {}", p.display());
+                    }
+                    return s;
+                }
+                Err(e) => {
+                    log::error!("{} is not valid ({e})", p.display());
+                    if i == 0 {
+                        let _ = std::fs::rename(&path, path.with_file_name("settings.broken.json"));
+                    }
+                }
             }
         }
+        Self::default()
     }
 
     /// Reads settings JSON, older layouts included.
@@ -572,7 +591,18 @@ impl Settings {
         // Write to a temp file and rename, so a crash mid-write cannot corrupt settings.
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)?;
-        std::fs::rename(tmp, path)
+        // CreateBackup: the file being replaced is kept in the backup folder; CreateWeeklyBackup:
+        // one copy a week (FileHelpers.BackupFileWeekly).
+        let backups = Self::backup_folder();
+        if path.exists() && std::fs::create_dir_all(&backups).is_ok() {
+            let _ = std::fs::copy(&path, backups.join("settings.json"));
+        }
+        std::fs::rename(&tmp, &path)?;
+        let weekly = backups.join(weekly_name("settings", "json", chrono::Local::now().date_naive()));
+        if !weekly.exists() && std::fs::create_dir_all(&backups).is_ok() {
+            let _ = std::fs::copy(&path, weekly);
+        }
+        Ok(())
     }
 
     /// The application settings, as LawyerX acts on them.
@@ -833,5 +863,91 @@ mod bench {
         let load = t.elapsed();
         std::hint::black_box(parsed);
         println!("steps for a capture: defaults {defaults:?}, own settings {own:?}; settings.json {} KB parsed in {load:?}", text.len() / 1024);
+    }
+}
+
+/// FileHelpers.BackupFileWeekly's name: `{name}-{yyyy-MM}-W{week:00}.{ext}`, the week counted
+/// from the first day of the year, weeks starting on Monday (CalendarWeekRule.FirstDay).
+pub fn weekly_name(name: &str, ext: &str, d: chrono::NaiveDate) -> String {
+    use chrono::Datelike;
+    let jan1 = chrono::NaiveDate::from_ymd_opt(d.year(), 1, 1).unwrap_or(d);
+    let week = (d.ordinal0() + jan1.weekday().num_days_from_monday()) / 7 + 1;
+    format!("{name}-{}-W{week:02}.{ext}", d.format("%Y-%m"))
+}
+
+/// The weekly copies of settings.json in `dir`.
+fn weekly_backups(dir: &std::path::Path) -> Vec<PathBuf> {
+    files_like(dir, "settings-", ".json")
+}
+
+fn files_like(dir: &std::path::Path, prefix: &str, suffix: &str) -> Vec<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    rd.filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.len() > prefix.len() + suffix.len() && n.to_ascii_lowercase().starts_with(prefix) && n.to_ascii_lowercase().ends_with(suffix)))
+        .map(|e| e.path())
+        .collect()
+}
+
+/// CleanupManager.CleanupFolder: all but the newest `keep` files of `dir` named
+/// `{prefix}*{suffix}` are deleted (newest by the time they were last written).
+pub fn cleanup_folder(dir: &std::path::Path, prefix: &str, suffix: &str, keep: usize) -> usize {
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = files_like(dir, prefix, suffix)
+        .into_iter()
+        .map(|p| (std::fs::metadata(&p).and_then(|m| m.modified().or_else(|_| m.created())).unwrap_or(std::time::UNIX_EPOCH), p))
+        .collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut removed = 0;
+    for (_, p) in files.into_iter().skip(keep) {
+        if std::fs::remove_file(&p).is_ok() {
+            log::info!("File deleted: {}", p.display());
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// CleanupManager.Cleanup, at start: LawyerX's temp folder, then (if switched on) old weekly
+/// settings copies and old log files.
+pub fn cleanup(app: &crate::appsettings::AppDoc) {
+    let _ = std::fs::remove_dir_all(std::env::temp_dir().join("LawyerX"));
+    let keep = app.num("CleanupKeepFileCount").max(0.0) as usize;
+    if app.bool("AutoCleanupBackupFiles") {
+        cleanup_folder(&Settings::backup_folder(), "settings-", ".json", keep);
+    }
+    if app.bool("AutoCleanupLogFiles") {
+        cleanup_folder(&home().join("logs"), "lawyerx", ".log", keep.max(1));
+    }
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+
+    #[test]
+    fn weekly_names_count_weeks_from_the_first_monday_rule() {
+        let d = |y, m, dd| chrono::NaiveDate::from_ymd_opt(y, m, dd).unwrap();
+        // 2026-01-01 is a Thursday: Monday 5 January starts week 2.
+        assert_eq!(weekly_name("settings", "json", d(2026, 1, 1)), "settings-2026-01-W01.json");
+        assert_eq!(weekly_name("settings", "json", d(2026, 1, 4)), "settings-2026-01-W01.json");
+        assert_eq!(weekly_name("settings", "json", d(2026, 1, 5)), "settings-2026-01-W02.json");
+        assert_eq!(weekly_name("settings", "json", d(2026, 12, 4)), "settings-2026-12-W49.json");
+    }
+
+    #[test]
+    fn cleanup_keeps_the_newest_files_of_the_pattern() {
+        let dir = std::env::temp_dir().join(format!("lx-cleanup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (i, n) in ["settings-2026-01-W01.json", "settings-2026-01-W02.json", "settings-2026-01-W03.json", "other.json", "settings.json"].iter().enumerate() {
+            let p = dir.join(n);
+            std::fs::write(&p, "{}").unwrap();
+            let f = std::fs::File::options().write(true).open(&p).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + i as u64 * 100)).unwrap();
+        }
+        assert_eq!(cleanup_folder(&dir, "settings-", ".json", 1), 2);
+        assert!(dir.join("settings-2026-01-W03.json").exists() && !dir.join("settings-2026-01-W01.json").exists());
+        assert!(dir.join("other.json").exists() && dir.join("settings.json").exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

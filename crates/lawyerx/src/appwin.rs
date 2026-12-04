@@ -70,6 +70,7 @@ pub struct AppWin {
     pub requests: Vec<AppRequest>,
     pub integration: Integration,
     pub backup: BackupUi,
+    pub clip: crate::clipedit::ClipUi,
 }
 
 fn nav() -> Vec<NavItem> {
@@ -91,7 +92,7 @@ fn nav() -> Vec<NavItem> {
 
 impl AppWin {
     pub fn new() -> Self {
-        Self { ui: SettingsUi::new("general"), requests: Vec::new(), integration: Integration::default(), backup: BackupUi::default() }
+        Self { ui: SettingsUi::new("general"), requests: Vec::new(), integration: Integration::default(), backup: BackupUi::default(), clip: Default::default() }
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, s: &mut Settings, dark: bool) {
@@ -105,6 +106,7 @@ impl AppWin {
         let mut out: Vec<AppRequest> = Vec::new();
         let items = nav();
         let mut backup = self.backup;
+        let clip = &mut self.clip;
         self.ui.show(ui, &sx, &items, |id, p| {
             let mut c = Ctx::new(&mut doc, false);
             match id {
@@ -118,7 +120,7 @@ impl AppWin {
                 "paths" => paths_page(p, &mut c, &screenshots, (&recordings, recordings_custom), &mut out),
                 "settings" => settings_page(p, &mut c, &mut backup, &mut out),
                 "main-window" => main_window_page(p, &mut c),
-                "clipboard-formats" => clipboard_page(p, &mut c),
+                "clipboard-formats" => crate::clipedit::page(p, c.doc, clip),
                 "upload" => upload_page(p, &mut c),
                 "history" => history_page(p, &mut c),
                 "print" => {
@@ -139,6 +141,18 @@ impl AppWin {
         }
         self.integration = integ;
         self.backup = backup;
+        // The clipboard format editor, over the whole window.
+        if self.clip.edit.is_some() {
+            let full = ui.ctx().content_rect();
+            let clip = &mut self.clip;
+            let doc = &mut doc;
+            egui::Area::new(egui::Id::NULL.with("clipboard-format-editor"))
+                .order(egui::Order::Middle)
+                .fade_in(false)
+                .constrain(false)
+                .fixed_pos(full.min)
+                .show(ui.ctx(), |ui| crate::clipedit::editor(ui, full, &sx, dark, clip, doc));
+        }
         if let Some((path, c)) = self.ui.pick.take() {
             out.push(AppRequest::PickColor(path, c));
         }
@@ -381,34 +395,6 @@ fn main_window_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
     });
 }
 
-fn clipboard_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
-    p.hint("These formats appear under the Copy submenu in the main window context menu.");
-    let rows: Vec<String> = c
-        .doc
-        .get("ClipboardContentFormats")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().map(|f| format!("{} \u{2014} {}", f.get("Description").and_then(Value::as_str).unwrap_or(""), f.get("Format").and_then(Value::as_str).unwrap_or(""))).collect())
-        .unwrap_or_default();
-    p.card("", |p| {
-        let words: Vec<&str> = rows.iter().map(String::as_str).collect();
-        p.enabled(false, |p| {
-            p.custom(&words, |ui, sx, _| {
-                let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 260.0), egui::Sense::hover());
-                ui.painter().rect_filled(r, 0.0, sx.bg_main);
-                ui.painter().rect_stroke(r, 0.0, egui::Stroke::new(1.0, sx.border), egui::StrokeKind::Inside);
-                for (i, t) in rows.iter().enumerate() {
-                    ui.painter().text(egui::pos2(r.min.x + 8.0, r.min.y + 14.0 + i as f32 * 26.0), egui::Align2::LEFT_CENTER, t, crate::settingsui::label_font(), sx.text.gamma_multiply(0.45));
-                }
-            });
-        });
-        p.line(|p| {
-            p.button_soon("Add...");
-            p.button_soon("Edit...");
-            p.button_soon("Remove");
-        });
-    });
-}
-
 fn upload_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
     p.card("", |p| {
         c.label_w = 240.0;
@@ -577,7 +563,7 @@ mod tests {
                 "paths" => paths_page(&mut p, &mut c, std::path::Path::new("C:\\x"), (std::path::Path::new("C:\\v"), false), &mut out),
                 "settings" => settings_page(&mut p, &mut c, &mut BackupUi::default(), &mut out),
                 "main-window" => main_window_page(&mut p, &mut c),
-                "clipboard-formats" => clipboard_page(&mut p, &mut c),
+                "clipboard-formats" => crate::clipedit::page(&mut p, c.doc, &mut Default::default()),
                 "upload" => upload_page(&mut p, &mut c),
                 "history" => history_page(&mut p, &mut c),
                 "print" => {
