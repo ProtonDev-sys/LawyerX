@@ -53,6 +53,9 @@ fn ico(sizes: &[u32]) -> Vec<u8> {
 fn icons_table(out: &std::path::Path) {
     let mut src = icon_list("res/icons", "ICONS");
     src.push_str(&icon_list("res/modern", "MODERN"));
+    // ShareX 22.5's Legacy pack: full-colour icons by the same keys, some with a "-white"
+    // version for dark backgrounds.
+    src.push_str(&icon_list("res/legacy", "LEGACY"));
     std::fs::write(out.join("icons.rs"), src).unwrap();
 }
 

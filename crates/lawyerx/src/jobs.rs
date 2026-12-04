@@ -181,6 +181,19 @@ impl Job {
             Job::OpenScreenshotsFolder => Cmd::ScreenshotsFolder,
             Job::OpenHistory => Cmd::Dialog(Dialog::History),
             Job::OpenImageHistory => Cmd::Dialog(Dialog::ImageHistory),
+            Job::HashCheck => Cmd::Dialog(Dialog::Utility(crate::tools::Tool::HashChecker)),
+            Job::IndexFolder => Cmd::IndexFolder,
+            Job::ClipboardViewer => Cmd::Dialog(Dialog::Utility(crate::tools::Tool::ClipboardViewer)),
+            Job::MonitorTest => Cmd::Dialog(Dialog::Utility(crate::tools::Tool::MonitorTest)),
+            Job::NetworkMonitor => Cmd::Dialog(Dialog::Utility(crate::tools::Tool::NetworkMonitor)),
+            Job::InspectWindow => Cmd::Dialog(Dialog::Utility(crate::tools::Tool::InspectWindow)),
+            Job::BorderlessWindow => Cmd::Dialog(Dialog::Utility(crate::tools::Tool::BorderlessWindow)),
+            Job::ClassicRuler => Cmd::Dialog(Dialog::Utility(crate::tools::Tool::ClassicRuler)),
+            Job::Metadata => Cmd::Dialog(Dialog::Utility(crate::tools::Tool::Metadata)),
+            Job::QRCodeDecodeFromScreen => Cmd::QrScanScreen,
+            Job::AnalyzeImage => Cmd::AnalyzeImage,
+            Job::StripMetadata => Cmd::StripMetadata,
+            Job::ActiveWindowBorderless => Cmd::ActiveWindowBorderless,
             Job::ImageCombiner => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageCombiner)),
             Job::ImageSplitter => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageSplitter)),
             Job::ImageResizer => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageResizer)),
@@ -203,6 +216,8 @@ impl Job {
             Job::UploadURL => Cmd::Upload(UpCmd::Url),
             Job::DragDropUpload => Cmd::Upload(UpCmd::DragDrop),
             Job::ShortenURL => Cmd::Upload(UpCmd::Shorten),
+            Job::ImageViewer => Cmd::Common(crate::boxes::Common::ImageViewer),
+            Job::ColorPicker => Cmd::Common(crate::boxes::Common::ColorPicker),
             _ => return None,
         })
     }
@@ -575,7 +590,7 @@ mod tests {
         assert_eq!(Job::ScreenRecorder.run(true), Some(Run::Action(Action::Record)));
         assert_eq!(Job::OCR.run(false), Some(Run::Capture(CaptureKind::Ocr)));
         assert_eq!(Job::OpenHistory.run(false), Some(Run::Cmd(Cmd::Dialog(Dialog::History))));
-        assert_eq!(Job::HashCheck.run(false), None);
+        assert_eq!(Job::MouseHighlighter.run(false), None);
         assert!(!Job::None.supported());
     }
 }

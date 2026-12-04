@@ -307,6 +307,8 @@ pub struct Tasks {
     pub upload: Option<String>,
     pub open_editor: bool,
     pub pin: bool,
+    /// "Print image" (SendImageToPrinter).
+    pub print: bool,
     /// Read the text in the capture and put it on the clipboard.
     pub copy_text: bool,
     pub show_card: bool,
@@ -341,6 +343,7 @@ impl Tasks {
             upload: upload_to.filter(|_| v.upload).map(str::to_string),
             open_editor: v.open_editor,
             pin: v.pin,
+            print: v.print,
             copy_text: v.copy_text,
             show_card: v.show_card,
             copy_file: v.copy_file,
@@ -359,7 +362,7 @@ impl Tasks {
 
 impl Default for Tasks {
     fn default() -> Self {
-        Self { copy_image: true, save: true, upload: None, open_editor: false, pin: false, copy_text: false, show_card: true, copy_file: false, copy_path: false, show_in_folder: false, beautify: false, copy_link: true, open_link: false, copy_folder: false, delete_file: false, actions: Vec::new(), save_as: false }
+        Self { copy_image: true, save: true, upload: None, open_editor: false, pin: false, print: false, copy_text: false, show_card: true, copy_file: false, copy_path: false, show_in_folder: false, beautify: false, copy_link: true, open_link: false, copy_folder: false, delete_file: false, actions: Vec::new(), save_as: false }
     }
 }
 

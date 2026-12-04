@@ -38,6 +38,7 @@ pub fn title(d: Dialog) -> &'static str {
         // Set from the window's content when it opens (UploadWins::title).
         Dialog::Upload(_) => "LawyerX",
         Dialog::Tool(t) => t.title(),
+        Dialog::Utility(t) => t.title(),
         d @ (Dialog::VideoConverter | Dialog::VideoThumbnailer | Dialog::FFmpegOptions | Dialog::GifMaker | Dialog::GifTrimmer | Dialog::VideoPlayer | Dialog::VideoTrimmer) => crate::videotools::title(d),
         Dialog::QuickTaskEditor => "LawyerX - Quick task menu editor",
         Dialog::StartScreen => crate::startscreen::TITLE,
@@ -46,6 +47,9 @@ pub fn title(d: Dialog) -> &'static str {
         Dialog::BackgroundRemover => "LawyerX - Background Remover",
         Dialog::ScrollingCapture => "LawyerX - Scrolling capture",
         Dialog::Effects(x) => crate::fxwin::Fx::title(x),
+        Dialog::Stats => "LawyerX - Stats",
+        Dialog::DisplayDiagnostics => "LawyerX - Display diagnostics",
+        Dialog::IconPackPrompt => "Choose your icons",
     }
 }
 
@@ -53,6 +57,7 @@ pub fn title(d: Dialog) -> &'static str {
 pub fn min_size(d: Dialog) -> (f32, f32) {
     match d {
         Dialog::Tool(t) => t.min_size(),
+        Dialog::Utility(t) => t.min_size(),
         d if crate::videotools::min_size(d).is_some() => crate::videotools::min_size(d).unwrap_or_default(),
         Dialog::About => (650.0, 500.0),
         Dialog::DebugLog => (600.0, 420.0),
@@ -69,6 +74,10 @@ pub fn min_size(d: Dialog) -> (f32, f32) {
         // Not resizable in ShareX.
         Dialog::PinToScreen => size(d),
         Dialog::Effects(x) => x.min_size(),
+        Dialog::Stats => crate::statswin::MIN,
+        Dialog::DisplayDiagnostics => crate::displaydiag::MIN,
+        // Not resizable in ShareX.
+        Dialog::IconPackPrompt => (crate::iconpack::WIDTH, crate::iconpack::HEIGHT),
         _ => {
             let (w, h) = size(d);
             (w * 0.75, h * 0.75)
@@ -92,6 +101,7 @@ pub fn size(d: Dialog) -> (f32, f32) {
         Dialog::ImportShareX => (640.0, 600.0),
         Dialog::Upload(w) => crate::uploadwins::attrs(w).size,
         Dialog::Tool(t) => t.size(),
+        Dialog::Utility(t) => t.size(),
         d @ (Dialog::VideoConverter | Dialog::VideoThumbnailer | Dialog::FFmpegOptions | Dialog::GifMaker | Dialog::GifTrimmer | Dialog::VideoPlayer | Dialog::VideoTrimmer) => crate::videotools::size(d),
         Dialog::QuickTaskEditor => (760.0, 640.0),
         Dialog::StartScreen => (crate::startscreen::WIDTH, crate::startscreen::height()),
@@ -100,6 +110,9 @@ pub fn size(d: Dialog) -> (f32, f32) {
         Dialog::BackgroundRemover => crate::bgremove::SIZE,
         Dialog::ScrollingCapture => crate::scrollwin::SIZE,
         Dialog::Effects(x) => x.size(),
+        Dialog::Stats => crate::statswin::SIZE,
+        Dialog::DisplayDiagnostics => crate::displaydiag::SIZE,
+        Dialog::IconPackPrompt => (crate::iconpack::WIDTH, crate::iconpack::HEIGHT),
     }
 }
 
@@ -150,6 +163,11 @@ pub struct Dialogs {
     pub scrollwin: crate::scrollwin::ScrollWin,
     pub scroll_opts: crate::scrollwin::ScrollOpts,
     atb_editor: crate::actionsbar::EditorWin,
+    /// ShareX's Stats window (its picture is taken by the app for Share).
+    pub statswin: crate::statswin::StatsWin,
+    /// ShareX's Display diagnostics window (the app fills in its report).
+    pub displaydiag: crate::displaydiag::DisplayDiagWin,
+    iconpack: crate::iconpack::IconPackPrompt,
     /// The auto capture run as the window shows it, its count, and the virtual screen.
     pub auto_running: Option<crate::autocapture::Running>,
     pub auto_total: u64,
@@ -165,11 +183,14 @@ pub struct Dialogs {
     start_screen: crate::startscreen::StartScreen,
     /// ShareX's image effects windows.
     pub fx: crate::fxwin::Fx,
+    /// ShareX's utility tool windows (tools.rs).
+    pub utility: crate::tools::Tools,
 }
 
 /// Search serials for History are offset so replies can be routed.
 pub const HISTORY_SERIAL: u64 = 1 << 41;
 pub const IMAGE_HISTORY_SERIAL: u64 = 1 << 42;
+pub const STATS_SERIAL: u64 = 1 << 43;
 
 /// A ShareX button (ControlStyles.axaml): control fill, hover fill, 1 px border, 4 px corners;
 /// an icon and label laid out as its compact toolbar buttons (9 px padding, 7 px gap).
@@ -243,11 +264,15 @@ impl Dialogs {
             scrollwin: Default::default(),
             scroll_opts: Default::default(),
             atb_editor: Default::default(),
+            statswin: Default::default(),
+            displaydiag: Default::default(),
+            iconpack: Default::default(),
             auto_running: None,
             auto_total: 0,
             desktop: lx_core::Rect::default(),
             tools: Default::default(),
             video: Default::default(),
+            utility: Default::default(),
             image_history_title: String::new(),
             up: Default::default(),
             quick_editor: Default::default(),
@@ -263,6 +288,14 @@ impl Dialogs {
 
     /// Routes a search reply; returns false if it was not for a dialog.
     pub fn set_results(&mut self, serial: u64, entries: Vec<Entry>, total: u64) -> bool {
+        if serial >= STATS_SERIAL {
+            // SW.cs:126-160: the whole history, counted in local time.
+            use chrono::TimeZone;
+            // HistoryStats.cs:132 skips undated items (an imported "0001-01-01").
+            let items: Vec<_> = entries.iter().filter(|e| e.created_ms > 0).filter_map(|e| chrono::Local.timestamp_millis_opt(e.created_ms).single().map(|t| (t.naive_local(), e, None))).collect();
+            self.statswin.set(crate::stats::Stats::calculate(&items, chrono::Local::now().naive_local(), crate::stats::first_day_of_week()));
+            return true;
+        }
         if (HISTORY_SERIAL..IMAGE_HISTORY_SERIAL).contains(&serial) {
             self.historywin.set_items(entries);
             return true;
@@ -297,6 +330,7 @@ impl Dialogs {
             Dialog::Tool(t) => self.tools.closed(t),
             // The clicker is never saved: a new game with every window.
             Dialog::About => self.aboutwin = Default::default(),
+            Dialog::Utility(t) => self.utility.closed(t),
             Dialog::AutoCapture => self.autocapture = Default::default(),
             Dialog::QuickTaskEditor => self.quick_editor = Default::default(),
             Dialog::StartScreen => self.start_screen = Default::default(),
@@ -310,6 +344,8 @@ impl Dialogs {
                 }
             }
             Dialog::ActionsToolbarEditor => self.atb_editor = Default::default(),
+            Dialog::Stats => self.statswin = Default::default(),
+            Dialog::DisplayDiagnostics => self.displaydiag = Default::default(),
             Dialog::History => {
                 // A new window each time, as ShareX.
                 self.historywin = crate::historywin::HistoryWin::new();
@@ -352,6 +388,7 @@ impl Dialogs {
                         A::OpenScreenshotsFolder => Request::OpenFolder,
                         A::ImportShareX => Request::Cmd(crate::commands::Cmd::Dialog(Dialog::ImportShareX)),
                         A::EditQuickTaskMenu => Request::Cmd(crate::commands::Cmd::Dialog(Dialog::QuickTaskEditor)),
+                        A::ImagePrintSettings => Request::Cmd(crate::commands::Cmd::Common(crate::boxes::Common::PrintSettings)),
                     });
                 }
             }
@@ -423,6 +460,7 @@ impl Dialogs {
                 }
             }
             Dialog::ImportShareX => self.import_sharex(ui, full, s, &p),
+            Dialog::Utility(t) => self.utility.show(t, ui, s, dark, &mut self.requests),
             Dialog::Upload(w) => {
                 self.up.show(w, ui, s, dark);
                 self.requests.extend(self.up.requests.drain(..).map(Request::Upload));
@@ -514,6 +552,50 @@ impl Dialogs {
                     });
                 }
             }
+            Dialog::Stats => {
+                self.statswin.ui(ui, dark);
+                for r in std::mem::take(&mut self.statswin.requests) {
+                    use crate::statswin::StatsRequest as S;
+                    self.requests.push(match r {
+                        S::Load => Request::Search { query: Query { limit: 0, ..Default::default() }, serial: STATS_SERIAL },
+                        S::Share => Request::Cmd(crate::commands::Cmd::Common(crate::boxes::Common::ShareStats)),
+                        S::Close => Request::CloseDialog(Dialog::Stats),
+                    });
+                }
+            }
+            Dialog::IconPackPrompt => {
+                // IPP.cs:131-136: asked once (ShareX notes it when the window closes).
+                if s.app_doc().bool("ShowIconPackPrompt") {
+                    s.app_mut().set("ShowIconPackPrompt", false);
+                    self.requests.push(Request::SaveSettings);
+                }
+                let legacy = s.app_doc().str("ThemeOptions.IconPack") == "Legacy";
+                self.iconpack.ui(ui, legacy, dark);
+                for r in std::mem::take(&mut self.iconpack.requests) {
+                    match r {
+                        // Applied at once, so the windows behind change too (IPP.cs:111-115).
+                        crate::iconpack::PackRequest::Choose(l) => {
+                            s.app_mut().set("ThemeOptions.IconPack", if l { "Legacy" } else { "Modern" });
+                            self.requests.push(Request::SaveSettings);
+                            self.requests.push(Request::ThemeChanged);
+                        }
+                        crate::iconpack::PackRequest::Close => self.requests.push(Request::CloseDialog(Dialog::IconPackPrompt)),
+                    }
+                }
+            }
+            Dialog::DisplayDiagnostics => {
+                self.displaydiag.ui(ui, dark);
+                for r in std::mem::take(&mut self.displaydiag.requests) {
+                    use crate::displaydiag::DiagRequest as D;
+                    use crate::boxes::Common;
+                    self.requests.push(match r {
+                        D::Refresh => Request::Cmd(crate::commands::Cmd::Common(Common::DiagnosticsRefresh)),
+                        D::Copy(t) => Request::CopyText(t),
+                        D::Save(_) => Request::Cmd(crate::commands::Cmd::Common(Common::DiagnosticsSave)),
+                        D::Close => Request::CloseDialog(Dialog::DisplayDiagnostics),
+                    });
+                }
+            }
         }
     }
 
@@ -564,13 +646,12 @@ impl Dialogs {
                     };
                     match failed {
                         None => self.requests.push(Request::SetPath(id, new.to_string_lossy().into_owned())),
-                        Some(why) => {
-                            let win = if images { &mut self.imagehistorywin } else { &mut self.historywin };
-                            win.show_message("Rename file", &why);
-                        }
+                        // FileHelpers.cs:676: a message box.
+                        Some(why) => self.requests.push(Request::Show(crate::boxes::Ask::message(format!("Rename file error:\r\n{why}"), "LawyerX - Error", crate::msgbox::Icon::Error))),
                     }
                 }
                 H::SaveSettings => self.requests.push(Request::SaveSettings),
+                H::ShowImages(files, at) => self.requests.push(Request::Show(crate::boxes::Ask::ViewImages(files.into_iter().map(std::path::PathBuf::from).collect(), at))),
             }
         }
     }

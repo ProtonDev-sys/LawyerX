@@ -63,8 +63,6 @@ pub enum UserEvent {
     TrayMiddleClick,
     /// The pointer moved onto the tray icon; the menu is refreshed before it can open.
     TrayHover,
-    /// Text read from a selected area (QR codes), or why there was none.
-    TextResult(Box<Capture>, Result<String, String>),
     /// A recording was finalised (or failed).
     Recorded(Box<Capture>, Result<recording::Recorded, String>),
     /// A worker thread waits for an answer (crate::prompt).
@@ -212,6 +210,8 @@ enum WinKind {
     Dialog(Dialog),
     /// ShareX's Measure window on the monitor with this index in `App::ruler`.
     Ruler(usize),
+    /// A common dialog (message box, input box, ...); the number keys into `App::boxes`.
+    Box(u64),
 }
 
 struct Win {
@@ -281,6 +281,8 @@ pub struct App {
     pending_jobs: Vec<crate::jobs::Job>,
     /// Captures waiting in their After capture window.
     afters: HashMap<u64, PendingAfter>,
+    /// Open common dialogs (crate::boxes).
+    boxes: crate::boxes::Boxes,
     after_seq: u64,
     /// After capture windows to open on the next turn.
     pending_after: Vec<u64>,
@@ -376,6 +378,8 @@ pub struct App {
     scroll_row: Option<String>,
     /// Where the last scrolling capture came from (area, program, window title).
     scroll_source: Option<(Rect, String, String)>,
+    /// Covering windows to place again after a DPI change (id, whole desktop).
+    recover: Vec<(WindowId, bool)>,
     /// Area of the last region screenshot, for "capture last region again".
     last_region: Option<Rect>,
     /// A transparent capture's area, captured live once the overlay is gone (for this row).
@@ -435,6 +439,8 @@ mod recording;
 mod apptools;
 #[path = "fxapp.rs"]
 mod fxapp;
+#[path = "boxwins.rs"]
+mod boxwins;
 
 /// The tallest scrolling capture: the largest texture side Direct3D 11 guarantees.
 const MAX_STITCHED: u32 = 16_384;
@@ -587,6 +593,7 @@ impl App {
             atb_drop: false,
             pending_jobs: Vec::new(),
             afters: HashMap::new(),
+            boxes: Default::default(),
             after_seq: 0,
             pending_after: Vec::new(),
             after_override: None,
@@ -643,6 +650,7 @@ impl App {
             scroll_close_after: false,
             scroll_row: None,
             scroll_source: None,
+            recover: Vec::new(),
             pending_text_notice: None,
             last_region: None,
             last_regions: Vec::new(),
@@ -718,6 +726,8 @@ impl App {
             self.pending_cmds.push(Cmd::ToggleActionsToolbar);
         }
         let _ = self.proxy.send_event(UserEvent::Wake);
+        // The icon pack before the first window is drawn.
+        self.sync_icon_pack();
         if !self.settings.welcomed {
             // First run: ShareX's start screen, then the main window with its list of hotkeys.
             self.first_run(el);
@@ -730,7 +740,10 @@ impl App {
             ms(t_other - t_fonts),
             ms(t_waited - t_other),
             ms(t.elapsed() - t_waited),
-        );    }
+        );
+        self.sync_icon_pack();
+        self.show_last_crash();
+    }
 
     /// Every hotkey: one per row of the hotkey list.
     fn all_actions(&self) -> Vec<Action> {
@@ -1857,6 +1870,14 @@ impl App {
     }
     fn finish_overlay(&mut self, outcome: Outcome) {
         let Some(mut ov) = self.overlay.take() else { return };
+        // A colour for the colour picker window goes there, not to the clipboard.
+        let outcome = match outcome {
+            o if ov.session.purpose == Purpose::ColorPicker && matches!(self.boxes.picking, Some((_, None))) => {
+                self.screen_color_picked(if let Outcome::Color(t) = &o { Some(t.clone()) } else { None });
+                if matches!(o, Outcome::Color(_)) { Outcome::Color(String::new()) } else { o }
+            }
+            o => o,
+        };
         if ov.session.opts.active_monitor {
             wins::clip_cursor(None);
         }
@@ -1952,6 +1973,9 @@ impl App {
             }
         }
         let completed = std::mem::take(&mut ov.session.completed);
+        if capture.is_none() {
+            self.no_tool_region(ov.session.purpose);
+        }
         if capture.is_none() && ov.session.purpose == Purpose::Scroll && std::mem::take(&mut self.scroll_selecting) {
             // SCW.cs:126-130: the selection was cancelled.
             self.dialogs.scrollwin.status = Some(crate::scrollwin::Status::Cancelled);
@@ -1982,18 +2006,27 @@ impl App {
                     self.pending_pin = Some(c);
                     let _ = self.proxy.send_event(UserEvent::Wake);
                 }
+                // TaskHelpers.OCRImage: the OCR window reads the area; with OCR options > Silent the
+                // text is only copied.
                 Purpose::Ocr => {
-                    // The toast shows what was read when the result comes back.
-                    self.pending_ocr = Some(c.clone());
-                    self.service(Job::Recognize { tag: COPY_TEXT_TAG, bitmap: c.bitmap.clone() });
+                    // Silent is for the hotkey; the window's own Select region always shows.
+                    if self.settings.task_doc().bool("CaptureSettings.OCROptions.Silent") && !self.dialogs.utility.ocr.asked() {
+                        self.pending_ocr = None;
+                        self.service(Job::Recognize { tag: COPY_TEXT_TAG, bitmap: c.bitmap.clone() });
+                    } else {
+                        self.dialogs.utility.set_waker(self.tool_waker());
+                        self.dialogs.utility.ocr.region_result(Some(c.bitmap.clone()));
+                    }
                 }
+                // The Analyze image window that asked for the region gets it.
+                Purpose::AnalyzeImage => {
+                    self.dialogs.utility.set_waker(self.tool_waker());
+                    self.dialogs.utility.ai.region_result(Some(c.bitmap.clone()));
+                }
+                // The QR code window reads the area and shows what it found.
                 Purpose::QrCode => {
-                    let proxy = self.proxy.clone();
-                    let _ = std::thread::Builder::new().name("lx-qr".into()).spawn(move || {
-                        let found = lx_core::qr::decode(&c.bitmap);
-                        let result = if found.is_empty() { Err("No QR code found in the area".to_string()) } else { Ok(found.join("\n")) };
-                        let _ = proxy.send_event(UserEvent::TextResult(Box::new(c), result));
-                    });
+                    self.dialogs.utility.set_waker(self.tool_waker());
+                    self.dialogs.utility.qr.region_result(Some(c.bitmap.clone()));
                 }
                 Purpose::Screenshot => {
                     self.last_region = Some(c.rect);
@@ -2177,6 +2210,11 @@ impl App {
         if tasks.pin {
             self.pin_row = self.row_name(row);
             self.pending_pin = Some(capture.clone());
+        }
+        if tasks.print {
+            // After the frozen screen is gone (as Pin and the editor wait).
+            self.boxes.pending_print = Some(capture.bitmap.clone());
+            let _ = self.proxy.send_event(UserEvent::Wake);
         }
         if tasks.open_editor {
             self.pending_edit = Some(capture.clone());
@@ -2376,7 +2414,7 @@ impl App {
     /// Captures the task settings' pre-configured region (CaptureCustomRegion).
     /// CaptureCustomWindow: the window with the set title (exact, else one whose title holds
     /// it), restored and brought forward, then captured.
-    fn capture_custom_window(&mut self, el: &ActiveEventLoop) {
+    fn capture_custom_window(&mut self, _el: &ActiveEventLoop) {
         let title = self.capture_view().custom_window;
         if title.is_empty() {
             self.active_workflow = None;
@@ -2385,7 +2423,8 @@ impl App {
         match wins::search_window(&title) {
             None => {
                 self.active_workflow = None;
-                self.show_notice(el, "Unable to find a window with specified window title.".into());
+                // CaptureCustomWindow.cs:47: a message box.
+                self.boxes.ask(crate::boxes::Ask::message("Unable to find a window with specified window title.", "LawyerX", crate::msgbox::Icon::Information), crate::boxes::Then::Nothing);
             }
             Some(id) => {
                 let restored = wins::restore_if_minimized(id);
@@ -2412,6 +2451,22 @@ impl App {
         match cmd {
             Cmd::Capture(a @ (Action::Region | Action::Fullscreen | Action::ActiveWindow | Action::LastRegion)) => self.schedule_capture(Cmd::Capture(a), Duration::ZERO),
             Cmd::Capture(a) => self.run_action(el, a),
+            // A tool window's own region: it has stepped aside already.
+            Cmd::ToolRegion(tool) => {
+                let purpose = match tool {
+                    crate::tools::Tool::Ocr => Purpose::Ocr,
+                    crate::tools::Tool::QrCode => Purpose::QrCode,
+                    _ => Purpose::AnalyzeImage,
+                };
+                // Started only when no other overlay is open and one opens now.
+                let started = self.overlay.is_none() && {
+                    self.begin_region(el, purpose);
+                    self.overlay.is_some()
+                };
+                if !started {
+                    self.no_tool_region(purpose);
+                }
+            }
             Cmd::CaptureMonitor(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::RegionTransparent | Cmd::CustomRegion => self.schedule_capture(cmd, Duration::ZERO),
             // Measure opens at once, as ShareX's (no screenshot delay).
             Cmd::Ruler => self.open_ruler(el),
@@ -2428,6 +2483,7 @@ impl App {
             }
             Cmd::CustomWindow => self.capture_custom_window(el),
             Cmd::ToggleActionsToolbar => self.toggle_actions_bar(el),
+            Cmd::Common(c) => self.box_cmd(c),
             Cmd::ShowTrayMenu => {
                 if let Some(t) = &self._tray {
                     t.show_menu();
@@ -2435,19 +2491,23 @@ impl App {
             }
             Cmd::UploadFile => self.upload_file(el),
             Cmd::UploadClipboard => self.upload_clipboard(el),
+            // TaskHelpers.OpenQRCode: the QR code window, with the clipboard's text if it fits.
             Cmd::QrFromClipboard => {
-                let text = os::clipboard::get_text().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
-                let code = text.as_deref().and_then(|t| lx_core::qr::encode(t, 8));
-                match (text, code) {
-                    (Some(text), Some(qr)) => {
-                        let rect = Rect::new(i32::MIN, i32::MIN, qr.width() as i32, qr.height() as i32);
-                        self.open_pin(el, Capture { bitmap: Arc::new(qr), rect, app: String::new(), title: text }, None);
-                    }
-                    (text, _) => {
-                        let why = if text.is_none() { "The clipboard has no text to turn into a QR code" } else { "The text is too long for a QR code" };
-                        self.show_error_toast(el, why.into());
-                    }
+                if let Some(t) = os::clipboard::get_text().filter(|t| lx_core::qr::content_ok(t)) {
+                    self.dialogs.utility.qr.start(crate::qrwin::Start::Text(t));
                 }
+                self.open_dialog(el, Dialog::Utility(crate::tools::Tool::QrCode));
+            }
+            // TaskHelpers.AnalyzeImage: ShareX opens a new window each time; the one window starts
+            // over (unless it is busy or its options are open) and is brought forward.
+            Cmd::AnalyzeImage => {
+                self.dialogs.utility.ai.restart();
+                self.open_dialog(el, Dialog::Utility(crate::tools::Tool::AnalyzeImage));
+            }
+            // OpenQRCodeScanScreen.
+            Cmd::QrScanScreen => {
+                self.dialogs.utility.qr.start(crate::qrwin::Start::Screen);
+                self.open_dialog(el, Dialog::Utility(crate::tools::Tool::QrCode));
             }
             Cmd::OpenImageEditor => self.open_image_file(el, false),
             Cmd::PinFile => self.open_image_file(el, true),
@@ -2497,6 +2557,36 @@ impl App {
                 wins::shell_open(&dir);
             }
             Cmd::DebugLog => self.open_dialog(el, Dialog::DebugLog),
+            Cmd::StripMetadata => {
+                // TaskHelpers.StripMetadata: a file, its metadata removed in place.
+                if let Some(path) = lx_platform::os::tools::pick_file_in(self.owner_hwnd(), "Open file", &[], None) {
+                    if let Err(e) = lx_core::metadata::strip(&path) {
+                        log::warn!("could not strip the metadata of {}: {e}", path.display());
+                        self.show_notice(el, format!("Unable to strip metadata\n{e}"));
+                    }
+                }
+            }
+            Cmd::ActiveWindowBorderless => {
+                if let Some(w) = wins::foreground_window() {
+                    let keep_taskbar = crate::borderless::options(self.settings.task_doc()).exclude_taskbar;
+                    lx_platform::os::inspect::toggle_borderless(w.id as isize, keep_taskbar);
+                }
+            }
+            Cmd::IndexFolder => {
+                // As ShareX's UploadManager.IndexFolder: a folder, its index, uploaded.
+                if self.settings.upload_destination().is_none() {
+                    self.open_dialog(el, Dialog::CustomUploaders);
+                    return;
+                }
+                let Some(dir) = wins::pick_folder(self.owner_hwnd(), "Select folder to index", None) else { return };
+                let opts = crate::dirindex::options(self.settings.task_doc(), self.settings.app_doc().bool("BinaryUnits"));
+                let text = crate::dirindex::index(&dir.to_string_lossy(), &opts);
+                match self.settings.upload_destination().cloned() {
+                    Some(dest) if !text.is_empty() => self.upload_text_as(dest, text, "Directory index", opts.output.ext()),
+                    Some(_) => {}
+                    None => log::warn!("no upload destination is set"),
+                }
+            }
             Cmd::Upload(c) => self.upload_cmd(el, c),
             Cmd::Effects(c) => self.effects_cmd(el, c),
             Cmd::ToggleHotkeys => {
@@ -2526,7 +2616,10 @@ impl App {
                     let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
                     self.open_pin(el, Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: "Clipboard".into() }, None);
                 }
-                None => self.show_notice(el, "The clipboard does not contain an image.".into()),
+                // TaskHelpers.cs:2299.
+                None => {
+                    self.boxes.ask(crate::boxes::Ask::message("Clipboard does not contain an image.", "LawyerX - Pin to screen", crate::msgbox::Icon::Information), crate::boxes::Then::Nothing);
+                }
             },
             Cmd::PinCloseAll => {
                 let pins: Vec<WindowId> = self.wins.iter().filter(|(_, w)| matches!(w.kind, WinKind::Pin(_))).map(|(id, _)| *id).collect();
@@ -2669,9 +2762,20 @@ impl App {
 
     /// Text goes up as a text file, as ShareX's UploadManager.UploadText.
     fn upload_text(&mut self, dest: lx_core::upload::Destination, text: String, title: &str) {
+        self.upload_text_as(dest, text, title, "txt");
+    }
+
+    /// Text goes up as a file with this extension (the Directory indexer's index).
+    fn upload_text_as(&mut self, dest: lx_core::upload::Destination, text: String, title: &str, ext: &str) {
         self.capture_seq += 1;
-        let name = crate::pipeline::name_from_pattern(&self.settings.task().name_pattern, chrono::Local::now(), "", "", "txt");
-        self.service(Job::UploadBytes { seq: self.capture_seq, name, mime: "text/plain; charset=utf-8", bytes: text.into_bytes(), dest });
+        let name = crate::pipeline::name_from_pattern(&self.settings.task().name_pattern, chrono::Local::now(), "", "", ext);
+        let mime = match ext {
+            "html" => "text/html; charset=utf-8",
+            "xml" => "application/xml; charset=utf-8",
+            "json" => "application/json; charset=utf-8",
+            _ => "text/plain; charset=utf-8",
+        };
+        self.service(Job::UploadBytes { seq: self.capture_seq, name, mime, bytes: text.into_bytes(), dest });
         let blank = Capture { bitmap: Arc::new(lx_core::Bitmap::filled(180, 100, [32, 32, 32, 255])), rect: Rect::new(0, 0, 180, 100), app: String::new(), title: title.into() };
         self.pending_upload = true;
         self.pending_toast = Some((blank, false));
@@ -2869,6 +2973,11 @@ impl App {
                         self.dialogs.history_title = title;
                     }
                 }
+                if let Dialog::Utility(t) = d {
+                    if let Some(title) = self.dialogs.utility.title_change(t) {
+                        win.window.set_title(&title);
+                    }
+                }
                 let (title, fullscreen) = self.dialogs.video.window_change(d);
                 if let Some(title) = title {
                     win.window.set_title(&title);
@@ -2991,6 +3100,15 @@ impl App {
                     }
                 })
             }
+            WinKind::Box(bid) => {
+                let painter = &self.painters[win.device];
+                let surface = &mut win.surface;
+                let (boxes, dark, bid) = (&mut self.boxes, self.dark, *bid);
+                win.egui.run_ui(raw, |ui| {
+                    let mut gpu = Gpu { painter, surface: &mut *surface };
+                    boxes.ui(bid, ui, &mut gpu, dark);
+                })
+            }
             WinKind::Editor(eid) => {
                 let painter = &self.painters[win.device];
                 let surface = &mut win.surface;
@@ -3069,6 +3187,11 @@ impl App {
             self.quick_task_frame(id);
         }
         if let WinKind::AfterCapture(aid) = kind {
+            if let Some(b) = self.afters.get_mut(&aid).and_then(|a| if std::mem::take(&mut a.ui.show_image) { a.ui.bitmap.clone() } else { None }) {
+                if let Some(v) = crate::imageviewer::ImageViewer::bitmap(b, None) {
+                    self.boxes.show(crate::boxes::Kind::Viewer(v), crate::boxes::Then::Nothing);
+                }
+            }
             if self.afters.get(&aid).is_some_and(|a| a.ui.result.is_some()) {
                 self.after_capture_done(id, aid);
                 return;
@@ -3100,6 +3223,10 @@ impl App {
                     crate::ruler::RulerAction::Close => self.close_ruler(),
                 }
             }
+        }
+        if let WinKind::Box(bid) = kind {
+            self.box_after_frame(id, bid);
+            return;
         }
         if kind == WinKind::Main {
             let requests = self.main.as_mut().map(|m| std::mem::take(&mut m.requests)).unwrap_or_default();
@@ -3457,19 +3584,9 @@ impl App {
                 _ => {}
             },
             C::DeleteFile => {
-                // TaskHelpers.ConfirmFileDelete, then the Recycle Bin. The question is asked off
-                // the event loop so the app keeps drawing meanwhile.
+                // TaskHelpers.ConfirmFileDelete (a message box), then the Recycle Bin.
                 if let Some(f) = job.file.clone() {
-                    let ask = self.settings.app_doc().bool("ShowFileDeleteConfirmation");
-                    std::thread::spawn(move || {
-                        if !ask || wins::ask_yes_no("LawyerX - Delete file", &format!("Do you really want to delete this file?\n\n{}", f.display())) {
-                            if wins::recycle(&f) {
-                                log::info!("moved to the Recycle Bin: {}", f.display());
-                            } else {
-                                log::warn!("could not move to the Recycle Bin: {}", f.display());
-                            }
-                        }
-                    });
+                    self.delete_file_asking(f);
                 }
             }
         }
@@ -4085,7 +4202,12 @@ impl App {
                     w.window.set_decorations(false);
                     w.window.set_undecorated_shadow(true);
                 }
-                self.show_new(id)
+                self.show_new(id);
+                // IconPackPromptWindow.ShowOnceWithMainWindow.
+                if self.settings.app_doc().bool("ShowIconPackPrompt") {
+                    self.pending_cmds.push(Cmd::Dialog(Dialog::IconPackPrompt));
+                    let _ = self.proxy.send_event(UserEvent::Wake);
+                }
             }
             None => self.main = None,
         }
@@ -4110,6 +4232,10 @@ impl App {
     pub fn open_dialog(&mut self, el: &ActiveEventLoop, d: Dialog) {
         if d == Dialog::TaskSettings {
             return self.open_task_settings(el, None);
+        }
+        // A tool window hidden while it works (the Inspect window's pick) shows again.
+        if let Some(w) = self.dialog_window(d).and_then(|id| self.wins.get(&id)).filter(|w| w.window.is_visible() == Some(false) && matches!(d, Dialog::Utility(_))) {
+            w.window.set_visible(true);
         }
         if let Dialog::Upload(w) = d {
             return self.open_upload_window(el, w);
@@ -4140,8 +4266,23 @@ impl App {
             self.dialogs.pinopts = Some((pid, crate::pinopts::PinOptsWin::new(options)));
         }
         self.dialogs.hotkey_errors = self.hotkey_errors.clone();
+        if let Dialog::Utility(_) = d {
+            self.dialogs.utility.set_waker(self.tool_waker());
+        }
+        if let (Dialog::Utility(t), Some(gfx)) = (d, self.gfx.as_ref()) {
+            self.dialogs.utility.opening(t, &gfx.monitors(), &self.settings);
+        }
         let (w, h) = dialogs::size(d);
         if let Some(id) = self.open_app_window(el, WinKind::Dialog(d), dialogs::title(d), (w, h), dialogs::min_size(d)) {
+            if let (Dialog::Utility(t), Some(w)) = (d, self.wins.get(&id)) {
+                self.dialogs.utility.opened(t, hwnd_of(&w.window).0 as isize);
+            }
+            if let Some(c) = match d {
+                Dialog::Utility(t) => t.cover(),
+                _ => None,
+            } {
+                self.cover(id, c == crate::tools::Cover::Desktop);
+            }
             if d == Dialog::PinToScreen {
                 // CanResize="False", centred on the screen.
                 if let Some(win) = self.wins.get(&id) {
@@ -4157,6 +4298,97 @@ impl App {
                 }
             }
             self.show_new(id);
+        }
+    }
+
+    /// The Inspect window's picker: the window hides and a light layer over every monitor
+    /// takes one click (InspectWindowWindow.StartPicking).
+    fn inspect_pick(&mut self, top_level: bool) {
+        let d = Dialog::Utility(crate::tools::Tool::InspectWindow);
+        let Some(id) = self.dialog_window(d) else { return };
+        let (Some(gfx), Some(fonts)) = (self.gfx.as_ref(), self.fonts.as_ref()) else { return };
+        let mut layers = Vec::new();
+        for m in gfx.monitors() {
+            let dev = gfx.device_index_for_monitor(&m.id);
+            if let Some(panel) = self.painters.get_mut(dev).and_then(|p| crate::inspectwin::picker_panel(p, fonts, self.dark, top_level, m.scale)) {
+                layers.push((m.rect, panel, (16.0 * m.scale).round() as i32));
+            }
+        }
+        if let Some(w) = self.wins.get(&id) {
+            self.dialogs.utility.inspect.set_own(hwnd_of(&w.window).0 as isize);
+            w.window.set_visible(false);
+        }
+        let proxy = self.proxy.clone();
+        let overlay = lx_platform::os::inspect::PickOverlay::start(&layers, Box::new(move || {
+            let _ = proxy.send_event(UserEvent::Wake);
+        }));
+        // No overlay could be made: the window comes back at once.
+        if overlay.is_empty() {
+            if let Some(w) = self.wins.get(&id) {
+                w.window.set_visible(true);
+            }
+            return;
+        }
+        self.dialogs.utility.inspect.start_pick(overlay, top_level);
+    }
+
+    /// A tool's region capture ended without an image (cancelled, unreadable, or it never
+    /// started): the window that stepped aside for it comes back. A hotkey's own scan leaves an
+    /// open window alone (ShareX would have opened another); a hotkey QR scan with no window
+    /// open shows it empty, as ShareX's new window would be.
+    fn no_tool_region(&mut self, purpose: Purpose) {
+        use crate::tools::Tool;
+        let qr = self.dialogs.utility.qr.asked() || self.dialog_window(Dialog::Utility(Tool::QrCode)).is_none();
+        let ocr = self.dialogs.utility.ocr.asked();
+        let ai = self.dialog_window(Dialog::Utility(Tool::AnalyzeImage)).is_some();
+        let waker = self.tool_waker();
+        let tools = &mut self.dialogs.utility;
+        match purpose {
+            Purpose::QrCode if qr => {
+                tools.set_waker(waker);
+                tools.qr.region_result(None);
+            }
+            Purpose::Ocr if ocr => {
+                tools.set_waker(waker);
+                tools.ocr.region_result(None);
+            }
+            Purpose::AnalyzeImage if ai => {
+                tools.set_waker(waker);
+                tools.ai.region_result(None);
+            }
+            _ => {}
+        }
+    }
+
+    /// Wakes the app from a tool's worker (its window may be hidden, so it cannot repaint).
+    fn tool_waker(&self) -> crate::qrwin::Waker {
+        let proxy = self.proxy.clone();
+        Arc::new(move || {
+            let _ = proxy.send_event(UserEvent::Wake);
+        })
+    }
+
+    /// Makes a window borderless, topmost and out of the taskbar over its whole monitor, or over
+    /// every monitor.
+    fn cover(&self, id: WindowId, desktop: bool) {
+        let Some(w) = self.wins.get(&id) else { return };
+        let Some(r) = self.cover_rect(id, desktop) else { return };
+        use winit::platform::windows::WindowExtWindows;
+        w.window.set_decorations(false);
+        w.window.set_skip_taskbar(true);
+        w.window.set_window_level(WindowLevel::AlwaysOnTop);
+        w.window.set_min_inner_size(None::<PhysicalSize<u32>>);
+        w.window.set_outer_position(PhysicalPosition::new(r.x, r.y));
+        let _ = w.window.request_inner_size(PhysicalSize::new(r.w as u32, r.h as u32));
+    }
+
+    /// The pixels a covering window takes: the whole desktop, or its monitor.
+    fn cover_rect(&self, id: WindowId, desktop: bool) -> Option<Rect> {
+        let w = self.wins.get(&id)?;
+        if desktop {
+            self.gfx.as_ref().and_then(|g| g.monitors().into_iter().map(|m| m.rect).reduce(|a, b| a.union(&b)))
+        } else {
+            w.monitor.as_ref().map(|m| m.rect)
         }
     }
 
@@ -4308,6 +4540,10 @@ impl App {
                         let _ = self.proxy.send_event(UserEvent::Wake);
                     }
                 },
+                R::UploadTextFile(text, ext) => match self.settings.upload_destination().cloned() {
+                    Some(dest) => self.upload_text_as(dest, text, "Directory index", &ext),
+                    None => log::warn!("no upload destination is set"),
+                },
                 R::Reveal(path) => wins::reveal_in_folder(std::path::Path::new(&path)),
                 R::OpenPath(path) => wins::shell_open(std::path::Path::new(&path)),
                 R::CopyText(text) => {
@@ -4364,6 +4600,32 @@ impl App {
                 R::CloseDialog(d) => {
                     if let Some(id) = self.dialog_window(d) {
                         self.close_window(id);
+                    }
+                }
+                R::UtilityPick(pick) => {
+                    let owner = self.dialog_window(Dialog::Utility(pick.tool)).and_then(|id| self.wins.get(&id)).map(|w| hwnd_of(&w.window).0 as isize).unwrap_or(0);
+                    if let Some(path) = pick.run(owner) {
+                        self.dialogs.utility.picked(pick.tool, pick.slot, path);
+                        self.redraw_dialogs();
+                    }
+                }
+                R::InspectPick(top_level) => self.inspect_pick(top_level),
+                R::ShowDialog(d, show) => {
+                    if let Some(w) = self.dialog_window(d).and_then(|id| self.wins.get(&id)) {
+                        w.window.set_visible(show);
+                        if show {
+                            w.window.focus_window();
+                            w.window.request_redraw();
+                        }
+                    }
+                }
+                R::FitDialog(d, height) => {
+                    if let Some(w) = self.dialog_window(d).and_then(|id| self.wins.get(&id)) {
+                        let scale = w.window.scale_factor();
+                        let width = w.window.inner_size().width;
+                        let (mw, _) = dialogs::min_size(d);
+                        w.window.set_min_inner_size(Some(PhysicalSize::new((mw as f64 * scale) as u32, (height as f64 * scale) as u32)));
+                        let _ = w.window.request_inner_size(PhysicalSize::new(width, (height as f64 * scale) as u32));
                     }
                 }
                 R::Upload(r) => self.upload_request(r),
@@ -4427,6 +4689,9 @@ impl App {
                     if let Some(id) = self.dialog_window(Dialog::PinOptions(pid)) {
                         self.close_window(id);
                     }
+                }
+                R::Show(ask) => {
+                    self.boxes.ask(ask, crate::boxes::Then::Nothing);
                 }
                 R::SetAutostart(on) => {
                     if !wins::set_autostart(on) {
@@ -4567,6 +4832,7 @@ impl App {
     /// Recomputes dark or light from settings (and the system, when following it) and
     /// restyles every open window.
     fn apply_theme(&mut self, system_dark: Option<bool>) {
+        self.sync_icon_pack();
         let dark = match self.settings.app().theme {
             ThemePref::Dark => true,
             ThemePref::Light => false,
@@ -4761,9 +5027,12 @@ impl App {
             Reply::UploadCancelled { seq } => self.upload_cancelled(seq),
             Reply::Upload(r) => self.upload_reply(el, r),
             Reply::Recognized { tag: COPY_TEXT_TAG, result } => {
+                // OCRHelper.OCR with the OCR options' Single line and Separate paragraphs.
+                let o = crate::ocrwin::options(self.settings.task_doc());
+                let none_found = matches!(&result, Ok(ocr) if ocr.text().trim().is_empty());
                 let shown = match result {
                     Ok(ocr) if !ocr.text().trim().is_empty() => {
-                        let text = ocr.text();
+                        let text = lx_core::ocr::lines_text(&lx_core::ocr::text_lines(&ocr.regions()), o.single_line, o.separate_paragraphs);
                         log::info!("copied {} lines of recognised text", ocr.lines.len());
                         Ok(text)
                     }
@@ -4775,11 +5044,14 @@ impl App {
                 };
                 match self.pending_ocr.take() {
                     Some(c) => self.show_text_toast(el, c, shown),
-                    None => {
-                        if let Ok(text) = &shown {
+                    // AsyncOCRImage: the text is copied, or the clipboard emptied when there is none.
+                    None => match &shown {
+                        Ok(text) => {
                             os::clipboard::set_text(text);
                         }
-                    }
+                        Err(_) if none_found => os::tools::clear_clipboard(),
+                        Err(_) => {}
+                    },
                 }
             }
             Reply::Recognized { tag, result } => {
@@ -5142,6 +5414,12 @@ impl App {
             }
             if let WinKind::Dialog(d) = win.kind {
                 self.dialogs.closed(d);
+                // Tool windows that share state (Analyze image and its options) draw again.
+                if let Dialog::Utility(_) = d {
+                    for w in self.wins.values().filter(|w| matches!(w.kind, WinKind::Dialog(Dialog::Utility(_)))) {
+                        w.window.request_redraw();
+                    }
+                }
                 if matches!(d, Dialog::Effects(_)) {
                     self.effects_closed();
                 }
@@ -5171,6 +5449,9 @@ impl App {
                 if let Some(opts) = self.dialog_window(Dialog::PinOptions(pid)) {
                     self.close_window(opts);
                 }
+            }
+            if let WinKind::Box(bid) = win.kind {
+                self.boxes.closed(bid);
             }
             // Release the swap chain before its window goes away.
             let Win { surface, window, .. } = win;
@@ -5210,7 +5491,6 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::TrayHover => self.refresh_tray(),
             UserEvent::Recorded(capture, result) => self.recorded(el, *capture, result),
-            UserEvent::TextResult(capture, result) => self.show_text_toast(el, *capture, result),
             UserEvent::CommandPath(code, path) => self.file_command(el, code, path),
             UserEvent::Service(reply) => self.service_reply(el, reply),
             UserEvent::Ask(p) => self.on_ask(el, *p),
@@ -5248,6 +5528,18 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Wake => {
                 os::clipboard::settle();
+                // Only the place: the size was kept, and a move that changes nothing ends here.
+                for (id, desktop) in std::mem::take(&mut self.recover) {
+                    if let (Some(r), Some(w)) = (self.cover_rect(id, desktop), self.wins.get(&id)) {
+                        w.window.set_outer_position(PhysicalPosition::new(r.x, r.y));
+                    }
+                }
+                // A tool window's work that ended while it was hidden (the Inspect window's pick).
+                let ctx = self.dialog_window(Dialog::Utility(crate::tools::Tool::InspectWindow)).and_then(|id| self.wins.get(&id)).map(|w| w.egui.clone());
+                let requests = self.dialogs.utility.background(ctx.as_ref());
+                if !requests.is_empty() {
+                    self.handle_requests(requests, false);
+                }
                 // LAWYERX_TEST_NOWARM measures what the warm overlay windows cost at rest.
                 if std::mem::take(&mut self.pending_warm) && std::env::var_os("LAWYERX_TEST_NOWARM").is_none() {
                     self.warm_overlays(el);
@@ -5369,6 +5661,16 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
             WindowEvent::CloseRequested if matches!(win.kind, WinKind::RecBar | WinKind::RecFrame) => return,
+            // A Yes/No message box has no close answer: it stays (MessageBox.axaml.cs:404-419).
+            WindowEvent::CloseRequested if matches!(win.kind, WinKind::Box(_)) => {
+                if let WinKind::Box(bid) = win.kind {
+                    if self.boxes.close_requested(bid) {
+                        self.close_window(id);
+                        self.box_outputs();
+                    }
+                }
+                return;
+            }
             WindowEvent::CloseRequested if win.kind == WinKind::RecSetup => {
                 self.pending_setup_action = Some(crate::recsetup::SetupAction::Cancel);
                 let _ = self.proxy.send_event(UserEvent::Wake);
@@ -5402,6 +5704,17 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
                 return;
+            }
+            // The image viewer closes when it loses the focus (ImageViewerWindow.axaml.cs:190).
+            WindowEvent::Focused(false) if matches!(win.kind, WinKind::Box(_)) => {
+                if let WinKind::Box(bid) = win.kind {
+                    self.boxes.focus_lost(bid);
+                    if self.boxes.finished(bid) {
+                        self.close_window(id);
+                        self.box_outputs();
+                        return;
+                    }
+                }
             }
             WindowEvent::Focused(false) if win.kind == WinKind::RecSetup => {
                 // Losing focus closes the open settings panel.
@@ -5484,7 +5797,23 @@ impl ApplicationHandler<UserEvent> for App {
                     self.focus_check = Some(Instant::now() + Duration::from_millis(90));
                 }
             }
-            WindowEvent::ScaleFactorChanged { .. } => {
+            WindowEvent::ScaleFactorChanged { inner_size_writer, .. } => {
+                // A window covering the desktop or a monitor keeps its pixel size when part of it
+                // moves to a monitor of another DPI (winit would scale it by new/old; ShareX
+                // re-applies the pixel size), and its place is set again once Windows has moved it.
+                let cover = match &win.kind {
+                    WinKind::Dialog(Dialog::Utility(t)) => t.cover(),
+                    _ => None,
+                };
+                if let Some(desktop) = cover.map(|c| c == crate::tools::Cover::Desktop) {
+                    // As cover_rect (the window is borrowed here).
+                    let rect = if desktop { self.gfx.as_ref().and_then(|g| g.monitors().into_iter().map(|m| m.rect).reduce(|a, b| a.union(&b))) } else { win.monitor.as_ref().map(|m| m.rect) };
+                    if let Some(r) = rect {
+                        let _ = inner_size_writer.clone().request_inner_size(PhysicalSize::new(r.w as u32, r.h as u32));
+                        self.recover.push((id, desktop));
+                        let _ = self.proxy.send_event(UserEvent::Wake);
+                    }
+                }
                 if let Some(gfx) = self.gfx.as_mut() {
                     gfx.invalidate_outputs();
                 }
@@ -5532,6 +5861,7 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.sync_hotkey_recording();
+        self.open_boxes(el);
         // Any image promised to the clipboard (captures, the editor, history) becomes real
         // data once the event that copied it has been handled.
         os::clipboard::settle();
