@@ -288,6 +288,15 @@ pub const HONOURED: &[&str] = &[
     "UploadSettings.NameFormatPatternActiveWindow",
     "ImageSettings.FileExistAction",
     "AdvancedSettings.AutoCloseAfterUploadForm",
+    "ToolsSettings.ImageEditorOptions.RememberWindowState",
+    "ToolsSettings.ImageEditorOptions.AutoSizeWindow",
+    "ToolsSettings.ImageEditorOptions.ShowExitConfirmation",
+    "ToolsSettings.ImageEditorOptions.ZoomToFitOnOpen",
+    "ToolsSettings.ImageEditorOptions.RightClickDeletesShape",
+    "ToolsSettings.ImageEditorOptions.AutoCloseEditorOnTask",
+    "ToolsSettings.ImageEditorOptions.AutoCopyImageToClipboard",
+    "ToolsSettings.ImageEditorOptions.ShowNotifications",
+    "ToolsSettings.ImageEditorOptions.ShowInsertImageDialog",
 ];
 
 pub fn honoured(path: &str) -> bool {

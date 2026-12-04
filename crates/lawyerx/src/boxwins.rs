@@ -361,6 +361,27 @@ impl App {
             self.redraw_dialogs();
             return;
         }
+        if let (Then::EditorExit(eid), Answer::Button(a, _)) = (&then, &answer) {
+            let eid = *eid;
+            match a {
+                crate::msgbox::Answer::Yes => {
+                    if let Some(e) = self.editors.get_mut(&eid) {
+                        e.mark_saved();
+                        e.requests.extend([crate::editor::Request::Save, crate::editor::Request::CloseAfterTask]);
+                    }
+                }
+                crate::msgbox::Answer::No => {
+                    if let Some(e) = self.editors.get_mut(&eid) {
+                        e.requests.push(crate::editor::Request::CloseAfterTask);
+                    }
+                }
+                _ => return,
+            }
+            if let Some(id) = self.wins.iter().find(|(_, w)| w.kind == WinKind::Editor(eid)).map(|(id, _)| *id) {
+                self.editor_requests(id, eid);
+            }
+            return;
+        }
         if let (Then::ResetSettings, Answer::Button(crate::msgbox::Answer::Yes, _)) = (&then, &answer) {
             self.reset_settings();
             return;

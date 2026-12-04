@@ -271,7 +271,10 @@ pub enum Request {
     /// The Background panel's "Browse background image..."; the host answers with
     /// `set_background_image`.
     PickBackground,
+    /// Close, asking first when there are unsaved changes and ShowExitConfirmation is on.
     Close,
+    /// Close after a task action (AutoCloseEditorOnTask): never asks.
+    CloseAfterTask,
 }
 
 /// Where Insert image puts the incoming image (InsertImageDialogView).
@@ -401,6 +404,13 @@ pub struct Editor {
     styles: options::ToolStyles,
     /// The hotkey row (by name) whose ImageEditorOptions these are (None: the defaults).
     pub options_row: Option<String>,
+    /// The edit state when the image was opened or last saved (IsDirty is false there), and
+    /// the one last copied by AutoCopyImageToClipboard.
+    clean: (u64, usize),
+    copied: Option<(u64, usize)>,
+    /// The window's last normal (not maximised) size in points and place, kept by the host
+    /// for RememberWindowState.
+    pub normal_bounds: Option<(f64, f64, i32, i32)>,
 }
 
 /// Maps image pixels to interface points.
@@ -1001,6 +1011,9 @@ impl Editor {
             findings: Vec::new(),
             text_to_copy: None,
             notice: None,
+            clean: (0, 0),
+            copied: None,
+            normal_bounds: None,
             before_transform: Vec::new(),
             after_transform: Vec::new(),
             retired: Vec::new(),
@@ -1719,6 +1732,45 @@ Size: {w}x{h}"), "image-editor.cut-out");
         self.styles = options::ToolStyles::load(v);
         self.tool = self.styles.last_tool;
         self.style = self.styles.style_for(self.tool);
+        // ZoomToFitOnOpen: else the image opens at 100%.
+        self.fit = self.styles.general.zoom_to_fit;
+        if !self.fit {
+            self.zoom = 1.0;
+            self.pan = Vec2::ZERO;
+        }
+        self.clean = self.edit_state();
+    }
+
+    /// The image editor's general options.
+    pub(crate) fn general(&self) -> options::General {
+        self.styles.general
+    }
+
+    fn edit_state(&self) -> (u64, usize) {
+        (self.doc.revision(), self.before_transform.len())
+    }
+
+    /// IsDirty: changed since it was opened or saved.
+    pub fn is_dirty(&self) -> bool {
+        self.edit_state() != self.clean
+    }
+
+    /// After Save: no unsaved changes.
+    pub fn mark_saved(&mut self) {
+        self.clean = self.edit_state();
+    }
+
+    /// AutoCopyImageToClipboard: the image goes to the clipboard when it opens and after each
+    /// change (no toast; ShareX's QueueAutoCopyImageToClipboard).
+    fn auto_copy(&mut self) {
+        if !self.styles.general.auto_copy || self.drag.is_some() {
+            return;
+        }
+        let now = self.edit_state();
+        if self.copied != Some(now) {
+            self.copied = Some(now);
+            self.requests.push(Request::Copy { close: false });
+        }
     }
 
     /// A tool's options changed since they were last taken.
@@ -1741,6 +1793,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
     pub fn ui(&mut self, ui: &mut egui::Ui, gpu: &mut Gpu) {
         let p = Palette::of(self.dark);
         self.sync_textures(gpu);
+        self.auto_copy();
         let full = ui.max_rect();
         self.chrome.now = ui.input(|i| i.time);
         ui.painter().rect_filled(full, 0.0, crate::sx::Sx::of(self.dark).bg_main);
@@ -1801,7 +1854,23 @@ Size: {w}x{h}"), "image-editor.cut-out");
         // (The Canvas size tool takes its own right click.)
         if resp.secondary_clicked() && self.sizing.is_none() {
             if let Some(at) = resp.interact_pointer_pos() {
-                if let Some(drag) = self.drag.take() {
+                // RightClickDeletesShape: a shape of the current tool under the pointer is
+                // deleted (as Delete, so it can be undone); elsewhere the menu opens.
+                let under = (self.drag.is_none() && self.styles.general.right_click_deletes)
+                    .then(|| self.view.map(|(xf, _)| xf.inv(at)))
+                    .flatten()
+                    .and_then(|p| {
+                        let (tool, painter) = (self.tool, ui.painter().clone());
+                        let measure = |item: &Item| text_size(&painter, item);
+                        self.doc.hit_where(p, 10.0, &measure, |i| tool != Tool::Select && chrome::tool_of(&i.shape) == tool)
+                    });
+                if let Some(id) = under {
+                    self.doc.checkpoint();
+                    self.doc.remove(id);
+                    if self.selected == Some(id) {
+                        self.selected = None;
+                    }
+                } else if let Some(drag) = self.drag.take() {
                     // A right press while drawing cancels the shape (and its undo step).
                     match drag {
                         Drag::Create { id, .. } => {
@@ -2689,6 +2758,14 @@ mod tests {
             self.frame(vec![]);
         }
 
+        fn right_click(&mut self, at: Pos2) {
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
+            self.frame(vec![egui::Event::PointerMoved(at)]);
+            self.frame(vec![button(true)]);
+            self.frame(vec![button(false)]);
+            self.frame(vec![]);
+        }
+
         fn export(&mut self) -> Bitmap {
             self.editor.export(&mut self.painter, &self.fonts).expect("export")
         }
@@ -2721,6 +2798,34 @@ mod tests {
                 }
             }
         };
+    }
+
+    #[test]
+    fn the_general_options_change_how_the_editor_behaves() {
+        let Some(mut rig) = Rig::new(Bitmap::filled(400, 300, [255, 255, 255, 255])) else { return };
+        rig.editor.load_options(&serde_json::json!({ "RightClickDeletesShape": true, "AutoCloseEditorOnTask": true, "AutoCopyImageToClipboard": true, "ShowNotifications": false, "LastUsedAnnotationTool": "Rectangle" }));
+        rig.frame(vec![]);
+        // Auto copy: once on open, again only after a change.
+        assert_eq!(rig.editor.requests.iter().filter(|r| **r == Request::Copy { close: false }).count(), 1);
+        rig.editor.requests.clear();
+        assert!(!rig.editor.is_dirty());
+        rig.drag(screen(50.0, 50.0), screen(150.0, 120.0));
+        assert_eq!(rig.editor.doc.items().len(), 1);
+        assert!(rig.editor.is_dirty());
+        rig.frame(vec![]);
+        assert!(rig.editor.requests.contains(&Request::Copy { close: false }), "copied again after the change");
+        // Right click on the rectangle's edge deletes it, and it can be undone.
+        rig.right_click(screen(50.0, 80.0));
+        assert!(rig.editor.doc.items().is_empty(), "deleted by right click");
+        assert!(rig.editor.doc.undo() && rig.editor.doc.items().len() == 1);
+        // A task action closes the editor without asking, and shows no toast.
+        rig.editor.requests.clear();
+        rig.editor.output(Request::Pin);
+        assert_eq!(rig.editor.requests, vec![Request::Pin, Request::CloseAfterTask]);
+        assert!(rig.editor.chrome.toast.is_none());
+        // Save clears the unsaved changes.
+        rig.editor.output(Request::Save);
+        assert!(!rig.editor.is_dirty());
     }
 
     #[test]

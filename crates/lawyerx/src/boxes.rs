@@ -84,6 +84,8 @@ pub enum Then {
     SetColor(ColorTarget, String),
     /// Application settings > Reset settings...: Yes resets them.
     ResetSettings,
+    /// The image editor's exit confirmation (its number): Yes saves and closes, No closes.
+    EditorExit(u64),
 }
 
 /// Which settings a picked colour goes to.

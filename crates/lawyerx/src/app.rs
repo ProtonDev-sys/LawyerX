@@ -5569,8 +5569,32 @@ impl App {
             editor.load_options(&v);
         }
         editor.options_row = self.options_owner(row).map(|i| self.settings.workflows[i].name.clone());
-        let (w, h) = editor.preferred_window(m.rect.w as u32, m.rect.h as u32, m.scale);
-        let pos = PhysicalPosition::new(m.rect.x + (m.rect.w - w as i32) / 2, m.rect.y + (m.rect.h - h as i32) / 2);
+        // EditorWindow: maximised by default; AutoSizeWindow fits the image (maximised when it
+        // cannot); RememberWindowState brings back the last size, place and maximised state.
+        let opts = self.editor_options(row).unwrap_or_default();
+        let ob = |k: &str, d: bool| opts.get(k).and_then(serde_json::Value::as_bool).unwrap_or(d);
+        let on = |k: &str| opts.get(k).and_then(serde_json::Value::as_f64);
+        let (mut w, mut h) = ((1280.0 * m.scale) as u32, (720.0 * m.scale) as u32);
+        let mut place: Option<(i32, i32)> = None;
+        let mut maximized = true;
+        if ob("AutoSizeWindow", false) {
+            let (fw, fh) = editor.preferred_window(u32::MAX, u32::MAX, m.scale);
+            maximized = fw > m.rect.w as u32 || fh > m.rect.h as u32;
+            (w, h) = (fw.min(m.rect.w as u32), fh.min(m.rect.h as u32));
+        } else if ob("RememberWindowState", true) {
+            if let (Some(sw), Some(sh)) = (on("WindowWidth").filter(|v| *v > 0.0), on("WindowHeight").filter(|v| *v > 0.0)) {
+                (w, h) = ((sw * m.scale as f64) as u32, (sh * m.scale as f64) as u32);
+            }
+            if let (Some(x), Some(y)) = (on("WindowX"), on("WindowY")) {
+                let r = Rect::new(x as i32, y as i32, w as i32, h as i32);
+                if monitors.iter().any(|m| m.rect.intersect(&r).is_some()) {
+                    place = Some((x as i32, y as i32));
+                }
+            }
+            maximized = ob("IsWindowMaximized", true);
+        }
+        let (w, h) = (w.min(m.rect.w as u32).max(1), h.min(m.rect.h as u32).max(1));
+        let pos = place.map(|(x, y)| PhysicalPosition::new(x, y)).unwrap_or_else(|| PhysicalPosition::new(m.rect.x + (m.rect.w - w as i32) / 2, m.rect.y + (m.rect.h - h as i32) / 2));
         // ShareX's title: "ShareX - Image Editor - {W}x{H}".
         let _ = &source;
         let title = format!("LawyerX - Image Editor - {}x{}", capture.bitmap.width(), capture.bitmap.height());
@@ -5581,6 +5605,7 @@ impl App {
             .with_active(std::env::var_os("LAWYERX_TEST_NOFOCUS").is_none())
             .with_position(pos)
             .with_inner_size(PhysicalSize::new(w, h))
+            .with_maximized(maximized)
             .with_min_inner_size(PhysicalSize::new((780.0 * m.scale) as u32, (380.0 * m.scale) as u32))
             .with_theme(Some(if self.dark { winit::window::Theme::Dark } else { winit::window::Theme::Light }))
             .with_window_icon(icon);
@@ -5637,7 +5662,24 @@ impl App {
         let device = self.wins.get(&id).map(|w| w.device).unwrap_or(0);
         for request in requests {
             match request {
+                // MainViewModel.RequestClose: unsaved changes are asked about first.
                 Request::Close => {
+                    if self.editors.get(&eid).is_some_and(|e| e.general().exit_confirmation && e.is_dirty()) {
+                        let ask = crate::boxes::Ask::Message {
+                            text: "There are unsaved changes.
+
+Would you like to save the changes before closing the image editor?".into(),
+                            caption: "Exit Confirmation".into(),
+                            buttons: crate::msgbox::Buttons::YesNoCancel,
+                            icon: crate::msgbox::Icon::Warning,
+                        };
+                        self.boxes.ask(ask, crate::boxes::Then::EditorExit(eid));
+                        continue;
+                    }
+                    self.close_window(id);
+                    return;
+                }
+                Request::CloseAfterTask => {
                     self.close_window(id);
                     return;
                 }
@@ -5815,6 +5857,47 @@ impl App {
         }
     }
 
+    /// The editor window's last normal size and place (RememberWindowState).
+    fn note_editor_bounds(&mut self, id: WindowId) {
+        let Some(w) = self.wins.get(&id) else { return };
+        let WinKind::Editor(eid) = w.kind else { return };
+        if w.window.is_minimized() == Some(true) || w.window.is_maximized() {
+            return;
+        }
+        let (Ok(pos), size, scale) = (w.window.outer_position(), w.window.inner_size(), w.window.scale_factor()) else { return };
+        if let Some(e) = self.editors.get_mut(&eid) {
+            e.normal_bounds = Some((size.width as f64 / scale, size.height as f64 / scale, pos.x, pos.y));
+        }
+    }
+
+    /// EditorWindow.SaveWindowState, into the editor's ImageEditorOptions.
+    fn save_editor_window(&mut self, id: WindowId, eid: u64) {
+        self.note_editor_bounds(id);
+        let maximized = self.wins.get(&id).is_some_and(|w| w.window.is_maximized());
+        let Some(e) = self.editors.get(&eid) else { return };
+        let (bounds, row) = (e.normal_bounds, e.options_row.clone());
+        let row = self.row_by_name(row.as_deref());
+        let mut v = self.editor_options(row).unwrap_or_else(|| serde_json::json!({}));
+        if !v.get("RememberWindowState").and_then(serde_json::Value::as_bool).unwrap_or(true) {
+            return;
+        }
+        if let Some(o) = v.as_object_mut() {
+            if let Some((w, h, x, y)) = bounds {
+                o.insert("WindowWidth".into(), serde_json::json!(w.round()));
+                o.insert("WindowHeight".into(), serde_json::json!(h.round()));
+                o.insert("WindowX".into(), serde_json::json!(x));
+                o.insert("WindowY".into(), serde_json::json!(y));
+            }
+            o.insert("IsWindowMaximized".into(), serde_json::json!(maximized));
+        }
+        let path = "ToolsSettings.ImageEditorOptions";
+        match row {
+            Some(i) => self.settings.workflows[i].task.set(path, v),
+            None => self.settings.task_mut().set(path, v),
+        }
+        self.options_unsaved = true;
+    }
+
     /// SaveWindowBounds: the main window's place and size (points), when it is neither
     /// minimised nor maximised.
     fn save_main_bounds(&mut self) {
@@ -5835,6 +5918,9 @@ impl App {
             if let Err(e) = self.settings.save() {
                 log::error!("could not save settings: {e}");
             }
+        }
+        if let Some(eid) = self.wins.get(&id).and_then(|w| if let WinKind::Editor(e) = w.kind { Some(e) } else { None }) {
+            self.save_editor_window(id, eid);
         }
         if let Some(win) = self.wins.remove(&id) {
             if let WinKind::Editor(eid) = win.kind {
@@ -6117,6 +6203,16 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 return;
             }
+            // The editor's close button asks about unsaved changes as its Exit does.
+            WindowEvent::CloseRequested if matches!(win.kind, WinKind::Editor(_)) => {
+                if let WinKind::Editor(eid) = win.kind {
+                    if let Some(e) = self.editors.get_mut(&eid) {
+                        e.requests.push(crate::editor::Request::Close);
+                    }
+                    self.editor_requests(id, eid);
+                }
+                return;
+            }
             WindowEvent::CloseRequested if win.kind == WinKind::RecSetup => {
                 self.pending_setup_action = Some(crate::recsetup::SetupAction::Cancel);
                 let _ = self.proxy.send_event(UserEvent::Wake);
@@ -6128,6 +6224,11 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Moved(_) if win.kind == WinKind::ActionsBar => {
                 self.clamp_actions_bar();
+            }
+            WindowEvent::Moved(_) if matches!(win.kind, WinKind::Editor(_)) => self.note_editor_bounds(id),
+            WindowEvent::Resized(_) if matches!(win.kind, WinKind::Editor(_)) => {
+                win.window.request_redraw();
+                self.note_editor_bounds(id);
             }
             WindowEvent::HoveredFile(_) if win.kind == WinKind::ActionsBar => {
                 self.atb_drop = true;

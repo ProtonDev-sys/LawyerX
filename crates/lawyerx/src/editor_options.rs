@@ -36,6 +36,17 @@ pub(super) struct BgOptions {
     pub image: String,
 }
 
+/// ImageEditorOptions' general switches (Task settings > Tools > Image editor > General).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct General {
+    pub zoom_to_fit: bool,
+    pub exit_confirmation: bool,
+    pub right_click_deletes: bool,
+    pub auto_close_on_task: bool,
+    pub auto_copy: bool,
+    pub notifications: bool,
+}
+
 /// The styles the tools start with, as ImageEditorOptions keeps them.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ToolStyles {
@@ -65,6 +76,7 @@ pub(super) struct ToolStyles {
     pub show_insert_dialog: bool,
     /// The tool the editor opens with (LastUsedAnnotationTool).
     pub last_tool: Tool,
+    pub general: General,
     /// Something changed that should be written back.
     pub changed: bool,
 }
@@ -223,9 +235,17 @@ impl ToolStyles {
             color: colour("BackgroundColorHex", [0x22, 0x22, 0x22, 0xFF]),
             image: text("BackgroundImagePath", ""),
         };
+        let general = General {
+            zoom_to_fit: flag("ZoomToFitOnOpen", false),
+            exit_confirmation: flag("ShowExitConfirmation", true),
+            right_click_deletes: flag("RightClickDeletesShape", false),
+            auto_close_on_task: flag("AutoCloseEditorOnTask", false),
+            auto_copy: flag("AutoCopyImageToClipboard", false),
+            notifications: flag("ShowNotifications", true),
+        };
         let blur_strength = num("BlurStrength", 30.0).clamp(1.0, 200.0);
         let pixelate_strength = num("PixelateStrength", 20.0).clamp(1.0, 200.0);
-        Self { shape, text: text_style, step, highlight: [hl[0], hl[1], hl[2]], magnify, spotlight, balloon, cursor, blur_strength, pixelate_strength, bg, canvas_fill, show_insert_dialog, last_tool, changed: false }
+        Self { shape, text: text_style, step, highlight: [hl[0], hl[1], hl[2]], magnify, spotlight, balloon, cursor, blur_strength, pixelate_strength, bg, canvas_fill, show_insert_dialog, last_tool, general, changed: false }
     }
 
     /// Writes the fields back into ImageEditorOptions (other fields are kept).

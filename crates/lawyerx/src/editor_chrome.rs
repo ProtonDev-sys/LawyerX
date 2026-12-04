@@ -122,7 +122,7 @@ pub(super) struct Chrome {
     offset: Vec2,
     drag_from: Option<(Pos2, Vec2)>,
     /// The toast: text, icon key, shown at.
-    toast: Option<(String, &'static str, f64)>,
+    pub(super) toast: Option<(String, &'static str, f64)>,
     /// Rects the toolbars cover this frame, so the canvas leaves pointer input to them.
     pub covers: Vec<ERect>,
     /// The frame's time, for the toast.
@@ -318,6 +318,10 @@ impl Editor {
 
     /// Shows ShareX's toast (bottom centre, 68 above the bottom) for 2.4 s.
     pub(super) fn notify(&mut self, text: impl Into<String>, icon: &'static str) {
+        // ShowNotifications.
+        if !self.styles.general.notifications {
+            return;
+        }
         self.chrome.toast = Some((text.into(), icon, self.chrome.now));
     }
 
@@ -1680,15 +1684,25 @@ impl Editor {
     }
 
     /// Sends an output request, with ShareX's toast for it.
-    fn output(&mut self, r: Request) {
+    pub(super) fn output(&mut self, r: Request) {
         self.commit_text();
-        match r {
-            Request::Copy { close: false } => self.notify("Image copied to clipboard.", "clipboard"),
-            Request::Pin => self.notify("Image pinned to screen.", "pin"),
-            Request::Upload => self.notify("Image is uploading.", "cloud-upload"),
-            _ => {}
+        // AutoCloseEditorOnTask: the task actions close the editor (and show no toast).
+        let auto_close = self.styles.general.auto_close_on_task && matches!(r, Request::Copy { close: false } | Request::Pin | Request::Upload | Request::Save);
+        if !auto_close {
+            match r {
+                Request::Copy { close: false } => self.notify("Image copied to clipboard.", "clipboard"),
+                Request::Pin => self.notify("Image pinned to screen.", "pin"),
+                Request::Upload => self.notify("Image is uploading.", "cloud-upload"),
+                _ => {}
+            }
+        }
+        if r == Request::Save {
+            self.mark_saved();
         }
         self.requests.push(r);
+        if auto_close {
+            self.requests.push(Request::CloseAfterTask);
+        }
     }
 
     /// The canvas menu (right click on the canvas), at `at`.

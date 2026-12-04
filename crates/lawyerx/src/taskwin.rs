@@ -913,6 +913,9 @@ mod tests {
                 }
                 for path in &c.seen {
                     assert!(path.split('.').try_fold(defaults, |v, k| v.get(k)).is_some(), "page {}: {path} is not in sharex-task-defaults.json", item.id);
+                    if std::env::var_os("LX_PRINT_GREYED").is_some() && !crate::tasksettings::honoured(path) {
+                        eprintln!("GREYED {} {path}", item.id);
+                    }
                 }
                 total += c.seen.len();
             }
