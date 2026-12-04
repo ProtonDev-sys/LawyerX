@@ -182,13 +182,19 @@ fn awareness() -> String {
     }
 }
 
-/// Everything the report needs.
-pub fn collect_info() -> Info {
+/// Every monitor, with its DPI, mode and device names (no registry).
+pub fn monitors() -> Vec<Monitor> {
     let mut monitors: Vec<Monitor> = Vec::new();
     // SAFETY: the callback gets a pointer to `monitors`, alive for the call.
     unsafe {
         let _ = EnumDisplayMonitors(None, None, Some(collect), LPARAM(&mut monitors as *mut _ as isize));
     }
+    monitors
+}
+
+/// Everything the report needs.
+pub fn collect_info() -> Info {
+    let monitors = monitors();
     let nt = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
     let build = reg_string(HKEY_LOCAL_MACHINE, nt, "CurrentBuild").unwrap_or_default();
     let mut edition = reg_string(HKEY_LOCAL_MACHINE, nt, "ProductName").unwrap_or_else(|| "Windows".into());
@@ -284,5 +290,20 @@ pub fn window_bounds_and_dpi(hwnd: isize) -> (Option<Rect>, Option<u32>) {
         let bounds = GetWindowRect(h, &mut r).is_ok().then(|| rect(r));
         let dpi = GetDpiForWindow(h);
         (bounds, (dpi > 0).then_some(dpi))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Read only: lists the monitors as the diagnostics window does (no registry, no window).
+    #[test]
+    fn monitors_are_listed() {
+        let ms = super::monitors();
+        assert!(!ms.is_empty(), "no monitors listed");
+        for m in &ms {
+            assert!(m.bounds.w > 0 && m.bounds.h > 0, "{m:?}");
+            assert!(m.device.to_ascii_uppercase().starts_with(r"\\.\DISPLAY"), "{m:?}");
+        }
+        assert_eq!(ms.iter().filter(|m| m.primary).count(), 1);
     }
 }

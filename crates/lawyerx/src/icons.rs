@@ -92,8 +92,9 @@ fn legacy_source(name: &str) -> Option<&'static [u8]> {
 }
 
 /// The Legacy icon for `key` (LegacyIcons.Find): none for the title bar buttons, which keep
-/// their Modern look; the "-white" version in the dark theme when there is one (LegacyIcon.Draw).
-fn legacy_svg(key: &str, dark: bool) -> Option<(String, &'static [u8])> {
+/// their Modern look; the "-white" version in the dark theme (LegacyIcon.Draw), or drawn in a
+/// near-white ink on a surface that is dark in both themes (the toast, the recorder bar).
+fn legacy_svg(key: &str, dark: bool, ink: Color32) -> Option<(String, &'static [u8])> {
     let name = if key.contains('.') { key.to_string() } else { format!("app.{key}") };
     // The title bar buttons are Modern in both packs; so are the check mark and the chevrons,
     // which LawyerX draws for check boxes, drop-downs, spinners and sub-menus where ShareX uses
@@ -101,7 +102,9 @@ fn legacy_svg(key: &str, dark: bool) -> Option<(String, &'static [u8])> {
     if name.starts_with("app.caption-") || name == "app.check" || name.starts_with("app.chevron") {
         return None;
     }
-    if dark {
+    let [r, g, b, _] = ink.to_srgba_unmultiplied();
+    let near_white = (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) / 255.0 > 0.85;
+    if dark || near_white {
         if let Some(svg) = legacy_source(&format!("{name}-white")) {
             return Some((format!("{name}-white"), svg));
         }
@@ -132,7 +135,7 @@ pub fn modern(painter: &egui::Painter, key: &str, rect: Rect, size_pt: f32, colo
 pub fn modern_in(painter: &egui::Painter, key: &str, rect: Rect, size_pt: f32, color: Color32, legacy: bool) {
     let ctx = painter.ctx();
     let px = (size_pt * ctx.pixels_per_point()).round().max(1.0) as u32;
-    if let Some((name, svg)) = legacy.then(|| legacy_svg(key, ctx.global_style().visuals.dark_mode)).flatten() {
+    if let Some((name, svg)) = legacy.then(|| legacy_svg(key, ctx.global_style().visuals.dark_mode, color)).flatten() {
         // Full colour: drawn as it is, only faded with the colour's alpha. The few drawn in
         // currentColor take the colour itself.
         let current = svg.windows(12).any(|w| w == b"currentColor");
