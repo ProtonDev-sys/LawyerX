@@ -758,6 +758,21 @@ fn shots_app_settings() {
         rig.frame(vec![], |ui, _| aw.show(ui, &mut s, true));
     }
     rig.save("app-settings-status.png");
+    // Compact spacing, with the menus preview and the tool menus preview.
+    let mut s = settings();
+    s.app_mut().set("ThemeOptions.CompactMode", true);
+    crate::spacing::apply(s.app_doc());
+    for preview in [1usize, 2] {
+        let mut aw = AppWin::new();
+        aw.ui.selected = "theme";
+        aw.spacing_preview = preview;
+        for _ in 0..3 {
+            rig.frame(vec![], |ui, _| aw.show(ui, &mut s, true));
+        }
+        rig.save(&format!("app-theme-compact-{preview}.png"));
+    }
+    s.app_mut().set("ThemeOptions.CompactMode", false);
+    crate::spacing::apply(s.app_doc());
 }
 
 /// How long the region overlay takes to draw one frame of one monitor: building the shapes,

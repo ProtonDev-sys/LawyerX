@@ -153,7 +153,7 @@ pub fn menu_entries(presets: &[QuickTask]) -> (Vec<MenuEntry>, Vec<Choice>) {
 /// The middle of "Continue" from the menu's top-left, in points: the menu opens with it under
 /// the pointer (QTM:148-157).
 pub fn continue_centre(size: egui::Vec2) -> egui::Vec2 {
-    vec2(size.x / 2.0, 1.0 + crate::sx::MENU_PAD.1 + crate::sx::MENU_ITEM_H / 2.0)
+    vec2(size.x / 2.0, 1.0 + crate::sx::menu_pad().1 + crate::sx::menu_item_h() / 2.0)
 }
 
 /// The quick task menu while it is open, drawn into its own window.

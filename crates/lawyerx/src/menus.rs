@@ -43,12 +43,15 @@ impl Entry {
     }
 }
 
-const ROW_H: f32 = sx::MENU_ITEM_H;
+fn row_h() -> f32 {
+    sx::menu_item_h()
+}
 /// A 1 px separator with 2 px above and below (ShareX.Density.Menu.SeparatorMargin).
 const SEP_H: f32 = 5.0;
 const CHECK_COL: f32 = 20.0;
 const ICON_COL: f32 = 24.0;
-const PAD_X: f32 = sx::MENU_PAD.1;
+/// The panel's vertical padding (ShareX.Density.Menu.Padding: 2 in both sizes).
+const PAD_X: f32 = 2.0;
 
 /// An open popup menu: where it is and which submenus are expanded.
 #[derive(Clone, Debug)]
@@ -82,7 +85,7 @@ fn has_toggles(entries: &[Entry]) -> bool {
 fn panel_width(painter: &egui::Painter, entries: &[Entry]) -> f32 {
     let font = theme::ui(sx::FONT);
     let bold = theme::semibold(sx::FONT);
-    let lead = sx::MENU_ITEM_PAD_X + if has_toggles(entries) { CHECK_COL } else { 0.0 } + ICON_COL;
+    let lead = sx::menu_item_pad_x() + if has_toggles(entries) { CHECK_COL } else { 0.0 } + ICON_COL;
     let mut w: f32 = 160.0;
     for e in entries {
         let (label, extra) = match e {
@@ -92,13 +95,13 @@ fn panel_width(painter: &egui::Painter, entries: &[Entry]) -> f32 {
         };
         // Checked items are bold: measure that, so nothing moves when one is ticked.
         let text = painter.layout_no_wrap(label.to_string(), bold.clone(), Color32::WHITE).size().x;
-        w = w.max(lead + text + extra + sx::MENU_ITEM_PAD_X + 2.0 * sx::MENU_PAD.0 + 8.0);
+        w = w.max(lead + text + extra + sx::menu_item_pad_x() + 2.0 * sx::menu_pad().0 + 8.0);
     }
     w
 }
 
 fn panel_height(entries: &[Entry]) -> f32 {
-    entries.iter().map(|e| if matches!(e, Entry::Sep) { SEP_H } else { ROW_H }).sum::<f32>() + 2.0 * PAD_X + 2.0
+    entries.iter().map(|e| if matches!(e, Entry::Sep) { SEP_H } else { row_h() }).sum::<f32>() + 2.0 * PAD_X + 2.0
 }
 
 /// The size of a menu panel for these entries, for a window that holds just the menu.
@@ -144,12 +147,12 @@ fn panel(ctx: &egui::Context, sx: &Sx, id: Id, origin: Pos2, entries: &[Entry], 
         painter.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, sx.border), StrokeKind::Inside);
         let bg = ui.allocate_rect(rect, Sense::click());
         over |= bg.hovered();
-        let (x0, x1) = (rect.min.x + sx::MENU_PAD.0, rect.max.x - sx::MENU_PAD.0);
+        let (x0, x1) = (rect.min.x + sx::menu_pad().0, rect.max.x - sx::menu_pad().0);
         let mut y = rect.min.y + 1.0 + PAD_X;
         for (i, e) in entries.iter().enumerate() {
-            let row = Rect::from_min_max(pos2(x0, y), pos2(x1, y + ROW_H));
-            let lead = row.min.x + sx::MENU_ITEM_PAD_X;
-            let icon_rect = Rect::from_min_size(pos2(lead + if toggles { CHECK_COL } else { 0.0 }, row.min.y), vec2(ICON_COL - 6.0, ROW_H));
+            let row = Rect::from_min_max(pos2(x0, y), pos2(x1, y + row_h()));
+            let lead = row.min.x + sx::menu_item_pad_x();
+            let icon_rect = Rect::from_min_size(pos2(lead + if toggles { CHECK_COL } else { 0.0 }, row.min.y), vec2(ICON_COL - 6.0, row_h()));
             let text_x = icon_rect.min.x + ICON_COL;
             match e {
                 Entry::Sep => {
@@ -166,7 +169,7 @@ fn panel(ctx: &egui::Context, sx: &Sx, id: Id, origin: Pos2, entries: &[Entry], 
                     }
                     let ink = if *enabled { sx.text } else { sx.text.gamma_multiply(0.45) };
                     if let Some(true) = checked {
-                        icons::modern(painter, "check", Rect::from_min_size(pos2(lead, row.min.y), vec2(CHECK_COL - 4.0, ROW_H)), 14.0, if *enabled { sx.accent_icon } else { ink });
+                        icons::modern(painter, "check", Rect::from_min_size(pos2(lead, row.min.y), vec2(CHECK_COL - 4.0, row_h())), 14.0, if *enabled { sx.accent_icon } else { ink });
                     }
                     if let Some(name) = icon {
                         menu_icon(painter, name, icon_rect, sx, *enabled);
@@ -179,7 +182,7 @@ fn panel(ctx: &egui::Context, sx: &Sx, id: Id, origin: Pos2, entries: &[Entry], 
                     if r.clicked() && *enabled {
                         chosen = Some(*action);
                     }
-                    y += ROW_H;
+                    y += row_h();
                 }
                 Entry::Sub { icon, label, entries: _ } => {
                     let r = ui.interact(row, id.with(("sub", depth, i)), Sense::click());
@@ -195,11 +198,11 @@ fn panel(ctx: &egui::Context, sx: &Sx, id: Id, origin: Pos2, entries: &[Entry], 
                         menu_icon(painter, name, icon_rect, sx, true);
                     }
                     painter.text(pos2(text_x, row.center().y), Align2::LEFT_CENTER, label, theme::ui(sx::FONT), sx.text);
-                    icons::modern(painter, "chevron-right", Rect::from_min_size(pos2(row.max.x - 22.0, row.min.y), vec2(16.0, ROW_H)), 12.0, sx.text.gamma_multiply(0.8));
+                    icons::modern(painter, "chevron-right", Rect::from_min_size(pos2(row.max.x - 22.0, row.min.y), vec2(16.0, row_h())), 12.0, sx.text.gamma_multiply(0.8));
                     if path.get(depth) == Some(&i) {
                         child = Some((i, pos2(rect.max.x - 2.0, y - PAD_X - 1.0)));
                     }
-                    y += ROW_H;
+                    y += row_h();
                 }
             }
         }
@@ -235,6 +238,6 @@ mod tests {
     #[test]
     fn heights_account_for_separators() {
         let entries = vec![Entry::plain("a", 1), Entry::Sep, Entry::plain("b", 2)];
-        assert_eq!(panel_height(&entries), ROW_H * 2.0 + SEP_H + 2.0 * PAD_X + 2.0);
+        assert_eq!(panel_height(&entries), row_h() * 2.0 + SEP_H + 2.0 * PAD_X + 2.0);
     }
 }

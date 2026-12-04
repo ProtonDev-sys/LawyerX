@@ -118,16 +118,17 @@ pub const CLOSE_PRESSED: Color32 = hex(0xA51D12);
 /// Main window title bar.
 pub const TITLE_BAR_H: f32 = 38.0;
 pub const CAPTION_BUTTON_W: f32 = 46.0;
-/// Left navigation (ShareX.Density.Nav.*).
-pub const NAV_MIN_W: f32 = 210.0;
-pub const NAV_MARGIN: f32 = 6.0;
-pub const NAV_BUTTON_H: f32 = 30.0;
-pub const NAV_PAD_X: f32 = 8.0;
-pub const NAV_LABEL_GAP: f32 = 7.0;
-/// Menus (ShareX.Density.Menu.*).
-pub const MENU_ITEM_H: f32 = 28.0;
-pub const MENU_ITEM_PAD_X: f32 = 7.0;
-pub const MENU_PAD: (f32, f32) = (6.0, 2.0);
+/// Left navigation (ShareX.Density.Nav.*, default and compact, by the Sidebar spacing).
+pub fn nav_min_w() -> f32 { sp(Sidebar, 180.0, 210.0) }
+pub fn nav_margin() -> f32 { sp(Sidebar, 4.0, 6.0) }
+pub fn nav_button_h() -> f32 { sp(Sidebar, 24.0, 30.0) }
+pub fn nav_pad_x() -> f32 { sp(Sidebar, 6.0, 8.0) }
+pub fn nav_label_gap() -> f32 { sp(Sidebar, 5.0, 7.0) }
+/// Menus (ShareX.Density.Menu.*, by the Menus spacing).
+pub fn menu_item_h() -> f32 { sp(Menus, 22.0, 28.0) }
+pub fn menu_item_pad_x() -> f32 { sp(Menus, 5.0, 7.0) }
+pub fn menu_pad() -> (f32, f32) { (sp(Menus, 2.0, 6.0), 2.0) }
+use crate::spacing::{px as sp, Area::{Menus, Sidebar}};
 /// Thumbnail cards: 4 px padding, 4 px margin, 6 px corners; the preview 4 px corners.
 pub const CARD_PAD: f32 = 4.0;
 pub const CARD_MARGIN: f32 = 4.0;

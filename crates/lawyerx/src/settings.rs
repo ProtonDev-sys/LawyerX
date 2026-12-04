@@ -896,7 +896,7 @@ pub fn cleanup_folder(dir: &std::path::Path, prefix: &str, suffix: &str, keep: u
         .into_iter()
         .map(|p| (std::fs::metadata(&p).and_then(|m| m.modified().or_else(|_| m.created())).unwrap_or(std::time::UNIX_EPOCH), p))
         .collect();
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by_key(|f| std::cmp::Reverse(f.0));
     let mut removed = 0;
     for (_, p) in files.into_iter().skip(keep) {
         if std::fs::remove_file(&p).is_ok() {

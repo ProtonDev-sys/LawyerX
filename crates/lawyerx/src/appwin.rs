@@ -71,6 +71,8 @@ pub struct AppWin {
     pub integration: Integration,
     pub backup: BackupUi,
     pub clip: crate::clipedit::ClipUi,
+    /// Which part the spacing preview draws (not saved; follows the last slider moved).
+    pub spacing_preview: usize,
 }
 
 fn nav() -> Vec<NavItem> {
@@ -92,7 +94,7 @@ fn nav() -> Vec<NavItem> {
 
 impl AppWin {
     pub fn new() -> Self {
-        Self { ui: SettingsUi::new("general"), requests: Vec::new(), integration: Integration::default(), backup: BackupUi::default(), clip: Default::default() }
+        Self { ui: SettingsUi::new("general"), requests: Vec::new(), integration: Integration::default(), backup: BackupUi::default(), clip: Default::default(), spacing_preview: 0 }
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, s: &mut Settings, dark: bool) {
@@ -106,6 +108,7 @@ impl AppWin {
         let mut out: Vec<AppRequest> = Vec::new();
         let items = nav();
         let mut backup = self.backup;
+        let mut spacing_preview_area = self.spacing_preview;
         let clip = &mut self.clip;
         self.ui.show(ui, &sx, &items, |id, p| {
             let mut c = Ctx::new(&mut doc, false);
@@ -115,7 +118,7 @@ impl AppWin {
                         out.push(AppRequest::EditQuickTaskMenu);
                     }
                 }
-                "theme" => theme_page(p, &mut c),
+                "theme" => theme_page(p, &mut c, &mut spacing_preview_area),
                 "integration" => integration_page(p, &mut integ, &mut out),
                 "paths" => paths_page(p, &mut c, &screenshots, (&recordings, recordings_custom), &mut out),
                 "settings" => settings_page(p, &mut c, &mut backup, &mut out),
@@ -141,6 +144,7 @@ impl AppWin {
         }
         self.integration = integ;
         self.backup = backup;
+        self.spacing_preview = spacing_preview_area;
         // The clipboard format editor, over the whole window.
         if self.clip.edit.is_some() {
             let full = ui.ctx().content_rect();
@@ -218,7 +222,81 @@ fn general_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) -> bool {
     edit_quick
 }
 
-fn theme_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
+/// ThemeOptions.ResetSpacing: every area follows Compact mode again.
+fn reset_spacing(doc: &mut AppDoc) {
+    for (_, _, path) in crate::spacing::AREAS {
+        doc.set(path, Value::Null);
+    }
+}
+
+/// SpacingPreview: a piece of the main window drawn at the chosen area's spacing.
+fn spacing_preview(ui: &mut egui::Ui, sx: &Sx, area: usize) {
+    use crate::sx as s;
+    use egui::{pos2, vec2, Align2, CornerRadius, Rect, Sense, Stroke, StrokeKind};
+    let font = crate::theme::ui(s::FONT);
+    let h = match area {
+        0 => 4.0 * (s::nav_button_h() + 2.0) + 2.0 * s::nav_margin() + 16.0,
+        1 => 5.0 * s::menu_item_h() + 2.0 * 2.0 + 18.0,
+        _ => {
+            use crate::spacing::{px, Area::ToolMenus as T};
+            2.0 * px(T, 26.0, 34.0) + 2.0 * px(T, 6.0, 10.0) + 60.0
+        }
+    };
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, CornerRadius::same(6), sx.bg_main);
+    p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+    let o = r.min + vec2(8.0, 8.0);
+    match area {
+        0 => {
+            let w = s::nav_min_w();
+            let panel = Rect::from_min_size(o, vec2(w, h - 16.0));
+            p.rect_filled(panel, 0.0, sx.bg_toolbar);
+            let mut y = panel.min.y + s::nav_margin();
+            for (i, (icon, label)) in [("camera", "Capture"), ("upload", "Upload"), ("wrench", "Tools"), ("history", "History")].into_iter().enumerate() {
+                let b = Rect::from_min_size(pos2(panel.min.x + s::nav_margin(), y), vec2(w - 2.0 * s::nav_margin(), s::nav_button_h()));
+                if i == 0 {
+                    p.rect_filled(b, CornerRadius::same(4), sx.control_hover);
+                }
+                crate::icons::modern(p, icon, Rect::from_min_size(pos2(b.min.x + s::nav_pad_x(), b.min.y), vec2(16.0, b.height())), 16.0, sx.accent_icon);
+                p.text(pos2(b.min.x + s::nav_pad_x() + 16.0 + s::nav_label_gap(), b.center().y), Align2::LEFT_CENTER, label, font.clone(), sx.text);
+                y += s::nav_button_h() + 2.0;
+            }
+        }
+        1 => {
+            let w = 220.0;
+            let panel = Rect::from_min_size(o, vec2(w, 5.0 * s::menu_item_h() + 4.0));
+            p.rect_filled(panel, CornerRadius::same(6), sx.bg_menu);
+            p.rect_stroke(panel, CornerRadius::same(6), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+            for (i, (icon, label)) in [("region", "Region..."), ("fullscreen", "Fullscreen"), ("window", "Window"), ("screen-recording", "Screen recording..."), ("scrolling-capture", "Scrolling capture...")].into_iter().enumerate() {
+                let row = Rect::from_min_size(pos2(panel.min.x + s::menu_pad().0, panel.min.y + 2.0 + i as f32 * s::menu_item_h()), vec2(w - 2.0 * s::menu_pad().0, s::menu_item_h()));
+                if i == 0 {
+                    p.rect_filled(row, CornerRadius::same(4), sx.control_hover);
+                }
+                crate::icons::modern(p, icon, Rect::from_min_size(pos2(row.min.x + s::menu_item_pad_x(), row.min.y), vec2(16.0, row.height())), 16.0, sx.accent_icon);
+                p.text(pos2(row.min.x + s::menu_item_pad_x() + 24.0, row.center().y), Align2::LEFT_CENTER, label, font.clone(), sx.text);
+            }
+        }
+        _ => {
+            use crate::spacing::{px, text_px, Area::ToolMenus as T};
+            let (bh, pad, gap, bpad) = (px(T, 26.0, 34.0), px(T, 6.0, 10.0), px(T, 6.0, 8.0), px(T, 6.0, 8.0));
+            let col = 170.0;
+            let panel = Rect::from_min_size(o, vec2(3.0 * col + 2.0 * pad, h - 16.0));
+            p.rect_filled(panel, CornerRadius::same(8), sx.bg_menu);
+            p.rect_stroke(panel, CornerRadius::same(8), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+            let head = crate::theme::ui(text_px(T, 14.0, 16.0));
+            p.text(pos2(panel.center().x, panel.min.y + pad + 10.0), Align2::CENTER_CENTER, "Tools", head, sx.accent_text);
+            let y0 = panel.min.y + pad + 24.0;
+            for (n, (icon, label)) in [("palette", "Color picker..."), ("ruler", "Ruler..."), ("image-editor", "Image editor..."), ("qr-code", "QR code..."), ("text-recognition", "OCR..."), ("monitor-test", "Monitor test...")].into_iter().enumerate() {
+                let cell = Rect::from_min_size(pos2(panel.min.x + pad + (n % 3) as f32 * col, y0 + (n / 3) as f32 * bh), vec2(col, bh));
+                crate::icons::modern(p, icon, Rect::from_min_size(pos2(cell.min.x + bpad, cell.min.y), vec2(16.0, bh)), 16.0, sx.accent_icon);
+                p.text(pos2(cell.min.x + bpad + 16.0 + gap, cell.center().y), Align2::LEFT_CENTER, label, font.clone(), sx.text);
+            }
+        }
+    }
+}
+
+fn theme_page(p: &mut PageUi, c: &mut Ctx<AppDoc>, preview: &mut usize) {
     p.card("Application theme", |p| {
         c.label_w = 190.0;
         c.check(p, "Follow system theme", "ThemeOptions.UseSystemTheme");
@@ -229,24 +307,30 @@ fn theme_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
     });
     p.card("Spacing", |p| {
         c.label_w = 190.0;
+        let was_compact = c.doc.bool("ThemeOptions.CompactMode");
         c.check(p, "Compact mode", "ThemeOptions.CompactMode");
-        let compact = c.doc.bool("ThemeOptions.CompactMode");
-        for (label, path) in [("Sidebar:", "ThemeOptions.SidebarSpacing"), ("Menus:", "ThemeOptions.MenuSpacing"), ("Tool menus:", "ThemeOptions.ToolMenuSpacing"), ("Settings windows:", "ThemeOptions.SettingsSpacing")] {
-            let v = c.doc.get(path).and_then(Value::as_i64).unwrap_or(if compact { 0 } else { 100 });
-            let text = match v {
-                0 => "Compact".to_string(),
-                100 => "Default".to_string(),
-                n => format!("{n}%"),
-            };
-            p.enabled(false, |p| {
-                p.row_w(label, 190.0, Some(NOT_YET), |p| p.label(&text));
-            });
+        if c.doc.bool("ThemeOptions.CompactMode") != was_compact {
+            // Compact mode is a preset for the spacing sliders, so switching it drops any slider adjustments.
+            reset_spacing(c.doc);
         }
-        p.button_soon("Reset");
-        let mut i = 0;
-        p.enabled(false, |p| {
-            p.row_w("Preview:", 190.0, Some(NOT_YET), |p| p.combo("spacing-preview", &mut i, &["Sidebar", "Menus", "Tool menus"], &[true; 3]));
-        });
+        for (area, label, path) in crate::spacing::AREAS {
+            let v = crate::spacing::get(c.doc, area);
+            if let Some(n) = p.slider(label, 190.0, v as f64, (crate::spacing::COMPACT as f64, crate::spacing::MAXIMUM as f64), &crate::spacing::text(v)) {
+                let n = crate::spacing::snap(n);
+                if n != v {
+                    c.doc.set(path, n);
+                    // Show the part being adjusted (the settings windows have no preview: this is one).
+                    if area != crate::spacing::Area::SettingsWindows {
+                        *preview = area as usize;
+                    }
+                }
+            }
+        }
+        if p.button("Reset") {
+            reset_spacing(c.doc);
+        }
+        p.row_w("Preview:", 190.0, None, |p| p.combo("spacing-preview", preview, &["Sidebar", "Menus", "Tool menus"], &[true; 3]));
+        p.custom(&[], |ui, sx, _| spacing_preview(ui, sx, *preview));
     });
     p.card("Icons", |p| {
         c.label_w = 190.0;
@@ -558,7 +642,7 @@ mod tests {
                 "general" => {
                     general_page(&mut p, &mut c);
                 }
-                "theme" => theme_page(&mut p, &mut c),
+                "theme" => theme_page(&mut p, &mut c, &mut 0),
                 "integration" => integration_page(&mut p, &mut integ, &mut out),
                 "paths" => paths_page(&mut p, &mut c, std::path::Path::new("C:\\x"), (std::path::Path::new("C:\\v"), false), &mut out),
                 "settings" => settings_page(&mut p, &mut c, &mut BackupUi::default(), &mut out),

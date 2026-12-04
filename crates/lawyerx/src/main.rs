@@ -87,6 +87,7 @@ mod scrollwin;
 mod services;
 mod settings;
 mod settingsui;
+mod spacing;
 mod stats;
 mod statswin;
 mod tasksettings;

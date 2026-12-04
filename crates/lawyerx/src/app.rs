@@ -748,6 +748,7 @@ impl App {
         // waits for one in practice, and they do not hold up startup.
         self.create_tray();
         self.ready = true;
+        crate::spacing::apply(self.settings.app_doc());
         self.settings.load_counter();
         self.update_watches();
         // CleanupManager.CleanupAsync.
@@ -2920,6 +2921,11 @@ impl App {
 
     fn settings_changed(&mut self) {
         self.settings.sync_counter();
+        if crate::spacing::apply(self.settings.app_doc()) {
+            for w in self.wins.values() {
+                w.window.request_redraw();
+            }
+        }
         self.update_watches();
         if let Err(e) = self.settings.save() {
             log::error!("could not save settings: {e}");

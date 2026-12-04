@@ -18,31 +18,35 @@ use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Id, Rect, Sense, S
 
 /// ShareX.Density.Settings.* at its default spacing.
 pub mod density {
+    use crate::spacing::{px, text_px, Area::SettingsWindows as S};
     pub const NAV_W: f32 = 220.0;
     pub const NAV_PAD: f32 = 8.0;
-    pub const NAV_SPACING: f32 = 10.0;
-    pub const NAV_ITEM_MIN_H: f32 = 32.0;
-    pub const NAV_ITEM_MARGIN: (f32, f32) = (2.0, 3.0);
     pub const NAV_INDENT: f32 = 16.0;
-    pub const SEARCH_PAD: (f32, f32, f32, f32) = (30.0, 8.0, 8.0, 8.0);
-    pub const PAGE_MARGIN: (f32, f32, f32, f32) = (28.0, 24.0, 28.0, 32.0);
-    pub const PAGE_TITLE_GAP: f32 = 14.0;
-    pub const PAGE_TITLE_SIZE: f32 = 24.0;
-    pub const PAGE_TITLE_ICON: f32 = 22.0;
-    pub const SECTION_TITLE_SIZE: f32 = 15.0;
-    pub const CARD_PAD: f32 = 12.0;
-    pub const CARD_GAP: f32 = 8.0;
     pub const CARD_SPACING: f32 = 4.0;
-    pub const CHECK_H: f32 = 32.0;
-    pub const CONTROL_H: f32 = 32.0;
-    pub const CONTROL_PAD: (f32, f32) = (8.0, 4.0);
-    pub const NUMBER_H: f32 = 40.0;
     pub const NUMBER_W: f32 = 130.0;
-    pub const BUTTON_PAD: (f32, f32) = (10.0, 4.0);
     pub const COMBO_MIN_W: f32 = 250.0;
     pub const TEXT_MIN_W: f32 = 300.0;
     pub const ROW_LABEL_W: f32 = 210.0;
     pub const ROW_GAP: f32 = 8.0;
+    // ShareX.Density.Settings.* between CompactMode.axaml's size and the default, by the
+    // Settings windows spacing.
+    pub fn nav_spacing() -> f32 { px(S, 6.0, 10.0) }
+    pub fn nav_item_min_h() -> f32 { px(S, 24.0, 32.0) }
+    pub fn nav_item_margin() -> (f32, f32) { (2.0, px(S, 1.0, 3.0)) }
+    pub fn search_pad() -> (f32, f32, f32, f32) { (30.0, px(S, 4.0, 8.0), 8.0, px(S, 4.0, 8.0)) }
+    pub fn page_margin() -> (f32, f32, f32, f32) { (px(S, 18.0, 28.0), px(S, 12.0, 24.0), px(S, 18.0, 28.0), px(S, 16.0, 32.0)) }
+    pub fn page_title_gap() -> f32 { px(S, 8.0, 14.0) }
+    pub fn page_title_size() -> f32 { text_px(S, 19.0, 24.0) }
+    pub fn page_title_icon() -> f32 { text_px(S, 18.0, 22.0) }
+    pub fn section_title_size() -> f32 { text_px(S, 14.0, 15.0) }
+    /// CardPadding: 12 (compact 10,6), as (horizontal, vertical).
+    pub fn card_pad() -> (f32, f32) { (px(S, 10.0, 12.0), px(S, 6.0, 12.0)) }
+    pub fn card_gap() -> f32 { px(S, 6.0, 8.0) }
+    pub fn check_h() -> f32 { px(S, 24.0, 32.0) }
+    pub fn control_h() -> f32 { px(S, 26.0, 32.0) }
+    pub fn control_pad() -> (f32, f32) { (px(S, 6.0, 8.0), px(S, 2.0, 4.0)) }
+    pub fn number_h() -> f32 { px(S, 26.0, 40.0) }
+    pub fn button_pad() -> (f32, f32) { (px(S, 8.0, 10.0), px(S, 2.0, 4.0)) }
 }
 use density as d;
 
@@ -132,14 +136,14 @@ impl SettingsUi {
         let inner = nav_rect.shrink(d::NAV_PAD).with_max_x(nav_rect.max.x - 1.0 - d::NAV_PAD);
         let font = theme::ui(sx::FONT);
         let line_h = ui.painter().layout_no_wrap("Ag".into(), font.clone(), Color32::WHITE).size().y;
-        let search_h = (d::SEARCH_PAD.1 + line_h + d::SEARCH_PAD.3 + 2.0).round();
+        let search_h = (d::search_pad().1 + line_h + d::search_pad().3 + 2.0).round();
         let search = Rect::from_min_size(inner.min, vec2(inner.width(), search_h));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(search));
         let edit = egui::TextEdit::singleline(&mut self.search)
             .hint_text(egui::RichText::new("Search settings").color(sx.text_secondary))
             .font(font.clone())
             .text_color(sx.text)
-            .frame(egui::Frame::NONE.inner_margin(egui::Margin { left: d::SEARCH_PAD.0 as i8, right: d::SEARCH_PAD.2 as i8, top: d::SEARCH_PAD.1 as i8, bottom: d::SEARCH_PAD.3 as i8 }))
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin { left: d::search_pad().0 as i8, right: d::search_pad().2 as i8, top: d::search_pad().1 as i8, bottom: d::search_pad().3 as i8 }))
             .desired_width(search.width());
         let focused = child.memory(|m| m.focused()) == Some(child.next_auto_id());
         ui.painter().rect_filled(search, CornerRadius::same(4), sx.control);
@@ -147,7 +151,7 @@ impl SettingsUi {
         child.add(edit);
         icons::modern(ui.painter(), "search", Rect::from_min_size(pos2(search.min.x + 8.0, search.min.y), vec2(16.0, search.height())), 16.0, sx.text);
 
-        let tree = Rect::from_min_max(pos2(inner.min.x, search.max.y + d::NAV_SPACING), inner.max);
+        let tree = Rect::from_min_max(pos2(inner.min.x, search.max.y + d::nav_spacing()), inner.max);
         let mut tchild = ui.new_child(egui::UiBuilder::new().max_rect(tree));
         tchild.set_clip_rect(tree);
         let mut clicked: Option<&'static str> = None;
@@ -158,7 +162,7 @@ impl SettingsUi {
                 let font = theme::ui(sx::FONT);
                 for item in items.iter().filter(|i| shown(i, visible, query)) {
                     ui.add_space(1.0);
-                    let (row, r) = ui.allocate_exact_size(vec2(ui.available_width(), d::NAV_ITEM_MIN_H), Sense::click());
+                    let (row, r) = ui.allocate_exact_size(vec2(ui.available_width(), d::nav_item_min_h()), Sense::click());
                     let selected = st.selected == item.id;
                     let painter = ui.painter();
                     if selected {
@@ -167,7 +171,7 @@ impl SettingsUi {
                         painter.rect_filled(row, CornerRadius::same(4), sx.control_hover);
                     }
                     let ink = if selected { sx.on_accent } else { sx.text };
-                    let mut x = row.min.x + d::NAV_ITEM_MARGIN.0 + depth as f32 * d::NAV_INDENT;
+                    let mut x = row.min.x + d::nav_item_margin().0 + depth as f32 * d::NAV_INDENT;
                     // The expander, for items with children.
                     let open = !item.children.is_empty() && (!query.is_empty() || !st.collapsed.contains(item.id));
                     if !item.children.is_empty() {
@@ -245,7 +249,7 @@ impl SettingsUi {
         let mut pick = None;
         egui::ScrollArea::vertical().id_salt(("settings-page", selected)).auto_shrink([false, false]).show(&mut pchild, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-            let m = d::PAGE_MARGIN;
+            let m = d::page_margin();
             ui.add_space(m.1);
             let w = ui.available_width() - m.0 - m.2;
             ui.horizontal(|ui| {
@@ -253,16 +257,16 @@ impl SettingsUi {
                 ui.vertical(|ui| {
                     ui.set_width(w);
                     if let Some(item) = item {
-                        let title_font = theme::semibold(d::PAGE_TITLE_SIZE);
-                        let th = ui.painter().layout_no_wrap(item.title.clone(), title_font.clone(), sx.accent_text).size().y.max(d::PAGE_TITLE_ICON);
+                        let title_font = theme::semibold(d::page_title_size());
+                        let th = ui.painter().layout_no_wrap(item.title.clone(), title_font.clone(), sx.accent_text).size().y.max(d::page_title_icon());
                         let (r, _) = ui.allocate_exact_size(vec2(w, th), Sense::hover());
                         // A page without an icon of its own shows its category's (Destination settings).
                         let icon = if item.icon.is_empty() { nav.iter().find(|c| c.children.iter().any(|ch| ch.id == item.id)).map(|c| c.icon).unwrap_or("") } else { item.icon };
                         if !icon.is_empty() {
-                            icons::modern(ui.painter(), icon, Rect::from_min_size(r.min, vec2(d::PAGE_TITLE_ICON, th)), d::PAGE_TITLE_ICON, sx.accent_icon);
+                            icons::modern(ui.painter(), icon, Rect::from_min_size(r.min, vec2(d::page_title_icon(), th)), d::page_title_icon(), sx.accent_icon);
                         }
-                        ui.painter().text(pos2(r.min.x + d::PAGE_TITLE_ICON + 9.0, r.center().y), Align2::LEFT_CENTER, &item.title, title_font, sx.accent_text);
-                        ui.add_space(d::PAGE_TITLE_GAP);
+                        ui.painter().text(pos2(r.min.x + d::page_title_icon() + 9.0, r.center().y), Align2::LEFT_CENTER, &item.title, title_font, sx.accent_text);
+                        ui.add_space(d::page_title_gap());
                         let mut p = PageUi { mode: Mode::Draw, sx: *sx, texts: Vec::new(), query: query.clone(), page_title: item.title.clone(), enabled: true, chosen, opened: None, ui: Some(ui), pick: None };
                         page(item.id, &mut p);
                         opened = p.opened.take();
@@ -384,19 +388,19 @@ impl<'a> PageUi<'a> {
         let was = self.enabled;
         self.enabled = was && enabled;
         let ui = self.ui.take().unwrap();
-        let frame = egui::Frame::new().fill(sx.bg_panel).stroke(Stroke::new(1.0, sx.border)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::same(d::CARD_PAD as i8));
+        let frame = egui::Frame::new().fill(sx.bg_panel).stroke(Stroke::new(1.0, sx.border)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(d::card_pad().0 as i8, d::card_pad().1 as i8));
         frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = vec2(0.0, d::CARD_SPACING);
             if !title.trim().is_empty() {
                 ui.add_space(1.0);
-                ui.label(egui::RichText::new(title).font(theme::semibold(d::SECTION_TITLE_SIZE)).color(sx.text));
+                ui.label(egui::RichText::new(title).font(theme::semibold(d::section_title_size())).color(sx.text));
                 ui.add_space(3.0);
             }
             self.nested(ui, &mut add);
         });
         self.ui = Some(ui);
-        self.ui.as_mut().unwrap().add_space(d::CARD_GAP);
+        self.ui.as_mut().unwrap().add_space(d::card_gap());
         self.enabled = was;
     }
 
@@ -503,7 +507,7 @@ impl<'a> PageUi<'a> {
         let mut out = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = vec2(d::ROW_GAP, 0.0);
-            let (r, resp) = ui.allocate_exact_size(vec2(label_w, d::CONTROL_H), Sense::hover());
+            let (r, resp) = ui.allocate_exact_size(vec2(label_w, d::control_h()), Sense::hover());
             let label_text = truncate(ui.painter(), label, theme::ui(sx::FONT), label_w);
             ui.painter().text(pos2(r.min.x, r.center().y), Align2::LEFT_CENTER, label_text, theme::ui(sx::FONT), if en { sx.text } else { dim(sx.text) });
             if let Some(t) = tooltip {
@@ -542,7 +546,7 @@ impl<'a> PageUi<'a> {
         let en = self.enabled;
         let ui = self.ui.take().unwrap();
         let font = theme::semibold(sx::FONT);
-        let widths: Vec<f32> = buttons.iter().map(|(t, _)| ui.painter().layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x + 2.0 * d::BUTTON_PAD.0).collect();
+        let widths: Vec<f32> = buttons.iter().map(|(t, _)| ui.painter().layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x + 2.0 * d::button_pad().0).collect();
         let reserve: f32 = widths.iter().map(|w| w + 8.0).sum();
         let mut changed = false;
         let mut clicked = None;
@@ -603,14 +607,14 @@ impl<'a> PageUi<'a> {
         let ui = self.ui();
         let font = theme::ui(sx::FONT);
         let text_w = options.iter().map(|o| ui.painter().layout_no_wrap(o.to_string(), font.clone(), Color32::WHITE).size().x).fold(0.0f32, f32::max);
-        let w = (d::CONTROL_PAD.0 + text_w + 8.0 + 12.0 + 12.0).max(d::COMBO_MIN_W).min(ui.available_width().max(d::COMBO_MIN_W));
-        let (r, resp) = ui.allocate_exact_size(vec2(w, d::CONTROL_H), if en { Sense::click() } else { Sense::hover() });
+        let w = (d::control_pad().0 + text_w + 8.0 + 12.0 + 12.0).max(d::COMBO_MIN_W).min(ui.available_width().max(d::COMBO_MIN_W));
+        let (r, resp) = ui.allocate_exact_size(vec2(w, d::control_h()), if en { Sense::click() } else { Sense::hover() });
         let p = ui.painter();
         p.rect_filled(r, CornerRadius::same(4), if en && resp.hovered() { sx.control_hover } else { sx.control });
         p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, sx.control_border), StrokeKind::Inside);
         let ink = if en { sx.text } else { dim(sx.text) };
         let shown = options.get(*selected).copied().unwrap_or("");
-        p.text(pos2(r.min.x + d::CONTROL_PAD.0 + 4.0, r.center().y), Align2::LEFT_CENTER, truncate(p, shown, font.clone(), r.width() - 40.0), font, ink);
+        p.text(pos2(r.min.x + d::control_pad().0 + 4.0, r.center().y), Align2::LEFT_CENTER, truncate(p, shown, font.clone(), r.width() - 40.0), font, ink);
         icons::modern(p, "chevron-down", Rect::from_min_size(pos2(r.max.x - 12.0 - 12.0, r.min.y), vec2(12.0, r.height())), 12.0, ink);
         if resp.clicked() {
             let entries = options
@@ -643,7 +647,7 @@ impl<'a> PageUi<'a> {
         let tw = ui.painter().layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x;
         let natural = 8.0 + 16.0 + 7.0 + tw + 7.0 + 14.0 + 8.0;
         let w = if stretch { ui.available_width().max(min_w) } else { natural.max(min_w).min(ui.available_width().max(min_w)) };
-        let (r, resp) = ui.allocate_exact_size(vec2(w, d::CONTROL_H), if en { Sense::click() } else { Sense::hover() });
+        let (r, resp) = ui.allocate_exact_size(vec2(w, d::control_h()), if en { Sense::click() } else { Sense::hover() });
         let p = ui.painter();
         p.rect_filled(r, CornerRadius::same(4), if en && resp.hovered() { sx.control_hover } else { sx.control });
         p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, sx.control_border), StrokeKind::Inside);
@@ -679,7 +683,7 @@ impl<'a> PageUi<'a> {
         let sx = self.sx;
         let en = self.enabled;
         let ui = self.ui();
-        let (r, resp) = ui.allocate_exact_size(vec2(64.0, d::CONTROL_H), if en { Sense::click() } else { Sense::hover() });
+        let (r, resp) = ui.allocate_exact_size(vec2(64.0, d::control_h()), if en { Sense::click() } else { Sense::hover() });
         let p = ui.painter();
         p.rect_filled(r, CornerRadius::same(4), if en && resp.hovered() { sx.control_hover } else { sx.control });
         p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, sx.control_border), StrokeKind::Inside);
@@ -731,6 +735,47 @@ impl<'a> PageUi<'a> {
         r
     }
 
+    /// A labelled slider (Grid 190,*,80: label, slider, value text). Returns the value while it
+    /// is being dragged or clicked.
+    pub fn slider(&mut self, label: &str, label_w: f32, value: f64, range: (f64, f64), text: &str) -> Option<f64> {
+        self.word(label);
+        if !self.drawing() {
+            return None;
+        }
+        let sx = self.sx;
+        let en = self.enabled;
+        let ui = self.ui();
+        let mut out = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+            let h = d::control_h();
+            let (r, _) = ui.allocate_exact_size(vec2(label_w, h), Sense::hover());
+            let font = theme::ui(sx::FONT);
+            ui.painter().text(pos2(r.min.x, r.center().y), Align2::LEFT_CENTER, truncate(ui.painter(), label, font.clone(), label_w), font.clone(), if en { sx.text } else { dim(sx.text) });
+            let w = (ui.available_width() - 80.0 - 8.0).max(60.0);
+            let (track, resp) = ui.allocate_exact_size(vec2(w, h), if en { Sense::click_and_drag() } else { Sense::hover() });
+            let t = ((value - range.0) / (range.1 - range.0)).clamp(0.0, 1.0) as f32;
+            let (x0, x1) = (track.min.x + 10.0, track.max.x - 10.0);
+            let knob = pos2(x0 + (x1 - x0) * t, track.center().y);
+            let p = ui.painter();
+            let line = Rect::from_min_max(pos2(x0, knob.y - 2.0), pos2(x1, knob.y + 2.0));
+            p.rect_filled(line, CornerRadius::same(2), if en { sx.control_border } else { dim(sx.control_border) });
+            p.rect_filled(Rect::from_min_max(line.min, pos2(knob.x, line.max.y)), CornerRadius::same(2), if en { sx.accent } else { dim(sx.accent) });
+            p.circle_filled(knob, 10.0, sx.control);
+            p.circle_stroke(knob, 10.0, Stroke::new(1.0, sx.control_border));
+            p.circle_filled(knob, if resp.hovered() || resp.dragged() { 7.0 } else { 6.0 }, if en { sx.accent } else { dim(sx.accent) });
+            if en && (resp.dragged() || resp.clicked()) {
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    let f = ((pos.x - x0) / (x1 - x0)).clamp(0.0, 1.0) as f64;
+                    out = Some(range.0 + f * (range.1 - range.0));
+                }
+            }
+            let (tr, _) = ui.allocate_exact_size(vec2(80.0, h), Sense::hover());
+            ui.painter().text(pos2(tr.min.x, tr.center().y), Align2::LEFT_CENTER, text, font, if en { sx.text } else { dim(sx.text) });
+        });
+        out
+    }
+
     /// Room for something drawn by the caller with egui directly (lists, previews).
     pub fn custom(&mut self, words: &[&str], add: impl FnOnce(&mut egui::Ui, &Sx, bool)) {
         for w in words {
@@ -759,7 +804,7 @@ fn check_box(ui: &mut egui::Ui, sx: &Sx, text: &str, value: &mut bool, enabled: 
 pub(crate) fn check_box_response(ui: &mut egui::Ui, sx: &Sx, text: &str, value: &mut bool, enabled: bool) -> egui::Response {
     let font = theme::ui(sx::FONT);
     let tw = ui.painter().layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x;
-    let (r, resp) = ui.allocate_exact_size(vec2((20.0 + 8.0 + tw).min(ui.available_width()), d::CHECK_H), if enabled { Sense::click() } else { Sense::hover() });
+    let (r, resp) = ui.allocate_exact_size(vec2((20.0 + 8.0 + tw).min(ui.available_width()), d::check_h()), if enabled { Sense::click() } else { Sense::hover() });
     if resp.clicked() {
         *value = !*value;
     }
@@ -787,11 +832,11 @@ pub(crate) fn text_box(ui: &mut egui::Ui, sx: &Sx, value: &mut String, w: f32, e
 }
 
 pub(crate) fn text_box_response(ui: &mut egui::Ui, sx: &Sx, value: &mut String, w: f32, enabled: bool) -> egui::Response {
-    let (r, _) = ui.allocate_exact_size(vec2(w, d::CONTROL_H), Sense::hover());
+    let (r, _) = ui.allocate_exact_size(vec2(w, d::control_h()), Sense::hover());
     let edit = egui::TextEdit::singleline(value)
         .font(theme::ui(sx::FONT))
         .text_color(if enabled { sx.text } else { dim(sx.text) })
-        .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(d::CONTROL_PAD.0 as i8, d::CONTROL_PAD.1 as i8)))
+        .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(d::control_pad().0 as i8, d::control_pad().1 as i8)))
         .align(Align2::LEFT_CENTER)
         .desired_width(w);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
@@ -804,7 +849,7 @@ pub(crate) fn text_box_response(ui: &mut egui::Ui, sx: &Sx, value: &mut String, 
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn number_box(ui: &mut egui::Ui, sx: &Sx, value: &mut f64, min: f64, max: f64, step: f64, decimals: usize, enabled: bool) -> bool {
-    let (r, _) = ui.allocate_exact_size(vec2(d::NUMBER_W, d::NUMBER_H), Sense::hover());
+    let (r, _) = ui.allocate_exact_size(vec2(d::NUMBER_W, d::number_h()), Sense::hover());
     let p = ui.painter().clone();
     p.rect_filled(r, CornerRadius::same(4), sx.control);
     p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, sx.control_border), StrokeKind::Inside);
@@ -857,7 +902,7 @@ fn button(ui: &mut egui::Ui, sx: &Sx, text: &str, enabled: bool) -> egui::Respon
 pub(crate) fn button_min(ui: &mut egui::Ui, sx: &Sx, text: &str, min_w: f32, enabled: bool) -> egui::Response {
     let font = theme::semibold(sx::FONT);
     let tw = ui.painter().layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x;
-    let (r, resp) = ui.allocate_exact_size(vec2((tw + 2.0 * d::BUTTON_PAD.0).max(min_w), d::CONTROL_H), if enabled { Sense::click() } else { Sense::hover() });
+    let (r, resp) = ui.allocate_exact_size(vec2((tw + 2.0 * d::button_pad().0).max(min_w), d::control_h()), if enabled { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
     p.rect_filled(r, CornerRadius::same(4), if enabled && resp.hovered() { sx.control_hover } else { sx.control });
     p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, sx.control_border), StrokeKind::Inside);

@@ -91,8 +91,9 @@ pub fn min_size(d: Dialog) -> (f32, f32) {
 pub fn size(d: Dialog) -> (f32, f32) {
     match d {
         Dialog::HotkeySettings => (680.0, 600.0),
-        Dialog::ApplicationSettings => crate::appwin::SIZE,
-        Dialog::TaskSettings => crate::taskwin::SIZE,
+        // ShareX.Density.Settings.WindowWidth follows the Settings windows spacing.
+        Dialog::ApplicationSettings => (crate::spacing::settings_window_w(crate::appwin::SIZE.0), crate::appwin::SIZE.1),
+        Dialog::TaskSettings => (crate::spacing::settings_window_w(crate::taskwin::SIZE.0), crate::taskwin::SIZE.1),
         Dialog::CustomUploaders => crate::customuploaders::SIZE,
         Dialog::History => (1300.0, 700.0),
         Dialog::ImageHistory => (1100.0, 720.0),

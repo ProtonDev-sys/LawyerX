@@ -87,6 +87,11 @@ pub const HONOURED: &[&str] = &[
     "AutoCleanupBackupFiles",
     "AutoCleanupLogFiles",
     "CleanupKeepFileCount",
+    "ThemeOptions.CompactMode",
+    "ThemeOptions.SidebarSpacing",
+    "ThemeOptions.MenuSpacing",
+    "ThemeOptions.ToolMenuSpacing",
+    "ThemeOptions.SettingsSpacing",
 ];
 
 pub fn honoured(path: &str) -> bool {

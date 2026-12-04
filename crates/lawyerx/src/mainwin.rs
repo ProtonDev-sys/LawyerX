@@ -426,7 +426,7 @@ impl MainWin {
         ui.painter().rect_filled(full, 0.0, sx.bg_main);
         let bar = ERect::from_min_size(full.min, vec2(full.width(), sx::TITLE_BAR_H));
         let body = ERect::from_min_max(pos2(full.min.x, bar.max.y), full.max);
-        let nav = ERect::from_min_max(body.min, pos2(body.min.x + sx::NAV_MIN_W, body.max.y));
+        let nav = ERect::from_min_max(body.min, pos2(body.min.x + sx::nav_min_w(), body.max.y));
         let content = ERect::from_min_max(pos2(nav.max.x + 1.0, body.min.y), body.max);
         self.navigation(ui, nav, settings, monitors, &sx);
         let visible: Vec<Entry> = self.visible().into_iter().cloned().collect();
@@ -600,16 +600,16 @@ impl MainWin {
     fn navigation(&mut self, ui: &mut egui::Ui, side: ERect, s: &Settings, monitors: &[MonitorInfo], sx: &Sx) {
         ui.painter().rect_filled(side, 0.0, sx.bg_toolbar);
         ui.painter().vline(side.max.x + 0.5, side.y_range(), Stroke::new(1.0, sx.border));
-        let x0 = side.min.x + sx::NAV_MARGIN;
-        let w = side.width() - 2.0 * sx::NAV_MARGIN;
-        let mut y = side.min.y + sx::NAV_MARGIN;
+        let x0 = side.min.x + sx::nav_margin();
+        let w = side.width() - 2.0 * sx::nav_margin();
+        let mut y = side.min.y + sx::nav_margin();
         for (i, item) in nav_items().into_iter().enumerate() {
             // ShareX puts separators before the 5th, 8th, 13th and 17th entries.
             if matches!(i, 4 | 7 | 12 | 16) {
                 ui.painter().hline((x0 + 5.0)..=(x0 + w - 5.0), (y + 2.0).round() + 0.5, Stroke::new(1.0, sx.separator));
                 y += 5.0;
             }
-            let row = ERect::from_min_size(pos2(x0, y), vec2(w, sx::NAV_BUTTON_H));
+            let row = ERect::from_min_size(pos2(x0, y), vec2(w, sx::nav_button_h()));
             let enabled = !matches!(item.does, Nav::NotYet);
             let resp = ui.interact(row, Id::NULL.with(("nav", i)), if enabled { Sense::click() } else { Sense::hover() });
             let open = self.open_item == Some(i);
@@ -618,11 +618,11 @@ impl MainWin {
             }
             let (icon_c, text_c) = if enabled { (sx.accent_icon, sx.text) } else { (sx.accent_icon.gamma_multiply(0.4), sx.text.gamma_multiply(0.45)) };
             // Grid "20,*,Auto": 16 px accent icon, label 7 px after, chevron for menus.
-            let icon_cell = ERect::from_min_size(pos2(row.min.x + sx::NAV_PAD_X, row.min.y), vec2(20.0, sx::NAV_BUTTON_H));
+            let icon_cell = ERect::from_min_size(pos2(row.min.x + sx::nav_pad_x(), row.min.y), vec2(20.0, sx::nav_button_h()));
             icons::modern(ui.painter(), item.sx_icon, icon_cell, 16.0, icon_c);
-            ui.painter().text(pos2(icon_cell.max.x + sx::NAV_LABEL_GAP, row.center().y), Align2::LEFT_CENTER, item.label, theme::ui(sx::FONT), text_c);
+            ui.painter().text(pos2(icon_cell.max.x + sx::nav_label_gap(), row.center().y), Align2::LEFT_CENTER, item.label, theme::ui(sx::FONT), text_c);
             if matches!(item.does, Nav::Menu(_)) {
-                let chevron = ERect::from_min_size(pos2(row.max.x - sx::NAV_PAD_X - 14.0, row.min.y), vec2(14.0, sx::NAV_BUTTON_H));
+                let chevron = ERect::from_min_size(pos2(row.max.x - sx::nav_pad_x() - 14.0, row.min.y), vec2(14.0, sx::nav_button_h()));
                 icons::modern(ui.painter(), "chevron-right", chevron, 14.0, sx.accent_icon.gamma_multiply(0.7));
             }
             if !enabled {
@@ -658,7 +658,7 @@ impl MainWin {
                     Nav::NotYet => {}
                 }
             }
-            y += sx::NAV_BUTTON_H;
+            y += sx::nav_button_h();
         }
     }
 
@@ -951,7 +951,11 @@ impl MainWin {
     fn tool_grid(&mut self, ctx: &egui::Context, sx: &Sx) {
         let Some(g) = self.grid.as_mut() else { return };
         let font = theme::ui(sx::FONT);
-        let header_font = theme::ui(16.0);
+        // ShareX.Density.ToolGrid.*, by the Tool menus spacing.
+        use crate::spacing::{px, text_px, Area::ToolMenus as T};
+        let (button_h, pad, gap, bpad) = (px(T, 26.0, 34.0), px(T, 6.0, 10.0), px(T, 6.0, 8.0), px(T, 6.0, 8.0));
+        let (sep_top, sep_bottom, head_m, first_top, first_bottom) = (px(T, 5.0, 9.0), px(T, 4.0, 7.0), px(T, 1.0, 3.0), px(T, 0.0, 1.0), px(T, 1.0, 3.0));
+        let header_font = theme::ui(text_px(T, 14.0, 16.0));
         let badge_font = theme::semibold(10.0);
         let is_new = |label: &str| matches!(label, "Photo editor..." | "Pixel editor...");
         let label_of = |e: &MenuEntry| match e {
@@ -967,17 +971,16 @@ impl MainWin {
                 let l = label_of(e);
                 let text = probe.layout_no_wrap(l.clone(), font.clone(), Color32::WHITE).size().x;
                 let badge = if is_new(&l) { 8.0 + probe.layout_no_wrap("New".into(), badge_font.clone(), Color32::WHITE).size().x + 12.0 } else { 0.0 };
-                col_w = col_w.max(switch_w + 16.0 + 8.0 + text + badge + 16.0);
+                col_w = col_w.max(switch_w + 16.0 + gap + text + badge + 2.0 * bpad);
             }
         }
         let visible = |e: &MenuEntry, hidden: &[String], editing: bool| editing || !hidden.contains(&label_of(e));
         let cats: Vec<(&'static str, Vec<MenuEntry>)> = g.cats.iter().map(|(h, es)| (*h, es.iter().filter(|e| visible(e, &self.hidden_tools, g.editing)).cloned().collect::<Vec<_>>())).filter(|(_, es)| !es.is_empty()).collect();
-        let pad = 10.0;
         let header_h = probe.layout_no_wrap("Ag".into(), header_font.clone(), Color32::WHITE).size().y;
         let mut h = 2.0 * pad + 2.0;
         for (i, (_, es)) in cats.iter().enumerate() {
-            h += if i == 0 { 1.0 } else { 9.0 + 1.0 + 7.0 + 3.0 } + header_h + 3.0;
-            h += es.len().div_ceil(3) as f32 * 34.0;
+            h += if i == 0 { first_top + header_h + first_bottom } else { sep_top + 1.0 + sep_bottom + head_m + header_h + head_m };
+            h += es.len().div_ceil(3) as f32 * button_h;
         }
         let w = 3.0 * col_w + 2.0 * pad + 2.0;
         let screen = ctx.content_rect();
@@ -1010,24 +1013,24 @@ impl MainWin {
             let mut y = inner.min.y;
             for (ci, (header, entries)) in cats.iter().enumerate() {
                 if ci > 0 {
-                    y += 9.0;
+                    y += sep_top;
                     painter.hline((inner.min.x + 7.0)..=(inner.max.x - 7.0), y + 0.5, Stroke::new(1.0, sx.separator));
-                    y += 1.0 + 7.0 + 3.0;
+                    y += 1.0 + sep_bottom + head_m;
                 } else {
-                    y += 1.0;
+                    y += first_top;
                 }
                 painter.text(pos2(inner.center().x, y + header_h / 2.0), Align2::CENTER_CENTER, *header, header_font.clone(), sx.accent_text);
-                y += header_h + 3.0;
+                y += header_h + if ci > 0 { head_m } else { first_bottom };
                 for (n, e) in entries.iter().enumerate() {
                     let MenuEntry::Item { icon, label, enabled, action, .. } = e else { continue };
-                    let cell = ERect::from_min_size(pos2(inner.min.x + (n % 3) as f32 * col_w, y + (n / 3) as f32 * 34.0), vec2(col_w, 34.0));
+                    let cell = ERect::from_min_size(pos2(inner.min.x + (n % 3) as f32 * col_w, y + (n / 3) as f32 * button_h), vec2(col_w, button_h));
                     let shown = !self.hidden_tools.contains(label);
                     let active = if g.editing { true } else { *enabled };
                     let r = ui.interact(cell, Id::NULL.with(("grid-item", ci, n)), if active { Sense::click() } else { Sense::hover() });
                     if active && r.hovered() {
                         painter.rect_filled(cell, CornerRadius::same(5), sx.control_hover);
                     }
-                    let mut x = cell.min.x + 8.0;
+                    let mut x = cell.min.x + bpad;
                     if g.editing {
                         // A ToggleSwitch: accent track and dark knob when on, outline when off.
                         let track = ERect::from_min_size(pos2(x, cell.center().y - 10.0), vec2(40.0, 20.0));
@@ -1042,11 +1045,11 @@ impl MainWin {
                     }
                     let ink = if active { sx.text } else { sx.text.gamma_multiply(0.45) };
                     if let Some(name) = icon {
-                        icons::modern(&painter, name, ERect::from_min_size(pos2(x, cell.min.y), vec2(16.0, 34.0)), 16.0, if active { sx.accent_icon } else { sx.accent_icon.gamma_multiply(0.4) });
+                        icons::modern(&painter, name, ERect::from_min_size(pos2(x, cell.min.y), vec2(16.0, button_h)), 16.0, if active { sx.accent_icon } else { sx.accent_icon.gamma_multiply(0.4) });
                     }
-                    x += 16.0 + 8.0;
+                    x += 16.0 + gap;
                     let badge_w = if is_new(label) { probe.layout_no_wrap("New".into(), badge_font.clone(), Color32::WHITE).size().x + 12.0 } else { 0.0 };
-                    let text = truncate(&painter, label, font.clone(), cell.max.x - 8.0 - x - if badge_w > 0.0 { badge_w + 8.0 } else { 0.0 });
+                    let text = truncate(&painter, label, font.clone(), cell.max.x - bpad - x - if badge_w > 0.0 { badge_w + 8.0 } else { 0.0 });
                     let tw = painter.layout_no_wrap(text.clone(), font.clone(), ink).size().x;
                     painter.text(pos2(x, cell.center().y), Align2::LEFT_CENTER, &text, font.clone(), ink);
                     if badge_w > 0.0 {
@@ -1063,7 +1066,7 @@ impl MainWin {
                         }
                     }
                 }
-                y += entries.len().div_ceil(3) as f32 * 34.0;
+                y += entries.len().div_ceil(3) as f32 * button_h;
             }
         });
         if flip_edit {
