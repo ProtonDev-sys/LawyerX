@@ -38,6 +38,9 @@ pub(super) struct ToolStyles {
     pub balloon: Style,
     /// The cursor type (CursorType), as `annotate::CURSOR_TYPES` lists them.
     pub cursor: u8,
+    /// Blur's sigma (BlurStrength) and Pixelate's cell size (PixelateStrength).
+    pub blur_strength: f32,
+    pub pixelate_strength: f32,
     /// What Canvas size fills added space with (CanvasFillColorHex, RGBA).
     pub canvas_fill: [u8; 4],
     /// Ask where an incoming image goes (ShowInsertImageDialog; read only here).
@@ -189,7 +192,9 @@ impl ToolStyles {
         let cursor = annotate::CURSOR_TYPES.iter().position(|(n, _)| *n == cursor_name).map(|k| k as u8).unwrap_or(annotate::DEFAULT_CURSOR);
         let show_insert_dialog = flag("ShowInsertImageDialog", true);
         let canvas_fill = colour("CanvasFillColorHex", [0, 0, 0, 0]);
-        Self { shape, text: text_style, step, highlight: [hl[0], hl[1], hl[2]], magnify, spotlight, balloon, cursor, canvas_fill, show_insert_dialog, last_tool, changed: false }
+        let blur_strength = num("BlurStrength", 30.0).clamp(1.0, 200.0);
+        let pixelate_strength = num("PixelateStrength", 20.0).clamp(1.0, 200.0);
+        Self { shape, text: text_style, step, highlight: [hl[0], hl[1], hl[2]], magnify, spotlight, balloon, cursor, blur_strength, pixelate_strength, canvas_fill, show_insert_dialog, last_tool, changed: false }
     }
 
     /// Writes the fields back into ImageEditorOptions (other fields are kept).
@@ -244,6 +249,8 @@ impl ToolStyles {
         o.insert("SpotlightBlur".into(), json!(sp.blur.round() as i64));
         o.insert("SpotlightEllipse".into(), json!(sp.ellipse));
         o.insert("CanvasFillColorHex".into(), json!(hex(self.canvas_fill)));
+        o.insert("BlurStrength".into(), json!(self.blur_strength.round() as i64));
+        o.insert("PixelateStrength".into(), json!(self.pixelate_strength.round() as i64));
         if let Some((n, _)) = annotate::CURSOR_TYPES.get(self.cursor as usize) {
             o.insert("CursorType".into(), json!(n));
         }
@@ -260,6 +267,8 @@ impl ToolStyles {
             Tool::Highlight => Style { rgb: self.highlight, ..self.shape },
             Tool::Magnify => self.magnify,
             Tool::Spotlight => self.spotlight,
+            Tool::Blur => Style { strength: self.blur_strength, shadow: false, ..self.shape },
+            Tool::Pixelate => Style { strength: self.pixelate_strength, shadow: false, ..self.shape },
             Tool::Balloon => Style { radius: self.shape.radius, shadow: self.shape.shadow, ..self.balloon },
             _ => self.shape,
         }
@@ -271,6 +280,8 @@ impl ToolStyles {
         match tool {
             Tool::Text => self.text = *st,
             Tool::Step => self.step = *st,
+            Tool::Blur => self.blur_strength = st.strength,
+            Tool::Pixelate => self.pixelate_strength = st.strength,
             // The corner radius is shared with the rectangle.
             Tool::Balloon => {
                 self.balloon = *st;

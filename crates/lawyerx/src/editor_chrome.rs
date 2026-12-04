@@ -218,7 +218,7 @@ fn options_of(tool: Tool) -> Vec<(Opt, bool)> {
         Tool::Step => vec![(BorderColor, true), (FillColor, true), (TextColor, true), (Thickness, true), (FontSize, true), (Bold, true), (StepType, false), (StartNumber, false), (Tail, false), (Shadow, true)],
         Tool::Highlight => vec![(FillColor, true)],
         Tool::Balloon => vec![(BorderColor, true), (FillColor, true), (TextColor, true), (Thickness, true), (CornerRadius, true), (Font, false), (Align, false), (FontSize, true), (Bold, true), (Italic, false), (Tail, true), (AutoSize, true), (Shadow, true)],
-        Tool::Blur | Tool::Pixelate => vec![(Strength, false)],
+        Tool::Blur | Tool::Pixelate => vec![(Strength, true)],
         Tool::Magnify => vec![(Strength, true), (BorderColor, true), (Thickness, true), (BorderStyle, true), (EllipseShape, true)],
         Tool::Spotlight => vec![(Strength, true), (SpotBlur, true), (EllipseShape, true)],
         Tool::Cursor => vec![(CursorType, true)],
@@ -954,7 +954,7 @@ impl Editor {
             if fit < xf.scale * 0.99 {
                 let zoom = (((self.zoom * fit / xf.scale) * 100.0).floor() / 100.0).max(0.25);
                 if zoom < self.zoom {
-                    saved_zoom = Some(self.zoom);
+                    saved_zoom = Some((self.zoom, self.fit, self.pan));
                     self.zoom = zoom;
                     self.fit = false;
                     self.pan = Vec2::ZERO;
@@ -966,10 +966,12 @@ impl Editor {
 
     /// Closes the Canvas size tool without a change, putting the zoom back.
     pub(super) fn close_sizing(&mut self) {
+        self.pending_sizing_apply = false;
         if let Some(s) = self.sizing.take() {
-            if let Some(z) = s.saved_zoom {
-                self.zoom = z;
-                self.pan = Vec2::ZERO;
+            if let Some((zoom, fit, pan)) = s.saved_zoom {
+                self.zoom = zoom;
+                self.fit = fit;
+                self.pan = pan;
             }
         }
         if self.chrome.option_popup.is_some_and(|(o, _)| o == Opt::CanvasFill) {
@@ -990,18 +992,22 @@ impl Editor {
             self.chrome.option_popup = None;
         }
         if frame == before {
-            if let Some(z) = saved {
-                self.zoom = z;
-                self.pan = Vec2::ZERO;
+            if let Some((zoom, fit, pan)) = saved {
+                self.zoom = zoom;
+                self.fit = fit;
+                self.pan = pan;
             }
             return;
         }
         let fill = self.styles.canvas_fill;
-        self.set_canvas(frame, fill);
+        let all = Rect::new(0, 0, self.base.width() as i32, self.base.height() as i32);
+        self.set_canvas(frame, fill, all);
         self.reset_view();
         self.fit = false;
-        if let Some(z) = saved {
-            self.zoom = z;
+        if let Some((zoom, fit, _)) = saved {
+            // Back to the zoom the user had (refitted if it was fitted).
+            self.zoom = zoom;
+            self.fit = fit;
             self.pan = Vec2::ZERO;
         } else if let (Some(anchor), Some((_, area))) = (anchor, self.view) {
             // origin = centre - size / 2 + pan, so the new top-left lands on the anchor.
@@ -1060,7 +1066,9 @@ impl Editor {
         let (h, gap) = (30.0, 8.0);
         let pw = 10.0 + size_w + gap + 60.0 + gap + apply_w + gap + cancel_w + 10.0;
         let ph = h + 12.0;
-        let full = ui.max_rect();
+        // Kept clear of the top toolbar (and its options row) and the bottom toolbar.
+        let window = ui.max_rect();
+        let full = ERect::from_min_max(pos2(window.min.x, window.min.y + 92.0), pos2(window.max.x, window.max.y - 56.0));
         let mut y = frame.max.y + 14.0;
         if y + ph > full.max.y - 8.0 {
             y = frame.min.y - 14.0 - ph;
@@ -1105,7 +1113,6 @@ impl Editor {
         p.rect_filled(kr, CornerRadius::same(4), if kresp.hovered() { sx.control_hover } else { sx.control });
         p.rect_stroke(kr, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
         p.text(kr.center(), Align2::CENTER_CENTER, "Cancel", theme::ui(13.0), sx.text);
-        self.chrome.covers.push(panel);
         if aresp.clicked() {
             return self.apply_sizing(ui);
         }
@@ -1148,7 +1155,8 @@ impl Editor {
             self.fit = false;
             return;
         }
-        if resp.drag_started_by(egui::PointerButton::Primary) {
+        // A press meant for a toolbar, menu or popup does not move the frame.
+        if resp.drag_started_by(egui::PointerButton::Primary) && !self.chrome.press_blocked {
             if let Some(q) = ui.input(|i| i.pointer.press_origin()).filter(|q| !panel.contains(*q)) {
                 let e = edges_at(q);
                 if let Some(s) = self.sizing.as_mut() {
@@ -1620,12 +1628,22 @@ impl Editor {
         if self.sizing.is_some() && !ui.ctx().text_edit_focused() {
             let (enter, escape) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
             if enter {
+                self.swallow_enter = true;
                 self.apply_sizing(ui);
             } else if escape && self.chrome.option_popup.is_none() {
                 self.chrome.esc_used = true;
                 self.close_sizing();
             }
             if enter || escape {
+                return;
+            }
+        }
+        // An Enter that applied the Canvas size tool, still held.
+        if self.swallow_enter {
+            if ui.input(|i| i.key_released(Key::Enter) || !i.key_down(Key::Enter)) {
+                self.swallow_enter = false;
+            }
+            if ui.input(|i| i.key_pressed(Key::Enter)) {
                 return;
             }
         }

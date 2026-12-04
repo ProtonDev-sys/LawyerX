@@ -1381,6 +1381,26 @@ fn shots_editor_canvas_size() {
 
 #[test]
 #[ignore]
+fn shots_editor_blur_pixelate() {
+    use crate::editor::Editor;
+    use lx_core::annotate::{Pt, Shape, Style};
+    let Some(mut rig) = Rig::new(1280.0, 720.0, true) else { return };
+    let mut ed = Editor::new(std::sync::Arc::new(fake_window(1000, 560, [0x30, 0x8C, 0xF2, 255])), "test".into(), true);
+    ed.doc.add(Shape::Blur { a: Pt::new(40.0, 100.0), b: Pt::new(480.0, 300.0) }, Style { strength: 30.0, ..Style::default() });
+    ed.doc.add(Shape::Pixelate { a: Pt::new(520.0, 100.0), b: Pt::new(960.0, 300.0) }, Style { strength: 20.0, ..Style::default() });
+    ed.doc.add(Shape::Blur { a: Pt::new(40.0, 340.0), b: Pt::new(480.0, 520.0) }, Style { strength: 5.0, ..Style::default() });
+    ed.doc.add(Shape::Pixelate { a: Pt::new(520.0, 340.0), b: Pt::new(960.0, 520.0) }, Style { strength: 60.0, ..Style::default() });
+    let key = |pressed| vec![egui::Event::Key { key: egui::Key::B, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE }];
+    rig.frame(key(true), |ui, gpu| ed.ui(ui, gpu));
+    rig.frame(key(false), |ui, gpu| ed.ui(ui, gpu));
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    }
+    rig.save("editor-blur-pixelate.png");
+}
+
+#[test]
+#[ignore]
 fn shots_editor_emoji() {
     use crate::editor::{EmojiPicker, Editor};
     let Some(mut rig) = Rig::new(1280.0, 720.0, true) else { return };
