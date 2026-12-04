@@ -45,6 +45,8 @@ pub enum Request {
     SetTags(i64, Vec<String>),
     SetPath(i64, String),
     UploadPath(String),
+    /// Open the colour picker for a colour setting; OK writes it to that field.
+    PickColor { target: crate::boxes::ColorTarget, path: String, current: [u8; 4] },
     /// From the Mouse highlighter window.
     MouseHighlighter(crate::mhwin::MhRequest),
     /// Upload this text as a text file (Debug log's Upload log...).

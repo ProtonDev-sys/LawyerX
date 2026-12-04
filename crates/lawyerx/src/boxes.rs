@@ -80,6 +80,16 @@ pub enum Then {
     /// `{outputbox}`, which wait for the window; hooked up where those questions are kept).
     #[allow(dead_code)]
     Ask(u64),
+    /// Write the picked colour to this settings field ("A, R, G, B").
+    SetColor(ColorTarget, String),
+}
+
+/// Which settings a picked colour goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorTarget {
+    /// A hotkey row's task settings, or the defaults.
+    Task(Option<usize>),
+    App,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -88,6 +98,8 @@ pub enum Answer {
     Button(msgbox::Answer, bool),
     /// An input box: the text after OK, `None` after Cancel.
     Text(Option<String>),
+    /// A colour picked for a setting (`None` after Cancel).
+    Color(Option<crate::colorpicker::Rgba>),
     /// A window with nothing to answer was closed.
     Closed,
 }
@@ -192,7 +204,7 @@ impl Boxes {
             Kind::Output(b) => s(b.window_title(), crate::outputbox::SIZE, crate::outputbox::MIN, None, true, false, true),
             Kind::Error(_) => s("LawyerX - Error".into(), crate::errorwin::SIZE, crate::errorwin::MIN, None, true, true, true),
             Kind::Viewer(_) => Spec { fullscreen: true, ..s("LawyerX - Image viewer".into(), (1200.0, 760.0), (200.0, 200.0), None, false, true, true) },
-            Kind::Color(c) => s("LawyerX - Color picker".into(), (790.0, c.height()), (760.0, c.height()), None, false, false, true),
+            Kind::Color(c) => s("LawyerX - Color picker".into(), (790.0, c.height()), (760.0, c.height()), None, false, c.selecting, !c.selecting),
             Kind::Print(_) => s("LawyerX - Print options".into(), (crate::printwin::WIDTH, crate::printwin::HEIGHT), (crate::printwin::WIDTH, crate::printwin::HEIGHT), None, false, false, true),
             Kind::PrintPreview(_) => s("Preview".into(), crate::printwin::PREVIEW_SIZE, crate::printwin::PREVIEW_MIN, None, true, false, true),
         })
@@ -329,6 +341,7 @@ impl Boxes {
                 }
             }
             Kind::Input(b) => Answer::Text(b.result.flatten()),
+            Kind::Color(c) if c.selecting => Answer::Color(c.selected),
             Kind::Output(_) | Kind::Error(_) | Kind::Viewer(_) | Kind::Color(_) | Kind::Print(_) | Kind::PrintPreview(_) => Answer::Closed,
         };
         self.out.push(Out::Answered(e.then, answer));

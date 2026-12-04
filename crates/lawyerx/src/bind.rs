@@ -100,6 +100,29 @@ impl<'a, D: SettingsDoc> Ctx<'a, D> {
         }
     }
 
+    /// A colour setting: a labelled colour button that asks the window for the colour picker.
+    /// The field holds a .NET colour ("A, R, G, B", or a name such as "Transparent").
+    pub fn color(&mut self, p: &mut PageUi, label: &str, path: &str) {
+        self.saw(path);
+        let text = self.doc.value(path).and_then(Value::as_str).unwrap_or("").to_string();
+        let [a, r, g, b] = lx_core::mousehl::parse_color(&text).unwrap_or([0, 0, 0, 0]);
+        let live = D::honoured(path);
+        let w = self.label_w;
+        let clicked = p.row_w(label, w, if live { None } else { Some(NOT_YET) }, |p| {
+            if live {
+                p.color_button([r, g, b, a])
+            } else {
+                p.enabled(false, |p| {
+                    p.color_button([r, g, b, a]);
+                });
+                false
+            }
+        });
+        if clicked == Some(true) {
+            p.pick = Some((path.to_string(), [r, g, b, a]));
+        }
+    }
+
     /// A check box whose value is the inverse of a field (the Task page's "Override ...").
     pub fn check_inv(&mut self, p: &mut PageUi, label: &str, path: &str, live: bool) {
         self.saw(path);

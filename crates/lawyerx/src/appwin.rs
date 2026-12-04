@@ -17,6 +17,8 @@ pub const SIZE: (f32, f32) = (950.0, 720.0);
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppRequest {
     Save,
+    /// A colour button: pick a colour for this field, starting from this one ([r, g, b, a]).
+    PickColor(String, [u8; 4]),
     /// Settings that change how the app looks or what it shows (theme, tray).
     Refresh,
     /// Hotkeys were switched off or on: register them again.
@@ -117,6 +119,9 @@ impl AppWin {
             out.push(AppRequest::SetExplorerMenu(integ.explorer_menu));
         }
         self.integration = integ;
+        if let Some((path, c)) = self.ui.pick.take() {
+            out.push(AppRequest::PickColor(path, c));
+        }
         if doc != before {
             let hotkeys = doc.bool("DisableHotkeys") != before.bool("DisableHotkeys");
             *s.app_mut() = doc;

@@ -4682,6 +4682,13 @@ impl App {
                     wins::shell_open(&dir);
                 }
                 R::SaveSettings => self.settings_changed(),
+                R::PickColor { target, path, current } => {
+                    // ColorPickerWindowIntegration.PickColor with the recent colours.
+                    let recent = self.settings.app_doc().strings("RecentColors").iter().filter_map(|s| crate::colorpicker::color_from_setting(s)).collect();
+                    let selected = self.settings.task_doc().bool("ToolsSettings.ColorPickerOptions.RecentColorsSelected");
+                    let p = crate::colorpicker::ColorPicker::selecting(current, recent, selected);
+                    self.boxes.show(crate::boxes::Kind::Color(p), crate::boxes::Then::SetColor(target, path));
+                }
                 R::MouseHighlighter(r) => match r {
                     crate::mhwin::MhRequest::Toggle => self.set_mouse_highlighter(Some(!self.mh_manual), None),
                     crate::mhwin::MhRequest::Changed => {
@@ -4690,7 +4697,7 @@ impl App {
                             h.update(self.mouse_hl_options());
                         }
                     }
-                    crate::mhwin::MhRequest::Close => {}
+                    crate::mhwin::MhRequest::Close | crate::mhwin::MhRequest::PickColor(..) => {}
                 },
                 R::Rebind => self.register_hotkeys(),
                 R::FindFreeHotkey(action) => self.find_free_hotkey(action),

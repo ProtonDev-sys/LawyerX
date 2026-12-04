@@ -333,6 +333,27 @@ impl App {
     }
 
     fn box_answered(&mut self, then: Then, answer: Answer) {
+        if let (Then::SetColor(target, path), Answer::Color(Some(c))) = (&then, &answer) {
+            // A .NET Color as ShareX writes it: "A, R, G, B", or its name when see-through black.
+            let text = if *c == [0, 0, 0, 0] { "Transparent".to_string() } else { format!("{}, {}, {}, {}", c[3], c[0], c[1], c[2]) };
+            match target {
+                crate::boxes::ColorTarget::Task(Some(i)) => {
+                    if let Some(w) = self.settings.workflows.get_mut(*i) {
+                        w.task.set(path, text);
+                    }
+                }
+                crate::boxes::ColorTarget::Task(None) => self.settings.task_mut().set(path, text),
+                crate::boxes::ColorTarget::App => self.settings.app_mut().set(path, text),
+            }
+            self.settings_changed();
+            if path.starts_with("ToolsSettings.MouseHighlighterOptions") {
+                if let Some(h) = &self.mouse_hl {
+                    h.update(self.mouse_hl_options());
+                }
+            }
+            self.redraw_dialogs();
+            return;
+        }
         if let (Then::DeleteFile(f), Answer::Button(crate::msgbox::Answer::Yes, dont_remind)) = (then, answer) {
             // TaskHelpers.cs:719-735: "Don't remind me again" turns the question off.
             if dont_remind {

@@ -12,12 +12,14 @@ pub const TITLE: &str = "LawyerX - Mouse highlighter";
 pub const SIZE: (f32, f32) = (620.0, 690.0);
 pub const MIN: (f32, f32) = (520.0, 460.0);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MhRequest {
     /// Start or stop highlighting by hand.
     Toggle,
     /// The settings changed: save them, and the running highlighter takes them.
     Changed,
+    /// A colour button: pick a colour for this default-task field ([r, g, b, a]).
+    PickColor(String, [u8; 4]),
     Close,
 }
 
@@ -81,6 +83,9 @@ impl MouseHighlighterWin {
         });
         if *s.task_doc() != before {
             self.requests.push(MhRequest::Changed);
+        }
+        if let Some((path, c)) = settings.pick.take() {
+            self.requests.push(MhRequest::PickColor(path, c));
         }
     }
 }

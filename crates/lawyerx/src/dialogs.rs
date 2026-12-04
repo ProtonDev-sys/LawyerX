@@ -387,6 +387,7 @@ impl Dialogs {
                     use crate::appwin::AppRequest as A;
                     self.requests.push(match r {
                         A::Save => Request::SaveSettings,
+                        A::PickColor(path, current) => Request::PickColor { target: crate::boxes::ColorTarget::App, path, current },
                         A::Refresh => Request::ThemeChanged,
                         A::Rebind => Request::Rebind,
                         A::PickRecordingsFolder(true) => Request::PickFolder(true),
@@ -406,6 +407,7 @@ impl Dialogs {
                 for r in self.taskwin.requests.drain(..) {
                     match r {
                         crate::taskwin::TaskRequest::Save => self.requests.push(Request::SaveSettings),
+                        crate::taskwin::TaskRequest::PickColor(path, current) => self.requests.push(Request::PickColor { target: crate::boxes::ColorTarget::Task(self.taskwin.row), path, current }),
                         crate::taskwin::TaskRequest::PickScreenshotsFolder => {}
                         crate::taskwin::TaskRequest::SelectRegion => self.requests.push(Request::SelectCustomRegion(self.taskwin.row)),
                         crate::taskwin::TaskRequest::BrowseProgram => self.requests.push(Request::BrowseActionProgram),
@@ -434,6 +436,7 @@ impl Dialogs {
                 for r in std::mem::take(&mut self.mhwin.requests) {
                     self.requests.push(match r {
                         crate::mhwin::MhRequest::Close => Request::CloseDialog(Dialog::MouseHighlighter),
+                        crate::mhwin::MhRequest::PickColor(path, current) => Request::PickColor { target: crate::boxes::ColorTarget::Task(None), path, current },
                         r => Request::MouseHighlighter(r),
                     });
                 }

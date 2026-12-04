@@ -80,6 +80,8 @@ pub struct SettingsUi {
     /// An open drop-down: its popup, the control it belongs to, and the choice made.
     combo: Option<(Popup, Id)>,
     chosen: Option<(Id, usize)>,
+    /// A colour swatch clicked this frame (see `PageUi::pick`), for the window to answer.
+    pub pick: Option<(String, [u8; 4])>,
 }
 
 impl SettingsUi {
@@ -89,7 +91,7 @@ impl SettingsUi {
     }
 
     pub fn new(first: &'static str) -> Self {
-        Self { search: String::new(), selected: first, collapsed: Default::default(), combo: None, chosen: None }
+        Self { search: String::new(), selected: first, collapsed: Default::default(), combo: None, chosen: None, pick: None }
     }
 
     /// Draws the window: navigation on the left, the selected page on the right.
@@ -213,6 +215,7 @@ impl SettingsUi {
         let item = flat.iter().find(|i| i.id == selected).copied();
         let chosen = self.chosen.take();
         let mut opened: Option<(Popup, Id)> = None;
+        let mut pick = None;
         egui::ScrollArea::vertical().id_salt(("settings-page", selected)).auto_shrink([false, false]).show(&mut pchild, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             let m = d::PAGE_MARGIN;
@@ -233,9 +236,10 @@ impl SettingsUi {
                         }
                         ui.painter().text(pos2(r.min.x + d::PAGE_TITLE_ICON + 9.0, r.center().y), Align2::LEFT_CENTER, &item.title, title_font, sx.accent_text);
                         ui.add_space(d::PAGE_TITLE_GAP);
-                        let mut p = PageUi { mode: Mode::Draw, sx: *sx, texts: Vec::new(), query: query.clone(), page_title: item.title.clone(), enabled: true, chosen, opened: None, ui: Some(ui) };
+                        let mut p = PageUi { mode: Mode::Draw, sx: *sx, texts: Vec::new(), query: query.clone(), page_title: item.title.clone(), enabled: true, chosen, opened: None, ui: Some(ui), pick: None };
                         page(item.id, &mut p);
                         opened = p.opened.take();
+                        pick = p.pick.take();
                     }
                 });
             });
@@ -243,6 +247,9 @@ impl SettingsUi {
         });
         if let Some(o) = opened {
             self.combo = Some(o);
+        }
+        if pick.is_some() {
+            self.pick = pick;
         }
         self.combo_popup(ui, sx);
     }
@@ -254,16 +261,21 @@ impl SettingsUi {
         child.set_clip_rect(area);
         let chosen = self.chosen.take();
         let mut opened: Option<(Popup, Id)> = None;
+        let mut pick = None;
         egui::ScrollArea::vertical().id_salt("settings-single").auto_shrink([false, false]).show(&mut child, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             let w = ui.available_width() - 8.0;
             ui.vertical(|ui| {
                 ui.set_width(w);
-                let mut p = PageUi { mode: Mode::Draw, sx: *sx, texts: Vec::new(), query: String::new(), page_title: String::new(), enabled: true, chosen, opened: None, ui: Some(ui) };
+                let mut p = PageUi { mode: Mode::Draw, sx: *sx, texts: Vec::new(), query: String::new(), page_title: String::new(), enabled: true, chosen, opened: None, ui: Some(ui), pick: None };
                 page(&mut p);
                 opened = p.opened.take();
+                pick = p.pick.take();
             });
         });
+        if pick.is_some() {
+            self.pick = pick;
+        }
         if let Some(o) = opened {
             self.combo = Some(o);
         }
@@ -302,11 +314,13 @@ pub struct PageUi<'a> {
     chosen: Option<(Id, usize)>,
     opened: Option<(Popup, Id)>,
     ui: Option<&'a mut egui::Ui>,
+    /// A colour swatch was clicked: the field and its colour (the window opens the picker).
+    pub pick: Option<(String, [u8; 4])>,
 }
 
 impl<'a> PageUi<'a> {
     pub(crate) fn collect(sx: &Sx) -> PageUi<'static> {
-        PageUi { mode: Mode::Collect, sx: *sx, texts: Vec::new(), query: String::new(), page_title: String::new(), enabled: true, chosen: None, opened: None, ui: None }
+        PageUi { mode: Mode::Collect, sx: *sx, texts: Vec::new(), query: String::new(), page_title: String::new(), enabled: true, chosen: None, opened: None, ui: None, pick: None }
     }
 
     fn drawing(&self) -> bool {
@@ -383,10 +397,13 @@ impl<'a> PageUi<'a> {
 
     /// Runs `add` on a child ui (a card's inside, a row's editor), carrying this page's state.
     fn nested(&mut self, ui: &mut egui::Ui, add: &mut dyn FnMut(&mut PageUi)) {
-        let mut child = PageUi { mode: Mode::Draw, sx: self.sx, texts: Vec::new(), query: self.query.clone(), page_title: self.page_title.clone(), enabled: self.enabled, chosen: self.chosen, opened: None, ui: Some(ui) };
+        let mut child = PageUi { mode: Mode::Draw, sx: self.sx, texts: Vec::new(), query: self.query.clone(), page_title: self.page_title.clone(), enabled: self.enabled, chosen: self.chosen, opened: None, ui: Some(ui), pick: None };
         add(&mut child);
         if child.opened.is_some() {
             self.opened = child.opened.take();
+        }
+        if child.pick.is_some() {
+            self.pick = child.pick.take();
         }
     }
 
@@ -624,6 +641,30 @@ impl<'a> PageUi<'a> {
         let sx = self.sx;
         let en = self.enabled;
         button(self.ui(), &sx, text, en).clicked()
+    }
+
+    /// A colour button (ShareX's ColorButton: the colour in a small framed swatch); true when
+    /// clicked. `rgba` is [r, g, b, a].
+    pub fn color_button(&mut self, rgba: [u8; 4]) -> bool {
+        if !self.drawing() {
+            return false;
+        }
+        let sx = self.sx;
+        let en = self.enabled;
+        let ui = self.ui();
+        let (r, resp) = ui.allocate_exact_size(vec2(64.0, d::CONTROL_H), if en { Sense::click() } else { Sense::hover() });
+        let p = ui.painter();
+        p.rect_filled(r, CornerRadius::same(4), if en && resp.hovered() { sx.control_hover } else { sx.control });
+        p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, sx.control_border), StrokeKind::Inside);
+        let sw = Rect::from_center_size(r.center(), vec2(28.0, 20.0));
+        // A checkerboard behind, so see-through colours show as such.
+        for (i, cell) in [(0.0, 0.0), (14.0, 0.0), (0.0, 10.0), (14.0, 10.0)].into_iter().enumerate() {
+            let c = if i == 0 || i == 3 { Color32::from_gray(200) } else { Color32::WHITE };
+            p.rect_filled(Rect::from_min_size(sw.min + vec2(cell.0, cell.1), vec2(14.0, 10.0)), 0.0, c);
+        }
+        p.rect_filled(sw, 0.0, Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3]));
+        p.rect_stroke(sw, 0.0, Stroke::new(1.0, Color32::GRAY), StrokeKind::Inside);
+        en && resp.clicked()
     }
 
     /// A ShareX button LawyerX does not have yet: greyed out.

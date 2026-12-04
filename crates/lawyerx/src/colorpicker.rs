@@ -357,6 +357,10 @@ pub struct ColorPicker {
     menu: Option<(Popup, MenuKind)>,
     pub closed: bool,
     pub out: Vec<PickerOut>,
+    /// Picking a colour for a setting (selectionMode): OK and Cancel show, and OK's colour
+    /// is the answer.
+    pub selecting: bool,
+    pub selected: Option<Rgba>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -369,13 +373,30 @@ impl ColorPicker {
     /// The window as Tools > Color picker opens it (CPW.cs:51-55): red, unless the clipboard
     /// holds a colour (CPW.cs:94-112), which then becomes current with red as previous.
     pub fn new(recent: Vec<Rgba>, recent_selected: bool, clipboard: Option<&str>) -> Self {
-        let mut p = Self { color: [255, 0, 0, 255], previous: None, mode: Mode::Hue, recent, recent_selected, fields: Default::default(), tex: None, drag: None, menu: None, closed: false, out: Vec::new() };
+        let mut p = Self { color: [255, 0, 0, 255], previous: None, mode: Mode::Hue, recent, recent_selected, fields: Default::default(), tex: None, drag: None, menu: None, closed: false, out: Vec::new(), selecting: false, selected: None };
         p.set(p.color);
         if let Some(c) = clipboard.and_then(parse_color) {
             p.previous = Some(p.color);
             p.set(c);
         }
         p
+    }
+
+    /// ColorPickerWindowIntegration.PickColor: `current` is both the colour and the previous
+    /// one; OK answers with the colour, Cancel or closing with nothing (CPW.cs:78-97).
+    pub fn selecting(current: Rgba, recent: Vec<Rgba>, recent_selected: bool) -> Self {
+        let mut p = Self::new(recent, recent_selected, None);
+        p.set(current);
+        p.previous = Some(current);
+        p.selecting = true;
+        p
+    }
+
+    /// OK (CPW.cs:403-408).
+    fn accept(&mut self) {
+        self.selected = Some(self.color);
+        self.remember();
+        self.closed = true;
     }
 
     #[cfg(test)]
@@ -435,7 +456,10 @@ impl ColorPicker {
     pub fn close(&mut self) {
         if !self.closed {
             self.closed = true;
-            self.remember();
+            // A colour being picked for a setting is remembered only on OK.
+            if !self.selecting {
+                self.remember();
+            }
         }
     }
 
@@ -615,9 +639,25 @@ impl ColorPicker {
             }
         }
 
-        // Bottom right: pick from screen, pick from clipboard.
+        // Bottom right: pick from screen, pick from clipboard, and OK and Cancel when picking
+        // for a setting.
         let y = pal.max.y - 40.0;
-        let clip = Rect::from_min_size(pos2(inner.max.x - 38.0, y), vec2(38.0, 40.0));
+        let mut right = inner.max.x;
+        if self.selecting {
+            let cancel = Rect::from_min_size(pos2(right - 96.0, y), vec2(96.0, 40.0));
+            let ok = Rect::from_min_size(pos2(cancel.min.x - 8.0 - 96.0, y), vec2(96.0, 40.0));
+            right = ok.min.x - 8.0;
+            if dlgui::button(ui, &sx, ok, Id::NULL.with("cp-ok"), "OK", dlgui::Style::Primary, !modal).clicked() {
+                self.accept();
+            }
+            if dlgui::button(ui, &sx, cancel, Id::NULL.with("cp-cancel"), "Cancel", dlgui::Style::Normal, !modal).clicked() {
+                self.close();
+            }
+            if !modal && self.menu.is_none() && !ui.ctx().text_edit_focused() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                self.accept();
+            }
+        }
+        let clip = Rect::from_min_size(pos2(right - 38.0, y), vec2(38.0, 40.0));
         let screen = Rect::from_min_size(pos2(clip.min.x - 8.0 - 38.0, y), vec2(38.0, 40.0));
         if dlgui::icon_button(ui, &sx, screen, Id::NULL.with("cp-screen"), "screen-color-picker", 16.0, !modal, Some("Pick color from screen...")).clicked() {
             self.out.push(PickerOut::PickScreen);
@@ -870,6 +910,19 @@ mod tests {
         assert_eq!(pick(Mode::Red, true, 0.3, 0.0, [1, 2, 3, 4]), [255, 2, 3, 4]);
         assert_eq!(markers(Mode::Hue, red), ((1.0, 0.0), 1.0));
         assert_eq!(markers(Mode::Blue, [0, 255, 128, 255]).1, 1.0 - 128.0 / 255.0);
+    }
+
+    #[test]
+    fn picking_for_a_setting_answers_on_ok_only() {
+        let mut p = ColorPicker::selecting([10, 20, 30, 40], Vec::new(), true);
+        assert_eq!((p.color, p.previous()), ([10, 20, 30, 40], Some([10, 20, 30, 40])));
+        p.close();
+        assert!(p.closed && p.selected.is_none() && p.recent.is_empty(), "Cancel: no answer, nothing remembered");
+        let mut p = ColorPicker::selecting([10, 20, 30, 40], Vec::new(), true);
+        p.take([1, 2, 3, 255]);
+        p.accept();
+        assert_eq!(p.selected, Some([1, 2, 3, 255]));
+        assert_eq!(p.recent.first(), Some(&[1, 2, 3, 255]));
     }
 
     #[test]

@@ -33,6 +33,8 @@ pub enum TaskRequest {
     ScreenRecordingOptions,
     /// Image effects configuration...: the preset window for this hotkey (or the defaults).
     ImageEffects,
+    /// A colour button: pick a colour for this field, starting from this one ([r, g, b, a]).
+    PickColor(String, [u8; 4]),
 }
 
 pub struct TaskWin {
@@ -169,6 +171,9 @@ impl TaskWin {
         }
         if open_effects {
             self.requests.push(TaskRequest::ImageEffects);
+        }
+        if let Some((path, c)) = self.ui.pick.take() {
+            self.requests.push(TaskRequest::PickColor(path, c));
         }
         let mut changed = false;
         if let (Some(i), Some(w)) = (row, wf) {
@@ -749,12 +754,15 @@ pub(crate) fn highlighter_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     let ripple = c.doc.str(&k("Mode")) != "Circle";
     p.card_enabled(live, "Mouse highlighter", |p| {
         c.combo(p, "Highlight mode:", &k("Mode"), &[("Circle", "Circle highlight"), ("Ripple", "Ripple")], None);
-        for (label, flag, cross) in [
-            ("Primary button color:", "HighlightPrimaryClicks", ("Show crosshairs on primary button release", "ShowPrimaryReleaseCrosshairs")),
-            ("Secondary button color:", "HighlightSecondaryClicks", ("Show crosshairs on secondary button release", "ShowSecondaryReleaseCrosshairs")),
-            ("Middle button color:", "HighlightMiddleClicks", ("Show crosshairs on middle button release", "ShowMiddleReleaseCrosshairs")),
+        for (label, flag, color, cross) in [
+            ("Primary button color:", "HighlightPrimaryClicks", "PrimaryColor", ("Show crosshairs on primary button release", "ShowPrimaryReleaseCrosshairs")),
+            ("Secondary button color:", "HighlightSecondaryClicks", "SecondaryColor", ("Show crosshairs on secondary button release", "ShowSecondaryReleaseCrosshairs")),
+            ("Middle button color:", "HighlightMiddleClicks", "MiddleColor", ("Show crosshairs on middle button release", "ShowMiddleReleaseCrosshairs")),
         ] {
+            // EnabledColorRow: the check box turns the button's colour on.
             c.check(p, label, &k(flag));
+            let on = c.b(&k(flag));
+            p.enabled(on, |p| c.color(p, "Color:", &k(color)));
             if ripple {
                 let on = c.b(&k(flag));
                 p.enabled(on, |p| c.check(p, cross.0, &k(cross.1)));
@@ -766,9 +774,7 @@ pub(crate) fn highlighter_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
             c.number(p, "Ripple duration (ms):", &k("RippleDuration"), 60.0, 2000.0, 10.0, 0, None);
             c.check(p, "Follow cursor while a button is held", &k("FollowCursorWhileHeld"));
         } else {
-            p.enabled(false, |p| {
-                p.row("Always highlight color:", Some(NOT_YET), |p| p.label("Transparent"));
-            });
+            c.color(p, "Always highlight color:", &k("AlwaysColor"));
             p.hint("Use a transparent color to disable the persistent highlight.");
             c.number(p, "Radius (px):", &k("Radius"), 5.0, 500.0, 1.0, 0, None);
             c.number(p, "Fade delay (ms):", &k("FadeDelay"), 0.0, 10000.0, 10.0, 0, None);
