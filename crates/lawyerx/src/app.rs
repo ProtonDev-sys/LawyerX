@@ -50,6 +50,9 @@ pub enum UserEvent {
     Command(u32),
     /// A command that carries a file path (`--edit-file`, `--upload-file`, `--pin-file`).
     CommandPath(u32, std::path::PathBuf),
+    /// A watch folder saw this new file: the hotkey row (None: the defaults), and whether to
+    /// move it to the screenshots folder first.
+    Watched(Option<usize>, std::path::PathBuf, bool),
     Repaint(WindowId, Duration),
     /// Something queued work that needs the event loop (creating a window).
     Wake,
@@ -334,6 +337,9 @@ pub struct App {
     url_step_seq: u64,
     /// The next editor opens with the Background panel (Image beautifier).
     editor_bg_next: bool,
+    /// The watch folders running, and the settings they were made from.
+    watches: Vec<os::watch::Watch>,
+    watch_sig: String,
     /// The mouse highlighter while it runs; on by hand, on for a recording.
     mouse_hl: Option<os::mousehl::Highlighter>,
     mh_manual: bool,
@@ -637,6 +643,8 @@ impl App {
             editor_bg_next: false,
             stopped_uploads: Default::default(),
             mouse_hl: None,
+            watches: Vec::new(),
+            watch_sig: String::new(),
             mh_manual: false,
             mh_recording: false,
             delete_after_upload: HashMap::new(),
@@ -740,6 +748,7 @@ impl App {
         self.create_tray();
         self.ready = true;
         self.settings.load_counter();
+        self.update_watches();
         // MouseHighlighterManager.ActivateOnStartup.
         if self.mouse_hl_options().auto_activate {
             self.set_mouse_highlighter(Some(true), None);
@@ -2835,8 +2844,79 @@ impl App {
         self.redraw_dialogs();
     }
 
+    /// WatchFolderManager.UpdateWatchFolders: the defaults' folders and every hotkey's, each
+    /// watched while its task has WatchFolderEnabled. Restarted only when they change.
+    fn update_watches(&mut self) {
+        let mut wanted: Vec<(Option<usize>, serde_json::Value)> = Vec::new();
+        let mut add = |row: Option<usize>, doc: &crate::tasksettings::TaskDoc| {
+            if doc.bool("WatchFolderEnabled") {
+                for f in crate::watchedit::folders(doc) {
+                    wanted.push((row, f));
+                }
+            }
+        };
+        add(None, self.settings.task_doc());
+        for (i, w) in self.settings.workflows.iter().enumerate() {
+            add(Some(i), &w.task);
+        }
+        let sig = serde_json::to_string(&wanted.iter().map(|(r, f)| (r, f)).collect::<Vec<_>>()).unwrap_or_default();
+        if sig == self.watch_sig {
+            return;
+        }
+        self.watch_sig = sig;
+        self.watches.clear();
+        for (row, f) in wanted {
+            let s = |k: &str| f.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let b = |k: &str| f.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+            let folder = std::path::PathBuf::from(crate::pipeline::expand_folder_vars(&s("FolderPath")));
+            if !folder.is_dir() {
+                continue;
+            }
+            let proxy = self.proxy.clone();
+            let move_file = b("MoveFilesToScreenshotsFolder");
+            match os::watch::Watch::start(&folder, s("Filter"), b("IncludeSubdirectories"), move |p| {
+                let _ = proxy.send_event(UserEvent::Watched(row, p, move_file));
+            }) {
+                Some(w) => self.watches.push(w),
+                None => log::warn!("could not watch {}", folder.display()),
+            }
+        }
+        log::info!("watching {} folder(s)", self.watches.len());
+    }
+
+    /// A watched folder's new file: moved to the screenshots folder when asked, then uploaded
+    /// (WatchFolderManager.AddWatchFolder's trigger).
+    fn watched_file(&mut self, row: Option<usize>, path: std::path::PathBuf, move_file: bool) {
+        let mut dest = path.clone();
+        if move_file {
+            let w = row.and_then(|i| self.settings.workflows.get(i)).cloned();
+            let view = self.settings.view_for(w.as_ref());
+            let dir = view.screenshots_folder.clone().unwrap_or_else(|| self.settings.save_dir());
+            let name = path.file_name().map(|n| n.to_owned()).unwrap_or_default();
+            let mut target = dir.join(&name);
+            // HandleExistsFile: a free name next to it.
+            let stem = target.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let ext = target.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+            let mut n = 1;
+            while target.exists() {
+                target = dir.join(format!("{stem} ({n}){ext}"));
+                n += 1;
+            }
+            let _ = std::fs::create_dir_all(&dir);
+            let moved = std::fs::rename(&path, &target).is_ok() || (std::fs::copy(&path, &target).is_ok() && std::fs::remove_file(&path).is_ok());
+            if moved {
+                dest = target;
+            } else {
+                log::warn!("could not move {} to the screenshots folder", path.display());
+            }
+        }
+        log::info!("watch folder: {}", dest.display());
+        self.upload_files(vec![dest]);
+    }
+
     fn settings_changed(&mut self) {
         self.settings.sync_counter();
+        self.update_watches();
         if let Err(e) = self.settings.save() {
             log::error!("could not save settings: {e}");
         }
@@ -4858,6 +4938,14 @@ impl App {
                     self.deliver(Capture { bitmap, rect, app: String::new(), title: String::new() }, Instant::now());
                     (self.active_workflow, self.forced_tasks, self.last_capture, self.last_capture_at, self.last_capture_rect) = kept;
                 }
+                R::BrowseWatchFolder => {
+                    if let Some(p) = wins::pick_folder(self.owner_hwnd(), "Choose watch folder", None) {
+                        if let Some(e) = self.dialogs.taskwin.watch.edit.as_mut() {
+                            e.path = p.to_string_lossy().into_owned();
+                        }
+                        self.redraw_dialogs();
+                    }
+                }
                 R::BrowseActionProgram => {
                     if let Some(p) = wins::pick_file(self.owner_hwnd(), "Choose program", "All files", "*.*") {
                         if let Some(e) = self.dialogs.taskwin.actions.edit.as_mut() {
@@ -5647,6 +5735,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::TrayHover => self.refresh_tray(),
             UserEvent::Recorded(capture, result) => self.recorded(el, *capture, result),
             UserEvent::CommandPath(code, path) => self.file_command(el, code, path),
+            UserEvent::Watched(row, path, move_file) => self.watched_file(row, path, move_file),
             UserEvent::Service(reply) => self.service_reply(el, reply),
             UserEvent::Ask(p) => self.on_ask(el, *p),
             UserEvent::Command(code) => match code {

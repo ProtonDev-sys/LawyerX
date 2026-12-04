@@ -23,6 +23,7 @@ pub mod print;
 pub mod record;
 #[cfg(feature = "record")]
 pub mod video;
+pub mod watch;
 pub mod wins;
 pub mod winml;
 

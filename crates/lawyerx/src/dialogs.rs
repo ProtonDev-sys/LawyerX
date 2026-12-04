@@ -411,6 +411,7 @@ impl Dialogs {
                         crate::taskwin::TaskRequest::PickScreenshotsFolder => self.requests.push(Request::PickTaskFolder(self.taskwin.row)),
                         crate::taskwin::TaskRequest::SelectRegion => self.requests.push(Request::SelectCustomRegion(self.taskwin.row)),
                         crate::taskwin::TaskRequest::BrowseProgram => self.requests.push(Request::BrowseActionProgram),
+                        crate::taskwin::TaskRequest::BrowseWatchFolder => self.requests.push(Request::BrowseWatchFolder),
                         crate::taskwin::TaskRequest::ScreenRecordingOptions => {
                             self.video.options_for(self.taskwin.row);
                             self.requests.push(Request::Cmd(crate::commands::Cmd::Dialog(Dialog::FFmpegOptions)));

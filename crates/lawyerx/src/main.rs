@@ -97,6 +97,7 @@ mod theme;
 mod toolctl;
 mod toast;
 mod tools;
+mod watchedit;
 mod toolui;
 mod toolwin;
 mod widgets;

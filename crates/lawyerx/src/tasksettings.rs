@@ -269,6 +269,8 @@ pub const HONOURED: &[&str] = &[
     "CaptureSettings.ScreenRecordMouseHighlighter",
     "OverrideScreenshotsFolder",
     "OverrideCustomUploader",
+    "WatchFolderEnabled",
+    "WatchFolderList",
     "CustomUploaderIndex",
     "ScreenshotsFolder",
     "ToolsSettings.MouseHighlighterOptions",

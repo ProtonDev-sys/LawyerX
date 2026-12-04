@@ -45,6 +45,8 @@ pub enum Request {
     SetTags(i64, Vec<String>),
     SetPath(i64, String),
     UploadPath(String),
+    /// Browse... in Task settings' watch folder editor.
+    BrowseWatchFolder,
     /// Browse... for a task's own screenshots folder (a hotkey row, or the defaults).
     PickTaskFolder(Option<usize>),
     /// Open the colour picker for a colour setting; OK writes it to that field.

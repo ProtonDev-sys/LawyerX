@@ -33,6 +33,8 @@ pub enum TaskRequest {
     ScreenRecordingOptions,
     /// Image effects configuration...: the preset window for this hotkey (or the defaults).
     ImageEffects,
+    /// Browse... in the watch folder editor.
+    BrowseWatchFolder,
     /// A colour button: pick a colour for this field, starting from this one ([r, g, b, a]).
     PickColor(String, [u8; 4]),
 }
@@ -44,6 +46,7 @@ pub struct TaskWin {
     pub requests: Vec<TaskRequest>,
     /// The Actions page's selection and action editor.
     pub actions: crate::actionedit::ActionsUi,
+    pub watch: crate::watchedit::WatchUi,
 }
 
 fn nav(row: bool) -> Vec<NavItem> {
@@ -74,7 +77,7 @@ pub fn title(s: &Settings, row: Option<usize>) -> String {
 
 impl TaskWin {
     pub fn new(row: Option<usize>) -> Self {
-        Self { ui: SettingsUi::new(if row.is_some() { "task" } else { "general-notifications" }), row, requests: Vec::new(), actions: Default::default() }
+        Self { ui: SettingsUi::new(if row.is_some() { "task" } else { "general-notifications" }), row, requests: Vec::new(), actions: Default::default(), watch: Default::default() }
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, s: &mut Settings, dark: bool) {
@@ -136,7 +139,7 @@ impl TaskWin {
                 "tools-image-editor" => image_editor_page(p, &mut c),
                 "tools-mouse-highlighter" => highlighter_page(p, &mut c),
                 "actions" => actions_page(p, &mut c, &mut self.actions),
-                "watch-folders" => watch_page(p, &mut c),
+                "watch-folders" => watch_page(p, &mut c, &mut self.watch),
                 "advanced" => advanced_page(p, &mut c),
                 _ => {}
             }
@@ -155,6 +158,21 @@ impl TaskWin {
                 .inner;
             if let Some(crate::actionedit::EditorRequest::Browse) = request {
                 self.requests.push(TaskRequest::BrowseProgram);
+            }
+        }
+        // The watch folder editor, over the whole window.
+        if self.watch.edit.is_some() {
+            let full = ui.ctx().content_rect();
+            let watch = &mut self.watch;
+            let request = egui::Area::new(egui::Id::NULL.with("watch-editor"))
+                .order(egui::Order::Tooltip)
+                .fade_in(false)
+                .constrain(false)
+                .fixed_pos(full.min)
+                .show(ui.ctx(), |ui| crate::watchedit::editor(ui, full, &sx, watch, &mut doc))
+                .inner;
+            if let Some(crate::watchedit::EditorRequest::Browse) = request {
+                self.requests.push(TaskRequest::BrowseWatchFolder);
             }
         }
         if let Some(g) = goto {
@@ -800,25 +818,10 @@ fn actions_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>, st: &mut crate::actionedit
     });
 }
 
-fn watch_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
-    let rows: Vec<String> = c
-        .doc
-        .get("WatchFolderList")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .map(|f| format!("{} \u{2014} {} \u{2014} Include subfolders: {}", f.get("FolderPath").and_then(Value::as_str).unwrap_or(""), f.get("Filter").and_then(Value::as_str).unwrap_or(""), if f.get("IncludeSubdirectories").and_then(Value::as_bool).unwrap_or(false) { "Yes" } else { "No" }))
-                .collect()
-        })
-        .unwrap_or_default();
+fn watch_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>, st: &mut crate::watchedit::WatchUi) {
     p.card("Watch folders", |p| {
         c.check(p, "Watch folders and upload newly created files", "WatchFolderEnabled");
-        p.enabled(false, |p| list_box(p, &rows, 230.0));
-        p.line(|p| {
-            p.button_soon("Add...");
-            p.button_soon("Edit...");
-            p.button_soon("Remove");
-        });
+        crate::watchedit::page(p, c.doc, st);
     });
 }
 
@@ -904,7 +907,7 @@ mod tests {
                     "tools-image-editor" => image_editor_page(&mut p, &mut c),
                     "tools-mouse-highlighter" => highlighter_page(&mut p, &mut c),
                     "actions" => actions_page(&mut p, &mut c, &mut Default::default()),
-                    "watch-folders" => watch_page(&mut p, &mut c),
+                    "watch-folders" => watch_page(&mut p, &mut c, &mut Default::default()),
                     "advanced" => advanced_page(&mut p, &mut c),
                     other => panic!("page {other} is not built"),
                 }
