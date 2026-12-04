@@ -302,7 +302,24 @@ impl App {
     }
 
     /// UploadManager.ShortenURL: the URL goes to the URL shortener as `{input}`.
-    fn shorten(&mut self, url: String) {
+    /// UploadManager.ShareURL: the link to the custom URL sharing service.
+    pub(super) fn share_url(&mut self, url: String) {
+        if !self.upload_allowed() {
+            return;
+        }
+        let Some(dest) = crate::customuploaders::destination_for(&self.settings, Type::Sharing).cloned() else {
+            self.open_custom_uploaders();
+            return;
+        };
+        self.capture_seq += 1;
+        self.service(Job::UploadBytes { seq: self.capture_seq, name: String::new(), mime: "text/plain", bytes: url.into_bytes(), dest });
+        let blank = Capture { bitmap: Arc::new(lx_core::Bitmap::filled(180, 100, [32, 32, 32, 255])), rect: Rect::new(0, 0, 180, 100), app: String::new(), title: "Share URL".into() };
+        self.pending_upload = true;
+        self.pending_toast = Some((blank, false));
+        let _ = self.proxy.send_event(UserEvent::Wake);
+    }
+
+    pub(super) fn shorten(&mut self, url: String) {
         if !self.upload_allowed() {
             return;
         }
@@ -320,7 +337,7 @@ impl App {
     }
 
     /// UploadManager.DownloadAndUploadFile: saved in the screenshots folder, then uploaded.
-    fn download_upload(&mut self, url: String) {
+    pub(super) fn download_upload(&mut self, url: String) {
         if !self.upload_allowed() {
             return;
         }

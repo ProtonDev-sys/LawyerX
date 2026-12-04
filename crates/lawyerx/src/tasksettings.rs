@@ -335,6 +335,16 @@ pub const HONOURED: &[&str] = &[
     "UploadSettings.CustomTimeZone",
     "UploadSettings.FileUploadUseNamePattern",
     "UploadSettings.FileUploadReplaceProblematicCharacters",
+    "UploadSettings.ClipboardUploadURLContents",
+    "UploadSettings.ClipboardUploadShortenURL",
+    "UploadSettings.ClipboardUploadShareURL",
+    "UploadSettings.ClipboardUploadAutoIndexFolder",
+    "AdvancedSettings.TextFileExtension",
+    "AdvancedSettings.TextCustom",
+    "AdvancedSettings.TextCustomEncodeInput",
+    "AdvancedSettings.TextTaskSaveAsFile",
+    // Pastebin-style syntax for built-in text services; custom uploaders do not use it.
+    "AdvancedSettings.TextFormat",
 ];
 
 pub fn honoured(path: &str) -> bool {

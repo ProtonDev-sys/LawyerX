@@ -3140,7 +3140,40 @@ impl App {
 
     /// Text goes up as a text file, as ShareX's UploadManager.UploadText.
     fn upload_text(&mut self, dest: lx_core::upload::Destination, text: String, title: &str) {
-        self.upload_text_as(dest, text, title, "txt");
+        // AdvancedSettings.TextFileExtension.
+        let ext = self.settings.task_doc().str("AdvancedSettings.TextFileExtension").trim().trim_start_matches('.').to_string();
+        let ext = if ext.is_empty() { "txt".to_string() } else { ext };
+        self.upload_text_as(dest, text, title, &ext);
+    }
+
+    /// UploadManager.ProcessTextUpload: a copied link is uploaded from (its contents),
+    /// shortened or shared when the task says so; a copied folder path is indexed; other text
+    /// goes up as text, through the custom text format.
+    pub(super) fn process_text_upload(&mut self, text: String, fallback: lx_core::upload::Destination) {
+        let doc = self.settings.task_doc();
+        let url = text.trim().to_string();
+        if crate::shortenurl::is_valid_url(&url) {
+            if doc.bool("UploadSettings.ClipboardUploadURLContents") {
+                return self.download_upload(url);
+            }
+            if doc.bool("UploadSettings.ClipboardUploadShortenURL") {
+                return self.shorten(url);
+            }
+            if doc.bool("UploadSettings.ClipboardUploadShareURL") {
+                return self.share_url(url);
+            }
+        }
+        if doc.bool("UploadSettings.ClipboardUploadAutoIndexFolder") && text.chars().count() <= 260 && std::path::Path::new(text.trim()).is_dir() {
+            let opts = crate::dirindex::options(doc, self.settings.app_doc().bool("BinaryUnits"));
+            let index = crate::dirindex::index(text.trim(), &opts);
+            if !index.is_empty() {
+                self.upload_text_as(fallback, index, "Directory index", opts.output.ext());
+            }
+            return;
+        }
+        let text = custom_text(doc.str("AdvancedSettings.TextCustom"), doc.bool("AdvancedSettings.TextCustomEncodeInput"), text);
+        let dest = crate::customuploaders::destination_for(&self.settings, crate::customuploaders::Type::Text).cloned().unwrap_or(fallback);
+        self.upload_text(dest, text, "Clipboard text");
     }
 
     /// Text goes up as a file with this extension (the Directory indexer's index).
@@ -3150,7 +3183,18 @@ impl App {
         }
         self.clear_clipboard_for_upload();
         self.capture_seq += 1;
-        let name = crate::pipeline::name_from_pattern(&self.settings.task().name_pattern, chrono::Local::now(), "", "", ext);
+        let v = self.capture_view();
+        let name = crate::pipeline::name_with(&v.name_pattern, chrono::Local::now(), "", "", ext, &crate::settings::name_opts(&v));
+        // TextTaskSaveAsFile: the text is kept in the screenshots folder too.
+        if self.settings.task_doc().bool("AdvancedSettings.TextTaskSaveAsFile") {
+            let dir = v.screenshots_folder.clone().unwrap_or_else(|| self.settings.save_dir());
+            let path = crate::pipeline::unique_path(&dir, &name);
+            if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, text.as_bytes())) {
+                log::warn!("could not save the text: {e}");
+            } else {
+                self.dialogs.up.note_path(self.capture_seq, path);
+            }
+        }
         let mime = match ext {
             "html" => "text/html; charset=utf-8",
             "xml" => "application/xml; charset=utf-8",
@@ -3193,10 +3237,7 @@ impl App {
             }
             None => match os::clipboard::get_text().filter(|t| !t.trim().is_empty()) {
                 // As ShareX: text goes up as a text file.
-                Some(text) => match crate::customuploaders::destination_for(&self.settings, crate::customuploaders::Type::Text).cloned() {
-                    Some(text_dest) => self.upload_text(text_dest, text, "Clipboard text"),
-                    None => self.upload_text(dest, text, "Clipboard text"),
-                },
+                Some(text) => self.process_text_upload(text, dest),
                 None => self.show_notice(el, "The clipboard has nothing to upload".into()),
             },
         }
@@ -6938,4 +6979,24 @@ fn opaque_bounds(b: &lx_core::Bitmap) -> Option<(u32, u32, u32, u32)> {
     let left = (0..w).find(|&x| (top..=bottom).any(|y| a(x, y)))?;
     let right = (0..w).rev().find(|&x| (top..=bottom).any(|y| a(x, y)))?;
     Some((left as u32, top as u32, (right - left + 1) as u32, (bottom - top + 1) as u32))
+}
+
+/// UploadManager.UploadText's custom text: `%input` in the format becomes the text (HTML-encoded
+/// when asked); no format, the text as it is.
+fn custom_text(format: &str, encode: bool, text: String) -> String {
+    if format.is_empty() {
+        return text;
+    }
+    let input = if encode { text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;") } else { text };
+    format.replace("%input", &input)
+}
+
+#[cfg(test)]
+mod custom_text_tests {
+    #[test]
+    fn the_custom_text_wraps_the_input() {
+        assert_eq!(super::custom_text("", true, "a<b".into()), "a<b");
+        assert_eq!(super::custom_text("<pre>%input</pre>", true, "a<b".into()), "<pre>a&lt;b</pre>");
+        assert_eq!(super::custom_text("> %input", false, "a<b".into()), "> a<b");
+    }
 }
