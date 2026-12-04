@@ -334,6 +334,10 @@ pub struct App {
     url_step_seq: u64,
     /// The next editor opens with the Background panel (Image beautifier).
     editor_bg_next: bool,
+    /// The mouse highlighter while it runs; on by hand, on for a recording.
+    mouse_hl: Option<os::mousehl::Highlighter>,
+    mh_manual: bool,
+    mh_recording: bool,
     /// Uploads stopped by "Stop all active uploads": their answers are dropped.
     stopped_uploads: std::collections::HashSet<u64>,
     /// The file to delete when this capture's upload ends ("Delete file locally").
@@ -632,6 +636,9 @@ impl App {
             url_step_seq: 1 << 62,
             editor_bg_next: false,
             stopped_uploads: Default::default(),
+            mouse_hl: None,
+            mh_manual: false,
+            mh_recording: false,
             delete_after_upload: HashMap::new(),
             palette: CommandPalette::new(),
             hotkey_errors: HashMap::new(),
@@ -732,6 +739,10 @@ impl App {
         // waits for one in practice, and they do not hold up startup.
         self.create_tray();
         self.ready = true;
+        // MouseHighlighterManager.ActivateOnStartup.
+        if self.mouse_hl_options().auto_activate {
+            self.set_mouse_highlighter(Some(true), None);
+        }
         self.pending_warm = true;
         // "Open at startup" (Program.cs:158-161).
         // On the first run, after the start screen (apptools first_run).
@@ -2570,6 +2581,7 @@ impl App {
                     }
                 }
             }
+            Cmd::ToggleMouseHighlighter => self.set_mouse_highlighter(Some(!self.mh_manual), None),
             Cmd::StopUploads => {
                 // The requests cannot be cut off mid-way; they are stopped as far as LawyerX is
                 // concerned: no link is copied, opened or shown, and no further step runs.
@@ -2787,6 +2799,37 @@ impl App {
     }
 
     /// Saves settings and refreshes everything that shows them.
+    /// The default task's MouseHighlighterOptions.
+    fn mouse_hl_options(&self) -> lx_core::mousehl::Options {
+        self.settings.task_doc().get("ToolsSettings.MouseHighlighterOptions").map(lx_core::mousehl::Options::from_json).unwrap_or_default()
+    }
+
+    /// MouseHighlighterManager.ApplyState: runs while it is on by hand or for a recording.
+    pub(super) fn set_mouse_highlighter(&mut self, manual: Option<bool>, recording: Option<bool>) {
+        let before = (self.mh_manual, self.mh_recording);
+        if let Some(m) = manual {
+            self.mh_manual = m;
+        }
+        if let Some(r) = recording {
+            self.mh_recording = r;
+        }
+        let want = self.mh_manual || self.mh_recording;
+        if want && self.mouse_hl.is_none() {
+            match os::mousehl::Highlighter::start(self.mouse_hl_options()) {
+                Ok(h) => self.mouse_hl = Some(h),
+                Err(e) => {
+                    (self.mh_manual, self.mh_recording) = before;
+                    log::error!("mouse highlighter: {e}");
+                    self.boxes.ask(crate::boxes::Ask::message(format!("Could not start mouse highlighting. {e}"), "LawyerX", crate::msgbox::Icon::Error), crate::boxes::Then::Nothing);
+                }
+            }
+        } else if !want {
+            self.mouse_hl = None;
+        }
+        self.dialogs.mh_state = (self.mh_manual, self.mh_recording);
+        self.redraw_dialogs();
+    }
+
     fn settings_changed(&mut self) {
         if let Err(e) = self.settings.save() {
             log::error!("could not save settings: {e}");
@@ -4639,6 +4682,16 @@ impl App {
                     wins::shell_open(&dir);
                 }
                 R::SaveSettings => self.settings_changed(),
+                R::MouseHighlighter(r) => match r {
+                    crate::mhwin::MhRequest::Toggle => self.set_mouse_highlighter(Some(!self.mh_manual), None),
+                    crate::mhwin::MhRequest::Changed => {
+                        self.settings_changed();
+                        if let Some(h) = &self.mouse_hl {
+                            h.update(self.mouse_hl_options());
+                        }
+                    }
+                    crate::mhwin::MhRequest::Close => {}
+                },
                 R::Rebind => self.register_hotkeys(),
                 R::FindFreeHotkey(action) => self.find_free_hotkey(action),
                 R::SetListView(list) => {

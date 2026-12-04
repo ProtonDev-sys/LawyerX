@@ -307,8 +307,8 @@ pub(crate) mod tests {
         let steps = crate::tasksettings::TaskView::of(&crate::tasksettings::effective(&pin.task, &TaskDoc::default()));
         assert!(pin.custom() && steps.pin && !steps.copy_image);
         assert!(!row("Grab text").custom(), "a row on the defaults stays on them");
-        // A ShareX task LawyerX cannot run yet comes over too, greyed out.
-        assert!(!by_label("Toggle mouse highlighter").usable() && by_label("Toggle mouse highlighter").selected);
+        // ShareX's mouse highlighter hotkey comes over and runs.
+        assert!(by_label("Toggle mouse highlighter").usable() && by_label("Toggle mouse highlighter").selected);
         assert_eq!(by_label("Start/Stop scrolling capture").keys, "", "no keys set in ShareX");
         assert_eq!(found.uploaders.len(), 1);
 

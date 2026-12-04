@@ -2965,3 +2965,21 @@ fn shots_icon_pack_prompt() {
         rig.save(name);
     }
 }
+
+/// ShareX's Mouse highlighter window: stopped, then on while a recording runs.
+#[test]
+#[ignore]
+fn shots_mouse_highlighter_window() {
+    let (w, h) = crate::mhwin::SIZE;
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut s = settings();
+    let mut win = crate::mhwin::MouseHighlighterWin::default();
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| win.show(ui, &mut s, true, false, false));
+    }
+    rig.save("mouse-highlighter.png");
+    for _ in 0..2 {
+        rig.frame(vec![], |ui, _| win.show(ui, &mut s, true, true, true));
+    }
+    rig.save("mouse-highlighter-recording.png");
+}

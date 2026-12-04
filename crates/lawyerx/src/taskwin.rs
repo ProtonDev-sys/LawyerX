@@ -743,7 +743,7 @@ fn image_editor_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     });
 }
 
-fn highlighter_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
+pub(crate) fn highlighter_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     let live = c.own("UseDefaultToolsSettings");
     let k = |x: &str| format!("ToolsSettings.MouseHighlighterOptions.{x}");
     let ripple = c.doc.str(&k("Mode")) != "Circle";

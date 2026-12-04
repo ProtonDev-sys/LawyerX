@@ -65,6 +65,7 @@ mod netmon;
 mod msgbox;
 mod outputbox;
 mod menus;
+mod mhwin;
 mod mainwin;
 mod ocrwin;
 mod overlay;

@@ -157,6 +157,7 @@ impl Job {
             Job::ImageEditor => Cmd::OpenImageEditor,
             Job::ImageBeautifier => Cmd::ImageBeautifier(None),
             Job::StopUploads => Cmd::StopUploads,
+            Job::MouseHighlighter => Cmd::ToggleMouseHighlighter,
             Job::QRCode => Cmd::QrFromClipboard,
             Job::PinToScreenFromFile => Cmd::PinFile,
             Job::PinToScreen => Cmd::Dialog(Dialog::PinToScreen),
@@ -592,7 +593,8 @@ mod tests {
         assert_eq!(Job::ScreenRecorder.run(true), Some(Run::Action(Action::Record)));
         assert_eq!(Job::OCR.run(false), Some(Run::Capture(CaptureKind::Ocr)));
         assert_eq!(Job::OpenHistory.run(false), Some(Run::Cmd(Cmd::Dialog(Dialog::History))));
-        assert_eq!(Job::MouseHighlighter.run(false), None);
+        assert_eq!(Job::PhotoEditor.run(false), None);
+        assert_eq!(Job::MouseHighlighter.run(false), Some(Run::Cmd(Cmd::ToggleMouseHighlighter)));
         assert!(!Job::None.supported());
     }
 }

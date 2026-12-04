@@ -32,6 +32,7 @@ pub fn title(d: Dialog) -> &'static str {
         Dialog::ImageHistory => "LawyerX - Image History",
         Dialog::About => "LawyerX - About",
         Dialog::DebugLog => "LawyerX - Debug log",
+        Dialog::MouseHighlighter => crate::mhwin::TITLE,
         Dialog::AutoCapture => "LawyerX - Auto capture",
         Dialog::ActionsToolbarEditor => "LawyerX - Edit actions toolbar",
         Dialog::ImportShareX => "LawyerX - Import from ShareX",
@@ -61,6 +62,7 @@ pub fn min_size(d: Dialog) -> (f32, f32) {
         d if crate::videotools::min_size(d).is_some() => crate::videotools::min_size(d).unwrap_or_default(),
         Dialog::About => (650.0, 500.0),
         Dialog::DebugLog => (600.0, 420.0),
+        Dialog::MouseHighlighter => crate::mhwin::MIN,
         // Not resizable in ShareX.
         Dialog::AutoCapture => (460.0, 430.0),
         Dialog::ActionsToolbarEditor => (520.0, 430.0),
@@ -96,6 +98,7 @@ pub fn size(d: Dialog) -> (f32, f32) {
         Dialog::ImageHistory => (1100.0, 720.0),
         Dialog::About => (920.0, 540.0),
         Dialog::DebugLog => (850.0, 600.0),
+        Dialog::MouseHighlighter => crate::mhwin::SIZE,
         Dialog::AutoCapture => (460.0, 430.0),
         Dialog::ActionsToolbarEditor => (620.0, 570.0),
         Dialog::ImportShareX => (640.0, 600.0),
@@ -151,6 +154,9 @@ pub struct Dialogs {
     pub imagehistorywin: crate::historywin::HistoryWin,
     pub image_history_title: String,
     debuglog: crate::debuglog::DebugLogWin,
+    mhwin: crate::mhwin::MouseHighlighterWin,
+    /// The highlighter's state for its window's button: on by hand, on for a recording.
+    pub mh_state: (bool, bool),
     aboutwin: crate::about::AboutWin,
     autocapture: crate::autocapture::AutoCaptureWin,
     /// The Pin to screen window.
@@ -256,6 +262,8 @@ impl Dialogs {
             history_title: String::new(),
             imagehistorywin: crate::historywin::HistoryWin::new_images(),
             debuglog: Default::default(),
+            mhwin: Default::default(),
+            mh_state: (false, false),
             aboutwin: Default::default(),
             autocapture: Default::default(),
             pinstart: Default::default(),
@@ -327,6 +335,7 @@ impl Dialogs {
                 self.image_history_title.clear();
             }
             Dialog::DebugLog => self.debuglog = Default::default(),
+            Dialog::MouseHighlighter => self.mhwin = Default::default(),
             Dialog::Tool(t) => self.tools.closed(t),
             // The clicker is never saved: a new game with every window.
             Dialog::About => self.aboutwin = Default::default(),
@@ -419,6 +428,15 @@ impl Dialogs {
             Dialog::ImageHistory => {
                 self.imagehistorywin.show(ui, gpu, s, dark);
                 self.history_requests(true);
+            }
+            Dialog::MouseHighlighter => {
+                self.mhwin.show(ui, s, dark, self.mh_state.0, self.mh_state.1);
+                for r in std::mem::take(&mut self.mhwin.requests) {
+                    self.requests.push(match r {
+                        crate::mhwin::MhRequest::Close => Request::CloseDialog(Dialog::MouseHighlighter),
+                        r => Request::MouseHighlighter(r),
+                    });
+                }
             }
             Dialog::About => {
                 self.aboutwin.show(ui, dark);

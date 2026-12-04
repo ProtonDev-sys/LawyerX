@@ -244,6 +244,33 @@ impl SettingsUi {
         if let Some(o) = opened {
             self.combo = Some(o);
         }
+        self.combo_popup(ui, sx);
+    }
+
+    /// One page's cards in `area`, without navigation or a title (a tool window that shows a
+    /// settings page as its body, such as the Mouse highlighter).
+    pub fn single(&mut self, ui: &mut egui::Ui, sx: &Sx, area: Rect, page: impl FnOnce(&mut PageUi)) {
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        child.set_clip_rect(area);
+        let chosen = self.chosen.take();
+        let mut opened: Option<(Popup, Id)> = None;
+        egui::ScrollArea::vertical().id_salt("settings-single").auto_shrink([false, false]).show(&mut child, |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            let w = ui.available_width() - 8.0;
+            ui.vertical(|ui| {
+                ui.set_width(w);
+                let mut p = PageUi { mode: Mode::Draw, sx: *sx, texts: Vec::new(), query: String::new(), page_title: String::new(), enabled: true, chosen, opened: None, ui: Some(ui) };
+                page(&mut p);
+                opened = p.opened.take();
+            });
+        });
+        if let Some(o) = opened {
+            self.combo = Some(o);
+        }
+        self.combo_popup(ui, sx);
+    }
+
+    fn combo_popup(&mut self, ui: &mut egui::Ui, sx: &Sx) {
         if let Some((popup, id)) = self.combo.as_mut() {
             match menus::show(ui.ctx(), popup, sx.dark) {
                 menus::Outcome::Open => {}

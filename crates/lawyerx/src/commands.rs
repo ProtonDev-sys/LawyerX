@@ -20,6 +20,8 @@ pub enum Dialog {
     About,
     /// ShareX's Debug log window.
     DebugLog,
+    /// ShareX's Mouse highlighter window.
+    MouseHighlighter,
     /// ShareX's Auto capture window.
     AutoCapture,
     /// The Actions toolbar's editor.
@@ -147,6 +149,8 @@ pub enum Cmd {
     QrText(String),
     /// Stop all active uploads (TaskManager.StopAllTasks).
     StopUploads,
+    /// Start or stop the mouse highlighter (MouseHighlighterManager.Toggle).
+    ToggleMouseHighlighter,
     Workflow(usize),
     Toggle(TaskFlag),
     SetDestination(Option<String>),
@@ -312,7 +316,7 @@ impl Builder {
             ("Screen & color", vec![
                 self.item("palette", "Color picker...", Cmd::Common(crate::boxes::Common::ColorPicker)),
                 self.item("measure", "Measure...", Cmd::Ruler),
-                Self::soon("mouse-highlighter", "Mouse highlighter..."),
+                self.item("mouse-highlighter", "Mouse highlighter...", Cmd::Dialog(Dialog::MouseHighlighter)),
                 self.item("pin", "Pin to screen...", Cmd::PinRegion),
                 self.item("ruler", "Ruler...", Cmd::Dialog(Dialog::Utility(crate::tools::Tool::ClassicRuler))),
                 self.item("screen-color-picker", "Screen color picker...", Cmd::ScreenColorPicker),

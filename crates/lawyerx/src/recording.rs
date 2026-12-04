@@ -128,6 +128,7 @@ impl App {
             return;
         }
         let Some(mut active) = self.recording.take() else { return };
+        self.set_mouse_highlighter(None, Some(false));
         for id in active.bar.take().into_iter().chain(active.frame.drain(..).map(|f| f.0)) {
             self.close_window(id);
         }
@@ -202,6 +203,10 @@ impl App {
             let device = self.gfx.as_ref().map(|g| g.device_index_for_monitor(&monitor.id)).unwrap_or(0);
             // The start delay counts down in the window (ScreenRecordManager.cs:305-313).
             let starts_at = view.start_delay.map(|d| Instant::now() + Duration::from_secs_f32(d));
+            // ScreenRecordManager: the highlighter runs for the recording when asked to.
+            if view.record_highlighter {
+                self.set_mouse_highlighter(None, Some(true));
+            }
             self.recording = Some(ActiveRecording { recorder: None, gif, capture: Capture { rect: area, ..capture }, path, bar: None, frame: Vec::new(), shown_at: Instant::now(), view, starts_at, monitor: monitor.clone(), area, confirm_abort: false, accent: None, status: None });
             let frame = self.create_record_frame(el, area, &monitor, device);
             let bar = self.create_record_bar(el, area, &monitor, device);
@@ -523,6 +528,7 @@ impl App {
             return;
         }
         let Some(mut active) = self.recording.take() else { return };
+        self.set_mouse_highlighter(None, Some(false));
         for id in active.bar.take().into_iter().chain(active.frame.drain(..).map(|f| f.0)) {
             self.close_window(id);
         }

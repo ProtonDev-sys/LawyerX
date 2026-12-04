@@ -24,6 +24,7 @@ pub mod gifenc;
 pub mod hash;
 pub mod indexer;
 pub mod metadata;
+pub mod mousehl;
 pub mod history;
 pub mod netmon;
 pub mod ocr;

@@ -266,6 +266,8 @@ pub const HONOURED: &[&str] = &[
     "CaptureSettings.ScreenRecordFPS",
     "CaptureSettings.GIFFPS",
     "CaptureSettings.ScreenRecordShowCursor",
+    "CaptureSettings.ScreenRecordMouseHighlighter",
+    "ToolsSettings.MouseHighlighterOptions",
     "CaptureSettings.ScreenRecordSystemAudio",
     "CaptureSettings.ScreenRecordShowBar",
     "CaptureSettings.ScreenRecordStartDelayEnabled",
@@ -284,6 +286,7 @@ pub const HONOURED: &[&str] = &[
 
 pub fn honoured(path: &str) -> bool {
     HONOURED.contains(&path)
+        || path.starts_with("ToolsSettings.MouseHighlighterOptions.")
         || path.strip_prefix("CaptureSettings.RegionCaptureOptions.").is_some_and(|k| crate::overlay::RegionOpts::PATHS.contains(&k))
         || path.strip_prefix("ToolsSettings.ScreenColorPickerOptions.").is_some_and(|k| crate::overlay::PickerOpts::PATHS.contains(&k))
 }
@@ -363,6 +366,8 @@ pub struct TaskView {
     pub fps: u32,
     pub gif_fps: u32,
     pub record_cursor: bool,
+    /// Highlight the mouse while recording (ScreenRecordMouseHighlighter).
+    pub record_highlighter: bool,
     pub system_audio: bool,
     pub name_pattern: String,
     /// The name pattern of window captures.
@@ -444,6 +449,7 @@ impl TaskView {
             fps: (doc.num("CaptureSettings.ScreenRecordFPS") as u32).clamp(1, 120),
             gif_fps: (doc.num("CaptureSettings.GIFFPS") as u32).clamp(1, 60),
             record_cursor: doc.bool("CaptureSettings.ScreenRecordShowCursor"),
+            record_highlighter: doc.bool("CaptureSettings.ScreenRecordMouseHighlighter"),
             system_audio: doc.bool("CaptureSettings.ScreenRecordSystemAudio"),
             name_pattern: doc.str("UploadSettings.NameFormatPattern").to_string(),
             name_pattern_window: doc.str("UploadSettings.NameFormatPatternActiveWindow").to_string(),
