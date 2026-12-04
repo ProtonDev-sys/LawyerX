@@ -238,6 +238,15 @@ fn main() {
     if let Err(e) = event_loop.run_app(&mut app) {
         log::error!("event loop ended with an error: {e}");
     }
+    // Restart as administrator: once this instance is gone, start again elevated, quietly.
+    drop(app);
+    if app::RESTART_AS_ADMIN.load(std::sync::atomic::Ordering::SeqCst) {
+        if let Ok(exe) = std::env::current_exe() {
+            if !lx_platform::os::wins::run_as_admin(&exe, "-silent") {
+                log::warn!("restart as administrator: not started (refused, or the prompt was declined)");
+            }
+        }
+    }
 }
 
 fn message(text: &str, error: bool) {

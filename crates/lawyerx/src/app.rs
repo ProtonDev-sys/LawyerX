@@ -86,6 +86,8 @@ pub enum Sound {
 
 /// Started with `-silent` (StartupOptions.SilentRun).
 pub static STARTED_SILENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Restart as administrator was chosen: `main` starts LawyerX again, elevated, once this one ends.
+pub static RESTART_AS_ADMIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 use uploads::{AfterUpload, UrlStage, UrlStep};
 
 /// Command codes shared by the command line and the control channel.
@@ -1391,6 +1393,11 @@ impl App {
             self.auto_hide_toast();
         }
         let delay = self.settings.task().delay_s;
+        // ScreenshotDelayJustOnce: this capture waits, the next ones do not.
+        if screenshot && delay > 0.0 && self.settings.app_doc().bool("ScreenshotDelayJustOnce") {
+            self.settings.task_mut().set("CaptureSettings.ScreenshotDelay", 0.0);
+            self.settings_changed();
+        }
         if screenshot && delay > 0.0 {
             self.pending_delayed = Some((Delayed::Capture(Cmd::Capture(action)), Instant::now() + Duration::from_secs_f32(delay)));
             return;
@@ -2937,6 +2944,16 @@ impl App {
                 }
                 el.exit()
             }
+            Cmd::RestartAsAdmin => {
+                RESTART_AS_ADMIN.store(true, std::sync::atomic::Ordering::SeqCst);
+                self.run_cmd(el, Cmd::Exit);
+            }
+            Cmd::ToggleDelayOnce => {
+                let on = !self.settings.app_doc().bool("ScreenshotDelayJustOnce");
+                self.settings.app_mut().set("ScreenshotDelayJustOnce", on);
+                self.settings_changed();
+            }
+            Cmd::TestUpload(which) => self.test_upload(which),
         }
     }
 

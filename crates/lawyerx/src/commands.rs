@@ -171,6 +171,12 @@ pub enum Cmd {
     /// Task settings for this hotkey row.
     EditTask(usize),
     Exit,
+    /// ApplicationLifecycle.Restart(asAdmin: true): exit, then start again elevated.
+    RestartAsAdmin,
+    /// The Debug menu's tests: image, text and file upload, URL shortener, URL sharing.
+    TestUpload(u8),
+    /// ScreenshotDelayJustOnce: the screenshot delay goes back to 0 after one capture.
+    ToggleDelayOnce,
     /// Open the tray icon's menu (ShareX's Toggle tray menu).
     ShowTrayMenu,
     /// Show or close ShareX's Actions toolbar.
@@ -245,7 +251,10 @@ impl Builder {
             })
             .collect();
         delays.push(Entry::Sep);
-        delays.push(Self::soon("timer", "Just once"));
+        delays.push({
+            let id = self.id(Cmd::ToggleDelayOnce);
+            Entry::Item { icon: Some("timer"), label: "Just once".into(), shortcut: String::new(), checked: Some(s.app_doc().bool("ScreenshotDelayJustOnce")), enabled: true, action: id }
+        });
         let show_cursor = {
             let id = self.id(Cmd::Toggle(TaskFlag::ShowCursor));
             Entry::Item { icon: Some("pointer"), label: "Show cursor".into(), shortcut: String::new(), checked: Some(s.task().show_cursor), enabled: true, action: id }
@@ -468,11 +477,11 @@ impl Builder {
         vec![
             self.item("file-text", "Show debug log...", Cmd::DebugLog),
             self.item("monitor", "Display diagnostics...", Cmd::Dialog(Dialog::DisplayDiagnostics)),
-            Self::soon("image-upload", "Test image upload"),
-            Self::soon("file-upload", "Test text upload"),
-            Self::soon("upload", "Test file upload"),
-            Self::soon("short-link", "Test URL shortener"),
-            Self::soon("share", "Test URL sharing"),
+            self.item("image-upload", "Test image upload", Cmd::TestUpload(0)),
+            self.item("file-upload", "Test text upload", Cmd::TestUpload(1)),
+            self.item("upload", "Test file upload", Cmd::TestUpload(2)),
+            self.item("short-link", "Test URL shortener", Cmd::TestUpload(3)),
+            self.item("share", "Test URL sharing", Cmd::TestUpload(4)),
         ]
     }
 
@@ -506,7 +515,7 @@ impl Builder {
             self.item("history", "History...", Cmd::Dialog(Dialog::History)),
             self.item("image-history", "Image history...", Cmd::Dialog(Dialog::ImageHistory)),
             Entry::Sep,
-            Self::soon("restart-as-admin", "Restart as administrator"),
+            self.item("restart-as-admin", "Restart as administrator", Cmd::RestartAsAdmin),
         ];
         // Recent items, when they are kept and shown here and there are some.
         let app = s.app_doc();

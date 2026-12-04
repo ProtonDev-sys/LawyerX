@@ -637,6 +637,14 @@ pub fn shell_open(path: &std::path::Path) {
     }
 }
 
+/// Starts `exe` elevated ("runas": Windows asks the user first); false when it did not start.
+pub fn run_as_admin(exe: &std::path::Path, args: &str) -> bool {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    let (file, params) = (super::wide(&exe.to_string_lossy()), super::wide(args));
+    let r = unsafe { ShellExecuteW(None, windows::core::w!("runas"), windows::core::PCWSTR(file.as_ptr()), windows::core::PCWSTR(params.as_ptr()), None, SW_SHOWNORMAL) };
+    r.0 as isize > 32
+}
+
 /// Tunes a capture-overlay window: no show/hide animation, so it appears in one frame.
 pub fn prepare_overlay_window(hwnd: isize) {
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};

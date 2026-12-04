@@ -366,6 +366,36 @@ impl App {
         let _ = self.proxy.send_event(UserEvent::Wake);
     }
 
+    /// The Debug menu's upload tests (MainWindowIntegration: TestImageUpload ... TestUrlSharing):
+    /// the logo as an image and as a file, a line of text, and ShareX's website link.
+    pub(super) fn test_upload(&mut self, which: u8) {
+        const WEBSITE: &str = "https://getsharex.com";
+        let logo = || lx_core::Bitmap::from_rgba(256, 256, crate::logo::rgba(256));
+        match which {
+            0 => {
+                if let Some(b) = logo() {
+                    self.upload_image(Arc::new(b));
+                }
+            }
+            1 => match crate::customuploaders::destination_for(&self.settings, Type::Text).cloned() {
+                Some(dest) => self.process_text_upload("Text upload test".into(), dest),
+                None => self.open_custom_uploaders(),
+            },
+            2 => {
+                let path = std::env::temp_dir().join("LawyerX upload test.png");
+                let written = logo().is_some_and(|b| {
+                    let mut png = Vec::new();
+                    lx_core::encode::png(&b, lx_core::encode::PngEffort::Fast, &mut png).is_ok() && std::fs::write(&path, png).is_ok()
+                });
+                if written {
+                    self.upload_typed(path, Type::File, true);
+                }
+            }
+            3 => self.shorten(WEBSITE.into()),
+            _ => self.share_url(WEBSITE.into()),
+        }
+    }
+
     /// UploadManager.ShortenURL: the URL goes to the URL shortener as `{input}`.
     /// UploadManager.ShareURL: the link to the custom URL sharing service.
     pub(super) fn share_url(&mut self, url: String) {
