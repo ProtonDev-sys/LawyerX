@@ -88,6 +88,11 @@ pub struct Options {
     pub microphone_gain: f32,
     /// The camera drawn into a corner of the video.
     pub camera: Option<super::camera::CameraOptions>,
+    /// On an HDR monitor, capture FP16 and tone map it (ShareX's ScreenRecordHDRToneMapping);
+    /// otherwise Windows' 8-bit conversion blows out HDR-aware apps.
+    pub hdr_tone_mapping: bool,
+    /// Fail rather than let Windows fall back to its software encoder (or a CPU copy).
+    pub require_hardware: bool,
     /// Output .mp4. The parent folder must exist; an existing file is replaced.
     pub path: PathBuf,
 }
@@ -652,10 +657,22 @@ struct Capture {
     crop: Rect,
     /// Newest captured image, cropped. Kept so still screens can be repeated.
     current: ID3D11Texture2D,
+    format: DirectXPixelFormat,
+    /// On an HDR monitor with tone mapping: the cropped FP16 frame and what draws it into
+    /// `current`.
+    hdr: Option<HdrPass>,
+}
+
+struct HdrPass {
+    color: super::hdr::ColorInfo,
+    tone: super::hdr::ToneMap,
+    frame: ID3D11Texture2D,
+    view: ID3D11ShaderResourceView,
+    target: ID3D11RenderTargetView,
 }
 
 impl Capture {
-    fn open(entry: &OutputEntry, crop: Rect, cursor: bool) -> R<(Capture, bool)> {
+    fn open(entry: &OutputEntry, crop: Rect, cursor: bool, tone_map: bool) -> R<(Capture, bool)> {
         if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
             return Err(RecordError::Unsupported(
                 "Windows.Graphics.Capture is not available".into(),
@@ -672,9 +689,11 @@ impl Capture {
             .map_err(gfx("CreateDirect3D11DeviceFromDXGIDevice"))?;
         let pool_size = item.Size().map_err(gfx("item size"))?;
         let crop = physical_crop(crop, entry.rect, pool_size);
+        let color = if tone_map { super::hdr::ColorInfo::of(entry.hmonitor) } else { super::hdr::ColorInfo::SDR };
+        let format = if color.hdr { DirectXPixelFormat::R16G16B16A16Float } else { DirectXPixelFormat::B8G8R8A8UIntNormalized };
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &d3d,
-            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            format,
             2,
             pool_size,
         )
@@ -703,6 +722,25 @@ impl Capture {
         let mut current = None;
         unsafe { device.CreateTexture2D(&desc, None, Some(&mut current)) }
             .map_err(gfx("CreateTexture2D"))?;
+        let current: ID3D11Texture2D = current.unwrap();
+        let hdr = if color.hdr {
+            let fdesc = D3D11_TEXTURE2D_DESC {
+                Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                ..desc
+            };
+            let (mut frame, mut view, mut target) = (None, None, None);
+            unsafe {
+                device.CreateTexture2D(&fdesc, None, Some(&mut frame)).map_err(gfx("CreateTexture2D FP16"))?;
+                device.CreateShaderResourceView(frame.as_ref().unwrap(), None, Some(&mut view)).map_err(gfx("CreateShaderResourceView"))?;
+                device.CreateRenderTargetView(&current, None, Some(&mut target)).map_err(gfx("CreateRenderTargetView"))?;
+            }
+            let tone = super::hdr::ToneMap::new(&device).map_err(gfx("HDR tone mapping shader"))?;
+            log::info!("recording: HDR monitor (SDR white {:.2}, peak {} nits), tone mapping", color.sdr_white_scale, color.peak_nits);
+            Some(HdrPass { color, tone, frame: frame.unwrap(), view: view.unwrap(), target: target.unwrap() })
+        } else {
+            None
+        };
         session.StartCapture().map_err(gfx("StartCapture"))?;
         Ok((
             Capture {
@@ -713,7 +751,9 @@ impl Capture {
                 session,
                 pool_size,
                 crop,
-                current: current.unwrap(),
+                current,
+                format,
+                hdr,
             },
             video,
         ))
@@ -760,9 +800,10 @@ impl Capture {
                 bottom: r.bottom() as u32,
                 back: 1,
             };
+            let into = self.hdr.as_ref().map(|h| &h.frame).unwrap_or(&self.current);
             unsafe {
                 self.ctx.CopySubresourceRegion(
-                    &self.current,
+                    into,
                     0,
                     (r.x - self.crop.x) as u32,
                     (r.y - self.crop.y) as u32,
@@ -774,11 +815,21 @@ impl Capture {
             };
         }
         let _ = frame.Close();
+        if let Some(h) = &self.hdr {
+            let lock = self.device.cast::<ID3D11Multithread>().ok();
+            if let Some(m) = &lock {
+                unsafe { m.Enter() };
+            }
+            h.tone.draw(&self.ctx, &h.target, &h.view, 0, 0, self.crop.w as u32, self.crop.h as u32, h.color);
+            if let Some(m) = &lock {
+                unsafe { m.Leave() };
+            }
+        }
         if size.Width != self.pool_size.Width || size.Height != self.pool_size.Height {
             self.pool_size = size;
             let _ = self.pool.Recreate(
                 &self.d3d,
-                DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                self.format,
                 2,
                 size,
             );
@@ -1434,7 +1485,7 @@ impl Session {
                 id: job.monitor_id.clone(),
                 available: outputs.iter().map(|o| o.id.clone()).collect(),
             })?;
-        let (cap, video_support) = Capture::open(entry, job.crop, job.options.cursor)?;
+        let (cap, video_support) = Capture::open(entry, job.crop, job.options.cursor, job.options.hdr_tone_mapping)?;
         let job = job.clone();
         let encoder =
             match (video_support && !job.force_cpu).then(|| Encoder::open(&job, &cap, true)) {
@@ -1581,6 +1632,15 @@ impl Session {
             }
             Err(e) => return Err(e),
         };
+        if written && self.frames == 0 && self.job.options.require_hardware {
+            let gpu = matches!(self.encoder.path, FramePath::Gpu { .. });
+            if !self.encoder.hardware || !gpu {
+                return Err(RecordError::Unsupported(format!(
+                    "Windows selected '{}', which does not provide D3D11 hardware video encoding on this GPU. Disable RequireHardwareEncoder to allow Windows software encoding.",
+                    self.encoder.name
+                )));
+            }
+        }
         if written {
             self.frames += 1;
         } else {
@@ -2161,6 +2221,8 @@ mod tests {
             microphone: None,
             microphone_gain: 1.0,
             camera: None,
+            require_hardware: false,
+            hdr_tone_mapping: false,
             path: rec_dir().join(name),
         }
     }

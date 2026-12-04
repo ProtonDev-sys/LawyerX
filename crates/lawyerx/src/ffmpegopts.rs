@@ -2,9 +2,9 @@
 //! FFmpeg executable, capture sources, video and audio encoders, extra arguments and the ffmpeg
 //! command they make, for the task being edited. Spec: docs/port/video-tools-spec.md section 3.
 //!
-//! LawyerX records with Media Foundation, not ffmpeg, so only the FFmpeg executable card (which
-//! the video tools use), the tabs, the device list and Reset are live; every other option is
-//! shown with its stored value, greyed ("Not in LawyerX yet").
+//! The options are used when "Use built-in screen recorder" is off (`ffrecord`); the FFmpeg
+//! executable is also what the video tools use. "Get recorder devices" (which downloads a
+//! third-party DirectShow driver) is the one greyed button.
 
 use crate::commands::Dialog;
 use crate::ffmpeg;
@@ -110,19 +110,101 @@ fn input_device(a: &mut String, device: &str, audio: bool) {
     }
 }
 
-/// ScreenRecordingOptions.GetFFmpegArgs (SRO:85-338) for a recording.
+/// ScreenRecordingOptions.GetFFmpegArgs (SRO:85-338) for the options window's preview.
 pub fn command(d: &TaskDoc, p: &Preview, custom: bool) -> Option<String> {
+    args(d, &Job { preview: p.clone(), lossless: false, input: None, monitors: Vec::new() }, custom)
+}
+
+/// What ffmpeg is run for: recording an area (into `preview.output`), or, with `input`,
+/// encoding a lossless first pass with the options.
+#[derive(Clone, Debug)]
+pub struct Job {
+    pub preview: Preview,
+    /// ScreenRecordTwoPassEncoding's first pass: x264 ultrafast, -qp 0, to an .mp4.
+    pub lossless: bool,
+    pub input: Option<String>,
+    /// The screens (x, y, w, h), primary first, for ddagrab's output index; empty for the
+    /// preview (output 0 at the area's size).
+    pub monitors: Vec<(i32, i32, i32, i32)>,
+}
+
+/// FFmpegOptions.VideoCodec.
+pub fn get_codec(d: &TaskDoc) -> String {
+    get_s(d, "VideoCodec")
+}
+
+/// FFmpegOptions.IsAnimatedImage.
+pub fn animated(d: &TaskDoc) -> bool {
+    is_animated(&get_s(d, "VideoCodec"))
+}
+
+/// FFmpegOptions.IsSourceSelected.
+pub fn source_selected(d: &TaskDoc) -> bool {
+    !get_s(d, "VideoSource").is_empty() || !get_s(d, "AudioSource").is_empty()
+}
+
+/// ScreenRecordingOptions.GetFFmpegCommands: the custom command (placeholders filled) when it
+/// is on and this is not a lossless pass, else the built one.
+pub fn commands(d: &TaskDoc, j: &Job) -> Option<String> {
+    let custom = get_s(d, "CustomCommands");
+    let c = if !j.lossless && get_b(d, "UseCustomCommands") && !custom.is_empty() {
+        let p = &j.preview;
+        let (x, y, w, h) = p.area;
+        let out = std::path::Path::new(&p.output).with_extension(extension(d)).to_string_lossy().into_owned();
+        let mut c = custom;
+        for (k, v) in [("$fps$", p.fps.to_string()), ("$area_x$", x.to_string()), ("$area_y$", y.to_string()), ("$area_width$", w.to_string()), ("$area_height$", h.to_string()), ("$cursor$", if p.cursor { "1".into() } else { "0".into() }), ("$duration$", format!("{:.1}", p.duration)), ("$output$", out)] {
+            c = replace_ignore_case(&c, k, &v);
+        }
+        c
+    } else {
+        args(d, j, false)?
+    };
+    Some(c.trim().to_string())
+}
+
+fn replace_ignore_case(s: &str, from: &str, to: &str) -> String {
+    let lower = s.to_ascii_lowercase();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while let Some(at) = lower[i..].find(from) {
+        out.push_str(&s[i..i + at]);
+        out.push_str(to);
+        i += at + from.len();
+    }
+    out.push_str(&s[i..]);
+    out
+}
+
+/// ScreenRecorder.FFmpegEncodeAsGIF: a lossless recording to a GIF through a palette.
+pub fn gif_args(d: &TaskDoc, input: &str, output: &str) -> String {
+    let mut a = format!("-i \"{input}\" -lavfi \"palettegen=stats_mode={}[palette],[0:v][palette]paletteuse=dither={}", get_s(d, "GIFStatsMode"), get_s(d, "GIFDither"));
+    if get_s(d, "GIFDither") == "bayer" {
+        a.push_str(&format!(":bayer_scale={}", get_n(d, "GIFBayerScale")));
+    }
+    if get_s(d, "GIFStatsMode") == "single" {
+        a.push_str(":new=1");
+    }
+    a.push_str(&format!("\" -y \"{output}\""));
+    a
+}
+
+/// ScreenRecordingOptions.GetFFmpegArgs (SRO:85-338).
+pub fn args(d: &TaskDoc, j: &Job, custom: bool) -> Option<String> {
+    let p = &j.preview;
+    let recording = j.input.is_none();
     let video = get_s(d, "VideoSource");
     let audio_src = get_s(d, "AudioSource");
     let codec = get_s(d, "VideoCodec");
     let has_video = !video.is_empty();
     let has_audio = !audio_src.is_empty() && (!has_video || !is_animated(&codec));
-    if !has_video && !has_audio {
+    if recording && !has_video && !has_audio {
         return None;
     }
     let fps = if custom { "$fps$".to_string() } else { p.fps.to_string() };
     let mut a = String::new();
-    if has_video {
+    if let Some(input) = &j.input {
+        a.push_str(&format!("-i \"{input}\" "));
+    } else if has_video {
         if video.eq_ignore_ascii_case("gdigrab") {
             if has_audio {
                 input_device(&mut a, "dshow", true);
@@ -138,14 +220,25 @@ pub fn command(d: &TaskDoc, p: &Preview, custom: bool) -> Option<String> {
                 input_device(&mut a, "dshow", true);
                 a.push_str(&format!("-i audio={} ", escape(&audio_src)));
             }
-            // The preview area is the primary screen: output 0 at its own origin.
-            let (_, _, mut w, mut h) = p.area;
+            // The screen holding most of the area, and the area on it; the preview area is
+            // the primary screen: output 0 at its own origin.
+            let (mut idx, mut ox, mut oy, (_, _, mut w, mut h), mut best) = (0, 0, 0, p.area, 0i64);
+            for (i, m) in j.monitors.iter().enumerate() {
+                let (ax, ay, aw, ah) = p.area;
+                let (l, t) = (ax.max(m.0), ay.max(m.1));
+                let (r, b) = ((ax + aw).min(m.0 + m.2), (ay + ah).min(m.1 + m.3));
+                let size = (r - l).max(0) as i64 * (b - t).max(0) as i64;
+                if size > best {
+                    best = size;
+                    (idx, ox, oy, w, h) = (i, l - m.0, t - m.1, r - l, b - t);
+                }
+            }
             if !is_animated(&codec) {
                 w -= w % 2;
                 h -= h % 2;
             }
             input_device(&mut a, "lavfi", false);
-            a.push_str(&format!("-i ddagrab=output_idx=0:draw_mouse={}:framerate={fps}:offset_x=0:offset_y=0:video_size={w}x{h}:output_fmt=bgra", p.cursor));
+            a.push_str(&format!("-i ddagrab=output_idx={idx}:draw_mouse={}:framerate={fps}:offset_x={ox}:offset_y={oy}:video_size={w}x{h}:output_fmt=bgra", p.cursor));
             if codec != "h264_nvenc" && codec != "hevc_nvenc" {
                 a.push_str(",hwdownload,format=bgra");
             }
@@ -168,14 +261,19 @@ pub fn command(d: &TaskDoc, p: &Preview, custom: bool) -> Option<String> {
         a.push_str(&user);
         a.push(' ');
     }
-    if has_video {
+    if has_video && j.lossless {
+        a.push_str(&format!("-c:v libx264 -r {fps} -preset ultrafast -tune zerolatency -qp 0 "));
+    } else if has_video {
         if codec != "apng" {
             let c = if codec == "libvpx_vp9" { "libvpx-vp9" } else { codec.as_str() };
             a.push_str(&format!("-c:v {c} -r {fps} "));
         }
         match codec.as_str() {
             "libx264" | "libx265" => {
-                a.push_str(&format!("-preset {} -tune zerolatency ", get_s(d, "x264_Preset")));
+                a.push_str(&format!("-preset {} ", get_s(d, "x264_Preset")));
+                if recording {
+                    a.push_str("-tune zerolatency ");
+                }
                 if get_b(d, "x264_Use_Bitrate") {
                     a.push_str(&format!("-b:v {}k ", get_n(d, "x264_Bitrate")));
                 } else {
@@ -183,7 +281,7 @@ pub fn command(d: &TaskDoc, p: &Preview, custom: bool) -> Option<String> {
                 }
                 a.push_str("-pix_fmt yuv420p -movflags +faststart ");
             }
-            "libvpx" | "libvpx_vp9" => a.push_str(&format!("-deadline realtime -b:v {}k -pix_fmt yuv420p ", get_n(d, "VPx_Bitrate"))),
+            "libvpx" | "libvpx_vp9" => a.push_str(&format!("{}-b:v {}k -pix_fmt yuv420p ", if recording { "-deadline realtime " } else { "" }, get_n(d, "VPx_Bitrate"))),
             "libxvid" => a.push_str(&format!("-qscale:v {} ", get_n(d, "XviD_QScale"))),
             "h264_nvenc" | "hevc_nvenc" => a.push_str(&format!("-preset {} -tune {} -b:v {}k -movflags +faststart ", get_s(d, "NVENC_Preset"), get_s(d, "NVENC_Tune"), get_n(d, "NVENC_Bitrate"))),
             "h264_amf" | "hevc_amf" => a.push_str(&format!("-usage {} -quality {} -b:v {}k -pix_fmt yuv420p ", get_s(d, "AMF_Usage"), get_s(d, "AMF_Quality"), get_n(d, "AMF_Bitrate"))),
@@ -209,7 +307,7 @@ pub fn command(d: &TaskDoc, p: &Preview, custom: bool) -> Option<String> {
         a.push_str(&format!("-t {t} "));
     }
     a.push_str("-y ");
-    let out = if custom { "$output$".to_string() } else { std::path::Path::new(&p.output).with_extension(extension(d)).to_string_lossy().into_owned() };
+    let out = if custom { "$output$".to_string() } else { std::path::Path::new(&p.output).with_extension(if j.lossless { "mp4" } else { extension(d) }).to_string_lossy().into_owned() };
     a.push_str(&format!("\"{out}\""));
     Some(a)
 }
@@ -244,17 +342,17 @@ pub struct FFmpegOptionsWin {
     /// The hotkey row's keys and task when the window opened: a row that moved is not written.
     row_key: Option<(String, crate::jobs::Job)>,
     gate: k::SaveGate,
+    /// The open drop-down and the values its entries stand for.
+    drop: k::Dropdowns,
+    drop_values: Vec<serde_json::Value>,
 }
 
 impl Default for FFmpegOptionsWin {
     fn default() -> Self {
-        Self { requests: Vec::new(), row: None, doc: None, tab: 0, confirm_reset: false, devices: None, looking: None, preview: Preview { fps: 30, area: (0, 0, 1920, 1080), duration: 0.0, cursor: true, output: "output.mp4".into() }, no_device_scan: false, saved: None, rescan: false, row_key: None, gate: k::SaveGate::default() }
+        Self { requests: Vec::new(), row: None, doc: None, tab: 0, confirm_reset: false, devices: None, looking: None, preview: Preview { fps: 30, area: (0, 0, 1920, 1080), duration: 0.0, cursor: true, output: "output.mp4".into() }, no_device_scan: false, saved: None, rescan: false, row_key: None, gate: k::SaveGate::default(), drop: k::Dropdowns::default(), drop_values: Vec::new() }
     }
 }
 
-fn soon(ui: &egui::Ui, r: ERect, id: &str) {
-    ui.interact(r, ui.scope_id().with(("ffo-soon", id)), Sense::hover()).on_hover_text(k::NOT_YET);
-}
 
 impl FFmpegOptionsWin {
     fn read(&self, s: &Settings) -> TaskDoc {
@@ -475,6 +573,11 @@ impl FFmpegOptionsWin {
             }
         });
 
+        if let Some((field, i)) = self.drop.show(ui.ctx(), dark) {
+            if let Some(v) = self.drop_values.get(i).cloned() {
+                doc.set(&format!("{P}.{field}"), v);
+            }
+        }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.confirm_reset {
                 self.confirm_reset = false;
@@ -548,8 +651,13 @@ impl FFmpegOptionsWin {
             let x = c.min.x + i as f32 * (half + 12.0);
             k::label(ui, ERect::from_min_size(pos2(x, y), vec2(half, 17.0)), label, k::semi(13.0), k::dim(sx.text_secondary));
             let r = ERect::from_min_size(pos2(x, y + 22.0), vec2(half, 40.0));
-            k::combo_box(ui, sx, r, ("source", i), &shown, false);
-            soon(ui, r, if i == 0 { "video-source" } else { "audio-source" });
+            if k::combo_box(ui, sx, r, ("source", i), &shown, true).clicked() {
+                let (list, cur) = if i == 0 { (&vs, &cur_v) } else { (&as_, &cur_a) };
+                let names: Vec<String> = list.iter().map(|x| x.1.clone()).collect();
+                let at = list.iter().position(|(v, _)| v.eq_ignore_ascii_case(cur)).unwrap_or(0);
+                self.drop_values = list.iter().map(|x| serde_json::Value::from(x.0.clone())).collect();
+                self.drop.open(if i == 0 { "VideoSource" } else { "AudioSource" }, r, &names, at, &[]);
+            }
         }
         y += 62.0 + 14.0;
         let info = ERect::from_min_size(pos2(c.min.x, y), vec2(c.width(), 64.0));
@@ -563,23 +671,34 @@ impl FFmpegOptionsWin {
         k::button_soon(ui, sx, gr, "get-devices", None, "Get recorder devices");
     }
 
-    /// A greyed field: its label and a combo showing the stored choice.
+    /// A labelled combo for one option (`field`) out of `list` (value, name).
     #[allow(clippy::too_many_arguments)]
-    fn soon_combo(ui: &mut egui::Ui, sx: &Sx, x: f32, y: &mut f32, w: f32, label: &str, shown: &str, id: &str, tip: Option<&str>) {
-        k::label(ui, ERect::from_min_size(pos2(x, *y), vec2(w, 17.0)), label, k::semi(13.0), k::dim(sx.text_secondary));
+    fn combo(&mut self, ui: &mut egui::Ui, sx: &Sx, doc: &TaskDoc, x: f32, y: &mut f32, w: f32, label: &str, list: &[(&str, &'static str)], field: &'static str, tip: Option<&str>) {
+        k::label(ui, ERect::from_min_size(pos2(x, *y), vec2(w, 17.0)), label, k::semi(13.0), sx.text_secondary);
         let r = ERect::from_min_size(pos2(x, *y + 22.0), vec2(w, 40.0));
-        k::combo_box(ui, sx, r, id, shown, false);
-        let resp = ui.interact(r, ui.scope_id().with(("ffo-soon", id)), Sense::hover());
-        resp.on_hover_text(tip.map(|t| format!("{t}\n{}", k::NOT_YET)).unwrap_or_else(|| k::NOT_YET.into()));
+        let cur = get_s(doc, field);
+        let mut resp = k::combo_box(ui, sx, r, field, Self::name_of(list, &cur), true);
+        if let Some(t) = tip {
+            resp = resp.on_hover_text(t);
+        }
+        if resp.clicked() {
+            let names: Vec<String> = list.iter().map(|x| x.1.to_string()).collect();
+            let at = list.iter().position(|(j, _)| j.eq_ignore_ascii_case(&cur)).unwrap_or(0);
+            self.drop_values = list.iter().map(|x| serde_json::Value::from(x.0)).collect();
+            self.drop.open(field, r, &names, at, &[]);
+        }
         *y += 62.0;
     }
 
-    fn soon_number(ui: &mut egui::Ui, sx: &Sx, x: f32, y: &mut f32, label: &str, value: f64, id: &'static str) {
-        k::label(ui, ERect::from_min_size(pos2(x, *y), vec2(300.0, 17.0)), label, k::semi(13.0), k::dim(sx.text_secondary));
+    /// A labelled number box for one option.
+    #[allow(clippy::too_many_arguments)]
+    fn number(ui: &mut egui::Ui, sx: &Sx, doc: &mut TaskDoc, x: f32, y: &mut f32, label: &str, field: &'static str, min: f64, max: f64) {
+        k::label(ui, ERect::from_min_size(pos2(x, *y), vec2(300.0, 17.0)), label, k::semi(13.0), sx.text_secondary);
         let r = ERect::from_min_size(pos2(x, *y + 22.0), vec2(150.0, 40.0));
-        let mut v = value;
-        k::number(ui, sx, r, id, &mut v, f64::MIN, f64::MAX, 1.0, false);
-        soon(ui, r, id);
+        let mut v = get_n(doc, field);
+        if k::number(ui, sx, r, field, &mut v, min, max, 1.0, true) {
+            doc.set(&format!("{P}.{field}"), v.round() as i64);
+        }
         *y += 62.0;
     }
 
@@ -624,8 +743,12 @@ impl FFmpegOptionsWin {
         k::label(ui, ERect::from_min_size(pos2(c.min.x, y), vec2(c.width(), 21.0)), "Video encoder", k::semi(16.0), sx.text);
         y += 21.0 + 12.0;
         let r = ERect::from_min_size(pos2(c.min.x, y), vec2(c.width(), 40.0));
-        k::combo_box(ui, sx, r, "video-codec", Self::name_of(&VIDEO_CODECS, &codec), false);
-        soon(ui, r, "video-codec");
+        if k::combo_box(ui, sx, r, "video-codec", Self::name_of(&VIDEO_CODECS, &codec), true).clicked() {
+            let names: Vec<String> = VIDEO_CODECS.iter().map(|x| x.1.to_string()).collect();
+            let at = VIDEO_CODECS.iter().position(|(j, _)| *j == codec).unwrap_or(0);
+            self.drop_values = VIDEO_CODECS.iter().map(|x| serde_json::Value::from(x.0)).collect();
+            self.drop.open("VideoCodec", r, &names, at, &[]);
+        }
         y += 40.0 + 12.0;
         let info = ERect::from_min_size(pos2(c.min.x, y), vec2(c.width(), summary_h + 24.0));
         k::card(ui, info, 6, sx.bg_toolbar, sx.border);
@@ -643,7 +766,7 @@ impl FFmpegOptionsWin {
         match codec.as_str() {
             "libx264" | "libx265" => {
                 let preset = get_s(doc, "x264_Preset");
-                Self::soon_combo(ui, sx, x, &mut y, cw, "Preset", Self::name_of(&X264_PRESETS, &preset), "x264-preset", Some("Faster presets encode more reliably in real time but produce larger files."));
+                self.combo(ui, sx, doc, x, &mut y, cw, "Preset", &X264_PRESETS, "x264_Preset", Some("Faster presets encode more reliably in real time but produce larger files."));
                 y += 12.0;
                 if X264_PRESETS.iter().position(|(j, _)| *j == preset).unwrap_or(0) > 4 {
                     let text = "Slow presets can cause dropped frames during screen recording. Fast or faster is recommended.";
@@ -657,52 +780,53 @@ impl FFmpegOptionsWin {
                 let mut ub = get_b(doc, "x264_Use_Bitrate");
                 let t = "Use a target bitrate instead of constant quality";
                 let r = ERect::from_min_size(pos2(x, y), vec2(k::check_w(ui, t, &k::normal(13.0)), 32.0));
-                k::check(ui, sx, r, "x264-bitrate", t, &mut ub, false, k::normal(13.0));
-                soon(ui, r, "x264-bitrate");
+                if k::check(ui, sx, r, "x264-bitrate", t, &mut ub, true, k::normal(13.0)) {
+                    doc.set(&format!("{P}.x264_Use_Bitrate"), ub);
+                }
                 y += 32.0 + 12.0;
                 if ub {
-                    Self::soon_number(ui, sx, x, &mut y, "Target bitrate (kbps)", get_n(doc, "x264_Bitrate"), "x264-kbps");
+                    Self::number(ui, sx, doc, x, &mut y, "Target bitrate (kbps)", "x264_Bitrate", 1.0, 100000.0);
                 } else {
-                    Self::soon_number(ui, sx, x, &mut y, "Constant Rate Factor (CRF)", get_n(doc, "x264_CRF"), "x264-crf");
+                    Self::number(ui, sx, doc, x, &mut y, "Constant Rate Factor (CRF)", "x264_CRF", 0.0, 51.0);
                     y += 6.0;
                     Self::hint(ui, sx, x, &mut y, cw, "Lower values improve quality and increase file size. 0 is lossless; 28 is the ShareX default.");
                 }
             }
-            "libvpx" | "libvpx_vp9" => Self::soon_number(ui, sx, x, &mut y, "Target bitrate (kbps)", get_n(doc, "VPx_Bitrate"), "vpx-kbps"),
+            "libvpx" | "libvpx_vp9" => Self::number(ui, sx, doc, x, &mut y, "Target bitrate (kbps)", "VPx_Bitrate", 1.0, 100000.0),
             "libxvid" => {
-                Self::soon_number(ui, sx, x, &mut y, "Variable bitrate quality", get_n(doc, "XviD_QScale"), "xvid-q");
+                Self::number(ui, sx, doc, x, &mut y, "Variable bitrate quality", "XviD_QScale", 1.0, 31.0);
                 y += 8.0;
                 Self::hint(ui, sx, x, &mut y, cw, "1 gives the highest quality and largest file; 31 gives the lowest quality and smallest file.");
             }
             "h264_nvenc" | "hevc_nvenc" => {
-                Self::soon_combo(ui, sx, x, &mut y, cw, "Preset", Self::name_of(&NVENC_PRESETS, &get_s(doc, "NVENC_Preset")), "nvenc-preset", None);
+                self.combo(ui, sx, doc, x, &mut y, cw, "Preset", &NVENC_PRESETS, "NVENC_Preset", None);
                 y += 12.0;
-                Self::soon_combo(ui, sx, x, &mut y, cw, "Tune", Self::name_of(&NVENC_TUNES, &get_s(doc, "NVENC_Tune")), "nvenc-tune", None);
+                self.combo(ui, sx, doc, x, &mut y, cw, "Tune", &NVENC_TUNES, "NVENC_Tune", None);
                 y += 12.0;
-                Self::soon_number(ui, sx, x, &mut y, "Target bitrate (kbps)", get_n(doc, "NVENC_Bitrate"), "nvenc-kbps");
+                Self::number(ui, sx, doc, x, &mut y, "Target bitrate (kbps)", "NVENC_Bitrate", 1.0, 100000.0);
             }
             "gif" => {
-                Self::soon_combo(ui, sx, x, &mut y, cw, "Palette mode", Self::name_of(&STATS_MODES, &get_s(doc, "GIFStatsMode")), "gif-stats", None);
+                self.combo(ui, sx, doc, x, &mut y, cw, "Palette mode", &STATS_MODES, "GIFStatsMode", None);
                 y += 12.0;
-                Self::soon_combo(ui, sx, x, &mut y, cw, "Dithering mode", Self::name_of(&DITHERS, &get_s(doc, "GIFDither")), "gif-dither", None);
+                self.combo(ui, sx, doc, x, &mut y, cw, "Dithering mode", &DITHERS, "GIFDither", None);
                 if get_s(doc, "GIFDither") == "bayer" {
                     y += 12.0;
-                    Self::soon_number(ui, sx, x, &mut y, "Bayer scale", get_n(doc, "GIFBayerScale"), "gif-bayer");
+                    Self::number(ui, sx, doc, x, &mut y, "Bayer scale", "GIFBayerScale", 0.0, 5.0);
                     y += 6.0;
                     Self::hint(ui, sx, x, &mut y, cw, "Higher values produce more visible banding. The default is 2.");
                 }
             }
             "h264_amf" | "hevc_amf" => {
-                Self::soon_combo(ui, sx, x, &mut y, cw, "Usage", Self::name_of(&AMF_USAGES, &get_s(doc, "AMF_Usage")), "amf-usage", None);
+                self.combo(ui, sx, doc, x, &mut y, cw, "Usage", &AMF_USAGES, "AMF_Usage", None);
                 y += 12.0;
-                Self::soon_combo(ui, sx, x, &mut y, cw, "Quality", Self::name_of(&AMF_QUALITIES, &get_s(doc, "AMF_Quality")), "amf-quality", None);
+                self.combo(ui, sx, doc, x, &mut y, cw, "Quality", &AMF_QUALITIES, "AMF_Quality", None);
                 y += 12.0;
-                Self::soon_number(ui, sx, x, &mut y, "Target bitrate (kbps)", get_n(doc, "AMF_Bitrate"), "amf-kbps");
+                Self::number(ui, sx, doc, x, &mut y, "Target bitrate (kbps)", "AMF_Bitrate", 1.0, 100000.0);
             }
             "h264_qsv" | "hevc_qsv" => {
-                Self::soon_combo(ui, sx, x, &mut y, cw, "Preset", Self::name_of(&QSV_PRESETS, &get_s(doc, "QSV_Preset")), "qsv-preset", None);
+                self.combo(ui, sx, doc, x, &mut y, cw, "Preset", &QSV_PRESETS, "QSV_Preset", None);
                 y += 12.0;
-                Self::soon_number(ui, sx, x, &mut y, "Target bitrate (kbps)", get_n(doc, "QSV_Bitrate"), "qsv-kbps");
+                Self::number(ui, sx, doc, x, &mut y, "Target bitrate (kbps)", "QSV_Bitrate", 1.0, 100000.0);
             }
             _ => {
                 let text = "This encoder does not require additional settings.";
@@ -730,8 +854,12 @@ impl FFmpegOptionsWin {
         k::label(ui, ERect::from_min_size(pos2(c.min.x, y), vec2(c.width(), 21.0)), "Audio encoder", k::semi(16.0), sx.text);
         y += 21.0 + 12.0;
         let r = ERect::from_min_size(pos2(c.min.x, y), vec2(c.width(), 40.0));
-        k::combo_box(ui, sx, r, "audio-codec", Self::name_of(&AUDIO_CODECS, &codec), false);
-        soon(ui, r, "audio-codec");
+        if k::combo_box(ui, sx, r, "audio-codec", Self::name_of(&AUDIO_CODECS, &codec), true).clicked() {
+            let names: Vec<String> = AUDIO_CODECS.iter().map(|x| x.1.to_string()).collect();
+            let at = AUDIO_CODECS.iter().position(|(j, _)| *j == codec).unwrap_or(0);
+            self.drop_values = AUDIO_CODECS.iter().map(|x| serde_json::Value::from(x.0)).collect();
+            self.drop.open("AudioCodec", r, &names, at, &[]);
+        }
         y += 40.0 + 12.0;
         if animated {
             let wr = ERect::from_min_size(pos2(c.min.x, y), vec2(c.width(), wh));
@@ -749,13 +877,23 @@ impl FFmpegOptionsWin {
             let v = get_n(doc, f) as i64;
             if list.contains(&v) { v } else { def as i64 }
         };
-        let (label, value) = match codec.as_str() {
-            "libopus" => ("Bitrate (kbps)", n("Opus_Bitrate", 128.0, &(1..=16).map(|x| x * 32).collect::<Vec<_>>())),
-            "libvorbis" => ("Quality", n("Vorbis_QScale", 3.0, &(0..=10).collect::<Vec<_>>())),
-            "libmp3lame" => ("Quality", n("MP3_QScale", 4.0, &(0..=9).collect::<Vec<_>>())),
-            _ => ("Bitrate (kbps)", n("AAC_Bitrate", 128.0, &(2..=10).map(|x| x * 32).collect::<Vec<_>>())),
+        let (label, field, list): (&str, &'static str, Vec<i64>) = match codec.as_str() {
+            "libopus" => ("Bitrate (kbps)", "Opus_Bitrate", (1..=16).map(|x| x * 32).collect()),
+            "libvorbis" => ("Quality", "Vorbis_QScale", (0..=10).collect()),
+            "libmp3lame" => ("Quality", "MP3_QScale", (0..=9).collect()),
+            _ => ("Bitrate (kbps)", "AAC_Bitrate", (2..=10).map(|x| x * 32).collect()),
         };
-        Self::soon_combo(ui, sx, c.min.x, &mut y, c.width(), label, &value.to_string(), "audio-setting", None);
+        let def = match field { "Vorbis_QScale" => 3.0, "MP3_QScale" => 4.0, _ => 128.0 };
+        let value = n(field, def, &list);
+        k::label(ui, ERect::from_min_size(pos2(c.min.x, y), vec2(c.width(), 17.0)), label, k::semi(13.0), sx.text_secondary);
+        let r = ERect::from_min_size(pos2(c.min.x, y + 22.0), vec2(c.width(), 40.0));
+        if k::combo_box(ui, sx, r, "audio-setting", &value.to_string(), true).clicked() {
+            let names: Vec<String> = list.iter().map(|v| v.to_string()).collect();
+            let at = list.iter().position(|v| *v == value).unwrap_or(0);
+            self.drop_values = list.iter().map(|v| serde_json::Value::from(*v)).collect();
+            self.drop.open(field, r, &names, at, &[]);
+        }
+        y += 62.0;
         if codec == "libmp3lame" {
             y += 6.0;
             Self::hint(ui, sx, c.min.x, &mut y, c.width(), "Lower values produce higher quality.");
@@ -774,8 +912,9 @@ impl FFmpegOptionsWin {
         k::label(ui, ERect::from_min_size(c.min, vec2(c.width(), 21.0)), "Additional arguments", k::semi(16.0), sx.text);
         let r = ERect::from_min_size(pos2(c.min.x, c.min.y + 31.0), vec2(c.width(), 40.0));
         let mut user = get_s(doc, "UserArgs");
-        k::text_box(ui, sx, r, "user-args", &mut user, "Example: -vf scale=1920:-2", false, false);
-        soon(ui, r, "user-args");
+        if k::text_box(ui, sx, r, "user-args", &mut user, "Example: -vf scale=1920:-2", true, false).changed() {
+            doc.set(&format!("{P}.UserArgs"), user);
+        }
 
         let c2 = ERect::from_min_size(pos2(c1.min.x, c1.max.y + 12.0), vec2(w - 2.0, h2));
         k::card(ui, c2, 8, sx.bg_panel, sx.border);
@@ -786,21 +925,37 @@ impl FFmpegOptionsWin {
         k::label(ui, ERect::from_min_size(pos2(c.min.x, y), vec2(c.width() - cw - 12.0, 32.0)), "FFmpeg command", k::semi(16.0), sx.text);
         let mut custom = get_b(doc, "UseCustomCommands");
         let r = ERect::from_min_size(pos2(c.max.x - cw, y), vec2(cw, 32.0));
-        k::check(ui, sx, r, "custom-commands", t, &mut custom, false, k::normal(13.0));
-        soon(ui, r, "custom-commands");
+        if k::check(ui, sx, r, "custom-commands", t, &mut custom, true, k::normal(13.0)) {
+            doc.set(&format!("{P}.UseCustomCommands"), custom);
+            // FOW: turning it on starts from the built command, with placeholders.
+            if custom && get_s(doc, "CustomCommands").is_empty() {
+                let c = command(doc, &self.preview, true).unwrap_or_default();
+                doc.set(&format!("{P}.CustomCommands"), c);
+            }
+        }
         y += 32.0 + 10.0;
         let tr = ERect::from_min_size(pos2(c.min.x, y), vec2(c.width(), tip_h));
         k::card(ui, tr, 6, sx.bg_toolbar, sx.border);
         k::wrapped(ui, tr.shrink(12.0), tip, k::normal(12.0), sx.text_secondary);
         y += tip_h + 10.0;
-        // The command preview (read-only unless custom commands are on, which LawyerX greys).
+        // The command: the built one (read-only), or the custom one to edit.
         let box_r = ERect::from_min_max(pos2(c.min.x, y), c.max);
         let p = ui.painter();
-        p.rect_filled(box_r, CornerRadius::same(4), sx.control_disabled);
+        p.rect_filled(box_r, CornerRadius::same(4), if custom { sx.control } else { sx.control_disabled });
         p.rect_stroke(box_r, CornerRadius::same(4), Stroke::new(1.0, sx.border), StrokeKind::Inside);
-        let text = if custom { get_s(doc, "CustomCommands") } else { command(doc, &self.preview, false).unwrap_or_default() };
-        k::wrapped(ui, box_r.shrink2(vec2(8.0, 6.0)), &text, crate::theme::mono(13.0), if sx.dark { k::dim(sx.text) } else { Color32::from_rgb(0x2A, 0x2A, 0x2A) });
-        soon(ui, box_r, "command");
+        if custom {
+            let mut text = get_s(doc, "CustomCommands");
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(box_r.shrink2(vec2(8.0, 6.0))).id_salt("ffo-custom"));
+            child.visuals_mut().extreme_bg_color = Color32::TRANSPARENT;
+            child.visuals_mut().override_text_color = Some(sx.text);
+            let edit = egui::TextEdit::multiline(&mut text).font(crate::theme::mono(13.0)).frame(egui::Frame::NONE).desired_width(box_r.width() - 16.0).desired_rows(10);
+            if child.add_sized(box_r.shrink2(vec2(8.0, 6.0)).size(), edit).changed() {
+                doc.set(&format!("{P}.CustomCommands"), text);
+            }
+        } else {
+            let text = command(doc, &self.preview, false).unwrap_or_default();
+            k::wrapped(ui, box_r.shrink2(vec2(8.0, 6.0)), &text, crate::theme::mono(13.0), if sx.dark { k::dim(sx.text) } else { Color32::from_rgb(0x2A, 0x2A, 0x2A) });
+        }
     }
 
     #[cfg(test)]
@@ -816,6 +971,28 @@ mod tests {
 
     fn preview() -> Preview {
         Preview { fps: 30, area: (0, 0, 1920, 1080), duration: 0.0, cursor: true, output: "output.mp4".into() }
+    }
+
+    #[test]
+    fn recording_commands_follow_sharex() {
+        let mut d = TaskDoc::default();
+        d.set("CaptureSettings.FFmpegOptions.VideoSource", "ddagrab");
+        // Two screens, primary first; the area sits mostly on the second.
+        let j = Job { preview: Preview { fps: 30, area: (1950, 100, 801, 600), duration: 0.0, cursor: false, output: "C:/v/rec".into() }, lossless: false, input: None, monitors: vec![(0, 0, 1920, 1080), (1920, 0, 2560, 1440)] };
+        let c = commands(&d, &j).unwrap();
+        assert!(c.contains("-i ddagrab=output_idx=1:draw_mouse=false:framerate=30:offset_x=30:offset_y=100:video_size=800x600:output_fmt=bgra,hwdownload,format=bgra "), "{c}");
+        // The lossless first pass.
+        let l = commands(&d, &Job { lossless: true, ..j.clone() }).unwrap();
+        assert!(l.ends_with("-c:v libx264 -r 30 -preset ultrafast -tune zerolatency -qp 0 -y \"C:/v/rec.mp4\""), "{l}");
+        // The second pass: from the file, without the real-time tune.
+        let e = args(&d, &Job { input: Some("C:/v/rec-lossless.mp4".into()), ..j.clone() }, false).unwrap();
+        assert_eq!(e, "-i \"C:/v/rec-lossless.mp4\" -c:v libx264 -r 30 -preset ultrafast -crf 28 -pix_fmt yuv420p -movflags +faststart -y \"C:/v/rec.mp4\"");
+        // Custom commands, placeholders filled in any case; never for the lossless pass.
+        d.set("CaptureSettings.FFmpegOptions.UseCustomCommands", true);
+        d.set("CaptureSettings.FFmpegOptions.CustomCommands", " -framerate $FPS$ -video_size $area_width$x$area_height$ -y \"$output$\" ");
+        assert_eq!(commands(&d, &j).unwrap(), "-framerate 30 -video_size 801x600 -y \"C:/v/rec.mp4\"");
+        assert!(commands(&d, &Job { lossless: true, ..j.clone() }).unwrap().contains("-qp 0"));
+        assert_eq!(gif_args(&d, "a.mp4", "b.gif"), "-i \"a.mp4\" -lavfi \"palettegen=stats_mode=full[palette],[0:v][palette]paletteuse=dither=sierra2_4a\" -y \"b.gif\"");
     }
 
     #[test]

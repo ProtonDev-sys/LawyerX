@@ -8,6 +8,7 @@ pub mod tools;
 pub mod fonts;
 pub mod emoji;
 pub mod gfx;
+pub mod hdr;
 pub mod image;
 pub mod inspect;
 pub mod install;

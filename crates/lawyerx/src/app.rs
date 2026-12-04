@@ -1477,6 +1477,7 @@ impl App {
         let mask = std::mem::take(&mut self.direct_mask);
         let foreground = wins::foreground_window();
         let cursor = if self.capture_view().show_cursor && self.forced_tasks.is_none() { wins::cursor_shot() } else { None };
+        os::capture::set_hdr_correction(self.capture_view().hdr_correction);
         let Some(gfx) = self.gfx.as_mut() else { return };
         if os::ipc::take_display_changed() {
             gfx.invalidate_outputs();
@@ -1559,6 +1560,7 @@ impl App {
     /// Reads an area of the screen (already clipped to the desktop) as a bitmap, without
     /// any window. `None` if no monitor could be read.
     fn grab(&mut self, area: Rect) -> Option<Result<lx_core::Bitmap, windows::core::Error>> {
+        os::capture::set_hdr_correction(self.capture_view().hdr_correction);
         let gfx = self.gfx.as_mut()?;
         let frames = os::capture_area(gfx, Some(area));
         if frames.is_empty() {
@@ -1875,6 +1877,7 @@ impl App {
         if let Some(fake) = std::env::var("LAWYERX_TEST_CURSOR").ok().and_then(|v| v.split_once(',').and_then(|(x, y)| Some(lx_core::Point::new(x.trim().parse().ok()?, y.trim().parse().ok()?)))) {
             cursor = fake;
         }
+        os::capture::set_hdr_correction(self.capture_view().hdr_correction);
         let Some(gfx) = self.gfx.as_mut() else { return };
         if os::ipc::take_display_changed() {
             gfx.invalidate_outputs();

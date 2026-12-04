@@ -23,6 +23,8 @@ pub struct Device {
     luid: LUID,
     /// Shaders that turn a rotated monitor's frame upright, made on first use.
     pub(crate) rotator: std::cell::OnceCell<Option<super::capture::Rotator>>,
+    /// The HDR tone mapper for screenshots of HDR monitors, made on first use.
+    pub(crate) tone_map: std::cell::OnceCell<Option<super::hdr::ToneMap>>,
 }
 
 /// One display output together with the device that can duplicate it.
@@ -158,6 +160,7 @@ impl Gfx {
             name: super::from_wide(&desc.Description),
             luid: desc.AdapterLuid,
             rotator: Default::default(),
+            tone_map: Default::default(),
         });
         Ok(self.devices.len() - 1)
     }

@@ -267,6 +267,15 @@ pub struct CaptureJob {
     started: std::time::Instant,
 }
 
+static HDR_CORRECTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// HDRScreenshotColorCorrection: HDR monitors are duplicated in FP16 and brought back to
+/// SDR by the SDR white level (highlights above it compressed, as the recorder does),
+/// instead of Windows' 8-bit conversion that blows out HDR-aware apps.
+pub fn set_hdr_correction(on: bool) {
+    HDR_CORRECTION.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// How long to wait for the compositor before falling back to GDI for a monitor.
 const DUPLICATION_DEADLINE: std::time::Duration = std::time::Duration::from_millis(120);
 
@@ -289,7 +298,11 @@ impl CaptureJob {
                     return Slot::Taken;
                 }
                 let dev = gfx.device(out.device_index);
-                match unsafe { out.output.DuplicateOutput(&dev.device) } {
+                let hdr = (out.info.hdr && HDR_CORRECTION.load(std::sync::atomic::Ordering::Relaxed))
+                    .then(|| out.output.cast::<IDXGIOutput5>().ok())
+                    .flatten()
+                    .and_then(|o5| unsafe { o5.DuplicateOutput1(&dev.device, 0, &[DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM]) }.ok());
+                match hdr.map(Ok).unwrap_or_else(|| unsafe { out.output.DuplicateOutput(&dev.device) }) {
                     Ok(dup) => Slot::Waiting(dup),
                     Err(e) => {
                         log::warn!("{}: desktop duplication unavailable ({e}), using GDI", out.info.id);
@@ -364,6 +377,14 @@ fn try_take(gfx: &Gfx, out: &Output, dup: &IDXGIOutputDuplication) -> Result<Opt
     let src: ID3D11Texture2D = res.unwrap().cast()?;
     let mut desc = D3D11_TEXTURE2D_DESC::default();
     unsafe { src.GetDesc(&mut desc) };
+    if desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT {
+        let r = tone_mapped(gfx, out, &src, &desc);
+        unsafe { dup.ReleaseFrame()? };
+        let own = r?;
+        let turns = quarter_turns(out.rotation);
+        let own = if turns != 0 { rotate_texture(gfx, out.device_index, &own, turns)? } else { own };
+        return Ok(Some(Frame::new(out.info.clone(), out.device_index, own, Source::DesktopDuplication)));
+    }
     if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
         unsafe { dup.ReleaseFrame()? };
         return Err(windows::core::Error::new(windows::Win32::Foundation::E_FAIL, format!("unexpected surface format {}", desc.Format.0)));
@@ -396,6 +417,38 @@ fn try_take(gfx: &Gfx, out: &Output, dup: &IDXGIOutputDuplication) -> Result<Opt
         let own = if turns != 0 { rotate_texture(gfx, out.device_index, &own, turns)? } else { own };
         Ok(Some(Frame::new(out.info.clone(), out.device_index, own, Source::DesktopDuplication)))
     }
+}
+
+/// An FP16 desktop surface as an SDR BGRA texture (shader-readable), still unrotated.
+fn tone_mapped(gfx: &Gfx, out: &Output, src: &ID3D11Texture2D, desc: &D3D11_TEXTURE2D_DESC) -> Result<ID3D11Texture2D> {
+    let dev = gfx.device(out.device_index);
+    let Some(tone) = dev.tone_map.get_or_init(|| super::hdr::ToneMap::new(&dev.device).map_err(|e| log::warn!("HDR tone mapping unavailable ({e})")).ok()) else {
+        return Err(windows::core::Error::new(windows::Win32::Foundation::E_FAIL, "HDR tone mapping unavailable"));
+    };
+    let base = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_DEFAULT, CPUAccessFlags: 0, MiscFlags: 0, MipLevels: 1, ArraySize: 1, ..*desc };
+    let fp16_desc = D3D11_TEXTURE2D_DESC { BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32, ..base };
+    let bgra_desc = D3D11_TEXTURE2D_DESC { Format: DXGI_FORMAT_B8G8R8A8_UNORM, BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32, ..base };
+    let color = super::hdr::ColorInfo::of(out.hmonitor);
+    let lock = dev.device.cast::<ID3D11Multithread>().ok();
+    if let Some(m) = &lock {
+        unsafe { m.Enter() };
+    }
+    let r = (|| unsafe {
+        let (mut fp16, mut bgra, mut srv, mut rtv) = (None, None, None, None);
+        dev.device.CreateTexture2D(&fp16_desc, None, Some(&mut fp16))?;
+        dev.device.CreateTexture2D(&bgra_desc, None, Some(&mut bgra))?;
+        let (fp16, bgra): (ID3D11Texture2D, ID3D11Texture2D) = (fp16.unwrap(), bgra.unwrap());
+        dev.ctx.CopyResource(&fp16, src);
+        dev.device.CreateShaderResourceView(&fp16, None, Some(&mut srv))?;
+        dev.device.CreateRenderTargetView(&bgra, None, Some(&mut rtv))?;
+        tone.draw(&dev.ctx, &rtv.unwrap(), &srv.unwrap(), 0, 0, desc.Width, desc.Height, color);
+        dev.ctx.Flush();
+        Ok(bgra)
+    })();
+    if let Some(m) = &lock {
+        unsafe { m.Leave() };
+    }
+    r
 }
 
 /// How many quarter turns clockwise turn a duplicated surface into what the monitor shows.

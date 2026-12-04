@@ -368,6 +368,11 @@ pub const HONOURED: &[&str] = &[
     "CaptureSettings.ScreenRecordMicrophone",
     "CaptureSettings.ScreenRecordMicrophoneDeviceId",
     "CaptureSettings.ScreenRecordMicrophoneGain",
+    "CaptureSettings.ScreenRecordRequireHardwareEncoder",
+    "CaptureSettings.ScreenRecordHDRToneMapping",
+    "CaptureSettings.HDRScreenshotColorCorrection",
+    "CaptureSettings.ScreenRecordUseNative",
+    "CaptureSettings.ScreenRecordTwoPassEncoding",
     "CaptureSettings.ScreenRecordCamera",
     "CaptureSettings.ScreenRecordCameraDeviceId",
     "CaptureSettings.ScreenRecordCameraResolution",
@@ -531,6 +536,18 @@ pub struct TaskView {
     pub microphone: bool,
     pub microphone_device: String,
     pub microphone_gain: f32,
+    /// ScreenRecordRequireHardwareEncoder.
+    pub require_hardware: bool,
+    /// ScreenRecordUseNative: false records with ffmpeg and the Screen recording options.
+    pub use_native: bool,
+    /// ScreenRecordTwoPassEncoding.
+    pub two_pass: bool,
+    /// CaptureSettings.FFmpegOptions alone, for the ffmpeg recorder.
+    pub ffmpeg: TaskDoc,
+    /// HDRScreenshotColorCorrection.
+    pub hdr_correction: bool,
+    /// ScreenRecordHDRToneMapping.
+    pub hdr_tone_mapping: bool,
     /// The camera overlay, when it is on.
     pub camera: Option<lx_platform::os::camera::CameraOptions>,
     pub name_pattern: String,
@@ -669,6 +686,18 @@ impl TaskView {
                     margin: n("Margin").clamp(0.0, 1000.0) as u32,
                 }
             }),
+            require_hardware: doc.bool("CaptureSettings.ScreenRecordRequireHardwareEncoder"),
+            hdr_tone_mapping: doc.bool("CaptureSettings.ScreenRecordHDRToneMapping"),
+            hdr_correction: doc.bool("CaptureSettings.HDRScreenshotColorCorrection"),
+            use_native: doc.bool("CaptureSettings.ScreenRecordUseNative"),
+            two_pass: doc.bool("CaptureSettings.ScreenRecordTwoPassEncoding"),
+            ffmpeg: {
+                let mut f = TaskDoc::default();
+                if let Some(v) = doc.get("CaptureSettings.FFmpegOptions") {
+                    f.set("CaptureSettings.FFmpegOptions", v.clone());
+                }
+                f
+            },
             microphone_gain: doc.get("CaptureSettings.ScreenRecordMicrophoneGain").and_then(serde_json::Value::as_f64).unwrap_or(1.0).clamp(0.0, 4.0) as f32,
             name_pattern: doc.str("UploadSettings.NameFormatPattern").to_string(),
             name_pattern_window: doc.str("UploadSettings.NameFormatPatternActiveWindow").to_string(),

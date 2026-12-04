@@ -47,6 +47,8 @@ pub struct Recorded {
 pub(super) struct ActiveRecording {
     #[cfg(feature = "record")]
     recorder: Option<os::record::Recorder>,
+    /// The ffmpeg recorder, when the task does not use the built-in one.
+    ff: Option<crate::ffrecord::FfRecorder>,
     gif: bool,
     /// What the recording shows, for the card and history: the frozen first frame.
     capture: Capture,
@@ -132,6 +134,12 @@ impl App {
         for id in active.bar.take().into_iter().chain(active.frame.drain(..).map(|f| f.0)) {
             self.close_window(id);
         }
+        if let Some(ff) = active.ff.take() {
+            self.finishing.retain(|t| !t.is_finished());
+            if let Ok(t) = std::thread::Builder::new().name("lx-record-abort".into()).spawn(move || ff.abort()) {
+                self.finishing.push(t);
+            }
+        }
         #[cfg(feature = "record")]
         if let Some(recorder) = active.recorder.take() {
             let mp4 = active.path.clone();
@@ -207,7 +215,7 @@ impl App {
             if view.record_highlighter {
                 self.set_mouse_highlighter(None, Some(true));
             }
-            self.recording = Some(ActiveRecording { recorder: None, gif, capture: Capture { rect: area, ..capture }, path, bar: None, frame: Vec::new(), shown_at: Instant::now(), view, starts_at, monitor: monitor.clone(), area, confirm_abort: false, accent: None, status: None });
+            self.recording = Some(ActiveRecording { recorder: None, ff: None, gif, capture: Capture { rect: area, ..capture }, path, bar: None, frame: Vec::new(), shown_at: Instant::now(), view, starts_at, monitor: monitor.clone(), area, confirm_abort: false, accent: None, status: None });
             let frame = self.create_record_frame(el, area, &monitor, device);
             let bar = self.create_record_bar(el, area, &monitor, device);
             // Drawn once more now they are known, in the state's colour.
@@ -231,6 +239,10 @@ impl App {
     #[cfg(feature = "record")]
     fn launch_recorder(&mut self) {
         use os::record::{Options, Recorder, Target};
+        if self.recording.as_ref().is_some_and(|r| !r.view.use_native) {
+            self.launch_ffmpeg();
+            return;
+        }
         let Some(r) = self.recording.as_mut() else { return };
         r.starts_at = None;
         let target = if r.area == r.monitor.rect { Target::Monitor(r.monitor.id.clone()) } else { Target::Region(r.area) };
@@ -244,6 +256,8 @@ impl App {
             microphone: (t.microphone && !gif).then(|| Some(t.microphone_device.clone()).filter(|d| !d.is_empty())),
             microphone_gain: t.microphone_gain,
             camera: t.camera.clone(),
+            require_hardware: t.require_hardware,
+            hdr_tone_mapping: t.hdr_tone_mapping,
             path: r.path.clone(),
         };
         log::info!("recording {}x{} at ({}, {}) to {}", r.area.w, r.area.h, r.area.x, r.area.y, r.path.display());
@@ -337,11 +351,58 @@ impl App {
         }
     }
 
+    /// Starts ShareX's ffmpeg recorder for the recording window.
+    fn launch_ffmpeg(&mut self) {
+        // ddagrab's output index counts the primary screen first.
+        let mut monitors: Vec<(bool, (i32, i32, i32, i32))> = self.gfx.as_ref().map(|g| g.monitors().iter().map(|m| (m.primary, (m.rect.x, m.rect.y, m.rect.w, m.rect.h))).collect()).unwrap_or_default();
+        monitors.sort_by_key(|m| !m.0);
+        let Some(r) = self.recording.as_mut() else { return };
+        r.starts_at = None;
+        let t = &r.view;
+        let mut doc = t.ffmpeg.clone();
+        // ShareX: a GIF recording uses the GIF encoder.
+        if r.gif {
+            doc.set("CaptureSettings.FFmpegOptions.VideoCodec", "gif");
+        }
+        let mut area = r.area;
+        if !crate::ffmpegopts::animated(&doc) {
+            area.w -= area.w % 2;
+            area.h -= area.h % 2;
+        }
+        let base = r.path.with_extension("");
+        let job = crate::ffmpegopts::Job {
+            preview: crate::ffmpegopts::Preview { fps: if r.gif { t.gif_fps } else { t.fps }, area: (area.x, area.y, area.w, area.h), duration: t.fixed_duration.unwrap_or(0.0), cursor: t.record_cursor, output: base.to_string_lossy().into_owned() },
+            lossless: false,
+            input: None,
+            monitors: monitors.into_iter().map(|m| m.1).collect(),
+        };
+        match crate::ffrecord::FfRecorder::start(doc, job, t.two_pass) {
+            Ok(ff) => r.ff = Some(ff),
+            Err(e) => {
+                log::error!("ffmpeg recording could not start: {e}");
+                let Some(mut active) = self.recording.take() else { return };
+                for id in active.bar.take().into_iter().chain(active.frame.drain(..).map(|f| f.0)) {
+                    self.close_window(id);
+                }
+                self.recording_failed(active.capture, e);
+            }
+        }
+    }
+
     /// The recording's state as the window shows it.
     fn record_status(&self) -> Option<(recbar::Status, Duration)> {
         let r = self.recording.as_ref()?;
         if let Some(at) = r.starts_at {
             return Some((recbar::Status::Waiting, at.saturating_duration_since(Instant::now())));
+        }
+        if !r.view.use_native {
+            let Some(ff) = r.ff.as_ref() else { return Some((recbar::Status::Working, Duration::ZERO)) };
+            let elapsed = ff.elapsed();
+            let shown = match r.view.fixed_duration {
+                Some(d) => Duration::from_secs_f32(d).saturating_sub(elapsed),
+                None => elapsed,
+            };
+            return Some((if ff.is_paused() { recbar::Status::Paused } else { recbar::Status::Recording }, shown));
         }
         #[cfg(feature = "record")]
         {
@@ -391,9 +452,11 @@ impl App {
             if self.overlay.is_none() && self.recording.as_ref().and_then(|r| r.starts_at).is_some_and(|at| Instant::now() >= at) {
                 self.launch_recorder();
             }
-            let failed = self.recording.as_ref().and_then(|r| r.recorder.as_ref()).map(|rec| matches!(rec.status(), os::record::Status::Failed(_))).unwrap_or(false);
+            // ffmpeg ended by itself (fixed duration) or failed: finish what it wrote.
+            let ff_done = self.recording.as_mut().and_then(|r| r.ff.as_mut()).is_some_and(|ff| matches!(ff.state(), crate::ffrecord::State::Ended | crate::ffrecord::State::Failed(_)));
+            let failed = ff_done || self.recording.as_ref().and_then(|r| r.recorder.as_ref()).map(|rec| matches!(rec.status(), os::record::Status::Failed(_))).unwrap_or(false);
             // "Use fixed duration": stop once the recording is that long.
-            let done = self.recording.as_ref().is_some_and(|r| r.view.fixed_duration.zip(r.recorder.as_ref()).is_some_and(|(d, rec)| rec.elapsed().as_secs_f32() >= d));
+            let done = self.recording.as_ref().is_some_and(|r| r.view.fixed_duration.zip(r.recorder.as_ref()).is_some_and(|(d, rec)| rec.elapsed().as_secs_f32() >= d) || r.view.fixed_duration.zip(r.ff.as_ref()).is_some_and(|(d, ff)| ff.elapsed().as_secs_f32() >= d + 2.0));
             if failed || done {
                 self.stop_recording();
                 return;
@@ -460,6 +523,19 @@ impl App {
                 }
                 S::Working => {}
                 S::Recording | S::Paused => {
+                    let mut resume_failed = None;
+                    if let Some(ff) = self.recording.as_mut().and_then(|r| r.ff.as_mut()) {
+                        if ff.is_paused() {
+                            resume_failed = ff.resume().err();
+                        } else {
+                            ff.pause();
+                        }
+                    }
+                    if let Some(e) = resume_failed {
+                        log::error!("ffmpeg recording could not resume: {e}");
+                        self.stop_recording();
+                        return;
+                    }
                     #[cfg(feature = "record")]
                     if let Some(rec) = self.recording.as_ref().and_then(|r| r.recorder.as_ref()) {
                         if rec.is_paused() {
@@ -476,6 +552,12 @@ impl App {
                 {
                     let gif = self.recording.as_ref().is_some_and(|r| r.gif);
                     let Some(path) = self.record_path(gif) else { return };
+                    if let Some(ff) = self.recording.as_mut().and_then(|r| r.ff.take()) {
+                        self.finishing.retain(|t| !t.is_finished());
+                        if let Ok(t) = std::thread::Builder::new().name("lx-record-restart".into()).spawn(move || ff.abort()) {
+                            self.finishing.push(t);
+                        }
+                    }
                     if let Some(r) = self.recording.as_mut() {
                         let old = r.recorder.take();
                         let old_path = std::mem::replace(&mut r.path, path);
@@ -547,6 +629,30 @@ impl App {
         let settings = self.settings.recording.clone();
         let gif_fps = active.view.gif_fps;
         let gif_dir = self.settings.video_dir();
+        if let Some(ff) = active.ff.take() {
+            let (w, h) = (active.area.w as u32, active.area.h as u32);
+            let dir = if gif { gif_dir.join(chrono::Local::now().format("%Y-%m").to_string()) } else { active.path.parent().map(std::path::Path::to_path_buf).unwrap_or_default() };
+            let stem = active.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            self.finishing.retain(|t| !t.is_finished());
+            if let Ok(t) = std::thread::Builder::new().name("lx-record-finish".into()).spawn(move || {
+                let result = ff
+                    .finish(|ext| {
+                        let _ = std::fs::create_dir_all(&dir);
+                        // A GIF's recording went to the temp folder; the result gets a normal name.
+                        let name = if gif { pipeline::file_name(chrono::Local::now()).replace(".png", &format!(".{ext}")) } else { format!("{stem}.{ext}") };
+                        pipeline::unique_path(&dir, &name)
+                    })
+                    .map(|(path, duration)| {
+                        let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                        let animated = matches!(path.extension().and_then(|e| e.to_str()), Some("gif" | "webp" | "apng"));
+                        Recorded { path, duration, width: w, height: h, bytes, gif: animated }
+                    });
+                let _ = proxy.send_event(UserEvent::Recorded(Box::new(capture), result));
+            }) {
+                self.finishing.push(t);
+            }
+            return;
+        }
         #[cfg(feature = "record")]
         {
             let Some(recorder) = active.recorder.take() else { return };

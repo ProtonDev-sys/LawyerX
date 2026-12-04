@@ -125,6 +125,7 @@ mod uploadwins;
 mod urlupload;
 mod ffmpeg;
 mod ffmpegopts;
+mod ffrecord;
 mod gifmaker;
 mod giftrim;
 mod trimkit;
