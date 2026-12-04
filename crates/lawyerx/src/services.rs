@@ -878,7 +878,7 @@ mod format_tests {
 
     #[test]
     fn auto_keeps_png_for_screens_and_switches_for_photos() {
-        let f = |format| SaveFormat { pattern: String::new(), format, jpeg_quality: 85, auto_jpeg_kb: 64, thumbnail: None, sub_folder: String::new(), file_exist: "UniqueName".into() };
+        let f = |format| SaveFormat { pattern: String::new(), format, jpeg_quality: 85, auto_jpeg_kb: 64, thumbnail: None, sub_folder: String::new(), file_exist: "UniqueName".into(), name: Default::default() };
         let flat = Bitmap::filled(400, 300, [240, 240, 240, 255]);
         let mut noisy = Bitmap::new(400, 300);
         let mut seed = 1u32;
