@@ -46,13 +46,14 @@ macOS here is Checked except the build results in section 5.1.
    remote. That branch is the reference for what "ShareX on macOS" means: its default Mac
    hotkeys, its menu bar icon, its Finder Quick Actions and its "not allowed by macOS" list.
 5. This PC can check far more than it can run. `lx-core` and `lx-platform` already pass
-   `cargo check` and `clippy` for both Mac targets once a stand-in C compiler satisfies two build
-   scripts. `lawyerx` fails, as expected, with 163 errors from direct Windows calls. From Phase 1 on,
+   `cargo check` for both Mac targets once a stand-in C compiler satisfies two build scripts, and
+   `clippy` reports only two old warnings that Windows clippy reports too. `lawyerx` fails, as expected, with 163 errors from direct Windows calls. From Phase 1 on,
    the Mac backend is written in two layers so that its logic is unit-tested on Windows (section
-   3.6), and the Mac renderer is the same `egui-wgpu` code that also runs offscreen here.
+   3.6), and the Mac renderer is the same `egui-wgpu` code that also runs offscreen here in test
+   builds. The shipped Windows binary stays Direct3D 11 only.
 6. Running macOS comes from the cloud. Recommended: a private GitHub repository with GitHub
-   Actions macOS runners, about $0.062 a macOS minute after a small free allowance, which is
-   roughly $10-35 a month at the cadence in 5.4. A rented Mac for single days (Scaleway Mac mini
+   Actions macOS runners at about $0.062 a macOS minute, roughly $15-35 a month at the cadence in
+   5.4, since the Windows CI jobs use up most of the small free allowance. A rented Mac for single days (Scaleway Mac mini
    M4, about €5.30 for the 24-hour minimum) covers timings and permission prompts, and a borrowed
    MacBook covers the notch and Retina panel at the end. Section 5.3 has all options and what each
    needs from Lars.
@@ -379,10 +380,9 @@ Windows needs none of this. Its `S` is 1 and `pixels_per_unit` is 1.0 for every 
 
 With no Mac, most Mac bugs must be caught on this PC. Two things make that possible.
 
-**The Mac code type-checks here.** The `objc2` framework crates are pure Rust. `objc2-app-kit`,
-`objc2-foundation` and `objc2-core-graphics` already checked for both Mac targets on this PC
-(5.1), and ScreenCaptureKit, Vision, AVFoundation, CoreMedia and CoreVideo have crates of the same
-family. So every `#[cfg(target_os = "macos")]` line gets type-checked by
+**The Mac code type-checks here.** The `objc2` framework crates are pure Rust. Every framework
+crate the Mac backend needs, and `egui-wgpu` with wgpu's Metal backend, type-checked for both Mac
+targets on this PC (5.1, checked). So every `#[cfg(target_os = "macos")]` line gets type-checked by
 `cargo check --target aarch64-apple-darwin` and linted by `clippy` here. What this does not catch:
 a framework that is not linked, a symbol missing on an older macOS, a wrong Objective-C selector at
 run time, and calls made on the wrong thread.
@@ -417,6 +417,11 @@ them, so the model is tested on real macOS data shapes without a Mac.
 on Windows. The `gfx/wgpu.rs` painter can draw any window offscreen on this PC, without a visible
 window, and its output can be compared pixel by pixel with the D3D11 painter's for the same egui
 frame. Only the Metal backend and the IOSurface import are left for CI and the rented Mac.
+
+On Windows this is for tests only. `egui-wgpu` and `wgpu` enter `lawyerx` as dev-dependencies, or
+behind an off-by-default `wgpu-painter` feature that CI turns on for the comparison test. The
+Windows binary that ships keeps only the D3D11 painter, so decision D3 and the size, memory and
+timing proof in 3.4 are unaffected.
 Unverified: that wgpu's DX12 backend runs offscreen alongside the D3D11 device on this PC without
 trouble; Phase 2's renderer session checks it first.
 
@@ -528,13 +533,24 @@ was downloaded. The appendix has its source. Results, identical for both targets
 All of `lawyerx`'s dependencies checked for both Mac targets, including `winit`, `egui-winit`,
 `tray-icon`, `muda`, `global-hotkey`, `arboard` and the `objc2` crates.
 
+**The crates the Mac backend will add check too.** A scratch crate depending on
+`objc2-screen-capture-kit`, `objc2-vision`, `objc2-av-foundation`, `objc2-core-media`,
+`objc2-core-video`, `objc2-metal`, `objc2-io-surface`, `objc2-service-management`,
+`objc2-core-text` (all 0.3.2), `objc2-app-kit` 0.3, `egui-wgpu` 0.38.0 and `wgpu` 30.0.2 with
+the `metal` and `dx12` backends, naming `SCScreenshotManager`, `VNRecognizeTextRequest`,
+`AVAssetWriter`, `CVMetalTextureCache`, `SMAppService` and `egui_wgpu::Renderer`, passed
+`cargo check` with 0 errors for `aarch64-apple-darwin`, `x86_64-apple-darwin` and Windows. Only
+crate sources were downloaded.
+
 The 163 errors are a floor. An expression whose type is unknown hides every error after it, so
 more appear as the names resolve. Phase 1 will find them.
 
-**Clippy works the same way.** `cargo clippy -p lx-core -p lx-platform --all-targets --target
-aarch64-apple-darwin` with the stand-in took 23 seconds on a warm cache and reported two
-`type_complexity` warnings in `crates/lx-core/src/upload.rs` (lines 469 and 1146). Windows clippy
-reports the same two, so they are not Mac-specific.
+**Clippy works the same way.** `cargo clippy -p lx-core -p lx-platform --all-targets` for
+`aarch64-apple-darwin` and for `x86_64-apple-darwin`, with the stand-in, took 23 seconds each on a
+warm cache. Both reported the same two `type_complexity` warnings in
+`crates/lx-core/src/upload.rs` (lines 469 and 1146) and nothing else. Windows clippy reports the
+same two, so they are not Mac-specific, but they make `clippy -D warnings` in today's `ci.yml`
+fail on Windows too. That is a small fix outside this plan.
 
 ### 5.2 What this PC can check
 
@@ -566,8 +582,12 @@ provider's own page before paying.
   A spending limit of $0 stops jobs instead of billing.
 - Estimate, unverified: 8 minutes for a cached build and test on Apple silicon. Every push to the
   default branch, about 40 a month, is 320 minutes, plus a weekly Intel run and a weekly probe job,
-  about 40 more: 360 minutes, $22 a month before the allowance, about $10 after it on Free.
-  Running only nightly instead of on every push brings it to about $15 before the allowance.
+  about 40 more: 360 macOS minutes, about $22 a month. Running only nightly instead brings it to
+  about $15.
+- The Windows jobs draw on the same allowance. Today `ci.yml` runs on every push and every pull
+  request on any branch, and nine sessions push branches, so the free part may be gone before a
+  macOS minute runs. Plan for the full $15-35 a month, or limit `ci.yml` and `mac-cross` to the
+  default branch and pull requests, which Phase 1 should do anyway.
 - Needs from Lars: a private repository on his GitHub account; agreement that LawyerX's source
   leaves this PC for GitHub; the repository added as a remote, and permission for sessions to
   push to it (no session here pushes without it); a spending limit; later, signing secrets if
@@ -607,7 +627,11 @@ macOS licence makes 24 hours the minimum rental everywhere.
   ScreenCaptureKit; hotkeys from other apps; menu bar, Dock, Quick Actions, login item.
 - Limits: a Mac mini has no built-in panel. The screen is whatever the provider's virtual display
   or VNC gives, so no notch, probably no Retina panel, and no mixed-scale displays. Unverified
-  whether any provider offers a 2x virtual display.
+  whether any provider offers a 2x virtual display. The first step on a rental prints the display
+  list. If no real or dummy display is attached, capture and present timings from that machine
+  are labelled Unverified, because WindowServer may not composite the same way without one.
+- Every listed rental is Apple silicon. AWS still lists an Intel `mac1.metal`; its price was not
+  checked.
 
 **Option 3: borrow a Mac for the final check.**
 
@@ -773,7 +797,8 @@ Rows known now to be Differs or Not possible, from ShareX's enums:
 ### 7.2 Platform checklist
 
 Each item names where it is verified. An item counts only when it passed there; a pass on a
-weaker level does not stand in for a stronger one.
+weaker level does not stand in for a stronger one. Intel Macs reach the first two levels only
+(question 5); every "real Mac" item below is for Apple silicon.
 
 **Verified on this PC**
 
@@ -782,7 +807,7 @@ weaker level does not stand in for a stronger one.
 - [ ] The contract file compiles for Windows and both Mac targets.
 - [ ] The Mac model-layer tests pass in `cargo test` on Windows, including every recorded fixture
       in `crates/lx-platform/tests/fixtures/macos/`.
-- [ ] The `egui-wgpu` painter renders every ported window offscreen on Windows, and the result
+- [ ] The `egui-wgpu` painter, in a test build, renders every ported window offscreen on Windows, and the result
       matches the D3D11 painter's within a small per-pixel tolerance.
 - [ ] Windows unchanged: tests, clippy, `tools/parity.ps1` statuses, and the in-app timings within
       10% of `docs/benchmarks.md`.
@@ -842,8 +867,10 @@ Answered 2026-12-04: there is no Mac. The rest:
 4. Which macOS versions must LawyerX support? I suggest macOS 14 Sonoma and later:
    `SCScreenshotManager` needs 14. Supporting 12.3 and 13 means a slower capture path through
    `SCStream` one-shots.
-5. Apple silicon only, or Intel as well? With no Mac, Intel is checked only on the
-   `macos-15-intel` runner. Apple stopped selling Intel Macs in 2023 and, from memory, has said
+5. Apple silicon only, or Intel as well? With no Mac, Intel can reach "verified on CI macOS" on the
+   `macos-15-intel` runner and no further, unless an Intel Mac is borrowed or an Intel `mac1.metal`
+   is rented on AWS. So I propose: full support means Apple silicon at all three levels, Intel at
+   the first two. Apple stopped selling Intel Macs in 2023 and, from memory, has said
    macOS 26 is the last release for Intel Macs.
 6. Signing and notarization: an Apple Developer Program membership ($99 a year) for a Developer ID
    certificate? Without it, every download shows a Gatekeeper warning and users must right-click >
