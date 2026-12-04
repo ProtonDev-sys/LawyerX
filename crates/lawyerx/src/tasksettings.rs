@@ -318,6 +318,17 @@ pub const HONOURED: &[&str] = &[
     "GeneralSettings.CustomTaskCompletedSoundPath",
     "GeneralSettings.CustomActionCompletedSoundPath",
     "GeneralSettings.CustomErrorSoundPath",
+    // EarlyCopyURL: only some built-in uploaders report a link early; custom uploaders never do.
+    "UploadSettings.URLRegexReplace",
+    "UploadSettings.URLRegexReplacePattern",
+    "UploadSettings.URLRegexReplaceReplacement",
+    "AdvancedSettings.ResultForceHTTPS",
+    "AdvancedSettings.AutoShortenURLLength",
+    "AdvancedSettings.ClipboardContentFormat",
+    "AdvancedSettings.OpenURLFormat",
+    "AdvancedSettings.BalloonTipContentFormat",
+    "AdvancedSettings.AutoClearClipboard",
+    "AdvancedSettings.EarlyCopyURL",
 ];
 
 pub fn honoured(path: &str) -> bool {
@@ -325,6 +336,35 @@ pub fn honoured(path: &str) -> bool {
         || path.starts_with("ToolsSettings.MouseHighlighterOptions.")
         || path.strip_prefix("CaptureSettings.RegionCaptureOptions.").is_some_and(|k| crate::overlay::RegionOpts::PATHS.contains(&k))
         || path.strip_prefix("ToolsSettings.ScreenColorPickerOptions.").is_some_and(|k| crate::overlay::PickerOpts::PATHS.contains(&k))
+}
+
+/// An upload result's handling: URL regex replace, force HTTPS, shorten long URLs, and the
+/// formats of the copied text, the opened URL and the notification text (empty: the link).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ResultOpts {
+    pub regex: Option<(String, String)>,
+    pub force_https: bool,
+    pub auto_shorten: usize,
+    pub clipboard_format: String,
+    pub open_format: String,
+    pub toast_format: String,
+    pub clear_clipboard: bool,
+}
+
+impl ResultOpts {
+    /// The URL after URLRegexReplace and ResultForceHTTPS.
+    pub fn url(&self, url: &str) -> String {
+        let mut u = url.to_string();
+        if let Some((p, r)) = &self.regex {
+            if let Some(x) = lx_core::upload::regex_replace(&u, p, r) {
+                u = x;
+            }
+        }
+        if self.force_https {
+            u = lx_core::upload::force_https(&u);
+        }
+        u
+    }
 }
 
 /// A System.Drawing.Rectangle as ShareX's JSON writes it: "X, Y, Width, Height".
@@ -416,6 +456,8 @@ pub struct TaskView {
     pub sound_upload: bool,
     pub sound_action: bool,
     pub custom_sounds: [Option<std::path::PathBuf>; 4],
+    /// What happens to an upload's result (WorkerTask.DoAfterUploadJobs).
+    pub result: ResultOpts,
     pub delay_s: f32,
     pub fps: u32,
     pub gif_fps: u32,
@@ -510,6 +552,15 @@ impl TaskView {
             transparent: doc.bool("CaptureSettings.CaptureTransparent"),
             shadow: doc.bool("CaptureSettings.CaptureShadow"),
             shadow_offset: doc.num("CaptureSettings.CaptureShadowOffset").clamp(0.0, 100.0) as i32,
+            result: ResultOpts {
+                regex: doc.bool("UploadSettings.URLRegexReplace").then(|| (doc.str("UploadSettings.URLRegexReplacePattern").to_string(), doc.str("UploadSettings.URLRegexReplaceReplacement").to_string())),
+                force_https: doc.bool("AdvancedSettings.ResultForceHTTPS"),
+                auto_shorten: doc.num("AdvancedSettings.AutoShortenURLLength").max(0.0) as usize,
+                clipboard_format: doc.str("AdvancedSettings.ClipboardContentFormat").to_string(),
+                open_format: doc.str("AdvancedSettings.OpenURLFormat").to_string(),
+                toast_format: doc.str("AdvancedSettings.BalloonTipContentFormat").to_string(),
+                clear_clipboard: doc.bool("AdvancedSettings.AutoClearClipboard"),
+            },
             sound_capture: doc.bool("GeneralSettings.PlaySoundAfterCapture"),
             sound_upload: doc.bool("GeneralSettings.PlaySoundAfterUpload"),
             sound_action: doc.bool("GeneralSettings.PlaySoundAfterAction"),

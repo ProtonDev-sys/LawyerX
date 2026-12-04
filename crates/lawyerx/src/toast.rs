@@ -247,6 +247,8 @@ pub struct Toast {
     /// Link from a finished upload, or text read from the area.
     pub link: Option<String>,
     pub link_copied: bool,
+    /// The text shown instead of the link (BalloonTipContentFormat).
+    pub text_override: Option<String>,
     /// Which capture this card is for.
     pub seq: u64,
     /// Set for a recording: its file, length, and whether it is a GIF.
@@ -274,6 +276,7 @@ impl Toast {
             error: None,
             uploading: false,
             link: None,
+            text_override: None,
             link_copied: false,
             seq,
             video: None,
@@ -303,6 +306,9 @@ impl Toast {
         }
         if let Some(m) = &self.message {
             return m.clone();
+        }
+        if let Some(t) = self.text_override.as_ref().filter(|_| self.link.is_some()) {
+            return t.clone();
         }
         if let Some(link) = &self.link {
             return if self.link_copied { format!("{link} (copied)") } else { link.clone() };

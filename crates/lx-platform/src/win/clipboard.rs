@@ -479,6 +479,19 @@ pub fn get_text() -> Option<String> {
     }
 }
 
+/// Empties the clipboard (ClipboardHelpers.Clear).
+pub fn clear() -> bool {
+    let Some(owner) = owner() else { return false };
+    if !open(owner) {
+        return false;
+    }
+    unsafe {
+        let ok = EmptyClipboard().is_ok();
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
 pub fn set_text(text: &str) -> bool {
     let Some(owner) = owner() else { return false };
     if !open(owner) {

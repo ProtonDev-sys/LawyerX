@@ -2360,6 +2360,10 @@ impl App {
         }
         if upload.is_some() {
             self.uploads_in_flight.borrow_mut().insert(seq);
+            // AutoClearClipboard, unless the image itself goes there.
+            if !tasks.copy_image {
+                self.clear_clipboard_for_upload();
+            }
         }
         if let Some(services) = &self.services {
             services.send(Job::Add {
@@ -3144,6 +3148,7 @@ impl App {
         if !self.upload_allowed() {
             return;
         }
+        self.clear_clipboard_for_upload();
         self.capture_seq += 1;
         let name = crate::pipeline::name_from_pattern(&self.settings.task().name_pattern, chrono::Local::now(), "", "", ext);
         let mime = match ext {
@@ -5509,6 +5514,13 @@ impl App {
                         Some((s, a)) if s == seq => a,
                         _ => AfterUpload::of_view(self.settings.task()),
                     };
+                    // URLRegexReplace and ResultForceHTTPS; AutoShortenURLLength shortens a long URL.
+                    let opts = self.capture_view().result;
+                    let result = result.map(|u| opts.url(&u));
+                    let mut after = after;
+                    if let Ok(u) = &result {
+                        after.shorten |= opts.auto_shorten > 0 && u.chars().count() > opts.auto_shorten;
+                    }
                     let next = match &result {
                         Ok(url) => self.next_url_step(UrlStep { orig: seq, destination: destination.clone(), url: url.clone(), shortened: None, stage: UrlStage::Upload, after }),
                         Err(_) => false,
@@ -5956,6 +5968,13 @@ Would you like to save the changes before closing the image editor?".into(),
         lx_core::net::set_proxy(proxy);
         crate::services::UPLOAD_LIMIT.store(app.num("UploadLimit").clamp(0.0, 25.0) as u32, Relaxed);
         crate::services::UPLOAD_RETRIES.store(app.num("MaxUploadFailRetry").clamp(0.0, 5.0) as u32, Relaxed);
+    }
+
+    /// AutoClearClipboard: an upload task starts with an empty clipboard.
+    pub(super) fn clear_clipboard_for_upload(&self) {
+        if self.capture_view().result.clear_clipboard {
+            os::clipboard::clear();
+        }
     }
 
     /// TaskHelpers.PlayNotificationSoundAsync for the current task's settings.

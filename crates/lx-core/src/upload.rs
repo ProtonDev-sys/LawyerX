@@ -2619,3 +2619,29 @@ mod tests {
     }
 
 }
+
+/// Regex.Replace for UploadSettings.URLRegexReplace: None when the pattern is not valid.
+pub fn regex_replace(text: &str, pattern: &str, replacement: &str) -> Option<String> {
+    let re = regex_lite::Regex::new(pattern).ok()?;
+    Some(re.replace_all(text, replacement).into_owned())
+}
+
+/// UploadResult.ForceHTTPS.
+pub fn force_https(url: &str) -> String {
+    match url.get(..7) {
+        Some(p) if p.eq_ignore_ascii_case("http://") => format!("https://{}", &url[7..]),
+        _ => url.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod result_tests {
+    #[test]
+    fn urls_are_rewritten_as_sharex_does() {
+        assert_eq!(super::regex_replace("https://a.com/x.png", r"a\.com", "b.org").as_deref(), Some("https://b.org/x.png"));
+        assert_eq!(super::regex_replace("https://a.com/i/123", r"/i/(\d+)", "/v/$1").as_deref(), Some("https://a.com/v/123"));
+        assert!(super::regex_replace("x", "(", "y").is_none());
+        assert_eq!(super::force_https("HTTP://a.com"), "https://a.com");
+        assert_eq!(super::force_https("https://a.com"), "https://a.com");
+    }
+}

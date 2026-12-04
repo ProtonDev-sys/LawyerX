@@ -263,6 +263,7 @@ impl App {
         if !self.upload_allowed() {
             return;
         }
+        self.clear_clipboard_for_upload();
         self.dialogs.up.upload_files(files, &self.settings);
         self.upload_requests();
     }
@@ -570,15 +571,40 @@ impl App {
         let ok = result.is_ok();
         self.play_sound(if ok { Sound::TaskCompleted } else { Sound::Error });
         let mut copied = false;
+        let opts = self.capture_view().result;
+        let mut toast_text = None;
         if let Ok(url) = &result {
             let file = self.toast.as_ref().filter(|t| t.seq == seq).and_then(|t| t.saved.as_ref()).map(|p| p.to_string_lossy().into_owned());
             self.recent_task(file.as_deref(), Some(url));
+            // UploadInfoParser on the result, for the formats that are set.
+            let record = self.dialogs.up.record_of(seq).cloned().map(|mut r| {
+                let full = opts.url(&r.url);
+                if *url != full {
+                    r.shortened_url = url.clone();
+                }
+                r.url = full;
+                if r.file_path.is_none() {
+                    r.file_path = file.as_deref().map(std::path::PathBuf::from);
+                }
+                r
+            });
+            let format = |f: &str| match (&record, f.is_empty()) {
+                (Some(r), false) => crate::afterupload::parse(f, r),
+                _ => url.clone(),
+            };
             // If another capture was taken meanwhile, the clipboard is its; leave it.
             if after.copy_link && seq == self.capture_seq {
-                copied = os::clipboard::set_text(url);
+                let text = format(&opts.clipboard_format);
+                copied = !text.is_empty() && os::clipboard::set_text(&text);
             }
-            if after.open_link && (url.starts_with("https://") || url.starts_with("http://")) {
-                wins::shell_open(std::path::Path::new(url));
+            if after.open_link {
+                let target = format(&opts.open_format);
+                if target.starts_with("https://") || target.starts_with("http://") {
+                    wins::shell_open(std::path::Path::new(&target));
+                }
+            }
+            if !opts.toast_format.is_empty() {
+                toast_text = Some(format(&opts.toast_format));
             }
             if after.show_qr {
                 self.dialogs.utility.qr.start(crate::qrwin::Start::Text(url.clone()));
@@ -593,6 +619,7 @@ impl App {
                         t.uploading = false;
                         t.link_copied = copied;
                         t.link = Some(url);
+                        t.text_override = toast_text;
                         // The task is complete now: its duration starts (ShareX shows the toast here).
                         t.shown_at = Instant::now();
                         t.fade_from = None;
