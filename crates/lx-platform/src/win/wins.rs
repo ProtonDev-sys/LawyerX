@@ -1315,3 +1315,90 @@ mod proxy_tests {
         assert_eq!(super::parse_proxy_server("socks=s:1080"), None);
     }
 }
+
+/// A window's client area on screen (CaptureClientArea), physical pixels.
+pub fn client_rect(hwnd: isize) -> Option<Rect> {
+    let hwnd = HWND(hwnd as *mut _);
+    let mut cr = RECT::default();
+    let mut origin = windows::Win32::Foundation::POINT::default();
+    unsafe {
+        if GetClientRect(hwnd, &mut cr).is_err() || !windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut origin).as_bool() {
+            return None;
+        }
+    }
+    let r = Rect::new(origin.x, origin.y, cr.right - cr.left, cr.bottom - cr.top);
+    (!r.is_empty()).then_some(r)
+}
+
+fn taskbar() -> Option<HWND> {
+    unsafe { FindWindowW(windows::core::w!("Shell_TrayWnd"), windows::core::PCWSTR::null()).ok().filter(|h| !h.is_invalid()) }
+}
+
+/// NativeMethods.SetTaskbarVisibilityIfIntersect(false, rect): hides the taskbar when it
+/// overlaps `rect`; true if it did (show it again with `show_taskbar`).
+pub fn hide_taskbar_if_over(rect: Rect) -> bool {
+    let Some(h) = taskbar() else { return false };
+    let mut r = RECT::default();
+    unsafe {
+        if GetWindowRect(h, &mut r).is_err() || !IsWindowVisible(h).as_bool() {
+            return false;
+        }
+        let tb = Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top);
+        if tb.intersect(&rect).is_none() {
+            return false;
+        }
+        let _ = ShowWindow(h, SW_HIDE);
+    }
+    true
+}
+
+pub fn show_taskbar() {
+    if let Some(h) = taskbar() {
+        unsafe {
+            let _ = ShowWindow(h, SW_SHOW);
+        }
+    }
+}
+
+/// DesktopIconManager.GetDesktopListViewHandle: the desktop's icon view.
+fn desktop_icons() -> Option<HWND> {
+    use windows::core::{w, PCWSTR};
+    unsafe {
+        let progman = FindWindowW(w!("Progman"), PCWSTR::null()).ok();
+        let mut def = progman.and_then(|p| FindWindowExW(Some(p), None, w!("SHELLDLL_DefView"), PCWSTR::null()).ok()).filter(|h| !h.is_invalid());
+        if def.is_none() {
+            let mut worker: Option<HWND> = None;
+            while let Ok(wk) = FindWindowExW(None, worker, w!("WorkerW"), PCWSTR::null()) {
+                if wk.is_invalid() {
+                    break;
+                }
+                if let Ok(d) = FindWindowExW(Some(wk), None, w!("SHELLDLL_DefView"), PCWSTR::null()) {
+                    if !d.is_invalid() {
+                        def = Some(d);
+                        break;
+                    }
+                }
+                worker = Some(wk);
+            }
+        }
+        def.and_then(|d| FindWindowExW(Some(d), None, w!("SysListView32"), w!("FolderView")).ok()).filter(|h| !h.is_invalid())
+    }
+}
+
+pub fn desktop_icons_visible() -> bool {
+    desktop_icons().is_some_and(|h| unsafe { IsWindowVisible(h).as_bool() })
+}
+
+/// Shows or hides the desktop icons (CaptureAutoHideDesktopIcons).
+pub fn set_desktop_icons(visible: bool) {
+    if let Some(h) = desktop_icons() {
+        unsafe {
+            let _ = ShowWindow(h, if visible { SW_SHOW } else { SW_HIDE });
+        }
+    }
+}
+
+/// The window is maximised (NativeMethods.IsZoomed).
+pub fn is_maximized(hwnd: isize) -> bool {
+    unsafe { IsZoomed(HWND(hwnd as *mut _)).as_bool() }
+}

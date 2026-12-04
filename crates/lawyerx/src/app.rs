@@ -347,6 +347,8 @@ pub struct App {
     watch_sig: String,
     /// When the last hotkey was taken (WindowsHotkeyHost.CheckRepeatLimitTime).
     last_hotkey: Option<Instant>,
+    /// The next direct capture is this window's, see-through (CaptureTransparent).
+    transparent_window: Option<isize>,
     /// The mouse highlighter while it runs; on by hand, on for a recording.
     mouse_hl: Option<os::mousehl::Highlighter>,
     mh_manual: bool,
@@ -655,6 +657,7 @@ impl App {
             watches: Vec::new(),
             watch_sig: String::new(),
             last_hotkey: None,
+            transparent_window: None,
             tray_white: false,
             mh_manual: false,
             mh_recording: false,
@@ -1403,11 +1406,56 @@ impl App {
             },
             Action::Fullscreen => self.capture_direct(None),
             Action::ActiveWindow => {
-                let rect = wins::foreground_window().map(|w| w.rect);
+                let rect = wins::foreground_window().map(|w| self.window_capture_rect(w.id, w.rect));
                 self.window_capture = true;
                 self.capture_direct(rect);
             }
             Action::Palette => self.open_palette(el),
+        }
+    }
+
+    /// What a window capture takes (Screenshot.CaptureWindow): its client area, or the window
+    /// (with room for its shadow) captured over a backdrop for its transparency.
+    fn window_capture_rect(&mut self, hwnd: u64, frame: Rect) -> Rect {
+        let v = self.capture_view();
+        if v.client_area {
+            return wins::client_rect(hwnd as isize).unwrap_or(frame);
+        }
+        if v.transparent {
+            self.transparent_window = Some(hwnd as isize);
+            if v.shadow && !wins::is_maximized(hwnd as isize) {
+                let o = v.shadow_offset;
+                return Rect::new(frame.x - o, frame.y - o, frame.w + 2 * o, frame.h + 2 * o);
+            }
+        }
+        frame
+    }
+
+    /// Screenshot_Transparent: the area over white, black and white again behind the window;
+    /// the see-through window if both whites agree, else the plain capture.
+    fn grab_transparent(&mut self, area: Rect, hwnd: isize) -> (Option<Result<lx_core::Bitmap, windows::core::Error>>, bool) {
+        let Some(backdrop) = os::backdrop::Backdrop::new(area, hwnd) else {
+            log::warn!("transparent capture: no backdrop; capturing as it is");
+            return (self.grab(area), false);
+        };
+        let white = self.grab(area);
+        backdrop.set_color([0, 0, 0]);
+        let black = self.grab(area);
+        backdrop.set_color([255, 255, 255]);
+        let white2 = self.grab(area);
+        drop(backdrop);
+        match (white, black, white2) {
+            (Some(Ok(w)), Some(Ok(b)), Some(Ok(w2))) if w.bgra() == w2.bgra() && w.width() == b.width() && w.height() == b.height() => {
+                let px = os::backdrop::transparent_from(w.bgra(), b.bgra());
+                match lx_core::Bitmap::from_bgra(w.width(), w.height(), px) {
+                    Some(t) => (Some(Ok(t)), true),
+                    None => (Some(Ok(w2)), false),
+                }
+            }
+            (_, _, w2) => {
+                log::info!("Transparent capture failed. Reason: Images not equal.");
+                (w2, false)
+            }
         }
     }
 
@@ -1437,7 +1485,31 @@ impl App {
                 }
             },
         };
-        let Some(composed) = self.grab(area) else {
+        // CaptureBase: the desktop icons out of the way (unless something fills the screen),
+        // and Screenshot.CaptureWindow: the taskbar too when it covers the window.
+        let view = self.capture_view();
+        let icons_hidden = view.hide_desktop_icons && !wins::foreground_is_fullscreen() && wins::desktop_icons_visible();
+        if icons_hidden {
+            wins::set_desktop_icons(false);
+        }
+        let taskbar_hidden = window && view.hide_taskbar && wins::hide_taskbar_if_over(area);
+        if icons_hidden {
+            std::thread::sleep(Duration::from_millis(250));
+        } else if taskbar_hidden {
+            // A frame for the compositor to draw without it.
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        let (composed, see_through) = match std::mem::take(&mut self.transparent_window) {
+            Some(hwnd) => self.grab_transparent(area, hwnd),
+            None => (self.grab(area), false),
+        };
+        if taskbar_hidden {
+            wins::show_taskbar();
+        }
+        if icons_hidden {
+            wins::set_desktop_icons(true);
+        }
+        let Some(composed) = composed else {
             self.active_workflow = None;
             return;
         };
@@ -1445,6 +1517,18 @@ impl App {
             Ok(mut bitmap) => {
                 if let Some(c) = &cursor {
                     wins::draw_cursor(&mut bitmap, area.x, area.y, c);
+                }
+                // AutoCropImage to what is not see-through; without the shadow, its corners go.
+                let mut area = area;
+                if see_through {
+                    if let Some((x, y, w, h)) = opaque_bounds(&bitmap) {
+                        bitmap = bitmap.crop(Rect::new(x as i32, y as i32, w as i32, h as i32));
+                        area = Rect::new(area.x + x as i32, area.y + y as i32, w as i32, h as i32);
+                    }
+                    if !view.shadow {
+                        let (w, h) = (bitmap.width() as usize, bitmap.height() as usize);
+                        os::backdrop::trim_shadow(bitmap.bgra_mut(), w, h);
+                    }
                 }
                 if mask.len() > 1 {
                     crate::overlay::mask_outside(&mut bitmap, area, &mask);
@@ -2823,7 +2907,8 @@ impl App {
             Cmd::CaptureWindow(id) => match wins::list_windows().into_iter().find(|w| w.id == id) {
                 Some(w) => {
                     self.window_capture = true;
-                    self.capture_direct(Some(w.rect))
+                    let rect = self.window_capture_rect(w.id, w.rect);
+                    self.capture_direct(Some(rect))
                 }
                 None => {
                     log::warn!("the window to capture has closed");
@@ -6766,3 +6851,15 @@ impl App {
     }
 }
 
+
+/// The bounds of the pixels that are not fully see-through, as (x, y, w, h).
+fn opaque_bounds(b: &lx_core::Bitmap) -> Option<(u32, u32, u32, u32)> {
+    let (w, h) = (b.width() as usize, b.height() as usize);
+    let px = b.bgra();
+    let a = |x: usize, y: usize| px[(y * w + x) * 4 + 3] != 0;
+    let top = (0..h).find(|&y| (0..w).any(|x| a(x, y)))?;
+    let bottom = (0..h).rev().find(|&y| (0..w).any(|x| a(x, y)))?;
+    let left = (0..w).find(|&x| (top..=bottom).any(|y| a(x, y)))?;
+    let right = (0..w).rev().find(|&x| (top..=bottom).any(|y| a(x, y)))?;
+    Some((left as u32, top as u32, (right - left + 1) as u32, (bottom - top + 1) as u32))
+}

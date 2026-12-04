@@ -297,6 +297,12 @@ pub const HONOURED: &[&str] = &[
     "ToolsSettings.ImageEditorOptions.AutoCopyImageToClipboard",
     "ToolsSettings.ImageEditorOptions.ShowNotifications",
     "ToolsSettings.ImageEditorOptions.ShowInsertImageDialog",
+    "CaptureSettings.CaptureClientArea",
+    "CaptureSettings.CaptureAutoHideTaskbar",
+    "CaptureSettings.CaptureAutoHideDesktopIcons",
+    "CaptureSettings.CaptureTransparent",
+    "CaptureSettings.CaptureShadow",
+    "CaptureSettings.CaptureShadowOffset",
 ];
 
 pub fn honoured(path: &str) -> bool {
@@ -377,6 +383,17 @@ pub struct TaskView {
     pub jpeg_quality: u8,
     pub auto_jpeg_kb: u32,
     pub show_cursor: bool,
+    /// Window captures take the client area only (CaptureClientArea).
+    pub client_area: bool,
+    /// Hide the taskbar when it overlaps a captured window, and the desktop icons while
+    /// capturing (CaptureAutoHideTaskbar, CaptureAutoHideDesktopIcons).
+    pub hide_taskbar: bool,
+    pub hide_desktop_icons: bool,
+    /// Window captures keep their see-through parts, and the shadow (with this much room)
+    /// (CaptureTransparent, CaptureShadow, CaptureShadowOffset).
+    pub transparent: bool,
+    pub shadow: bool,
+    pub shadow_offset: i32,
     pub delay_s: f32,
     pub fps: u32,
     pub gif_fps: u32,
@@ -465,6 +482,12 @@ impl TaskView {
             jpeg_quality: doc.num("ImageSettings.ImageJPEGQuality").clamp(1.0, 100.0) as u8,
             auto_jpeg_kb: doc.num("ImageSettings.ImageAutoUseJPEGSize").clamp(1.0, u32::MAX as f64) as u32,
             show_cursor: doc.bool("CaptureSettings.ShowCursor"),
+            client_area: doc.bool("CaptureSettings.CaptureClientArea"),
+            hide_taskbar: doc.bool("CaptureSettings.CaptureAutoHideTaskbar"),
+            hide_desktop_icons: doc.bool("CaptureSettings.CaptureAutoHideDesktopIcons"),
+            transparent: doc.bool("CaptureSettings.CaptureTransparent"),
+            shadow: doc.bool("CaptureSettings.CaptureShadow"),
+            shadow_offset: doc.num("CaptureSettings.CaptureShadowOffset").clamp(0.0, 100.0) as i32,
             delay_s: doc.num("CaptureSettings.ScreenshotDelay").clamp(0.0, 60.0) as f32,
             // The recorder takes up to 120.
             fps: (doc.num("CaptureSettings.ScreenRecordFPS") as u32).clamp(1, 120),

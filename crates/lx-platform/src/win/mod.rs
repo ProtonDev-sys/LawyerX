@@ -14,6 +14,7 @@ pub mod install;
 pub mod ipc;
 pub mod jobobj;
 pub mod keyrec;
+pub mod backdrop;
 pub mod mousehl;
 pub mod ocr;
 pub mod pick;
