@@ -470,9 +470,75 @@ pub fn draw_cursor(bitmap: &mut lx_core::Bitmap, ox: i32, oy: i32, c: &CursorSho
     }
 }
 
+/// A Windows system cursor (a `LoadCursor` id such as 32512 for the arrow) drawn into a
+/// bitmap of its own size (32 x 32 if unknown), premultiplied BGRA. Monochrome cursors, which
+/// leave the alpha empty, are drawn on black and on white to recover their mask
+/// (ShareX's WindowsCursorBitmapRenderer).
+pub fn system_cursor_bitmap(id: u16) -> Option<lx_core::Bitmap> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Graphics::Gdi::*;
+    let cursor = unsafe { LoadCursorW(None, PCWSTR(id as usize as *const u16)) }.ok()?;
+    let (w, h) = CursorShot::of(cursor, 0, 0).map(|s| (s.w, s.h)).filter(|(w, h)| *w > 0 && *h > 0).unwrap_or((32, 32));
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        let mut bi = BITMAPINFO::default();
+        bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -h;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        let mut bits = std::ptr::null_mut();
+        let Ok(dib) = CreateDIBSection(Some(dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(dc);
+            return None;
+        };
+        let old = SelectObject(dc, dib.into());
+        let n = (w * h * 4) as usize;
+        let cells = std::slice::from_raw_parts_mut(bits as *mut u8, n);
+        let draw = |fill: u8, cells: &mut [u8]| {
+            cells.fill(fill);
+            let ok = DrawIconEx(dc, 0, 0, HICON(cursor.0), w, h, 0, None, DI_NORMAL).is_ok();
+            let _ = GdiFlush();
+            ok
+        };
+        let mut out = None;
+        if draw(0, cells) {
+            let dark = cells.to_vec();
+            if dark.chunks_exact(4).any(|p| p[3] != 0) {
+                out = Some(dark);
+            } else if draw(255, cells) {
+                let mut px = vec![0u8; n];
+                for (i, (d, l)) in dark.chunks_exact(4).zip(cells.chunks_exact(4)).enumerate() {
+                    let diff = (0..3).map(|c| l[c] as i32 - d[c] as i32).max().unwrap_or(0).clamp(0, 255);
+                    let a = 255 - diff;
+                    if a > 0 {
+                        // Premultiplied: the colour on black is already colour x alpha.
+                        px[i * 4..i * 4 + 3].copy_from_slice(&[d[0].min(a as u8), d[1].min(a as u8), d[2].min(a as u8)]);
+                        px[i * 4 + 3] = a as u8;
+                    }
+                }
+                out = Some(px);
+            }
+        }
+        SelectObject(dc, old);
+        let _ = DeleteObject(dib.into());
+        let _ = DeleteDC(dc);
+        lx_core::Bitmap::from_bgra(w as u32, h as u32, out?)
+    }
+}
+
 #[cfg(test)]
 mod cursor_tests {
     use super::*;
+
+    #[test]
+    fn system_cursors_draw_with_a_mask() {
+        for id in [32512u16, 32513, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648, 32649, 32650, 32651] {
+            let b = system_cursor_bitmap(id).unwrap_or_else(|| panic!("cursor {id}"));
+            let opaque = (0..b.height()).flat_map(|y| (0..b.width()).map(move |x| (x, y))).filter(|&(x, y)| b.pixel(x, y)[3] > 0).count();
+            assert!(opaque > 10 && opaque < (b.width() * b.height()) as usize, "cursor {id}: {opaque} visible pixels");
+        }
+    }
 
     #[test]
     fn the_arrow_cursor_is_drawn_where_it_was() {
@@ -498,6 +564,36 @@ pub fn set_background_mode(on: bool) {
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), if on { THREAD_MODE_BACKGROUND_BEGIN } else { THREAD_MODE_BACKGROUND_END });
     }
+}
+
+/// Presses and releases one key (a virtual-key code), as ShareX's InputHelpers.SendKeyPress.
+/// Used by scrolling capture (Home, Down, Page Down).
+pub fn key_press(vk: u16) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY};
+    let key = |flags: KEYBD_EVENT_FLAGS| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } };
+    let inputs = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+    unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) == 2 }
+}
+
+/// Sends WM_VSCROLL with a scroll bar command (SB_LINEDOWN 1, SB_TOP 6) to a window.
+pub fn send_vscroll(hwnd: isize, command: usize) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_VSCROLL};
+    unsafe {
+        SendMessageW(HWND(hwnd as *mut _), WM_VSCROLL, Some(WPARAM(command)), Some(LPARAM(0)));
+    }
+}
+
+/// The top-level window under a screen point (not LawyerX's own overlay, which is gone by then).
+pub fn top_level_at(p: lx_core::Point) -> Option<isize> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, WindowFromPoint, GA_ROOT};
+    let h = unsafe { WindowFromPoint(POINT { x: p.x, y: p.y }) };
+    if h.0.is_null() {
+        return None;
+    }
+    let root = unsafe { GetAncestor(h, GA_ROOT) };
+    Some(if root.0.is_null() { h.0 as isize } else { root.0 as isize })
 }
 
 /// Turns the mouse wheel by `notches` (positive scrolls down) over the window at the
@@ -547,6 +643,20 @@ pub fn make_floating(hwnd: isize, hide_from_capture: bool) {
 pub fn show_no_activate(hwnd: isize) {
     unsafe {
         let _ = ShowWindow(HWND(hwnd as *mut _), SW_SHOWNOACTIVATE);
+    }
+}
+
+/// The whole monitor (taskbar included) containing `p`, or nearest to it.
+pub fn monitor_rect_at(p: lx_core::Point) -> Option<Rect> {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    unsafe {
+        let mon = MonitorFromPoint(windows::Win32::Foundation::POINT { x: p.x, y: p.y }, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(mon, &mut info).as_bool() {
+            return None;
+        }
+        let r = info.rcMonitor;
+        Some(Rect::from_ltrb(r.left, r.top, r.right, r.bottom))
     }
 }
 
@@ -612,6 +722,37 @@ pub fn pick_file(owner: isize, title: &str, filter_name: &str, spec: &str) -> Op
         CoTaskMemFree(Some(raw.0 as *const _));
         path
     }
+}
+
+/// Shows the system "open file" dialog allowing several files. Blocks; empty if cancelled.
+pub fn pick_files(owner: isize, title: &str, filter_name: &str, spec: &str) -> Vec<std::path::PathBuf> {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, FOS_ALLOWMULTISELECT, SIGDN_FILESYSPATH};
+    let (title, name, spec) = (super::wide(title), super::wide(filter_name), super::wide(spec));
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(dialog) = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) else { return out };
+        if let Ok(options) = dialog.GetOptions() {
+            let _ = dialog.SetOptions(options | FOS_ALLOWMULTISELECT);
+        }
+        let _ = dialog.SetTitle(PCWSTR(title.as_ptr()));
+        let _ = dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: PCWSTR(spec.as_ptr()) }]);
+        if dialog.Show(Some(HWND(owner as *mut _))).is_err() {
+            return out;
+        }
+        let Ok(items) = dialog.GetResults() else { return out };
+        for i in 0..items.GetCount().unwrap_or(0) {
+            let Ok(item) = items.GetItemAt(i) else { continue };
+            let Ok(raw) = item.GetDisplayName(SIGDN_FILESYSPATH) else { continue };
+            if let Ok(s) = raw.to_string() {
+                out.push(std::path::PathBuf::from(s));
+            }
+            CoTaskMemFree(Some(raw.0 as *const _));
+        }
+    }
+    out
 }
 
 /// Shows the system "save file" dialog. `filters` are (name, pattern) pairs; `index` picks
@@ -853,4 +994,172 @@ pub fn loaded_modules_in(dir: &std::path::Path) -> Vec<String> {
         let _ = CloseHandle(snap);
     }
     out
+}
+
+/// Whole-window opacity (the toast's fade). Below 1 the window becomes layered; at 1 the
+/// layered style comes off again so it draws as normal.
+pub fn set_window_alpha(hwnd: isize, alpha: f32) {
+    use windows::Win32::Foundation::COLORREF;
+    let hwnd = HWND(hwnd as *mut _);
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if alpha >= 1.0 {
+            if ex & WS_EX_LAYERED.0 as isize != 0 {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & !(WS_EX_LAYERED.0 as isize));
+            }
+            return;
+        }
+        if ex & WS_EX_LAYERED.0 as isize == 0 {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize);
+        }
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), (alpha.clamp(0.0, 1.0) * 255.0).round() as u8, LWA_ALPHA);
+    }
+}
+
+/// Moves a file to the Recycle Bin (never deletes it for good). False if it could not.
+pub fn recycle(path: &std::path::Path) -> bool {
+    use windows::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW};
+    // The Recycle Bin needs a full path. A double-NUL-terminated list of one path.
+    let Ok(path) = std::path::absolute(path) else { return false };
+    let mut from: Vec<u16> = path.as_os_str().encode_wide_lossy();
+    from.push(0);
+    from.push(0);
+    let mut op = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: windows::core::PCWSTR(from.as_ptr()),
+        // WANTNUKEWARNING: where the file cannot go to the Recycle Bin (a network share, a
+        // drive without one), Windows asks before deleting it for good.
+        fFlags: (FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0 | FOF_WANTNUKEWARNING.0 | FOF_NOERRORUI.0 | FOF_SILENT.0) as u16,
+        ..Default::default()
+    };
+    // SAFETY: `from` outlives the call and is double-NUL terminated as SHFileOperation needs.
+    unsafe { SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool() }
+}
+
+/// The first day of the week in the user's regional format (Control Panel\International
+/// iFirstDayOfWeek): 0 is Monday ... 6 is Sunday. Read only.
+pub fn first_day_of_week() -> Option<u32> {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    let mut buf = [0u16; 8];
+    let mut len = (buf.len() * 2) as u32;
+    // SAFETY: the buffer and its length in bytes are passed together.
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, windows::core::w!("Control Panel\\International"), windows::core::w!("iFirstDayOfWeek"), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut len)).ok().ok()? };
+    let text = String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)]);
+    text.trim().parse::<u32>().ok().filter(|d| *d < 7)
+}
+
+/// A Yes/No question in a system message box; true for Yes.
+pub fn ask_yes_no(title: &str, text: &str) -> bool {
+    let t: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let m: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe { MessageBoxW(None, windows::core::PCWSTR(m.as_ptr()), windows::core::PCWSTR(t.as_ptr()), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES }
+}
+
+/// The foreground window covers its whole monitor (a game or video), and is not the desktop.
+pub fn foreground_is_fullscreen() -> bool {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_invalid() || hwnd == GetDesktopWindow() || hwnd == GetShellWindow() {
+            return false;
+        }
+        let mut class = [0u16; 64];
+        let n = GetClassNameW(hwnd, &mut class) as usize;
+        let class = String::from_utf16_lossy(&class[..n]);
+        if class == "WorkerW" || class == "Progman" {
+            return false;
+        }
+        // The visible frame (DWM), not the window rect with its invisible resize borders, or
+        // a maximised window would count as full screen.
+        let Some(f) = frame_bounds(hwnd) else { return false };
+        let r = RECT { left: f.x, top: f.y, right: f.right(), bottom: f.bottom() };
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(mon, &mut info).as_bool() {
+            return false;
+        }
+        let m = info.rcMonitor;
+        r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+    }
+}
+
+trait EncodeWide {
+    fn encode_wide_lossy(&self) -> Vec<u16>;
+}
+
+impl EncodeWide for std::ffi::OsStr {
+    fn encode_wide_lossy(&self) -> Vec<u16> {
+        use std::os::windows::ffi::OsStrExt;
+        self.encode_wide().collect()
+    }
+}
+
+/// A tool window (out of Alt+Tab and the taskbar) that still takes focus, optionally hidden
+/// from screen capture.
+pub fn make_tool_window(hwnd: isize, hide_from_capture: bool) {
+    let hwnd = HWND(hwnd as *mut _);
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW.0 as isize);
+        if hide_from_capture {
+            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        }
+    }
+}
+
+/// NativeMethods.SearchWindow: a top-level window with exactly this title, else a visible
+/// one whose title contains it (any case). Minimised windows count.
+pub fn search_window(title: &str) -> Option<u64> {
+    if title.is_empty() {
+        return None;
+    }
+    let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let exact = unsafe { FindWindowW(windows::core::PCWSTR::null(), windows::core::PCWSTR(wide.as_ptr())) };
+    if let Ok(h) = exact {
+        if !h.is_invalid() {
+            return Some(h.0 as usize as u64);
+        }
+    }
+    let lower = title.to_lowercase();
+    // Process main windows, as ShareX: visible, unowned top-level windows with a title.
+    struct Find {
+        lower: String,
+        own_pid: u32,
+        found: Option<u64>,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> BOOL {
+        let f = &mut *(lp.0 as *mut Find);
+        if !IsWindowVisible(hwnd).as_bool() || GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.is_invalid()) {
+            return true.into();
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == f.own_pid {
+            return true.into();
+        }
+        let mut buf = [0u16; 512];
+        let n = GetWindowTextW(hwnd, &mut buf) as usize;
+        if n > 0 && String::from_utf16_lossy(&buf[..n]).to_lowercase().contains(&f.lower) {
+            f.found = Some(hwnd.0 as usize as u64);
+            return false.into();
+        }
+        true.into()
+    }
+    let mut f = Find { lower, own_pid: unsafe { GetCurrentProcessId() }, found: None };
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut f as *mut _ as isize));
+    }
+    f.found
+}
+
+/// Restores a minimised window (CaptureWindow: restore, then wait 250 ms).
+pub fn restore_if_minimized(hwnd: u64) -> bool {
+    let h = HWND(hwnd as usize as *mut _);
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+            return true;
+        }
+    }
+    false
 }

@@ -131,7 +131,7 @@ impl ClassicRulerWin {
     pub fn show(&mut self, ui: &mut Ui, dark: bool, out: &mut Out) {
         let sx = Sx::of(dark);
         let Some(area) = self.area else {
-            out.push(Request::CloseDialog(Dialog::Tool(Tool::ClassicRuler)));
+            out.push(Request::CloseDialog(Dialog::Utility(Tool::ClassicRuler)));
             return;
         };
         if let Some(rx) = &self.windows_rx {
@@ -178,7 +178,7 @@ impl ClassicRulerWin {
                                 self.selection = None;
                                 self.update_hover();
                             } else {
-                                out.push(Request::CloseDialog(Dialog::Tool(Tool::ClassicRuler)));
+                                out.push(Request::CloseDialog(Dialog::Utility(Tool::ClassicRuler)));
                             }
                         }
                         _ => {}
@@ -199,7 +199,7 @@ impl ClassicRulerWin {
                     }
                     Event::Key { key, pressed: true, modifiers, .. } => self.key(area, *key, *modifiers),
                     // Escape closes on its release, as region capture.
-                    Event::Key { key: Key::Escape, pressed: false, modifiers, .. } if modifiers.is_none() => out.push(Request::CloseDialog(Dialog::Tool(Tool::ClassicRuler))),
+                    Event::Key { key: Key::Escape, pressed: false, modifiers, .. } if modifiers.is_none() => out.push(Request::CloseDialog(Dialog::Utility(Tool::ClassicRuler))),
                     _ => {}
                 }
             }

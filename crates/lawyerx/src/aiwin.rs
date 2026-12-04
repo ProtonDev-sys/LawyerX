@@ -161,7 +161,7 @@ impl AiWin {
             out.push(Request::Cmd(Cmd::ToolRegion(Tool::AnalyzeImage)));
         }
         if std::mem::take(&mut self.awaiting_region) {
-            out.push(Request::Cmd(Cmd::Dialog(Dialog::Tool(Tool::AnalyzeImage))));
+            out.push(Request::Cmd(Cmd::Dialog(Dialog::Utility(Tool::AnalyzeImage))));
         }
         out
     }
@@ -240,7 +240,7 @@ impl AiWin {
     /// SelectRegionAsync: the window gets out of the way, then the region capture starts.
     fn begin_region(&mut self, analyze: bool, out: &mut Out) {
         self.region_then_analyze = analyze;
-        out.push(Request::ShowDialog(Dialog::Tool(Tool::AnalyzeImage), false));
+        out.push(Request::ShowDialog(Dialog::Utility(Tool::AnalyzeImage), false));
         self.region_at = Some(Instant::now() + Duration::from_millis(250));
         let w = self.waker.clone();
         let _ = std::thread::Builder::new().name("lx-ai-wait".into()).spawn(move || {
@@ -436,7 +436,7 @@ impl AiWin {
         let opts_r = Rect::from_min_max(pos2(copy_r.min.x - 8.0 - opts_w, head.min.y), pos2(copy_r.min.x - 8.0, head.max.y));
         if tu::button(ui, &sx, opts_r, id.with("options"), Some("settings"), "Options...", idle).clicked() {
             self.options_win = Some(OptionsWin::new(self.opts().clone()));
-            out.push(Request::Cmd(Cmd::Dialog(Dialog::Tool(Tool::AnalyzeImageOptions))));
+            out.push(Request::Cmd(Cmd::Dialog(Dialog::Utility(Tool::AnalyzeImageOptions))));
         }
         if tu::button(ui, &sx, copy_r, id.with("copy"), Some("copy"), "Copy all", self.has_result() && !modal).clicked() {
             out.push(Request::CopyText(crlf(&self.result)));
@@ -477,7 +477,7 @@ impl AiWin {
     pub fn show_options(&mut self, ui: &mut Ui, s: &mut Settings, dark: bool, out: &mut Out) {
         // The analyze window was closed under it.
         let Some(w) = self.options_win.as_mut() else {
-            out.push(Request::CloseDialog(Dialog::Tool(Tool::AnalyzeImageOptions)));
+            out.push(Request::CloseDialog(Dialog::Utility(Tool::AnalyzeImageOptions)));
             return;
         };
         match w.show(ui, dark, out) {
@@ -488,11 +488,11 @@ impl AiWin {
                 out.push(Request::SaveSettings);
                 self.opts = Some(updated);
                 self.options_win = None;
-                out.push(Request::CloseDialog(Dialog::Tool(Tool::AnalyzeImageOptions)));
+                out.push(Request::CloseDialog(Dialog::Utility(Tool::AnalyzeImageOptions)));
             }
             Some(false) => {
                 self.options_win = None;
-                out.push(Request::CloseDialog(Dialog::Tool(Tool::AnalyzeImageOptions)));
+                out.push(Request::CloseDialog(Dialog::Utility(Tool::AnalyzeImageOptions)));
             }
             None => {}
         }
@@ -861,7 +861,7 @@ mod tests {
         // Select region: the window steps aside, then asks for its own region.
         let mut out = Out::default();
         w.begin_region(true, &mut out);
-        assert!(matches!(out.requests[..], [Request::ShowDialog(Dialog::Tool(Tool::AnalyzeImage), false)]));
+        assert!(matches!(out.requests[..], [Request::ShowDialog(Dialog::Utility(Tool::AnalyzeImage), false)]));
         assert!(w.background().is_empty(), "not before 250 ms");
         w.region_at = Some(Instant::now());
         assert!(matches!(w.background()[..], [Request::Cmd(Cmd::ToolRegion(Tool::AnalyzeImage))]));
@@ -872,7 +872,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut w = AiWin::default();
         let mut s = Settings::default();
-        let hides = |o: &Out| o.requests.iter().any(|r| matches!(r, Request::ShowDialog(Dialog::Tool(Tool::AnalyzeImage), false)));
+        let hides = |o: &Out| o.requests.iter().any(|r| matches!(r, Request::ShowDialog(Dialog::Utility(Tool::AnalyzeImage), false)));
         let mut out = Out::default();
         let mut frame = |w: &mut AiWin, out: &mut Out| {
             let mut done = ctx.run_ui(egui::RawInput::default(), |ui| w.show(ui, &mut s, true, out));

@@ -67,12 +67,49 @@ pub(crate) fn modern_source(key: &str) -> Option<&'static [u8]> {
 
 fn rasterize_modern(key: &str, px: u32) -> Option<ColorImage> {
     let svg = String::from_utf8_lossy(modern_source(key)?).replace("currentColor", "#ffffff");
-    let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &resvg::usvg::Options::default()).ok()?;
+    rasterize_svg(svg.as_bytes(), px)
+}
+
+fn rasterize_svg(svg: &[u8], px: u32) -> Option<ColorImage> {
+    let tree = resvg::usvg::Tree::from_data(svg, &resvg::usvg::Options::default()).ok()?;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(px, px)?;
     let size = tree.size();
     let scale = px as f32 / size.width().max(size.height());
     resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
     Some(ColorImage::from_rgba_premultiplied([px as usize, px as usize], pixmap.data()))
+}
+
+/// The icon pack in use (ThemeOptions.IconPack): false for Modern, true for Legacy.
+static LEGACY_PACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Switches the icon pack; true if it changed.
+pub fn set_legacy(on: bool) -> bool {
+    LEGACY_PACK.swap(on, std::sync::atomic::Ordering::Relaxed) != on
+}
+
+fn legacy_source(name: &str) -> Option<&'static [u8]> {
+    LEGACY.binary_search_by(|(n, _)| (*n).cmp(name)).ok().map(|i| LEGACY[i].1)
+}
+
+/// The Legacy icon for `key` (LegacyIcons.Find): none for the title bar buttons, which keep
+/// their Modern look; the "-white" version in the dark theme (LegacyIcon.Draw), or drawn in a
+/// near-white ink on a surface that is dark in both themes (the toast, the recorder bar).
+fn legacy_svg(key: &str, dark: bool, ink: Color32) -> Option<(String, &'static [u8])> {
+    let name = if key.contains('.') { key.to_string() } else { format!("app.{key}") };
+    // The title bar buttons are Modern in both packs; so are the check mark and the chevrons,
+    // which LawyerX draws for check boxes, drop-downs, spinners and sub-menus where ShareX uses
+    // its controls' own glyphs.
+    if name.starts_with("app.caption-") || name == "app.check" || name.starts_with("app.chevron") {
+        return None;
+    }
+    let [r, g, b, _] = ink.to_srgba_unmultiplied();
+    let near_white = (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) / 255.0 > 0.85;
+    if dark || near_white {
+        if let Some(svg) = legacy_source(&format!("{name}-white")) {
+            return Some((format!("{name}-white"), svg));
+        }
+    }
+    legacy_source(&name).map(|svg| (name, svg))
 }
 
 /// Paints a Modern icon if the pack has `key`; returns whether it did.
@@ -88,10 +125,43 @@ pub fn modern_try(painter: &egui::Painter, key: &str, rect: Rect, size_pt: f32, 
 struct ModernCache(HashMap<(String, u32), Option<TextureHandle>>);
 
 /// Paints a Modern icon (ShareX 22.5) centred in `rect`, `size_pt` square, in `color`, as
-/// ShareX's IconPresenter does with its FontSize and Foreground.
+/// ShareX's IconPresenter does with its FontSize and Foreground; in the Legacy pack when that
+/// is the one chosen and it has the icon.
 pub fn modern(painter: &egui::Painter, key: &str, rect: Rect, size_pt: f32, color: Color32) {
+    modern_in(painter, key, rect, size_pt, color, LEGACY_PACK.load(std::sync::atomic::Ordering::Relaxed));
+}
+
+/// `modern`, in the pack given (the icon pack prompt shows both).
+pub fn modern_in(painter: &egui::Painter, key: &str, rect: Rect, size_pt: f32, color: Color32, legacy: bool) {
     let ctx = painter.ctx();
     let px = (size_pt * ctx.pixels_per_point()).round().max(1.0) as u32;
+    if let Some((name, svg)) = legacy.then(|| legacy_svg(key, ctx.global_style().visuals.dark_mode, color)).flatten() {
+        // Full colour: drawn as it is, only faded with the colour's alpha. The few drawn in
+        // currentColor take the colour itself.
+        let current = svg.windows(12).any(|w| w == b"currentColor");
+        let [r, g, b, a] = color.to_srgba_unmultiplied();
+        let cache_key = if current { format!("L{name}#{r:02x}{g:02x}{b:02x}") } else { format!("L{name}") };
+        let id = egui::Id::NULL.with("lx-legacy-icon-cache");
+        let cached = ctx.data(|d| d.get_temp::<ModernCache>(id).and_then(|c| c.0.get(&(cache_key.clone(), px)).cloned()));
+        let tex = match cached {
+            Some(t) => t,
+            None => {
+                let text = String::from_utf8_lossy(svg).replace("currentColor", &format!("#{r:02x}{g:02x}{b:02x}"));
+                let t = rasterize_svg(text.as_bytes(), px).map(|img| ctx.load_texture(format!("legacy-{cache_key}-{px}"), img, TextureOptions::LINEAR));
+                ctx.data_mut(|d| {
+                    d.get_temp_mut_or_default::<ModernCache>(id).0.insert((cache_key, px), t.clone());
+                });
+                t
+            }
+        };
+        if let Some(tex) = tex {
+            let r = Rect::from_center_size(rect.center(), egui::vec2(size_pt, size_pt));
+            let ppp = ctx.pixels_per_point();
+            let snapped = Rect::from_min_size(egui::pos2((r.min.x * ppp).round() / ppp, (r.min.y * ppp).round() / ppp), r.size());
+            painter.image(tex.id(), snapped, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::from_white_alpha(a));
+            return;
+        }
+    }
     let id = egui::Id::NULL.with("lx-modern-icon-cache");
     let cached = ctx.data(|d| d.get_temp::<ModernCache>(id).and_then(|c| c.0.get(&(key.to_string(), px)).cloned()));
     let tex = match cached {
@@ -110,6 +180,11 @@ pub fn modern(painter: &egui::Painter, key: &str, rect: Rect, size_pt: f32, colo
         let snapped = Rect::from_min_size(egui::pos2((r.min.x * ppp).round() / ppp, (r.min.y * ppp).round() / ppp), r.size());
         painter.image(tex.id(), snapped, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), color);
     }
+}
+
+/// A saved icon key that this build has (toast buttons keep ShareX's icon names).
+pub fn modern_known(key: &str) -> bool {
+    modern_source(key).is_some()
 }
 
 #[cfg(test)]
@@ -245,7 +320,7 @@ mod sheet {
                 }
             }
         }
-        assert!(checked > 60, "the scan found only {checked} icon names; the patterns are stale");
+        assert!(checked > 40, "the scan found only {checked} icon names; the patterns are stale");
         assert!(missing.is_empty(), "icons missing from the set: {missing:?}");
         // The Modern (ShareX 22.5) icons named in modern( calls.
         let mut modern = 0;

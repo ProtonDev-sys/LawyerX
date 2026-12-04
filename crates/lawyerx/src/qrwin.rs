@@ -100,7 +100,7 @@ impl QrWin {
             return;
         }
         self.scanning = true;
-        out.push(Request::ShowDialog(Dialog::Tool(Tool::QrCode), false));
+        out.push(Request::ShowDialog(Dialog::Utility(Tool::QrCode), false));
         let found: Found = Arc::new(Mutex::new(None));
         let (f, w) = (found.clone(), self.waker.clone());
         let _ = std::thread::Builder::new().name("lx-qr-screen".into()).spawn(move || {
@@ -123,7 +123,7 @@ impl QrWin {
         }
         self.scanning = true;
         self.asked = true;
-        out.push(Request::ShowDialog(Dialog::Tool(Tool::QrCode), false));
+        out.push(Request::ShowDialog(Dialog::Utility(Tool::QrCode), false));
         self.region_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(250));
         let w = self.waker.clone();
         let _ = std::thread::Builder::new().name("lx-qr-wait".into()).spawn(move || {
@@ -168,7 +168,7 @@ impl QrWin {
             self.found = None;
             self.scanning = false;
             self.text = scan_text(&result);
-            out.push(Request::Cmd(Cmd::Dialog(Dialog::Tool(Tool::QrCode))));
+            out.push(Request::Cmd(Cmd::Dialog(Dialog::Utility(Tool::QrCode))));
         }
         out
     }
@@ -323,7 +323,7 @@ impl QrWin {
         }
 
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            out.push(Request::CloseDialog(Dialog::Tool(Tool::QrCode)));
+            out.push(Request::CloseDialog(Dialog::Utility(Tool::QrCode)));
         }
     }
 

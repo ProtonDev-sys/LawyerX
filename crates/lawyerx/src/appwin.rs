@@ -29,6 +29,10 @@ pub enum AppRequest {
     OpenScreenshotsFolder,
     /// LawyerX's import of a ShareX setup.
     ImportShareX,
+    /// Open ShareX's quick task menu editor.
+    EditQuickTaskMenu,
+    /// Print > "Image print settings...".
+    ImagePrintSettings,
 }
 
 /// State read from Windows when the window opens (the Integration page).
@@ -79,7 +83,11 @@ impl AppWin {
         self.ui.show(ui, &sx, &items, |id, p| {
             let mut c = Ctx::new(&mut doc, false);
             match id {
-                "general" => general_page(p, &mut c),
+                "general" => {
+                    if general_page(p, &mut c) {
+                        out.push(AppRequest::EditQuickTaskMenu);
+                    }
+                }
                 "theme" => theme_page(p, &mut c),
                 "integration" => integration_page(p, &mut integ, &mut out),
                 "paths" => paths_page(p, &mut c, &screenshots, (&recordings, recordings_custom), &mut out),
@@ -92,7 +100,11 @@ impl AppWin {
                 "clipboard-formats" => clipboard_page(p, &mut c),
                 "upload" => upload_page(p, &mut c),
                 "history" => history_page(p, &mut c),
-                "print" => print_page(p, &mut c),
+                "print" => {
+                    if print_page(p, &mut c) {
+                        out.push(AppRequest::ImagePrintSettings);
+                    }
+                }
                 "proxy" => proxy_page(p, &mut c),
                 "advanced" => advanced_page(p, &mut c),
                 _ => {}
@@ -129,7 +141,9 @@ fn job_options() -> Vec<(String, &'static str)> {
     Job::ALL.iter().map(|j| (format!("{j:?}"), j.name())).collect()
 }
 
-fn general_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
+/// Returns whether "Edit quick task menu..." was clicked.
+fn general_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) -> bool {
+    let mut edit_quick = false;
     p.card("Application", |p| {
         c.label_w = 190.0;
         c.combo(p, "Language:", "Language", &[("Automatic", "Automatic")], None);
@@ -151,7 +165,9 @@ fn general_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
         c.combo_some(p, "On tray icon double left click:", "TrayLeftDoubleClickAction", &opts, &available);
         c.combo_some(p, "On tray icon left click:", "TrayLeftClickAction", &opts, &available);
         c.combo_some(p, "On tray icon middle click:", "TrayMiddleClickAction", &opts, &available);
-        p.button_soon("Edit quick task menu...");
+        if p.button("Edit quick task menu...") {
+            edit_quick = true;
+        }
     });
     p.card("Updates", |p| {
         c.label_w = 190.0;
@@ -160,6 +176,7 @@ fn general_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
         p.enabled(auto, |p| c.combo(p, "Update channel:", "UpdateChannel", &[("Release", "Release"), ("PreRelease", "Pre-release")], None));
         p.button_soon("Install dev build...");
     });
+    edit_quick
 }
 
 fn theme_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
@@ -399,18 +416,20 @@ fn history_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
     });
 }
 
-fn print_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
+/// True when "Image print settings..." was pressed.
+fn print_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) -> bool {
+    let mut open = false;
     p.card("", |p| {
         c.label_w = 190.0;
         c.check(p, "Don't show image print settings dialog", "DontShowPrintSettingsDialog");
-        p.button_soon("Image print settings...");
+        open = p.button("Image print settings...");
         // Stored inverted: the check is "don't show", the field is ShowPrintDialog.
-        let show = c.doc.bool("PrintSettings.ShowPrintDialog");
-        p.check_soon("Don't show Windows print dialog", !show);
-        if !show {
+        c.check_inv(p, "Don't show Windows print dialog", "PrintSettings.ShowPrintDialog", true);
+        if !c.doc.bool("PrintSettings.ShowPrintDialog") {
             c.text(p, "Default printer override:", "PrintSettings.DefaultPrinterOverride");
         }
     });
+    open
 }
 
 fn proxy_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
@@ -518,7 +537,9 @@ mod tests {
             let mut integ = Integration::default();
             let mut out = Vec::new();
             match item.id {
-                "general" => general_page(&mut p, &mut c),
+                "general" => {
+                    general_page(&mut p, &mut c);
+                }
                 "theme" => theme_page(&mut p, &mut c),
                 "integration" => integration_page(&mut p, &mut integ, &mut out),
                 "paths" => paths_page(&mut p, &mut c, std::path::Path::new("C:\\x"), (std::path::Path::new("C:\\v"), false), &mut out),
@@ -529,7 +550,9 @@ mod tests {
                 "clipboard-formats" => clipboard_page(&mut p, &mut c),
                 "upload" => upload_page(&mut p, &mut c),
                 "history" => history_page(&mut p, &mut c),
-                "print" => print_page(&mut p, &mut c),
+                "print" => {
+                    print_page(&mut p, &mut c);
+                }
                 "proxy" => proxy_page(&mut p, &mut c),
                 "advanced" => advanced_page(&mut p, &mut c),
                 other => panic!("page {other} is not built"),

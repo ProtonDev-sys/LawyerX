@@ -83,6 +83,11 @@ pub struct SettingsUi {
 }
 
 impl SettingsUi {
+    /// A drop-down list is open (an Escape then closes it, not the window).
+    pub fn popup_open(&self) -> bool {
+        self.combo.is_some()
+    }
+
     pub fn new(first: &'static str) -> Self {
         Self { search: String::new(), selected: first, collapsed: Default::default(), combo: None, chosen: None }
     }
@@ -221,7 +226,11 @@ impl SettingsUi {
                         let title_font = theme::semibold(d::PAGE_TITLE_SIZE);
                         let th = ui.painter().layout_no_wrap(item.title.clone(), title_font.clone(), sx.accent_text).size().y.max(d::PAGE_TITLE_ICON);
                         let (r, _) = ui.allocate_exact_size(vec2(w, th), Sense::hover());
-                        icons::modern(ui.painter(), item.icon, Rect::from_min_size(r.min, vec2(d::PAGE_TITLE_ICON, th)), d::PAGE_TITLE_ICON, sx.accent_icon);
+                        // A page without an icon of its own shows its category's (Destination settings).
+                        let icon = if item.icon.is_empty() { nav.iter().find(|c| c.children.iter().any(|ch| ch.id == item.id)).map(|c| c.icon).unwrap_or("") } else { item.icon };
+                        if !icon.is_empty() {
+                            icons::modern(ui.painter(), icon, Rect::from_min_size(r.min, vec2(d::PAGE_TITLE_ICON, th)), d::PAGE_TITLE_ICON, sx.accent_icon);
+                        }
                         ui.painter().text(pos2(r.min.x + d::PAGE_TITLE_ICON + 9.0, r.center().y), Align2::LEFT_CENTER, &item.title, title_font, sx.accent_text);
                         ui.add_space(d::PAGE_TITLE_GAP);
                         let mut p = PageUi { mode: Mode::Draw, sx: *sx, texts: Vec::new(), query: query.clone(), page_title: item.title.clone(), enabled: true, chosen, opened: None, ui: Some(ui) };

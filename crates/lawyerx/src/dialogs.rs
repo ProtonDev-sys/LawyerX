@@ -32,8 +32,56 @@ pub fn title(d: Dialog) -> &'static str {
         Dialog::ImageHistory => "LawyerX - Image History",
         Dialog::About => "LawyerX - About",
         Dialog::DebugLog => "LawyerX - Debug log",
+        Dialog::AutoCapture => "LawyerX - Auto capture",
+        Dialog::ActionsToolbarEditor => "LawyerX - Edit actions toolbar",
         Dialog::ImportShareX => "LawyerX - Import from ShareX",
+        // Set from the window's content when it opens (UploadWins::title).
+        Dialog::Upload(_) => "LawyerX",
         Dialog::Tool(t) => t.title(),
+        Dialog::Utility(t) => t.title(),
+        d @ (Dialog::VideoConverter | Dialog::VideoThumbnailer | Dialog::FFmpegOptions | Dialog::GifMaker | Dialog::GifTrimmer | Dialog::VideoPlayer | Dialog::VideoTrimmer) => crate::videotools::title(d),
+        Dialog::QuickTaskEditor => "LawyerX - Quick task menu editor",
+        Dialog::StartScreen => crate::startscreen::TITLE,
+        Dialog::PinToScreen => "LawyerX - Pin to Screen",
+        Dialog::PinOptions(_) => "LawyerX - Pin to Screen options",
+        Dialog::BackgroundRemover => "LawyerX - Background Remover",
+        Dialog::ScrollingCapture => "LawyerX - Scrolling capture",
+        Dialog::Effects(x) => crate::fxwin::Fx::title(x),
+        Dialog::Stats => "LawyerX - Stats",
+        Dialog::DisplayDiagnostics => "LawyerX - Display diagnostics",
+        Dialog::IconPackPrompt => "Choose your icons",
+    }
+}
+
+/// The smallest a dialog window can be made (ShareX's MinWidth and MinHeight where set).
+pub fn min_size(d: Dialog) -> (f32, f32) {
+    match d {
+        Dialog::Tool(t) => t.min_size(),
+        Dialog::Utility(t) => t.min_size(),
+        d if crate::videotools::min_size(d).is_some() => crate::videotools::min_size(d).unwrap_or_default(),
+        Dialog::About => (650.0, 500.0),
+        Dialog::DebugLog => (600.0, 420.0),
+        // Not resizable in ShareX.
+        Dialog::AutoCapture => (460.0, 430.0),
+        Dialog::ActionsToolbarEditor => (520.0, 430.0),
+        Dialog::ImageHistory => (720.0, 500.0),
+        Dialog::QuickTaskEditor => (620.0, 500.0),
+        // Not resizable in ShareX.
+        Dialog::StartScreen => size(d),
+        Dialog::PinOptions(_) => crate::pinopts::MIN_SIZE,
+        Dialog::BackgroundRemover => crate::bgremove::MIN_SIZE,
+        Dialog::ScrollingCapture => crate::scrollwin::MIN_SIZE,
+        // Not resizable in ShareX.
+        Dialog::PinToScreen => size(d),
+        Dialog::Effects(x) => x.min_size(),
+        Dialog::Stats => crate::statswin::MIN,
+        Dialog::DisplayDiagnostics => crate::displaydiag::MIN,
+        // Not resizable in ShareX.
+        Dialog::IconPackPrompt => (crate::iconpack::WIDTH, crate::iconpack::HEIGHT),
+        _ => {
+            let (w, h) = size(d);
+            (w * 0.75, h * 0.75)
+        }
     }
 }
 
@@ -43,21 +91,28 @@ pub fn size(d: Dialog) -> (f32, f32) {
         Dialog::HotkeySettings => (680.0, 600.0),
         Dialog::ApplicationSettings => crate::appwin::SIZE,
         Dialog::TaskSettings => crate::taskwin::SIZE,
-        Dialog::CustomUploaders => (680.0, 420.0),
+        Dialog::CustomUploaders => crate::customuploaders::SIZE,
         Dialog::History => (1300.0, 700.0),
         Dialog::ImageHistory => (1100.0, 720.0),
         Dialog::About => (920.0, 540.0),
         Dialog::DebugLog => (850.0, 600.0),
+        Dialog::AutoCapture => (460.0, 430.0),
+        Dialog::ActionsToolbarEditor => (620.0, 570.0),
         Dialog::ImportShareX => (640.0, 600.0),
+        Dialog::Upload(w) => crate::uploadwins::attrs(w).size,
         Dialog::Tool(t) => t.size(),
-    }
-}
-
-/// The smallest size a dialog can be made.
-pub fn min_size(d: Dialog) -> (f32, f32) {
-    match d {
-        Dialog::Tool(t) => t.min_size(),
-        _ => (size(d).0 * 0.75, size(d).1 * 0.75),
+        Dialog::Utility(t) => t.size(),
+        d @ (Dialog::VideoConverter | Dialog::VideoThumbnailer | Dialog::FFmpegOptions | Dialog::GifMaker | Dialog::GifTrimmer | Dialog::VideoPlayer | Dialog::VideoTrimmer) => crate::videotools::size(d),
+        Dialog::QuickTaskEditor => (760.0, 640.0),
+        Dialog::StartScreen => (crate::startscreen::WIDTH, crate::startscreen::height()),
+        Dialog::PinToScreen => (crate::pinstart::WIDTH, 16.0 + 67.0 + 12.0 + 88.0 + 16.0),
+        Dialog::PinOptions(_) => crate::pinopts::SIZE,
+        Dialog::BackgroundRemover => crate::bgremove::SIZE,
+        Dialog::ScrollingCapture => crate::scrollwin::SIZE,
+        Dialog::Effects(x) => x.size(),
+        Dialog::Stats => crate::statswin::SIZE,
+        Dialog::DisplayDiagnostics => crate::displaydiag::SIZE,
+        Dialog::IconPackPrompt => (crate::iconpack::WIDTH, crate::iconpack::HEIGHT),
     }
 }
 
@@ -97,14 +152,45 @@ pub struct Dialogs {
     pub image_history_title: String,
     debuglog: crate::debuglog::DebugLogWin,
     aboutwin: crate::about::AboutWin,
-    /// ShareX's utility tool windows.
-    pub tools: crate::tools::Tools,
-    selected_uploader: Option<usize>,
+    autocapture: crate::autocapture::AutoCaptureWin,
+    /// The Pin to screen window.
+    pub pinstart: crate::pinstart::PinStartWin,
+    /// The open pin options window and its pin.
+    pub pinopts: Option<(u64, crate::pinopts::PinOptsWin)>,
+    /// The Background remover window.
+    pub bgremove: crate::bgremove::BgRemoverWin,
+    /// The Scrolling capture window and the options it shows.
+    pub scrollwin: crate::scrollwin::ScrollWin,
+    pub scroll_opts: crate::scrollwin::ScrollOpts,
+    atb_editor: crate::actionsbar::EditorWin,
+    /// ShareX's Stats window (its picture is taken by the app for Share).
+    pub statswin: crate::statswin::StatsWin,
+    /// ShareX's Display diagnostics window (the app fills in its report).
+    pub displaydiag: crate::displaydiag::DisplayDiagWin,
+    iconpack: crate::iconpack::IconPackPrompt,
+    /// The auto capture run as the window shows it, its count, and the virtual screen.
+    pub auto_running: Option<crate::autocapture::Running>,
+    pub auto_total: u64,
+    pub desktop: lx_core::Rect,
+    /// ShareX's upload windows.
+    pub up: crate::uploadwins::UploadWins,
+    /// ShareX's image tools.
+    pub tools: crate::toolwin::Tools,
+    /// ShareX's video tools.
+    pub video: crate::videotools::Tools,
+    /// ShareX's quick task menu editor and start screen.
+    quick_editor: crate::quicktask::QuickTaskEditor,
+    start_screen: crate::startscreen::StartScreen,
+    /// ShareX's image effects windows.
+    pub fx: crate::fxwin::Fx,
+    /// ShareX's utility tool windows (tools.rs).
+    pub utility: crate::tools::Tools,
 }
 
 /// Search serials for History are offset so replies can be routed.
 pub const HISTORY_SERIAL: u64 = 1 << 41;
 pub const IMAGE_HISTORY_SERIAL: u64 = 1 << 42;
+pub const STATS_SERIAL: u64 = 1 << 43;
 
 /// A ShareX button (ControlStyles.axaml): control fill, hover fill, 1 px border, 4 px corners;
 /// an icon and label laid out as its compact toolbar buttons (9 px padding, 7 px gap).
@@ -171,9 +257,27 @@ impl Dialogs {
             imagehistorywin: crate::historywin::HistoryWin::new_images(),
             debuglog: Default::default(),
             aboutwin: Default::default(),
+            autocapture: Default::default(),
+            pinstart: Default::default(),
+            pinopts: None,
+            bgremove: Default::default(),
+            scrollwin: Default::default(),
+            scroll_opts: Default::default(),
+            atb_editor: Default::default(),
+            statswin: Default::default(),
+            displaydiag: Default::default(),
+            iconpack: Default::default(),
+            auto_running: None,
+            auto_total: 0,
+            desktop: lx_core::Rect::default(),
             tools: Default::default(),
+            video: Default::default(),
+            utility: Default::default(),
             image_history_title: String::new(),
-            selected_uploader: None,
+            up: Default::default(),
+            quick_editor: Default::default(),
+            start_screen: Default::default(),
+            fx: Default::default(),
         }
     }
 
@@ -184,6 +288,14 @@ impl Dialogs {
 
     /// Routes a search reply; returns false if it was not for a dialog.
     pub fn set_results(&mut self, serial: u64, entries: Vec<Entry>, total: u64) -> bool {
+        if serial >= STATS_SERIAL {
+            // SW.cs:126-160: the whole history, counted in local time.
+            use chrono::TimeZone;
+            // HistoryStats.cs:132 skips undated items (an imported "0001-01-01").
+            let items: Vec<_> = entries.iter().filter(|e| e.created_ms > 0).filter_map(|e| chrono::Local.timestamp_millis_opt(e.created_ms).single().map(|t| (t.naive_local(), e, None))).collect();
+            self.statswin.set(crate::stats::Stats::calculate(&items, chrono::Local::now().naive_local(), crate::stats::first_day_of_week()));
+            return true;
+        }
         if (HISTORY_SERIAL..IMAGE_HISTORY_SERIAL).contains(&serial) {
             self.historywin.set_items(entries);
             return true;
@@ -215,15 +327,36 @@ impl Dialogs {
                 self.image_history_title.clear();
             }
             Dialog::DebugLog => self.debuglog = Default::default(),
+            Dialog::Tool(t) => self.tools.closed(t),
             // The clicker is never saved: a new game with every window.
             Dialog::About => self.aboutwin = Default::default(),
-            Dialog::Tool(t) => self.tools.closed(t),
+            Dialog::Utility(t) => self.utility.closed(t),
+            Dialog::AutoCapture => self.autocapture = Default::default(),
+            Dialog::QuickTaskEditor => self.quick_editor = Default::default(),
+            Dialog::StartScreen => self.start_screen = Default::default(),
+            Dialog::PinToScreen => self.pinstart = Default::default(),
+            // A new window each time (its textures went with its surface; the worker ends).
+            Dialog::BackgroundRemover => self.bgremove = Default::default(),
+            Dialog::ScrollingCapture => self.scrollwin = Default::default(),
+            Dialog::PinOptions(pid) => {
+                if self.pinopts.as_ref().is_some_and(|(p, _)| *p == pid) {
+                    self.pinopts = None;
+                }
+            }
+            Dialog::ActionsToolbarEditor => self.atb_editor = Default::default(),
+            Dialog::Stats => self.statswin = Default::default(),
+            Dialog::DisplayDiagnostics => self.displaydiag = Default::default(),
             Dialog::History => {
                 // A new window each time, as ShareX.
                 self.historywin = crate::historywin::HistoryWin::new();
                 self.history_title.clear();
             }
-            Dialog::CustomUploaders => self.notice = None,
+            Dialog::CustomUploaders => {
+                self.notice = None;
+                self.up.custom = Default::default();
+            }
+            d if crate::videotools::owns(d) => self.video.closed(d),
+            Dialog::Effects(x) => self.fx.closed(x),
             Dialog::ImportShareX => {
                 self.sharex = None;
                 self.sharex_loaded = false;
@@ -254,6 +387,8 @@ impl Dialogs {
                         A::PickScreenshotsFolder => Request::PickFolder(false),
                         A::OpenScreenshotsFolder => Request::OpenFolder,
                         A::ImportShareX => Request::Cmd(crate::commands::Cmd::Dialog(Dialog::ImportShareX)),
+                        A::EditQuickTaskMenu => Request::Cmd(crate::commands::Cmd::Dialog(Dialog::QuickTaskEditor)),
+                        A::ImagePrintSettings => Request::Cmd(crate::commands::Cmd::Common(crate::boxes::Common::PrintSettings)),
                     });
                 }
             }
@@ -265,10 +400,18 @@ impl Dialogs {
                         crate::taskwin::TaskRequest::PickScreenshotsFolder => {}
                         crate::taskwin::TaskRequest::SelectRegion => self.requests.push(Request::SelectCustomRegion(self.taskwin.row)),
                         crate::taskwin::TaskRequest::BrowseProgram => self.requests.push(Request::BrowseActionProgram),
+                        crate::taskwin::TaskRequest::ScreenRecordingOptions => {
+                            self.video.options_for(self.taskwin.row);
+                            self.requests.push(Request::Cmd(crate::commands::Cmd::Dialog(Dialog::FFmpegOptions)));
+                        }
+                        crate::taskwin::TaskRequest::ImageEffects => self.requests.push(Request::Cmd(crate::commands::Cmd::Effects(crate::fxwin::FxCmd::Presets(self.taskwin.row)))),
                     }
                 }
             }
-            Dialog::CustomUploaders => self.uploaders(ui, full, s, &p),
+            Dialog::CustomUploaders => {
+                self.up.show_custom(ui, s, dark);
+                self.requests.extend(self.up.requests.drain(..).map(Request::Upload));
+            }
             Dialog::History => {
                 self.historywin.show(ui, gpu, s, dark);
                 self.history_requests(false);
@@ -286,6 +429,24 @@ impl Dialogs {
                     });
                 }
             }
+            Dialog::ActionsToolbarEditor => {
+                let mut items = crate::actionsbar::items(s.app_doc());
+                self.atb_editor.show(ui, &mut items, dark);
+                if std::mem::take(&mut self.atb_editor.changed) {
+                    crate::actionsbar::write_items(s.app_mut(), &items);
+                    self.requests.push(Request::ActionsToolbarChanged);
+                }
+                if std::mem::take(&mut self.atb_editor.close) {
+                    self.requests.push(Request::CloseDialog(Dialog::ActionsToolbarEditor));
+                }
+            }
+            Dialog::AutoCapture => {
+                let (running, total, desktop) = (self.auto_running, self.auto_total, self.desktop);
+                self.autocapture.show(ui, s, running, total, desktop, dark);
+                for r in std::mem::take(&mut self.autocapture.requests) {
+                    self.requests.push(Request::Auto(r));
+                }
+            }
             Dialog::DebugLog => {
                 self.debuglog.show(ui, dark);
                 for r in std::mem::take(&mut self.debuglog.requests) {
@@ -299,7 +460,142 @@ impl Dialogs {
                 }
             }
             Dialog::ImportShareX => self.import_sharex(ui, full, s, &p),
-            Dialog::Tool(t) => self.tools.show(t, ui, s, dark, &mut self.requests),
+            Dialog::Utility(t) => self.utility.show(t, ui, s, dark, &mut self.requests),
+            Dialog::Upload(w) => {
+                self.up.show(w, ui, s, dark);
+                self.requests.extend(self.up.requests.drain(..).map(Request::Upload));
+            }
+            Dialog::Tool(t) => {
+                for r in self.tools.show(t, ui, gpu, s, dark) {
+                    use crate::toolwin::ToolRequest as T;
+                    self.requests.push(match r {
+                        T::Pick { slot, pick } => Request::ToolPick { tool: t, slot, pick },
+                        T::Reveal(path) => Request::Reveal(path.to_string_lossy().into_owned()),
+                        T::RunImageTask(bitmap) => Request::RunImageTask(bitmap),
+                        T::SaveSettings => Request::SaveSettings,
+                    });
+                }
+            }
+            d @ (Dialog::VideoConverter | Dialog::VideoThumbnailer | Dialog::FFmpegOptions | Dialog::GifMaker | Dialog::GifTrimmer | Dialog::VideoPlayer | Dialog::VideoTrimmer) => self.video.ui(d, ui, s, dark, &mut self.requests),
+            Dialog::QuickTaskEditor => {
+                // A copy, so the application settings change only when something was changed.
+                let mut doc = s.app_doc().clone();
+                self.quick_editor.show(ui, &mut doc, dark);
+                if doc != *s.app_doc() {
+                    *s.app_mut() = doc;
+                }
+                for r in std::mem::take(&mut self.quick_editor.requests) {
+                    use crate::quicktask::EditorRequest as E;
+                    self.requests.push(match r {
+                        E::Changed => Request::SaveSettings,
+                        E::Close => Request::CloseDialog(d),
+                    });
+                }
+            }
+            Dialog::StartScreen => {
+                // A copy, so the application settings change only when something was changed.
+                let mut doc = s.app_doc().clone();
+                self.start_screen.show(ui, &mut doc, self.autostart, dark);
+                if doc != *s.app_doc() {
+                    *s.app_mut() = doc;
+                }
+                for r in std::mem::take(&mut self.start_screen.requests) {
+                    use crate::startscreen::StartRequest as S;
+                    self.requests.push(match r {
+                        S::Save => Request::SaveSettings,
+                        S::Theme => Request::ThemeChanged,
+                        S::SetAutostart(on) => Request::SetAutostart(on),
+                        S::Close => Request::CloseDialog(d),
+                    });
+                }
+            }
+            Dialog::PinToScreen => {
+                self.pinstart.show(ui, dark);
+                for r in std::mem::take(&mut self.pinstart.requests) {
+                    self.requests.push(Request::PinStart(r));
+                }
+            }
+            Dialog::ScrollingCapture => {
+                let opts = self.scroll_opts.clone();
+                self.scrollwin.show(ui, gpu, &opts, dark);
+                for r in std::mem::take(&mut self.scrollwin.requests) {
+                    self.requests.push(Request::Scroll(r));
+                }
+            }
+            Dialog::BackgroundRemover => {
+                self.bgremove.show(ui, gpu, s, dark);
+                for r in std::mem::take(&mut self.bgremove.requests) {
+                    use crate::bgremove::BgRequest as B;
+                    self.requests.push(match r {
+                        B::OpenPath(p) => Request::OpenPath(p),
+                        B::SaveSettings => Request::SaveSettings,
+                        r => Request::BgRemover(r),
+                    });
+                }
+            }
+            Dialog::PinOptions(pid) => {
+                if let Some((p, w)) = self.pinopts.as_mut().filter(|(p, _)| *p == pid) {
+                    w.show(ui, dark);
+                    for r in std::mem::take(&mut w.requests) {
+                        self.requests.push(Request::PinOptions(*p, r));
+                    }
+                }
+            }
+            Dialog::Effects(x) => {
+                self.fx.ui(x, ui, gpu, dark);
+                for r in std::mem::take(&mut self.fx.requests) {
+                    use crate::fxwin::FxRequest as F;
+                    self.requests.push(match r {
+                        F::Open(d) | F::OpenChild(d) => Request::Cmd(crate::commands::Cmd::Effects(crate::fxwin::FxCmd::Child(d))),
+                        F::Close(d) => Request::CloseDialog(Dialog::Effects(d)),
+                        r => Request::Effects(r),
+                    });
+                }
+            }
+            Dialog::Stats => {
+                self.statswin.ui(ui, dark);
+                for r in std::mem::take(&mut self.statswin.requests) {
+                    use crate::statswin::StatsRequest as S;
+                    self.requests.push(match r {
+                        S::Load => Request::Search { query: Query { limit: 0, ..Default::default() }, serial: STATS_SERIAL },
+                        S::Share => Request::Cmd(crate::commands::Cmd::Common(crate::boxes::Common::ShareStats)),
+                        S::Close => Request::CloseDialog(Dialog::Stats),
+                    });
+                }
+            }
+            Dialog::IconPackPrompt => {
+                // IPP.cs:131-136: asked once (ShareX notes it when the window closes).
+                if s.app_doc().bool("ShowIconPackPrompt") {
+                    s.app_mut().set("ShowIconPackPrompt", false);
+                    self.requests.push(Request::SaveSettings);
+                }
+                let legacy = s.app_doc().str("ThemeOptions.IconPack") == "Legacy";
+                self.iconpack.ui(ui, legacy, dark);
+                for r in std::mem::take(&mut self.iconpack.requests) {
+                    match r {
+                        // Applied at once, so the windows behind change too (IPP.cs:111-115).
+                        crate::iconpack::PackRequest::Choose(l) => {
+                            s.app_mut().set("ThemeOptions.IconPack", if l { "Legacy" } else { "Modern" });
+                            self.requests.push(Request::SaveSettings);
+                            self.requests.push(Request::ThemeChanged);
+                        }
+                        crate::iconpack::PackRequest::Close => self.requests.push(Request::CloseDialog(Dialog::IconPackPrompt)),
+                    }
+                }
+            }
+            Dialog::DisplayDiagnostics => {
+                self.displaydiag.ui(ui, dark);
+                for r in std::mem::take(&mut self.displaydiag.requests) {
+                    use crate::displaydiag::DiagRequest as D;
+                    use crate::boxes::Common;
+                    self.requests.push(match r {
+                        D::Refresh => Request::Cmd(crate::commands::Cmd::Common(Common::DiagnosticsRefresh)),
+                        D::Copy(t) => Request::CopyText(t),
+                        D::Save(_) => Request::Cmd(crate::commands::Cmd::Common(Common::DiagnosticsSave)),
+                        D::Close => Request::CloseDialog(Dialog::DisplayDiagnostics),
+                    });
+                }
+            }
         }
     }
 
@@ -350,13 +646,12 @@ impl Dialogs {
                     };
                     match failed {
                         None => self.requests.push(Request::SetPath(id, new.to_string_lossy().into_owned())),
-                        Some(why) => {
-                            let win = if images { &mut self.imagehistorywin } else { &mut self.historywin };
-                            win.show_message("Rename file", &why);
-                        }
+                        // FileHelpers.cs:676: a message box.
+                        Some(why) => self.requests.push(Request::Show(crate::boxes::Ask::message(format!("Rename file error:\r\n{why}"), "LawyerX - Error", crate::msgbox::Icon::Error))),
                     }
                 }
                 H::SaveSettings => self.requests.push(Request::SaveSettings),
+                H::ShowImages(files, at) => self.requests.push(Request::Show(crate::boxes::Ask::ViewImages(files.into_iter().map(std::path::PathBuf::from).collect(), at))),
             }
         }
     }
@@ -952,94 +1247,4 @@ impl Dialogs {
             }
         });
     }
-
-    // ---- Custom uploaders ----
-
-    fn uploaders(&mut self, ui: &mut egui::Ui, full: ERect, s: &mut Settings, p: &Palette) {
-        let list = ERect::from_min_size(full.min + vec2(8.0, 8.0), vec2(220.0, full.height() - 52.0));
-        ui.painter().rect_filled(list, 0.0, p.bg1);
-        ui.painter().rect_stroke(list, 0.0, Stroke::new(1.0, p.line_strong), StrokeKind::Inside);
-        let mut y = list.min.y + 2.0;
-        for (i, d) in s.destinations.iter().enumerate() {
-            let row = ERect::from_min_size(pos2(list.min.x + 2.0, y), vec2(list.width() - 4.0, 22.0));
-            let r = ui.interact(row, Id::NULL.with(("up", i)), Sense::click());
-            if self.selected_uploader == Some(i) {
-                ui.painter().rect_filled(row, 0.0, theme::ACCENT.gamma_multiply(0.35));
-            } else if r.hovered() {
-                ui.painter().rect_filled(row, 0.0, p.bg2);
-            }
-            ui.painter().text(pos2(row.min.x + 6.0, row.center().y), Align2::LEFT_CENTER, &d.name, theme::ui(13.0), p.text);
-            if r.clicked() {
-                self.selected_uploader = Some(i);
-            }
-            y += 22.0;
-        }
-        let bar = ERect::from_min_size(pos2(full.min.x + 8.0, list.max.y + 8.0), vec2(full.width() - 16.0, 27.0));
-        let mut b = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        if button(&mut b, "Import...").clicked() {
-            self.requests.push(Request::ImportDestination);
-        }
-        let mut changed = false;
-        // Hosts that need no account (presets); added once each, chosen like any other.
-        egui::ComboBox::from_id_salt("uploader-preset").selected_text("Add a host...").width(170.0).show_ui(&mut b, |ui| {
-            for d in lx_core::upload::presets() {
-                let have = s.destinations.iter().any(|x| x.name == d.name);
-                if ui.add_enabled(!have, egui::Button::selectable(false, &d.name)).clicked() {
-                    self.notice = Some(format!("Added \"{}\". Choose it with \"Use for uploads\". Uploads there are public to anyone with the link.", d.name));
-                    s.destinations.push(d);
-                    self.selected_uploader = Some(s.destinations.len() - 1);
-                    changed = true;
-                }
-            }
-        });
-        if b.add_enabled(self.selected_uploader.is_some(), egui::Button::new("Remove").min_size(vec2(90.0, 27.0))).clicked() {
-            if let Some(i) = self.selected_uploader.take() {
-                let gone = s.destinations.remove(i);
-                if s.upload_to.as_deref() == Some(gone.name.as_str()) {
-                    s.upload_to = None;
-                }
-                changed = true;
-            }
-        }
-        if b.add_enabled(self.selected_uploader.is_some(), egui::Button::new("Use for uploads").min_size(vec2(110.0, 27.0))).clicked() {
-            if let Some(d) = self.selected_uploader.and_then(|i| s.destinations.get(i)) {
-                s.upload_to = Some(d.name.clone());
-                changed = true;
-            }
-        }
-        let detail = ERect::from_min_max(pos2(list.max.x + 14.0, list.min.y), pos2(full.max.x - 10.0, list.max.y));
-        let mut c = ui.new_child(egui::UiBuilder::new().max_rect(detail));
-        match self.selected_uploader.and_then(|i| s.destinations.get(i)) {
-            Some(d) => {
-                c.label(RichText::new(&d.name).font(theme::semibold(15.0)));
-                c.add_space(6.0);
-                egui::Grid::new("up-detail").num_columns(2).spacing(vec2(12.0, 6.0)).show(&mut c, |ui| {
-                    ui.label("Request:");
-                    ui.label(format!("{} {}", d.method, d.url));
-                    ui.end_row();
-                    ui.label("Body:");
-                    ui.label(format!("{:?}", d.body));
-                    ui.end_row();
-                    ui.label("URL:");
-                    ui.label(if d.result_url.is_empty() { "(response body)".to_string() } else { d.result_url.clone() });
-                    ui.end_row();
-                    ui.label("In use:");
-                    ui.label(if s.upload_to.as_deref() == Some(d.name.as_str()) { "Yes" } else { "No" });
-                    ui.end_row();
-                });
-            }
-            None => {
-                c.label(RichText::new("Custom uploaders upload your captures to a server you choose. Import a ShareX custom uploader (.sxcu) file, or add one of the hosts that need no account from Add a host.").color(p.dim));
-            }
-        }
-        if let Some(n) = &self.notice {
-            c.add_space(10.0);
-            c.label(RichText::new(n).color(p.dim));
-        }
-        if changed {
-            self.requests.push(Request::SaveSettings);
-        }
-    }
 }
-
-

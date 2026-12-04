@@ -1,5 +1,5 @@
 //! ShareX's utility tool windows (ShareX.Tools): each is a dialog window
-//! (`Dialog::Tool(Tool)`), drawn by its own module and kept here so the shared dialog code
+//! (`Dialog::Utility(Tool)`), drawn by its own module and kept here so the shared dialog code
 //! needs one line per hook. Spec: docs/port/utility-tools-spec.md.
 
 use crate::commands::Dialog;
@@ -144,12 +144,12 @@ pub struct Out {
 
 impl Out {
     pub fn pick(&mut self, p: Pick) {
-        self.requests.push(Request::Pick(p));
+        self.requests.push(Request::UtilityPick(p));
     }
 
     /// The window's content height changed (SizeToContent="Height").
     pub fn fit(&mut self, tool: Tool, height: f32) {
-        self.requests.push(Request::FitDialog(Dialog::Tool(tool), height));
+        self.requests.push(Request::FitDialog(Dialog::Utility(tool), height));
     }
 
     pub fn push(&mut self, r: Request) {

@@ -65,7 +65,11 @@ pub enum UserEvent {
     TrayHover,
     /// A recording was finalised (or failed).
     Recorded(Box<Capture>, Result<recording::Recorded, String>),
+    /// A worker thread waits for an answer (crate::prompt).
+    Ask(Box<crate::prompt::Pending>),
 }
+
+mod uploads;
 
 /// Command codes shared by the command line and the control channel.
 pub mod command {
@@ -85,9 +89,11 @@ pub mod command {
     pub const EDIT_FILE: u32 = 13;
     pub const UPLOAD_FILE: u32 = 14;
     pub const PIN_FILE: u32 = 15;
+    /// ShareX's `-ImageEffect "<file>.sxie"`: import an image effect package.
+    pub const IMAGE_EFFECT: u32 = 16;
 
     pub fn takes_path(code: u32) -> bool {
-        matches!(code, EDIT_FILE | UPLOAD_FILE | PIN_FILE)
+        matches!(code, EDIT_FILE | UPLOAD_FILE | PIN_FILE | IMAGE_EFFECT)
     }
 
     pub fn parse(arg: &str) -> Option<u32> {
@@ -107,6 +113,7 @@ pub mod command {
             "edit-file" | "edit-image" | "e" => EDIT_FILE,
             "upload-file" | "upload" | "u" => UPLOAD_FILE,
             "pin-file" | "p" => PIN_FILE,
+            "image-effect" | "imageeffect" | "ImageEffect" => IMAGE_EFFECT,
             _ => return None,
         })
     }
@@ -185,6 +192,14 @@ enum WinKind {
     Main,
     /// Controls shown while recording.
     RecBar,
+    /// The screen recorder setup bar (before recording).
+    RecSetup,
+    /// ShareX's After capture window for one capture; the number keys into `App::afters`.
+    AfterCapture(u64),
+    /// ShareX's quick task menu.
+    QuickTask,
+    /// ShareX's Actions toolbar.
+    ActionsBar,
     /// One edge of the frame around the recorded area.
     RecFrame,
     /// A capture pinned to the screen; the number keys into `App::pins`.
@@ -193,6 +208,10 @@ enum WinKind {
     Palette,
     /// A settings or history window.
     Dialog(Dialog),
+    /// ShareX's Measure window on the monitor with this index in `App::ruler`.
+    Ruler(usize),
+    /// A common dialog (message box, input box, ...); the number keys into `App::boxes`.
+    Box(u64),
 }
 
 struct Win {
@@ -250,7 +269,37 @@ pub struct App {
     /// The capture under way is of a window: it is named with the window capture pattern.
     window_capture: bool,
     /// How long the next card stays: the capture's own task settings, else the defaults.
-    card_seconds: Option<f32>,
+    /// The toast settings of the task being carried out (taken with its toast).
+    toast_config: Option<toast::ToastConfig>,
+    /// When the toast's timers look again.
+    toast_next: Option<Instant>,
+    /// The screen recorder setup bar, while it is open.
+    rec_setup: Option<recording::SetupBar>,
+    /// The Actions toolbar's window, files dragged over it, tasks its buttons asked for.
+    actions_bar: Option<WindowId>,
+    atb_drop: bool,
+    pending_jobs: Vec<crate::jobs::Job>,
+    /// Captures waiting in their After capture window.
+    afters: HashMap<u64, PendingAfter>,
+    /// Open common dialogs (crate::boxes).
+    boxes: crate::boxes::Boxes,
+    after_seq: u64,
+    /// After capture windows to open on the next turn.
+    pending_after: Vec<u64>,
+    /// The After capture window's choice for the capture delivered next: its hotkey row,
+    /// settings, steps and file name.
+    after_override: Option<(Option<usize>, crate::tasksettings::TaskView, crate::settings::Tasks, String, bool)>,
+    /// Captures whose upload is still running ("Wait until tasks complete").
+    uploads_in_flight: std::cell::RefCell<std::collections::HashSet<u64>>,
+    /// The quick task menu and the start screen (apptools.rs).
+    tools: apptools::Tools,
+    /// The hotkey row a recording runs for (its settings are the ones the bar edits).
+    record_row: Option<usize>,
+    /// The setup bar was just confirmed: the next start records at once.
+    setup_passed: bool,
+    /// A recording waiting out its start delay.
+    /// What the setup bar asked for, carried out on the next turn of the event loop.
+    pending_setup_action: Option<crate::recsetup::SetupAction>,
     /// The settings a recording started from a hotkey with its own settings uses.
     record_view: Option<crate::tasksettings::TaskView>,
     pending_edit: Option<Capture>,
@@ -261,6 +310,8 @@ pub struct App {
     services: Option<Services>,
     main: Option<MainWin>,
     dialogs: Dialogs,
+    /// ShareX's image effects: the after capture step's state (fxapp.rs).
+    fx: fxapp::FxState,
     /// Commands behind the tray menu's items, by the number in their id.
     tray_cmds: Vec<Cmd>,
     tray_icons: HashMap<&'static str, tray_icon::menu::Icon>,
@@ -295,12 +346,38 @@ pub struct App {
     pins: HashMap<u64, Pin>,
     next_pin: u64,
     pending_pin: Option<Capture>,
+    /// Where the pending pin's image was on screen (a region pinned from the screen).
+    pending_pin_at: Option<lx_core::Point>,
+    /// The Pin to screen window is waiting on its "Select region..." capture.
+    pin_start_region: bool,
+    /// The hotkey row (by name: rows move) whose task the next pin belongs to (ShareX's
+    /// ToolsSettingsReference); its own Tools settings are used when it has them.
+    pin_row: Option<String>,
+    /// The same for the Pin to screen window that is open.
+    pin_start_row: Option<String>,
+    /// When the Pin to screen window's region capture starts (200 ms after it hides).
+    pin_start_at: Option<Instant>,
+    /// When the Scrolling capture window's selection starts (250 ms after it minimises).
+    scroll_select_at: Option<Instant>,
+    /// Pin to screen window choices, run where the event loop is at hand.
+    pending_pin_start: Vec<crate::pinstart::StartRequest>,
+    /// The Measure windows (the Ruler hotkey).
+    ruler: Option<crate::ruler::Session>,
     /// The area of a Tools > OCR request, shown with the text once it is read.
     pending_ocr: Option<Capture>,
     /// A message to show in the toast on the next turn (no image to go with it).
     pending_text_notice: Option<String>,
     /// An area chosen for scrolling capture, started once the overlay is hidden.
-    pending_scroll: Option<Rect>,
+    pending_scroll: Option<(Rect, Option<isize>)>,
+    /// The Scrolling capture window is waiting on its window selection.
+    scroll_selecting: bool,
+    /// Close the Scrolling capture window once the running capture has stopped.
+    scroll_close_after: bool,
+    /// The hotkey row (by name) the Scrolling capture window was opened for: its capture settings
+    /// when it has its own, and its after capture steps for Upload / Save.
+    scroll_row: Option<String>,
+    /// Where the last scrolling capture came from (area, program, window title).
+    scroll_source: Option<(Rect, String, String)>,
     /// Covering windows to place again after a DPI change (id, whole desktop).
     recover: Vec<(WindowId, bool)>,
     /// Area of the last region screenshot, for "capture last region again".
@@ -325,6 +402,13 @@ pub struct App {
     scrolling: Option<Scrolling>,
     /// When the next auto capture is due, while auto capture runs.
     auto_next: Option<Instant>,
+    /// The running auto capture: its delay, whether it waits for uploads, when the
+    /// current wait began (None before the first capture).
+    auto_run: Option<(Duration, bool, Option<Instant>)>,
+    /// Captures taken while the Auto capture window has been open.
+    auto_count: u64,
+    /// A region picked now goes to the Auto capture window.
+    pick_for_auto: bool,
     /// Steps that replace the usual ones for the next capture (auto capture only saves).
     forced_tasks: Option<crate::settings::Tasks>,
     /// The workflow whose capture is in progress; its steps replace the default ones.
@@ -351,28 +435,35 @@ pub struct App {
 
 #[path = "recording.rs"]
 mod recording;
+#[path = "apptools.rs"]
+mod apptools;
+#[path = "fxapp.rs"]
+mod fxapp;
+#[path = "boxwins.rs"]
+mod boxwins;
 
 /// The tallest scrolling capture: the largest texture side Direct3D 11 guarantees.
 const MAX_STITCHED: u32 = 16_384;
 
-/// A scrolling capture in progress.
+/// A scrolling capture in progress (ScrollingCaptureManager.StartCapture).
 struct Scrolling {
     area: Rect,
-    /// Where the pointer was put; moving it away stops the capture.
-    centre: lx_core::Point,
-    stitcher: Option<lx_core::stitch::Stitcher>,
-    /// Wheel notches per step, tuned after the first scroll.
-    notches: i32,
-    per_notch: Option<f32>,
-    /// Consecutive steps in which nothing moved.
-    still: u32,
-    /// A grab waiting to be confirmed by an identical one (smooth scrolling has settled).
-    candidate: Option<lx_core::Bitmap>,
-    /// Grabs taken since the last scroll.
-    tries: u32,
-    started: Instant,
+    /// The window being scrolled.
+    hwnd: isize,
+    opts: crate::scrollwin::ScrollOpts,
+    /// Waiting the start delay (0), scrolled to the top (1), grabbing (2).
+    step: u8,
     next_at: Instant,
-    foreground: Option<lx_platform::WindowInfo>,
+    result: Option<lx_core::Bitmap>,
+    prev: Option<lx_core::Bitmap>,
+    combiner: lx_core::scrollstitch::Combiner,
+    /// Stop at the next step (the hotkey again, or the window activated).
+    stop: bool,
+    /// The region frame (ScrollingCaptureRegionWindow) as four 1 px sides.
+    frame: Vec<(WindowId, Rect)>,
+    started: Instant,
+    app: String,
+    title: String,
 }
 
 /// A capture waiting out its delay.
@@ -393,7 +484,7 @@ fn takes_screen(cmd: &Cmd, s: &Settings) -> bool {
     match cmd {
         Cmd::Workflow(i) => s.workflows.get(*i).is_some_and(row_takes_screen),
         Cmd::Capture(Action::Palette | Action::Workflow(_)) => false,
-        _ => matches!(cmd, Cmd::Capture(_) | Cmd::CaptureMonitor(_) | Cmd::CaptureWindow(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::ScrollingCapture | Cmd::RegionTransparent | Cmd::CustomRegion),
+        _ => matches!(cmd, Cmd::Capture(_) | Cmd::CaptureMonitor(_) | Cmd::CaptureWindow(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::RegionTransparent | Cmd::CustomRegion),
     }
 }
 
@@ -495,7 +586,22 @@ impl App {
             last_saved: None,
             toast: None,
             pending_toast: None,
-            card_seconds: None,
+            toast_config: None,
+            toast_next: None,
+            rec_setup: None,
+            actions_bar: None,
+            atb_drop: false,
+            pending_jobs: Vec::new(),
+            afters: HashMap::new(),
+            boxes: Default::default(),
+            after_seq: 0,
+            pending_after: Vec::new(),
+            after_override: None,
+            tools: Default::default(),
+            uploads_in_flight: Default::default(),
+            record_row: None,
+            setup_passed: false,
+            pending_setup_action: None,
             window_capture: false,
             record_view: None,
             pending_edit: None,
@@ -504,6 +610,7 @@ impl App {
             services: None,
             main: None,
             dialogs: Dialogs::new(),
+            fx: Default::default(),
             tray_cmds: Vec::new(),
             tray_icons: HashMap::new(),
             pending_cmds: Vec::new(),
@@ -529,8 +636,20 @@ impl App {
             pins: HashMap::new(),
             next_pin: 1,
             pending_pin: None,
+            pending_pin_at: None,
+            pin_start_region: false,
+            pin_row: None,
+            pin_start_row: None,
+            pin_start_at: None,
+            scroll_select_at: None,
+            pending_pin_start: Vec::new(),
+            ruler: None,
             pending_ocr: None,
             pending_scroll: None,
+            scroll_selecting: false,
+            scroll_close_after: false,
+            scroll_row: None,
+            scroll_source: None,
             recover: Vec::new(),
             pending_text_notice: None,
             last_region: None,
@@ -545,6 +664,9 @@ impl App {
             active_workflow: None,
             scrolling: None,
             auto_next: None,
+            auto_run: None,
+            auto_count: 0,
+            pick_for_auto: false,
             forced_tasks: None,
             pending_delayed: None,
             pending_warm: false,
@@ -572,6 +694,7 @@ impl App {
         self.fonts = Some(theme::Fonts::load());
         let t_fonts = t.elapsed();
         self.services = Some(Services::start(&crate::settings::home(), self.proxy.clone()));
+        self.install_prompts();
         self.register_hotkeys();
         let t_other = t.elapsed();
         let ready = match self.gfx_init.wait() {
@@ -597,14 +720,17 @@ impl App {
         self.create_tray();
         self.ready = true;
         self.pending_warm = true;
+        // "Open at startup" (Program.cs:158-161).
+        // On the first run, after the start screen (apptools first_run).
+        if self.settings.welcomed && self.settings.app_doc().bool("ActionsToolbarRunAtStartup") {
+            self.pending_cmds.push(Cmd::ToggleActionsToolbar);
+        }
         let _ = self.proxy.send_event(UserEvent::Wake);
+        // The icon pack before the first window is drawn.
+        self.sync_icon_pack();
         if !self.settings.welcomed {
-            // First run: show the main window once, with its list of hotkeys.
-            self.settings.welcomed = true;
-            if let Err(e) = self.settings.save() {
-                log::error!("could not save settings: {e}");
-            }
-            self.open_main(el);
+            // First run: ShareX's start screen, then the main window with its list of hotkeys.
+            self.first_run(el);
         }
         log::info!(
             "ready in {:.1} ms since process start (devices and renderer {:.1} on their own thread; meanwhile fonts {:.1}, history and hotkeys {:.1}; then waited {:.1} for the device, tray {:.1})",
@@ -614,7 +740,10 @@ impl App {
             ms(t_other - t_fonts),
             ms(t_waited - t_other),
             ms(t.elapsed() - t_waited),
-        );    }
+        );
+        self.sync_icon_pack();
+        self.show_last_crash();
+    }
 
     /// Every hotkey: one per row of the hotkey list.
     fn all_actions(&self) -> Vec<Action> {
@@ -972,7 +1101,8 @@ impl App {
         if self.recording_active() {
             self.pending_tray_click = None;
             if !double {
-                self.stop_recording();
+                // As the recording window's tray icon: Start/Stop.
+                self.recbar_action(crate::recbar::Action::StartStop);
             }
             return;
         }
@@ -1027,6 +1157,7 @@ impl App {
                     CaptureKind::LastRegion => Cmd::Capture(Action::LastRegion),
                     CaptureKind::RegionTransparent => Cmd::RegionTransparent,
                     CaptureKind::CustomRegion => Cmd::CustomRegion,
+                    CaptureKind::CustomWindow => Cmd::CustomWindow,
                 };
                 self.run_cmd(el, cmd);
             }
@@ -1169,6 +1300,9 @@ impl App {
         }
         // ShareX's "Screenshot delay" applies to every screenshot, hotkeys included.
         let screenshot = matches!(action, Action::Region | Action::Fullscreen | Action::ActiveWindow | Action::LastRegion);
+        if screenshot || matches!(action, Action::Record | Action::RecordGif) {
+            self.auto_hide_toast();
+        }
         let delay = self.settings.task().delay_s;
         if screenshot && delay > 0.0 {
             self.pending_delayed = Some((Delayed::Capture(Cmd::Capture(action)), Instant::now() + Duration::from_secs_f32(delay)));
@@ -1189,6 +1323,7 @@ impl App {
             Action::LastRegion => match self.last_region {
                 Some(r) => {
                     self.direct_mask = self.last_regions.clone();
+                    self.fx.region_next = true;
                     self.capture_direct(Some(r))
                 }
                 // Nothing to repeat yet: ask for an area instead.
@@ -1209,6 +1344,7 @@ impl App {
         let t = Instant::now();
         // Only this capture is a window capture, whether or not it succeeds.
         let window = std::mem::take(&mut self.window_capture);
+        let fx_region = std::mem::take(&mut self.fx.region_next);
         let mask = std::mem::take(&mut self.direct_mask);
         let foreground = wins::foreground_window();
         let cursor = if self.capture_view().show_cursor && self.forced_tasks.is_none() { wins::cursor_shot() } else { None };
@@ -1248,6 +1384,7 @@ impl App {
                     title: foreground.as_ref().map(|w| w.title.clone()).unwrap_or_default(),
                 };
                 self.window_capture = window;
+                self.fx.region_next = fx_region;
                 self.deliver(capture, t);
             }
             Err(e) => log::error!("capture failed: {e}"),
@@ -1274,115 +1411,288 @@ impl App {
 
     // ---- auto capture ----
 
-    /// One auto capture: saved only, never on the clipboard, no toast.
+    /// One auto capture (ACW.cs:148-188): the region in ApplicationConfig, with the task's
+    /// after capture steps but no editor and no toast.
     fn auto_capture_tick(&mut self) {
-        let every = Duration::from_secs(self.settings.auto_capture_interval_s.max(1) as u64);
-        self.auto_next = Some(Instant::now() + every);
+        let Some((delay, wait, _)) = self.auto_run else {
+            self.auto_next = None;
+            return;
+        };
+        // "Wait until tasks complete": an upload still running puts the capture off a second.
+        if wait && !self.uploads_in_flight.borrow().is_empty() {
+            let now = Instant::now();
+            self.auto_next = Some(now + Duration::from_secs(1));
+            // Shows 0.0 s at 100 % while it waits.
+            self.auto_run = Some((delay, wait, now.checked_sub(delay)));
+            self.redraw_dialogs();
+            return;
+        }
+        let now = Instant::now();
+        self.auto_next = Some(now + delay);
+        self.auto_run = Some((delay, wait, Some(now)));
+        self.auto_count += 1;
+        self.redraw_dialogs();
         if self.overlay.is_some() || self.scrolling.is_some() || self.recording_active() {
             return;
         }
-        let cursor = wins::cursor_pos();
-        let area = match self.settings.auto_capture_area {
-            CaptureKind::Window => wins::foreground_window().map(|w| w.rect),
-            CaptureKind::LastRegion => self.last_region,
-            CaptureKind::ActiveMonitor => self.gfx.as_ref().and_then(|g| g.monitors().into_iter().find(|m| m.rect.contains(cursor)).map(|m| m.rect)),
-            _ => None,
-        };
-        self.forced_tasks = Some(crate::settings::Tasks { copy_image: false, save: true, upload: None, open_editor: false, pin: false, copy_text: false, show_card: false, copy_file: false, copy_path: false, show_in_folder: false, beautify: false, copy_link: false, open_link: false, copy_folder: false, delete_file: false, actions: Vec::new(), save_as: false });
-        self.capture_direct(area);
+        let area = crate::tasksettings::parse_rect(self.settings.app_doc().str("AutoCaptureRegion"));
+        if area.w <= 0 || area.h <= 0 {
+            return;
+        }
+        let view = self.settings.task().clone();
+        let mut tasks = crate::settings::Tasks::of(&view, self.settings.upload_to.as_deref());
+        tasks.open_editor = false;
+        tasks.show_card = false;
+        self.forced_tasks = Some(tasks);
+        self.capture_direct(Some(area));
         self.forced_tasks = None;
+    }
+
+    /// Start (ACW.cs:115-132): the first capture a second later, then every repeat time.
+    fn start_auto_capture(&mut self) {
+        let d = self.settings.app_doc();
+        let delay = Duration::from_millis((d.num("AutoCaptureRepeatTime").clamp(1.0, 86400.0) * 1000.0) as u64);
+        let wait = d.bool("AutoCaptureWaitUpload");
+        let to_tray = d.bool("AutoCaptureMinimizeToTray");
+        self.auto_run = Some((delay, wait, None));
+        self.auto_next = Some(Instant::now() + Duration::from_secs(1));
+        self.settings.auto_capture_running = true;
+        log::info!("auto capture started (every {:.1} s)", delay.as_secs_f64());
+        if to_tray {
+            if let Some(w) = self.dialog_window(Dialog::AutoCapture).and_then(|id| self.wins.get(&id)) {
+                w.window.set_visible(false);
+            }
+        }
+        self.refresh_tray();
+        self.redraw_dialogs();
+    }
+
+    fn stop_auto_capture(&mut self) {
+        if self.auto_run.take().is_some() {
+            log::info!("auto capture stopped");
+        }
+        self.auto_next = None;
+        self.settings.auto_capture_running = false;
+        self.refresh_tray();
+        self.redraw_dialogs();
     }
 
     // ---- scrolling capture ----
 
-    /// Starts scrolling capture of `area`: the pointer is put in its middle, and each step
-    /// grabs the area, stitches it, and turns the wheel.
-    fn start_scrolling(&mut self, area: Rect) {
-        wins::set_cursor_pos(area.center());
-        // Where the pointer really landed (rounding across monitors can move it a pixel).
-        let centre = wins::cursor_pos();
-        self.scrolling = Some(Scrolling { area, centre, stitcher: None, notches: 1, per_notch: None, still: 0, candidate: None, tries: 0, started: Instant::now(), next_at: Instant::now() + Duration::from_millis(150), foreground: wins::foreground_window() });
+    /// The Scrolling capture window's options: its hotkey row's capture settings, else the defaults.
+    fn scroll_opts(&self) -> crate::scrollwin::ScrollOpts {
+        let path = crate::scrollwin::PATH;
+        let v = match self.scroll_options_row() {
+            Some(i) => self.settings.workflows[i].task.get(path).cloned(),
+            None => self.settings.task_doc().get(path).cloned(),
+        };
+        crate::scrollwin::ScrollOpts::from_value(v.as_ref())
+    }
+
+    /// The row whose own capture settings hold the scrolling options, if it keeps its own.
+    fn scroll_options_row(&self) -> Option<usize> {
+        self.row_named(self.scroll_row.as_deref()).filter(|i| self.own_section(*i, "UseDefaultCaptureSettings"))
+    }
+
+    /// The ScrollingCapture hotkey (ScrollingCaptureWindowIntegration.StartStopAsync): opens the
+    /// window, which starts selecting at once; with the window open, starts or stops.
+    fn scroll_hotkey(&mut self, el: &ActiveEventLoop) {
+        if self.dialog_window(Dialog::ScrollingCapture).is_some() {
+            self.active_workflow = None;
+            return self.scroll_start_stop();
+        }
+        let row = self.active_workflow.take();
+        self.scroll_row = self.row_name(row);
+        self.dialogs.scroll_opts = self.scroll_opts();
+        self.open_dialog(el, Dialog::ScrollingCapture);
+        self.scroll_select();
+    }
+
+    /// Capture... (SCW.cs StartStopAsync): stops a running capture, else selects a window.
+    fn scroll_start_stop(&mut self) {
+        if let Some(s) = self.scrolling.as_mut() {
+            s.stop = true;
+            self.dialogs.scrollwin.status = Some(crate::scrollwin::Status::Stopping);
+            self.redraw_dialogs();
+            return;
+        }
+        if !self.scroll_selecting && self.overlay.is_none() {
+            self.scroll_select();
+        }
+    }
+
+    /// SelectWindowAsync: the window minimises, and the region capture starts 250 ms later.
+    fn scroll_select(&mut self) {
+        self.scroll_selecting = true;
+        self.dialogs.scrollwin.close_options();
+        self.dialogs.scrollwin.busy = true;
+        if let Some(w) = self.dialog_window(Dialog::ScrollingCapture).and_then(|id| self.wins.get(&id)) {
+            w.window.set_minimized(true);
+        }
+        // Its own timer: a capture waiting out its delay is not replaced, nor replaces this.
+        self.scroll_select_at = Some(Instant::now() + Duration::from_millis(250));
+    }
+
+    /// The Scrolling capture window comes back (RestoreAndActivate).
+    fn scroll_restore(&mut self) {
+        self.dialogs.scrollwin.busy = self.scrolling.is_some();
+        if let Some(w) = self.dialog_window(Dialog::ScrollingCapture).and_then(|id| self.wins.get(&id)) {
+            w.window.set_minimized(false);
+            w.window.set_visible(true);
+            if std::env::var_os("LAWYERX_TEST_NOFOCUS").is_none() {
+                focus(&w.window);
+            }
+            w.window.request_redraw();
+        }
+    }
+
+    /// Starts scrolling `hwnd` in `area` (SCM StartCapture): the region frame, the window
+    /// activated, then the start delay.
+    fn start_scrolling(&mut self, el: &ActiveEventLoop, area: Rect, hwnd: Option<isize>) {
+        self.scroll_selecting = false;
+        let Some(hwnd) = hwnd.or_else(|| wins::top_level_at(area.center())) else {
+            self.dialogs.scrollwin.status = Some(crate::scrollwin::Status::Cancelled);
+            return self.scroll_restore();
+        };
+        let opts = self.scroll_opts();
+        let info = wins::window_info(hwnd as u64);
+        self.dialogs.scrollwin.clear();
+        self.dialogs.scrollwin.status = Some(crate::scrollwin::Status::Capturing);
+        let mut frame = Vec::new();
+        if opts.show_region {
+            let found = self.gfx.as_ref().and_then(|g| {
+                let m = g.monitors().iter().find(|m| m.rect.contains(area.center())).cloned()?;
+                Some((g.device_index_for_monitor(&m.id), m))
+            });
+            if let Some((device, m)) = found {
+                frame = self.create_record_frame(el, area, &m, device);
+            }
+        }
+        wins::bring_to_front(hwnd);
+        let now = Instant::now();
+        self.scrolling = Some(Scrolling {
+            area,
+            hwnd,
+            step: 0,
+            next_at: now + Duration::from_millis(opts.start_delay.max(0) as u64),
+            result: None,
+            prev: None,
+            combiner: lx_core::scrollstitch::Combiner::new(opts.auto_ignore_bottom),
+            stop: false,
+            frame,
+            started: now,
+            app: info.as_ref().map(|w| w.app.clone()).unwrap_or_default(),
+            title: info.map(|w| w.title).unwrap_or_default(),
+            opts,
+        });
+        // The frame was drawn before the capture existed: draw it again in Lime.
+        if let Some(s) = self.scrolling.as_ref() {
+            for (id, _) in &s.frame {
+                if let Some(w) = self.wins.get(id) {
+                    w.window.request_redraw();
+                }
+            }
+        }
+        self.dialogs.scrollwin.busy = true;
+        self.redraw_dialogs();
         log::info!("scrolling capture of {area:?} started");
     }
 
-    /// One step of scrolling capture; called when its time comes.
+    /// One turn of the capture loop (SCM:110-190); called when its time comes.
     fn scrolling_step(&mut self) {
         let Some(mut job) = self.scrolling.take() else { return };
-        // Moving the mouse is how to stop (the app has no keyboard focus to take Esc).
-        let now_at = wins::cursor_pos();
-        if (now_at.x - job.centre.x).abs() > 3 || (now_at.y - job.centre.y).abs() > 3 {
-            log::info!("scrolling capture stopped: the pointer moved");
+        if job.stop {
             return self.finish_scrolling(job);
         }
-        let Some(Ok(frame)) = self.grab(job.area) else {
-            log::warn!("scrolling capture: the area could not be read");
-            return self.finish_scrolling(job);
-        };
-        // Smooth scrolling keeps moving after the wheel; a frame counts once two grabs in a
-        // row agree (or after a second of trying), so the step is measured at rest.
-        job.tries += 1;
-        let settled = job.candidate.as_ref() == Some(&frame) || job.tries >= 8 || job.stitcher.is_none();
-        if !settled {
-            job.candidate = Some(frame);
-            job.next_at = Instant::now() + Duration::from_millis(120);
-            self.scrolling = Some(job);
-            return;
-        }
-        job.candidate = None;
-        job.tries = 0;
-        let done = match job.stitcher.as_mut() {
-            None => {
-                job.stitcher = Some(lx_core::stitch::Stitcher::new(frame));
-                false
+        if job.step == 0 {
+            job.step = 2;
+            if job.opts.auto_scroll_top {
+                // Home, and SB_TOP to the window, then the scroll delay.
+                wins::key_press(0x24);
+                wins::send_vscroll(job.hwnd, 6);
+                job.next_at = Instant::now() + Duration::from_millis(job.opts.scroll_delay.max(0) as u64);
+                self.scrolling = Some(job);
+                return;
             }
-            Some(s) => match s.push(frame) {
-                None => {
-                    log::info!("scrolling capture: the content jumped; stopping with what was stitched");
-                    true
-                }
-                Some(m) if m.scrolled == 0 => {
-                    // Smooth scrolling can still be moving; only a second still frame is the end.
-                    job.still += 1;
-                    job.still >= 2
-                }
-                Some(m) => {
-                    job.still = 0;
-                    // Aim each step at about 60% of the moving part, so frames overlap well.
-                    let per = job.per_notch.get_or_insert(m.scrolled as f32 / job.notches as f32);
-                    let body = (job.area.h as u32).saturating_sub(m.header + m.footer) as f32;
-                    job.notches = ((body * 0.6 / per.max(1.0)).floor() as i32).clamp(1, 15);
-                    false
-                }
-            },
+        }
+        let Some(Ok(last)) = self.grab(job.area) else {
+            log::warn!("scrolling capture: the area could not be read");
+            self.finish_scrolling(job);
+            self.dialogs.scrollwin.status = Some(crate::scrollwin::Status::Error("The screen could not be read.".into()));
+            return;
         };
-        // Textures stop at 16,384 px a side; a taller image could not be edited or pinned.
-        let tall = job.stitcher.as_ref().map(|s| s.frames >= 120 || s.height() >= MAX_STITCHED).unwrap_or(false);
-        if done || tall || job.started.elapsed() > Duration::from_secs(120) {
+        // The same picture twice: the bottom was reached.
+        if job.prev.as_ref() == Some(&last) {
             return self.finish_scrolling(job);
         }
-        wins::scroll_wheel(job.notches);
-        job.next_at = Instant::now() + Duration::from_millis(if job.still > 0 { 400 } else { 220 });
+        let amount = job.opts.amount.max(1);
+        match job.opts.method {
+            0 => {
+                wins::scroll_wheel(amount);
+            }
+            1 => (0..amount).for_each(|_| {
+                wins::key_press(0x28);
+            }),
+            2 => {
+                wins::key_press(0x22);
+            }
+            _ => (0..amount).for_each(|_| wins::send_vscroll(job.hwnd, 1)),
+        }
+        let t = Instant::now();
+        match job.combiner.combine(job.result.as_ref(), &last) {
+            Some(r) => job.result = Some(r),
+            None => return self.finish_scrolling(job),
+        }
+        // Textures stop at 16,384 px a side; a taller image could not be shown or edited.
+        if job.stop || job.result.as_ref().is_some_and(|r| r.height() >= MAX_STITCHED) {
+            return self.finish_scrolling(job);
+        }
+        job.prev = Some(last);
+        job.next_at = t + Duration::from_millis(job.opts.scroll_delay.max(0) as u64);
         self.scrolling = Some(job);
     }
 
+    /// The capture ended (SCW.cs:150-184): status, the result shown, the window back, and
+    /// Upload / Save when set to happen automatically.
     fn finish_scrolling(&mut self, job: Scrolling) {
-        let Some(s) = job.stitcher else {
-            log::info!("scrolling capture ended before the first frame");
-            self.pending_text_notice = Some("Scrolling capture stopped before it began (the mouse moved)".into());
-            let _ = self.proxy.send_event(UserEvent::Wake);
-            return;
-        };
-        let frames = s.frames;
-        let bitmap = s.finish_within(MAX_STITCHED);
-        log::info!("scrolling capture: {frames} frames stitched into {}x{} in {:.1} s", bitmap.width(), bitmap.height(), job.started.elapsed().as_secs_f32());
-        let rect = Rect::new(job.area.x, job.area.y, bitmap.width() as i32, bitmap.height() as i32);
-        let capture = Capture {
-            bitmap: Arc::new(bitmap),
-            rect,
-            app: job.foreground.as_ref().map(|w| w.app.clone()).unwrap_or_default(),
-            title: job.foreground.as_ref().map(|w| w.title.clone()).unwrap_or_default(),
-        };
-        self.deliver(capture, Instant::now());
+        for (id, _) in &job.frame {
+            self.close_window(*id);
+        }
+        let status = if job.result.is_some() { job.combiner.status } else { lx_core::scrollstitch::Status::Failed };
+        self.dialogs.scrollwin.status = Some(crate::scrollwin::Status::Done(status));
+        if let Some(mut r) = job.result {
+            if r.height() > MAX_STITCHED {
+                r = r.crop(Rect::new(0, 0, r.width() as i32, MAX_STITCHED as i32));
+            }
+            log::info!("scrolling capture: {}x{} in {:.1} s ({status:?})", r.width(), r.height(), job.started.elapsed().as_secs_f32());
+            self.dialogs.scrollwin.set_result(Arc::new(r));
+            self.scroll_source = Some((job.area, job.app, job.title));
+        }
+        self.scroll_restore();
+        if job.opts.auto_upload {
+            self.scroll_upload();
+        }
+        if std::mem::take(&mut self.scroll_close_after) {
+            if let Some(id) = self.dialog_window(Dialog::ScrollingCapture) {
+                self.close_window(id);
+            }
+        }
+    }
+
+    /// A side of the scrolling capture's region frame: dashed, in Lime (SCRW.axaml AccentBrush).
+    fn scroll_frame_info(&self, id: WindowId) -> Option<(Rect, lx_core::Point, egui::Color32)> {
+        let s = self.scrolling.as_ref()?;
+        let strip = s.frame.iter().find(|f| f.0 == id)?.1;
+        Some((strip, lx_core::Point::new(s.area.x - 1, s.area.y - 1), egui::Color32::from_rgb(0, 255, 0)))
+    }
+
+    /// Upload / Save: the result through the task's after capture steps (UploadManager.RunImageTask).
+    fn scroll_upload(&mut self) {
+        let Some(bitmap) = self.dialogs.scrollwin.result() else { return };
+        let (area, app, title) = self.scroll_source.clone().unwrap_or_default();
+        let rect = Rect::new(area.x, area.y, bitmap.width() as i32, bitmap.height() as i32);
+        self.active_workflow = self.row_named(self.scroll_row.as_deref());
+        self.deliver(Capture { bitmap, rect, app, title }, Instant::now());
     }
 
     fn begin_region(&mut self, el: &ActiveEventLoop, purpose: Purpose) {
@@ -1391,6 +1701,7 @@ impl App {
             log::info!("region capture ignored: a scrolling capture is running");
             return;
         }
+        self.auto_hide_toast();
         let t0 = Instant::now();
         // Taken before the overlay covers the screen (the pointer is hidden under it).
         let cursor_shot = if self.capture_view().show_cursor && matches!(purpose, Purpose::Screenshot | Purpose::Pin) { wins::cursor_shot() } else { None };
@@ -1416,7 +1727,17 @@ impl App {
         self.sync_painters();
         // ShareX's region capture options: the capture's task settings; Pin to screen uses the
         // defaults (as ShareX's PinToScreenFromScreen does).
-        let opts = if purpose == Purpose::Pin { crate::overlay::RegionOpts::default() } else { self.capture_view().region };
+        let opts = match purpose {
+            Purpose::Pin => crate::overlay::RegionOpts::default(),
+            // ShareX's scrolling selection: window detection on, only the active monitor setting
+            // taken from the task's region options (SCM SelectWindowAsync).
+            Purpose::Scroll => {
+                let row = self.row_named(self.scroll_row.as_deref());
+                let active = self.settings.view_for(row.and_then(|i| self.settings.workflows.get(i))).region.active_monitor;
+                crate::overlay::RegionOpts { active_monitor: active, ..Default::default() }
+            }
+            _ => self.capture_view().region,
+        };
         let cursor_monitor = monitors.iter().position(|m| m.rect.contains(cursor)).unwrap_or(0);
         // Active monitor mode: only the monitor under the pointer gets an overlay.
         let only = (opts.active_monitor && purpose != Purpose::ColorPicker).then_some(cursor_monitor);
@@ -1549,6 +1870,14 @@ impl App {
     }
     fn finish_overlay(&mut self, outcome: Outcome) {
         let Some(mut ov) = self.overlay.take() else { return };
+        // A colour for the colour picker window goes there, not to the clipboard.
+        let outcome = match outcome {
+            o if ov.session.purpose == Purpose::ColorPicker && matches!(self.boxes.picking, Some((_, None))) => {
+                self.screen_color_picked(if let Outcome::Color(t) = &o { Some(t.clone()) } else { None });
+                if matches!(o, Outcome::Color(_)) { Outcome::Color(String::new()) } else { o }
+            }
+            o => o,
+        };
         if ov.session.opts.active_monitor {
             wins::clip_cursor(None);
         }
@@ -1576,6 +1905,10 @@ impl App {
                 self.last_region = Some(*rect);
                 self.last_regions = vec![*rect];
                 self.pending_live = Some((*rect, self.active_workflow, Instant::now() + Duration::from_millis(50)));
+            }
+            Outcome::Region(rect) if ov.session.purpose == Purpose::PickCustomRegion && std::mem::take(&mut self.pick_for_auto) => {
+                self.settings.app_mut().set("AutoCaptureRegion", crate::tasksettings::rect_text(*rect));
+                self.settings_changed();
             }
             Outcome::Region(rect) if ov.session.purpose == Purpose::PickCustomRegion => {
                 let text = crate::tasksettings::rect_text(*rect);
@@ -1624,15 +1957,52 @@ impl App {
                 os::clipboard::set_text(text);
             }
             Outcome::Color(_) | Outcome::Text(_) => {}
-            Outcome::Cancelled => self.active_workflow = None,
+            Outcome::Cancelled => {
+                if ov.session.purpose == Purpose::Pin {
+                    self.pin_row = None;
+                }
+                if ov.session.purpose == Purpose::PickCustomRegion {
+                    // A cancelled pick must not reach the next one.
+                    self.custom_region_for = None;
+                }
+                self.active_workflow = None;
+                self.pick_for_auto = false;
+                // A recording's row settings must not reach the next one.
+                self.record_view = None;
+                self.record_row = None;
+            }
         }
         let completed = std::mem::take(&mut ov.session.completed);
         if capture.is_none() {
             self.no_tool_region(ov.session.purpose);
         }
+        if capture.is_none() && ov.session.purpose == Purpose::Scroll && std::mem::take(&mut self.scroll_selecting) {
+            // SCW.cs:126-130: the selection was cancelled.
+            self.dialogs.scrollwin.status = Some(crate::scrollwin::Status::Cancelled);
+            self.scroll_restore();
+        }
+        if capture.is_none() && ov.session.purpose == Purpose::Pin && std::mem::take(&mut self.pin_start_region) {
+            // The Pin to screen window's region was cancelled: it shows again with why (PTSVM:54-66).
+            self.dialogs.pinstart.busy = false;
+            self.dialogs.pinstart.error = crate::pinstart::NO_REGION.into();
+            if let Some(w) = self.dialog_window(Dialog::PinToScreen).and_then(|id| self.wins.get(&id)) {
+                w.window.set_visible(true);
+                focus(&w.window);
+            }
+            self.fit_pin_start();
+        }
         if let Some(c) = capture {
             match ov.session.purpose {
                 Purpose::Pin => {
+                    if std::mem::take(&mut self.pin_start_region) {
+                        self.pin_row = self.pin_start_row.clone();
+                        // The Pin to screen window's job is done.
+                        if let Some(id) = self.dialog_window(Dialog::PinToScreen) {
+                            self.close_window(id);
+                        }
+                    }
+                    // ShareX's PinToScreenFromScreen pins it where it was taken.
+                    self.pending_pin_at = Some(lx_core::Point::new(c.rect.x, c.rect.y));
                     self.pending_pin = Some(c);
                     let _ = self.proxy.send_event(UserEvent::Wake);
                 }
@@ -1640,33 +2010,35 @@ impl App {
                 // text is only copied.
                 Purpose::Ocr => {
                     // Silent is for the hotkey; the window's own Select region always shows.
-                    if self.settings.task_doc().bool("CaptureSettings.OCROptions.Silent") && !self.dialogs.tools.ocr.asked() {
+                    if self.settings.task_doc().bool("CaptureSettings.OCROptions.Silent") && !self.dialogs.utility.ocr.asked() {
                         self.pending_ocr = None;
                         self.service(Job::Recognize { tag: COPY_TEXT_TAG, bitmap: c.bitmap.clone() });
                     } else {
-                        self.dialogs.tools.set_waker(self.tool_waker());
-                        self.dialogs.tools.ocr.region_result(Some(c.bitmap.clone()));
+                        self.dialogs.utility.set_waker(self.tool_waker());
+                        self.dialogs.utility.ocr.region_result(Some(c.bitmap.clone()));
                     }
                 }
                 // The Analyze image window that asked for the region gets it.
                 Purpose::AnalyzeImage => {
-                    self.dialogs.tools.set_waker(self.tool_waker());
-                    self.dialogs.tools.ai.region_result(Some(c.bitmap.clone()));
+                    self.dialogs.utility.set_waker(self.tool_waker());
+                    self.dialogs.utility.ai.region_result(Some(c.bitmap.clone()));
                 }
                 // The QR code window reads the area and shows what it found.
                 Purpose::QrCode => {
-                    self.dialogs.tools.set_waker(self.tool_waker());
-                    self.dialogs.tools.qr.region_result(Some(c.bitmap.clone()));
+                    self.dialogs.utility.set_waker(self.tool_waker());
+                    self.dialogs.utility.qr.region_result(Some(c.bitmap.clone()));
                 }
                 Purpose::Screenshot => {
                     self.last_region = Some(c.rect);
                     self.last_regions = completed;
+                    self.fx.region_next = true;
                     self.deliver(c, t)
                 }
                 Purpose::ColorPicker | Purpose::Ruler | Purpose::Transparent | Purpose::PickCustomRegion => {}
                 Purpose::Scroll => {
                     // The overlay has to be gone before the first grab; start on the next turn.
-                    self.pending_scroll = Some(c.rect);
+                    let hwnd = ov.session.window_for(&c.rect).map(|h| h as isize);
+                    self.pending_scroll = Some((c.rect, hwnd));
                     let _ = self.proxy.send_event(UserEvent::Wake);
                 }
                 // Recording needs the event loop to make its windows; start it next turn.
@@ -1708,28 +2080,67 @@ impl App {
     }
 
     fn deliver(&mut self, capture: Capture, since: Instant) {
+        // Only this capture is a window capture.
+        let window_capture = std::mem::take(&mut self.window_capture);
+        // A workflow's own steps, or the defaults from After capture.
+        let after = self.after_override.take();
+        // The quick task menu's answer, when the capture comes back from it.
+        let quick = if after.is_none() { self.tools.quick_override.take() } else { None };
+        let window_capture = quick.as_ref().map_or(window_capture, |q| q.2);
+        let row = match (&after, &quick) {
+            (Some(a), _) => a.0,
+            (None, Some(q)) => q.0,
+            _ => self.active_workflow,
+        };
+        self.active_workflow = None;
+        let workflow = row.and_then(|i| self.settings.workflows.get(i).cloned());
+        // The hotkey's own settings (with what it takes from the defaults), or the defaults.
+        let view = match (&after, &quick) {
+            (Some(a), _) => a.1.clone(),
+            (None, Some(q)) => crate::tasksettings::TaskView::of(&q.1),
+            _ => self.settings.view_for(workflow.as_ref()),
+        };
+        // ShareX's quick task menu, then its After capture window, come first
+        // (UploadManager.RunImageTask); never for auto capture.
+        // (Before this counts as the latest capture: it may yet be cancelled.)
+        if after.is_none() && quick.is_none() && self.forced_tasks.is_none() && view.quick_task_menu {
+            let doc = self.task_doc_for(workflow.as_ref());
+            self.ask_quick_task(capture, since, row, doc, window_capture);
+            return;
+        }
+        if after.is_none() && self.forced_tasks.is_none() && view.after_capture_window {
+            let doc = match quick {
+                Some((_, doc, _)) => doc,
+                None => self.task_doc_for(workflow.as_ref()),
+            };
+            self.ask_after_capture(capture, since, row, doc, window_capture);
+            return;
+        }
         self.capture_seq += 1;
+        let fx_key = self.fx_region_key(&capture);
         let seq = self.capture_seq;
         self.last_capture = Some(capture.clone());
         self.last_capture_at = Some(Instant::now());
         self.last_capture_rect = Some(capture.rect);
-        // A workflow's own steps, or the defaults from After capture.
-        let row = self.active_workflow;
-        let workflow = self.active_workflow.take().and_then(|i| self.settings.workflows.get(i).cloned());
-        // The hotkey's own settings (with what it takes from the defaults), or the defaults.
-        let view = self.settings.view_for(workflow.as_ref());
-        let tasks = self.forced_tasks.take().unwrap_or_else(|| crate::settings::Tasks::of(&view, self.settings.upload_to.as_deref()));
+        let (tasks, name, window_capture) = match after {
+            Some((_, _, tasks, name, window)) => (tasks, Some(name).filter(|n| !n.is_empty()), window),
+            None => (self.forced_tasks.take().unwrap_or_else(|| crate::settings::Tasks::of(&view, self.settings.upload_to.as_deref())), None, window_capture),
+        };
         let mut format = self.settings.format_of(&view);
         // ShareX names window captures with their own pattern ("%pn_%ra{10}").
-        if std::mem::take(&mut self.window_capture) && !view.name_pattern_window.trim().is_empty() {
+        if window_capture && !view.name_pattern_window.trim().is_empty() {
             format.pattern = view.name_pattern_window.clone();
+        }
+        // The name typed in the After capture window, taken as it is ('%' is not a pattern).
+        if let Some(n) = &name {
+            format.pattern = n.replace('%', "%%");
         }
         // A capture with a window title goes in the window sub folder, when one is set
         // (TaskHelpers.GetScreenshotsFolder).
         if !capture.title.is_empty() && !self.settings.app().sub_folder_window.trim().is_empty() {
             format.sub_folder = self.settings.app().sub_folder_window.clone();
         }
-        self.card_seconds = Some(view.card_seconds);
+        self.toast_config = view.show_card.then(|| view.toast.clone());
         let mut capture = capture;
         if tasks.beautify {
             // The result must still fit in one texture (editor, pins); padding shrinks if needed.
@@ -1743,6 +2154,8 @@ impl App {
                 self.last_capture = Some(capture.clone());
             }
         }
+        // Add image effects (after Beautify, as ShareX); it may wait for the effects window.
+        let Some(capture) = self.fx_after_capture(capture, fx_key, row, &view, &tasks, name.as_deref().unwrap_or(""), window_capture, since) else { return };
         let mut generation = None;
         if tasks.copy_image {
             let t_clip = Instant::now();
@@ -1765,6 +2178,7 @@ impl App {
         );
         let upload = tasks.upload.as_ref().and_then(|name| self.settings.destinations.iter().find(|d| &d.name == name)).cloned();
         self.upload_tasks = Some((seq, tasks.copy_link, tasks.open_link));
+        self.note_upload_task(seq, workflow.as_ref());
         let saved = tasks.save || tasks.save_as;
         if saved && (tasks.copy_file || tasks.copy_path || tasks.copy_folder || tasks.show_in_folder || tasks.delete_file) {
             self.file_tasks.insert(seq, tasks.clone());
@@ -1772,6 +2186,9 @@ impl App {
         // With a save dialog or actions, the file steps wait for the file those leave.
         if tasks.save_as || tasks.save && !tasks.actions.is_empty() {
             self.actions_pending.insert(seq);
+        }
+        if upload.is_some() {
+            self.uploads_in_flight.borrow_mut().insert(seq);
         }
         if let Some(services) = &self.services {
             services.send(Job::Add {
@@ -1791,7 +2208,13 @@ impl App {
             }
         }
         if tasks.pin {
+            self.pin_row = self.row_name(row);
             self.pending_pin = Some(capture.clone());
+        }
+        if tasks.print {
+            // After the frozen screen is gone (as Pin and the editor wait).
+            self.boxes.pending_print = Some(capture.bitmap.clone());
+            let _ = self.proxy.send_event(UserEvent::Wake);
         }
         if tasks.open_editor {
             self.pending_edit = Some(capture.clone());
@@ -1813,8 +2236,9 @@ impl App {
             Some(crate::jobs::Run::Capture(k)) => k,
             Some(crate::jobs::Run::Action(a)) => {
                 // A recording hotkey with its own capture settings records with them.
-                if matches!(a, Action::Record | Action::RecordGif) && w.custom() && !self.recording_active() {
+                if matches!(a, Action::Record | Action::RecordGif) && w.custom() && !self.recording_active() && self.rec_setup.is_none() && self.overlay.is_none() {
                     self.record_view = Some(self.settings.view_for(Some(&w)));
+                    self.record_row = Some(i);
                 }
                 return self.run_action(el, a);
             }
@@ -1825,13 +2249,23 @@ impl App {
                 self.active_workflow = None;
                 return;
             }
-            Some(crate::jobs::Run::Cmd(c)) => return self.run_cmd(el, c),
+            Some(crate::jobs::Run::Cmd(c)) => {
+                // Pin to screen from the clipboard, a file or its window: this row's pin options.
+                self.pin_row = Some(w.name.clone());
+                self.run_cmd(el, c);
+                self.pin_row = None;
+                return;
+            }
             None => {
                 log::info!("hotkey task {:?} is not in LawyerX yet", w.job);
                 return;
             }
         };
-        // The row's own screenshot delay, or the default one for screenshots.
+        // Scrolling capture has no screenshot delay (ShareX's OpenScrollingCapture runs at once).
+        if kind == crate::settings::CaptureKind::ScrollingCapture {
+            self.active_workflow = Some(i);
+            return self.scroll_hotkey(el);
+        }
         // The row's own screenshot delay, or the default one, for screenshots.
         let delay = if kind.is_capture() || w.custom() { self.settings.view_for(Some(&w)).delay_s } else { 0.0 };
         if delay > 0.0 {
@@ -1858,6 +2292,13 @@ impl App {
             self.pending_delayed = None;
         }
         self.active_workflow = None;
+        // Row numbers changed: what was saved for a row must not land in another.
+        self.record_row = None;
+        self.forget_setup_row();
+        for a in self.afters.values_mut() {
+            a.row = None;
+        }
+        self.fx_forget_rows();
     }
 
     /// The settings of the capture under way: its hotkey row's, or the defaults.
@@ -1891,6 +2332,7 @@ impl App {
             CaptureKind::LastRegion => match self.last_region {
                 Some(r) => {
                     self.direct_mask = self.last_regions.clone();
+                    self.fx.region_next = true;
                     self.capture_direct(Some(r))
                 }
                 None => self.begin_region(el, Purpose::Screenshot),
@@ -1900,7 +2342,7 @@ impl App {
                 let rect = self.gfx.as_ref().and_then(|g| g.monitors().into_iter().find(|m| m.rect.contains(cursor)).map(|m| m.rect));
                 self.capture_direct(rect);
             }
-            CaptureKind::ScrollingCapture => self.begin_region(el, Purpose::Scroll),
+            CaptureKind::ScrollingCapture => self.scroll_hotkey(el),
             // Tools: their result is their own, so the workflow's steps do not apply.
             CaptureKind::Ocr => {
                 self.active_workflow = None;
@@ -1915,15 +2357,20 @@ impl App {
             CaptureKind::ColorPicker => self.begin_region(el, Purpose::ColorPicker),
             CaptureKind::Ruler => {
                 self.active_workflow = None;
-                self.begin_region(el, Purpose::Ruler);
+                self.open_ruler(el);
             }
             CaptureKind::PinRegion => {
+                self.pin_row = Some(w.name.clone());
                 self.active_workflow = None;
                 self.begin_region(el, Purpose::Pin);
             }
             CaptureKind::RegionTransparent => self.begin_region(el, Purpose::Transparent),
             CaptureKind::CustomRegion => {
                 self.capture_custom_region();
+                return;
+            }
+            CaptureKind::CustomWindow => {
+                self.capture_custom_window(el);
                 return;
             }
             CaptureKind::UploadClipboard => {
@@ -1951,10 +2398,13 @@ impl App {
                 if self.overlay.is_none() {
                     self.custom_region_for = None;
                     self.active_workflow = None;
+                    self.pick_for_auto = false;
                 }
             }
             Delayed::Live(rect, row) => {
                 self.active_workflow = row;
+                // A transparent region capture counts as a region capture.
+                self.fx.region_next = true;
                 self.capture_direct(Some(rect));
                 self.active_workflow = None;
             }
@@ -1962,6 +2412,28 @@ impl App {
     }
 
     /// Captures the task settings' pre-configured region (CaptureCustomRegion).
+    /// CaptureCustomWindow: the window with the set title (exact, else one whose title holds
+    /// it), restored and brought forward, then captured.
+    fn capture_custom_window(&mut self, _el: &ActiveEventLoop) {
+        let title = self.capture_view().custom_window;
+        if title.is_empty() {
+            self.active_workflow = None;
+            return;
+        }
+        match wins::search_window(&title) {
+            None => {
+                self.active_workflow = None;
+                // CaptureCustomWindow.cs:47: a message box.
+                self.boxes.ask(crate::boxes::Ask::message("Unable to find a window with specified window title.", "LawyerX", crate::msgbox::Icon::Information), crate::boxes::Then::Nothing);
+            }
+            Some(id) => {
+                let restored = wins::restore_if_minimized(id);
+                wins::bring_to_front(id as isize);
+                self.schedule_capture(Cmd::CaptureWindow(id), Duration::from_millis(if restored { 350 } else { 100 }));
+            }
+        }
+    }
+
     fn capture_custom_region(&mut self) {
         let r = self.capture_view().custom_region;
         if r.w > 0 && r.h > 0 {
@@ -1995,7 +2467,11 @@ impl App {
                     self.no_tool_region(purpose);
                 }
             }
-            Cmd::CaptureMonitor(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::ScrollingCapture | Cmd::RegionTransparent | Cmd::CustomRegion => self.schedule_capture(cmd, Duration::ZERO),
+            Cmd::CaptureMonitor(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::RegionTransparent | Cmd::CustomRegion => self.schedule_capture(cmd, Duration::ZERO),
+            // Measure opens at once, as ShareX's (no screenshot delay).
+            Cmd::Ruler => self.open_ruler(el),
+            // The Scrolling capture window minimises itself and selects (SCW.cs SelectWindowAsync).
+            Cmd::ScrollingCapture => self.scroll_hotkey(el),
             Cmd::CaptureWindow(id) => {
                 // As ShareX: bring the window forward, give it a moment to draw, then capture it.
                 wins::bring_to_front(id as isize);
@@ -2005,25 +2481,33 @@ impl App {
                 self.settings.task_mut().set("CaptureSettings.ScreenshotDelay", d as f64);
                 self.settings_changed();
             }
+            Cmd::CustomWindow => self.capture_custom_window(el),
+            Cmd::ToggleActionsToolbar => self.toggle_actions_bar(el),
+            Cmd::Common(c) => self.box_cmd(c),
+            Cmd::ShowTrayMenu => {
+                if let Some(t) = &self._tray {
+                    t.show_menu();
+                }
+            }
             Cmd::UploadFile => self.upload_file(el),
             Cmd::UploadClipboard => self.upload_clipboard(el),
             // TaskHelpers.OpenQRCode: the QR code window, with the clipboard's text if it fits.
             Cmd::QrFromClipboard => {
                 if let Some(t) = os::clipboard::get_text().filter(|t| lx_core::qr::content_ok(t)) {
-                    self.dialogs.tools.qr.start(crate::qrwin::Start::Text(t));
+                    self.dialogs.utility.qr.start(crate::qrwin::Start::Text(t));
                 }
-                self.open_dialog(el, Dialog::Tool(crate::tools::Tool::QrCode));
+                self.open_dialog(el, Dialog::Utility(crate::tools::Tool::QrCode));
             }
             // TaskHelpers.AnalyzeImage: ShareX opens a new window each time; the one window starts
             // over (unless it is busy or its options are open) and is brought forward.
             Cmd::AnalyzeImage => {
-                self.dialogs.tools.ai.restart();
-                self.open_dialog(el, Dialog::Tool(crate::tools::Tool::AnalyzeImage));
+                self.dialogs.utility.ai.restart();
+                self.open_dialog(el, Dialog::Utility(crate::tools::Tool::AnalyzeImage));
             }
             // OpenQRCodeScanScreen.
             Cmd::QrScanScreen => {
-                self.dialogs.tools.qr.start(crate::qrwin::Start::Screen);
-                self.open_dialog(el, Dialog::Tool(crate::tools::Tool::QrCode));
+                self.dialogs.utility.qr.start(crate::qrwin::Start::Screen);
+                self.open_dialog(el, Dialog::Utility(crate::tools::Tool::QrCode));
             }
             Cmd::OpenImageEditor => self.open_image_file(el, false),
             Cmd::PinFile => self.open_image_file(el, true),
@@ -2103,47 +2587,56 @@ impl App {
                     None => log::warn!("no upload destination is set"),
                 }
             }
+            Cmd::Upload(c) => self.upload_cmd(el, c),
+            Cmd::Effects(c) => self.effects_cmd(el, c),
             Cmd::ToggleHotkeys => {
                 let off = self.settings.app().hotkeys_enabled;
                 self.settings.app_mut().set("DisableHotkeys", off);
                 self.settings_changed();
                 self.register_hotkeys();
             }
-            Cmd::SetAutoCapture(on) => {
-                if on != self.settings.auto_capture_running {
-                    self.run_cmd(el, Cmd::ToggleAutoCapture);
+            // ACWI:47-69: start shows the window and starts; stop never opens it.
+            Cmd::SetAutoCapture(true) => {
+                self.open_dialog(el, Dialog::AutoCapture);
+                if self.auto_run.is_none() {
+                    self.start_auto_capture();
                 }
             }
+            Cmd::SetAutoCapture(false) => self.stop_auto_capture(),
             Cmd::RecordFrom(from, gif) => self.record_from(el, from, gif),
             Cmd::StopRecording => self.stop_recording(),
-            Cmd::PauseRecording => self.recbar_action(crate::recbar::Action::TogglePause),
+            Cmd::PauseRecording => self.recbar_action(crate::recbar::Action::PauseResume),
             Cmd::AbortRecording => self.abort_recording(),
             Cmd::PinClipboard => match os::clipboard::get_image().or_else(|| {
                 // ShareX's TryGetImage also takes the first image file copied in Explorer.
                 os::clipboard::get_files().into_iter().filter(|p| p.is_file()).find_map(|p| crate::services::load_file(&p).ok())
             }) {
                 Some(bitmap) => {
-                    // Not from the screen, so it opens under the pointer.
-                    let rect = Rect::new(i32::MIN / 2, i32::MIN / 2, bitmap.width() as i32, bitmap.height() as i32);
-                    self.open_pin(el, Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: "Clipboard".into() });
+                    // Not from the screen, so it goes where the options place it.
+                    let rect = Rect::new(0, 0, bitmap.width() as i32, bitmap.height() as i32);
+                    self.open_pin(el, Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: "Clipboard".into() }, None);
                 }
-                None => self.show_notice(el, "Clipboard does not contain an image.".into()),
+                // TaskHelpers.cs:2299.
+                None => {
+                    self.boxes.ask(crate::boxes::Ask::message("Clipboard does not contain an image.", "LawyerX - Pin to screen", crate::msgbox::Icon::Information), crate::boxes::Then::Nothing);
+                }
             },
             Cmd::PinCloseAll => {
-                let pins: Vec<(WindowId, u64)> = self.wins.iter().filter_map(|(id, w)| if let WinKind::Pin(pid) = w.kind { Some((*id, pid)) } else { None }).collect();
-                for (id, pid) in pins {
-                    self.pin_action(id, pid, pin::Action::Close);
+                let pins: Vec<WindowId> = self.wins.iter().filter(|(_, w)| matches!(w.kind, WinKind::Pin(_))).map(|(id, _)| *id).collect();
+                for id in pins {
+                    self.close_window(id);
                 }
             }
             Cmd::ToggleTopMost => wins::toggle_topmost_foreground(),
+            // "Auto capture...": the window (shown again if hidden).
             Cmd::ToggleAutoCapture => {
-                let on = !self.settings.auto_capture_running;
-                self.settings.auto_capture_running = on;
-                let every = Duration::from_secs(self.settings.auto_capture_interval_s.max(1) as u64);
-                self.auto_next = on.then(|| Instant::now() + every);
-                log::info!("auto capture {} (every {} s)", if on { "started" } else { "stopped" }, every.as_secs());
-                self.refresh_tray();
-                self.redraw_main();
+                if let Some(w) = self.dialog_window(Dialog::AutoCapture).and_then(|id| self.wins.get(&id)) {
+                    w.window.set_visible(true);
+                    w.window.set_minimized(false);
+                    w.window.focus_window();
+                } else {
+                    self.open_dialog(el, Dialog::AutoCapture);
+                }
             }
             Cmd::OpenMain => self.open_main(el),
             Cmd::EditTask(i) => self.open_task_settings(el, Some(i)),
@@ -2180,16 +2673,38 @@ impl App {
                     self.window_capture = true;
                     self.capture_direct(Some(w.rect))
                 }
-                None => log::warn!("the window to capture has closed"),
+                None => {
+                    log::warn!("the window to capture has closed");
+                    self.active_workflow = None;
+                }
             },
-            Cmd::PinRegion => self.begin_region(el, Purpose::Pin),
+            Cmd::PinRegion => {
+                self.begin_region(el, Purpose::Pin);
+                if self.overlay.is_none() && std::mem::take(&mut self.pin_start_region) {
+                    // The region capture could not start: the Pin to screen window comes back.
+                    self.dialogs.pinstart.busy = false;
+                    self.dialogs.pinstart.error = crate::pinstart::NO_REGION.into();
+                    if let Some(w) = self.dialog_window(Dialog::PinToScreen).and_then(|id| self.wins.get(&id)) {
+                        w.window.set_visible(true);
+                    }
+                    self.fit_pin_start();
+                }
+            }
             Cmd::OcrRegion => self.begin_region(el, Purpose::Ocr),
             Cmd::QrScan => self.begin_region(el, Purpose::QrCode),
             Cmd::ScreenColorPicker => self.begin_region(el, Purpose::ColorPicker),
-            Cmd::Ruler => self.begin_region(el, Purpose::Ruler),
-            Cmd::ScrollingCapture => self.begin_region(el, Purpose::Scroll),
+            Cmd::Ruler => self.open_ruler(el),
+            Cmd::ScrollingCapture => {
+                self.begin_region(el, Purpose::Scroll);
+                if self.overlay.is_none() && self.pending_scroll.is_none() && std::mem::take(&mut self.scroll_selecting) {
+                    // The selection could not start: the window comes back.
+                    self.dialogs.scrollwin.status = Some(crate::scrollwin::Status::Cancelled);
+                    self.scroll_restore();
+                }
+            }
             Cmd::RegionTransparent => self.begin_region(el, Purpose::Transparent),
             Cmd::CustomRegion => self.capture_custom_region(),
+            Cmd::CustomWindow => self.capture_custom_window(el),
             other => self.run_cmd(el, other),
         }
     }
@@ -2217,13 +2732,14 @@ impl App {
 
     /// "Upload file...": picks a file and sends it to the chosen destination.
     fn upload_file(&mut self, el: &ActiveEventLoop) {
-        let Some(dest) = self.settings.upload_destination().cloned() else {
+        if self.settings.upload_destination().is_none() {
             // Nowhere to upload to yet: show where to add a destination.
             self.open_dialog(el, Dialog::CustomUploaders);
             return;
-        };
+        }
         let Some(path) = wins::pick_file(self.owner_hwnd(), "Upload file", "Images and videos", "*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp;*.tif;*.tiff;*.mp4;*.webm") else { return };
-        self.upload_path(dest, path);
+        // To the custom uploader for its kind (image, text or file).
+        self.upload_files(vec![path]);
     }
 
     /// Uploads a file from disk as its own bytes, with the toast and a history entry.
@@ -2273,8 +2789,10 @@ impl App {
             self.open_dialog(el, Dialog::CustomUploaders);
             return;
         };
-        if let Some(path) = os::clipboard::get_files().into_iter().find(|p| p.is_file()) {
-            self.upload_path(dest, path);
+        let files = os::clipboard::get_files();
+        if !files.is_empty() {
+            // As ShareX's UploadFile(string[]): every file, by its kind, confirmed above ten.
+            self.upload_files(files);
             return;
         }
         match os::clipboard::get_image() {
@@ -2290,7 +2808,10 @@ impl App {
             }
             None => match os::clipboard::get_text().filter(|t| !t.trim().is_empty()) {
                 // As ShareX: text goes up as a text file.
-                Some(text) => self.upload_text(dest, text, "Clipboard text"),
+                Some(text) => match crate::customuploaders::destination_for(&self.settings, crate::customuploaders::Type::Text).cloned() {
+                    Some(text_dest) => self.upload_text(text_dest, text, "Clipboard text"),
+                    None => self.upload_text(dest, text, "Clipboard text"),
+                },
                 None => self.show_notice(el, "The clipboard has nothing to upload".into()),
             },
         }
@@ -2308,6 +2829,12 @@ impl App {
             self.show_notice(el, format!("File not found: {}", path.display()));
             return;
         }
+        if code == command::IMAGE_EFFECT {
+            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sxie")) {
+                self.effects_cmd(el, crate::fxwin::FxCmd::Import(path));
+            }
+            return;
+        }
         if code == command::UPLOAD_FILE {
             // Another program can send this command; only images and videos are uploaded this way.
             if !matches!(crate::services::mime_for(&path), m if m.starts_with("image/") || m.starts_with("video/")) {
@@ -2315,8 +2842,8 @@ impl App {
                 self.show_notice(el, "Only images and videos can be uploaded from Explorer".into());
                 return;
             }
-            match self.settings.upload_destination().cloned() {
-                Some(dest) => self.upload_path(dest, path),
+            match self.settings.upload_destination() {
+                Some(_) => self.upload_files(vec![path]),
                 None => self.open_dialog(el, Dialog::CustomUploaders),
             }
             return;
@@ -2328,7 +2855,7 @@ impl App {
                 let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let capture = Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title };
                 if pin {
-                    self.open_pin(el, capture);
+                    self.open_pin(el, capture, None);
                 } else {
                     self.open_editor(el, &capture);
                 }
@@ -2347,7 +2874,7 @@ impl App {
                 let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let capture = Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title };
                 if pin {
-                    self.open_pin(el, capture);
+                    self.open_pin(el, capture, None);
                 } else {
                     self.open_editor(el, &capture);
                 }
@@ -2364,9 +2891,13 @@ impl App {
         let mut outcome = None;
         let mut toast_action = None;
         let mut recbar_action = None;
-        let mut pin_action = None;
+        let mut setup_action = None;
+        let mut pin_actions = Vec::new();
+        let mut ruler_out = (Vec::new(), false);
+        let mut atb_out: Option<(Option<crate::actionsbar::BarAction>, f32)> = None;
         let kind = win.kind.clone();
         let recbar_view = if kind == WinKind::RecBar { self.recbar_view() } else { None };
+        let frame_info = if kind == WinKind::RecFrame { self.scroll_frame_info(id).or_else(|| self.record_frame_info(id)) } else { None };
         let Some(win) = self.wins.get_mut(&id) else { return };
         let t_frame = Instant::now();
         let mut output = match &kind {
@@ -2414,6 +2945,12 @@ impl App {
             WinKind::Dialog(d) => {
                 let painter = &self.painters[win.device];
                 let surface = &mut win.surface;
+                if *d == Dialog::AutoCapture {
+                    let now = Instant::now();
+                    self.dialogs.auto_running = self.auto_run.map(|(delay, _, from)| crate::autocapture::Running { delay, left: from.map(|f| delay.saturating_sub(now.duration_since(f))).unwrap_or(delay) });
+                    self.dialogs.auto_total = self.auto_count;
+                    self.dialogs.desktop = self.gfx.as_ref().map(|g| g.virtual_desktop()).unwrap_or_default();
+                }
                 let dialogs = &mut self.dialogs;
                 let settings = &mut self.settings;
                 let dark = self.dark;
@@ -2422,6 +2959,12 @@ impl App {
                     let mut gpu = Gpu { painter, surface: &mut *surface };
                     dialogs.ui(d, ui, &mut gpu, settings, dark);
                 });
+                // The image effects window shows its last result's size and time.
+                if let Dialog::Effects(x) = d {
+                    if let Some(title) = self.dialogs.fx.title_change(x) {
+                        win.window.set_title(&title);
+                    }
+                }
                 // ShareX's "History (N items)" title follows the filter.
                 if d == Dialog::History {
                     let title = self.dialogs.historywin.title();
@@ -2430,10 +2973,17 @@ impl App {
                         self.dialogs.history_title = title;
                     }
                 }
-                if let Dialog::Tool(t) = d {
-                    if let Some(title) = self.dialogs.tools.title_change(t) {
+                if let Dialog::Utility(t) = d {
+                    if let Some(title) = self.dialogs.utility.title_change(t) {
                         win.window.set_title(&title);
                     }
+                }
+                let (title, fullscreen) = self.dialogs.video.window_change(d);
+                if let Some(title) = title {
+                    win.window.set_title(&title);
+                }
+                if let Some(on) = fullscreen {
+                    win.window.set_fullscreen(on.then_some(winit::window::Fullscreen::Borderless(None)));
                 }
                 if d == Dialog::ImageHistory {
                     let title = self.dialogs.imagehistorywin.title();
@@ -2455,15 +3005,42 @@ impl App {
                     palette.ui(ui, &mut gpu, settings, dark);
                 })
             }
-            WinKind::RecFrame => win.egui.run_ui(raw, |_| {}),
+            WinKind::Ruler(i) => {
+                let painter = &self.painters[win.device];
+                let surface = &mut win.surface;
+                let mut session = self.ruler.as_mut();
+                let dark = self.dark;
+                let i = *i;
+                win.egui.run_ui(raw, |ui| {
+                    if let Some(s) = session.as_deref_mut() {
+                        let mut gpu = Gpu { painter, surface: &mut *surface };
+                        ruler_out = s.ui(i, ui, &mut gpu, dark);
+                    }
+                })
+            }
+            WinKind::RecFrame => win.egui.run_ui(raw, |ui| {
+                if let Some((strip, origin, accent)) = frame_info {
+                    recbar::paint_frame(ui, strip, origin, accent);
+                }
+            }),
+            WinKind::RecSetup => {
+                let dark = self.dark;
+                let mut state = self.rec_setup.as_mut();
+                win.egui.run_ui(raw, |ui| {
+                    if let Some(s) = state.as_deref_mut() {
+                        setup_action = s.ui.ui(ui, dark);
+                    }
+                })
+            }
             WinKind::Pin(pid) => {
                 let painter = &self.painters[win.device];
                 let surface = &mut win.surface;
                 let mut state = self.pins.get_mut(pid);
+                let dark = self.dark;
                 win.egui.run_ui(raw, |ui| {
                     if let Some(pin) = state.as_deref_mut() {
                         let mut gpu = Gpu { painter, surface: &mut *surface };
-                        pin_action = pin.ui(ui, &mut gpu);
+                        pin_actions = pin.ui(ui, &mut gpu, dark);
                     }
                 })
             }
@@ -2479,20 +3056,66 @@ impl App {
                 let painter = &self.painters[win.device];
                 let surface = &mut win.surface;
                 let mut state = self.toast.as_mut();
-                let dark = self.dark;
                 win.egui.run_ui(raw, |ui| {
                     if let Some(t) = state.as_deref_mut() {
                         let mut gpu = Gpu { painter, surface: &mut *surface };
-                        if let Some(a) = toast::ui(ui, t, &mut gpu, dark) {
+                        if let Some(a) = toast::ui(ui, t, &mut gpu) {
                             toast_action = Some(a);
                         }
                     }
+                })
+            }
+            WinKind::QuickTask => {
+                let dark = self.dark;
+                let mut state = self.tools.quick.iter_mut().find(|q| q.win == Some(id));
+                win.egui.run_ui(raw, |ui| {
+                    if let Some(q) = state.as_deref_mut() {
+                        q.size = Some(q.menu.size(ui.ctx()));
+                        q.menu.ui(ui, dark);
+                    }
+                })
+            }
+            WinKind::ActionsBar => {
+                let items = crate::actionsbar::items(self.settings.app_doc());
+                let locked = self.settings.app_doc().bool("ActionsToolbarLockPosition");
+                let view = crate::actionsbar::BarView { items: &items, locked, dark: self.dark, drop_hover: self.atb_drop };
+                win.egui.run_ui(raw, |ui| {
+                    atb_out = Some(crate::actionsbar::ui(ui, &view));
+                })
+            }
+            WinKind::AfterCapture(aid) => {
+                let painter = &self.painters[win.device];
+                let surface = &mut win.surface;
+                let mut state = self.afters.get_mut(aid);
+                let dark = self.dark;
+                win.egui.run_ui(raw, |ui| {
+                    if let Some(a) = state.as_deref_mut() {
+                        if a.ui.tex.is_none() {
+                            if let Some(b) = a.ui.bitmap.clone() {
+                                let mut gpu = Gpu { painter, surface: &mut *surface };
+                                a.ui.tex = gpu.upload(&b.thumbnail(1600, 1200), false);
+                            }
+                        }
+                        a.ui.ui(ui, dark);
+                    }
+                })
+            }
+            WinKind::Box(bid) => {
+                let painter = &self.painters[win.device];
+                let surface = &mut win.surface;
+                let (boxes, dark, bid) = (&mut self.boxes, self.dark, *bid);
+                win.egui.run_ui(raw, |ui| {
+                    let mut gpu = Gpu { painter, surface: &mut *surface };
+                    boxes.ui(bid, ui, &mut gpu, dark);
                 })
             }
             WinKind::Editor(eid) => {
                 let painter = &self.painters[win.device];
                 let surface = &mut win.surface;
                 let mut editor = self.editors.get_mut(eid);
+                if let Some(ed) = editor.as_deref_mut() {
+                    ed.window_origin = win.window.inner_position().ok().map(|p| (p.x, p.y));
+                }
                 win.egui.run_ui(raw, |ui| {
                     if let Some(ed) = editor.as_deref_mut() {
                         let mut gpu = Gpu { painter, surface: &mut *surface };
@@ -2507,8 +3130,7 @@ impl App {
         let size = win.window.inner_size();
         let is_overlay = matches!(kind, WinKind::Overlay(_));
         let bg = theme::Palette::of(self.dark).bg0;
-        let accent = theme::ACCENT;
-        let clear = if kind == WinKind::RecFrame { [accent.r() as f32 / 255.0, accent.g() as f32 / 255.0, accent.b() as f32 / 255.0, 1.0] } else if is_overlay { [0.0, 0.0, 0.0, 1.0] } else { [bg.r() as f32 / 255.0, bg.g() as f32 / 255.0, bg.b() as f32 / 255.0, 1.0] };
+        let clear = if kind == WinKind::RecFrame { [20.0 / 255.0, 20.0 / 255.0, 20.0 / 255.0, 1.0] } else if is_overlay { [0.0, 0.0, 0.0, 1.0] } else { [bg.r() as f32 / 255.0, bg.g() as f32 / 255.0, bg.b() as f32 / 255.0, 1.0] };
         let painter = &mut self.painters[win.device];
         let _ = painter.resize(&mut win.surface, size.width, size.height);
         if let Err(e) = painter.paint(&mut win.surface, clear, ppp, &prims, &mut output.textures_delta) {
@@ -2527,9 +3149,9 @@ impl App {
         }
         // The card's timer is its deadline; a redraw must not cancel it.
         win.repaint_at = match kind {
-            WinKind::Toast => self.toast.as_ref().map(|t| t.deadline),
             // The recording clock ticks; a quarter second keeps it current at no real cost.
-            WinKind::RecBar => Some(Instant::now() + Duration::from_millis(250)),
+            // The timer shows hundredths (ShareX refreshes it every 50 ms).
+            WinKind::RecBar => Some(Instant::now() + Duration::from_millis(50)),
             _ => None,
         };
 
@@ -2561,8 +3183,50 @@ impl App {
         if let Some(action) = recbar_action {
             self.recbar_action(action);
         }
-        if let (WinKind::Pin(pid), Some(action)) = (&kind, pin_action) {
-            self.pin_action(id, *pid, action);
+        if kind == WinKind::QuickTask {
+            self.quick_task_frame(id);
+        }
+        if let WinKind::AfterCapture(aid) = kind {
+            if let Some(b) = self.afters.get_mut(&aid).and_then(|a| if std::mem::take(&mut a.ui.show_image) { a.ui.bitmap.clone() } else { None }) {
+                if let Some(v) = crate::imageviewer::ImageViewer::bitmap(b, None) {
+                    self.boxes.show(crate::boxes::Kind::Viewer(v), crate::boxes::Then::Nothing);
+                }
+            }
+            if self.afters.get(&aid).is_some_and(|a| a.ui.result.is_some()) {
+                self.after_capture_done(id, aid);
+                return;
+            }
+        }
+        if let (WinKind::ActionsBar, Some((action, width))) = (&kind, atb_out) {
+            self.actions_bar_after_frame(id, action, width);
+        }
+        if kind == WinKind::RecSetup {
+            self.setup_after_frame(id, setup_action);
+        }
+        if let WinKind::Pin(pid) = &kind {
+            for action in pin_actions {
+                self.pin_action(id, *pid, action);
+            }
+        }
+        if matches!(kind, WinKind::Ruler(_)) {
+            let (actions, changed) = ruler_out;
+            if changed {
+                for w in self.wins.values().filter(|w| matches!(w.kind, WinKind::Ruler(_))) {
+                    w.window.request_redraw();
+                }
+            }
+            for a in actions {
+                match a {
+                    crate::ruler::RulerAction::CopyText(t) => {
+                        os::clipboard::set_text(&t);
+                    }
+                    crate::ruler::RulerAction::Close => self.close_ruler(),
+                }
+            }
+        }
+        if let WinKind::Box(bid) = kind {
+            self.box_after_frame(id, bid);
+            return;
         }
         if kind == WinKind::Main {
             let requests = self.main.as_mut().map(|m| std::mem::take(&mut m.requests)).unwrap_or_default();
@@ -2577,26 +3241,112 @@ impl App {
         }
     }
 
-    // ---- post-capture card ----
+    // ---- toast notification (ShareX's NotificationWindow) ----
 
     fn toast_window(&self) -> Option<WindowId> {
         self.wins.iter().find(|(_, w)| w.kind == WinKind::Toast).map(|(id, _)| *id)
     }
 
-    /// Shows the card for a capture in the corner of the monitor it came from.
-    fn show_toast(&mut self, el: &ActiveEventLoop, capture: Capture, copied: bool) {
+    /// The default task's toast settings (for messages, as ShareX's ShowNotificationTip).
+    fn default_toast_config(&self) -> toast::ToastConfig {
+        self.settings.task().toast.clone()
+    }
+
+    /// The toast for a finished capture, with that task's settings.
+    fn show_toast(&mut self, el: &ActiveEventLoop, capture: Capture, copied: bool) -> bool {
+        self.show_toast_with(el, capture, copied, |_| {})
+    }
+
+    /// Shows a capture's toast after `fill` sets its details; false when it did not show.
+    fn show_toast_with(&mut self, el: &ActiveEventLoop, capture: Capture, copied: bool, fill: impl FnOnce(&mut Toast)) -> bool {
+        let config = self.toast_config.take().unwrap_or_else(|| self.default_toast_config());
+        if config.off_on_fullscreen && wins::foreground_is_fullscreen() {
+            self.pending_upload = false;
+            return false;
+        }
+        let mut t = Toast::new(Some(capture), config, self.capture_seq);
+        t.copied = copied;
+        t.uploading = std::mem::take(&mut self.pending_upload);
+        fill(&mut t);
+        let seq = t.seq;
+        self.present_toast(el, t);
+        self.toast.as_ref().is_some_and(|t| t.seq == seq)
+    }
+
+    /// A message card (no image).
+    fn show_message_toast(&mut self, el: &ActiveEventLoop, title: &str, message: String, duration: Option<f32>) {
+        let mut config = self.default_toast_config();
+        if let Some(d) = duration {
+            config.duration = d;
+        }
+        // ShowNotificationTip sets no click actions; no capture reply may match it.
+        config.left = toast::ClickAction::CloseNotification;
+        config.right = toast::ClickAction::CloseNotification;
+        config.middle = toast::ClickAction::CloseNotification;
+        let mut t = Toast::new(None, config, u64::MAX);
+        t.title = title.into();
+        t.message = Some(message);
+        self.present_toast(el, t);
+    }
+
+    /// A message in the toast.
+    fn show_notice(&mut self, el: &ActiveEventLoop, msg: String) {
+        self.show_message_toast(el, "LawyerX", msg, None);
+    }
+
+    /// A failed task (TaskManager.cs:239-243): its error for 5 seconds, unless full screen.
+    fn show_error_toast(&mut self, el: &ActiveEventLoop, msg: String) {
+        // A toast still waiting on this upload or save must not stay held open.
+        if let Some(t) = self.toast.as_mut() {
+            t.uploading = false;
+        }
+        let config = self.default_toast_config();
+        if !self.settings.task().show_card || (config.off_on_fullscreen && wins::foreground_is_fullscreen()) {
+            return;
+        }
+        self.show_message_toast(el, "LawyerX - Error", msg, Some(5.0));
+    }
+
+    /// Copies text read from an area and shows the area with that text (or why there was none).
+    fn show_text_toast(&mut self, el: &ActiveEventLoop, capture: Capture, result: Result<String, String>) {
+        match result {
+            Ok(text) => {
+                let copied = os::clipboard::set_text(&text);
+                self.capture_seq += 1;
+                let shown = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("  ·  ");
+                self.show_toast_with(el, capture, false, |t| {
+                    t.link = Some(shown);
+                    t.link_copied = copied;
+                });
+            }
+            Err(e) => self.show_error_toast(el, e),
+        }
+    }
+
+    /// Shows a toast, reusing the one window (NW.cs:132-149: no queue, no stacking).
+    fn present_toast(&mut self, el: &ActiveEventLoop, mut t: Toast) {
+        if !t.config.shows() || (t.capture.is_none() && t.text().trim().is_empty() && t.title.trim().is_empty()) {
+            return;
+        }
         let Some(gfx) = self.gfx.as_ref() else { return };
         let monitors = gfx.monitors();
-        let centre = capture.rect.center();
-        let Some(m) = monitors.iter().find(|m| m.rect.contains(centre)).or(monitors.first()).cloned() else { return };
+        let primary = monitors.iter().find(|m| m.primary).or(monitors.first()).cloned();
+        let m = match &t.config.monitor {
+            toast::MonitorChoice::Active => {
+                let c = wins::cursor_pos();
+                monitors.iter().find(|m| m.rect.contains(c)).cloned().or(primary)
+            }
+            toast::MonitorChoice::Primary => primary,
+            toast::MonitorChoice::Specific(name) => monitors.iter().find(|m| m.id.eq_ignore_ascii_case(name)).cloned().or(primary),
+        };
+        let Some(m) = m else { return };
         let device = gfx.device_index_for_monitor(&m.id);
+        let image = t.capture.as_ref().map(|c| (c.bitmap.width(), c.bitmap.height()));
+        let (tw, th) = toast::card_size(image, &t.config, None);
+        let size = PhysicalSize::new((tw * m.scale).round().max(1.0) as u32, (th * m.scale).round().max(1.0) as u32);
         let work = wins::work_area_at(m.rect.center()).and_then(|w| w.intersect(&m.rect)).unwrap_or(m.rect);
-        let margin = (16.0 * m.scale) as i32;
-        let (tw, th) = toast::size(&capture);
-        let w = (tw * m.scale).round() as u32;
-        let h = (th * m.scale).round() as u32;
-        let pos = PhysicalPosition::new(work.right() - w as i32 - margin, work.bottom() - h as i32 - margin);
-        let size = PhysicalSize::new(w, h);
+        let (x, y) = toast::place(work, (size.width as i32, size.height as i32), t.config.placement);
+        let pos = PhysicalPosition::new(x, y);
 
         // Reuse the window when it is on the right GPU; otherwise rebuild it there.
         let mut id = self.toast_window();
@@ -2610,7 +3360,7 @@ impl App {
             Some(id) => id,
             None => {
                 let attrs = Window::default_attributes()
-                    .with_title("LawyerX capture")
+                    .with_title("LawyerX notification")
                     .with_decorations(false)
                     .with_resizable(false)
                     .with_visible(false)
@@ -2620,11 +3370,11 @@ impl App {
                     .with_window_level(WindowLevel::AlwaysOnTop)
                     .with_skip_taskbar(true)
                     .with_undecorated_shadow(true)
-                    .with_corner_preference(CornerPreference::DoNotRound);
+                    .with_corner_preference(CornerPreference::RoundSmall);
                 let window = match el.create_window(attrs) {
                     Ok(w) => Arc::new(w),
                     Err(e) => {
-                        log::error!("could not create the capture card: {e}");
+                        log::error!("could not create the toast: {e}");
                         return;
                     }
                 };
@@ -2633,7 +3383,7 @@ impl App {
                 let surface = match self.painters[device].create_surface(hwnd, size.width, size.height) {
                     Ok(s) => s,
                     Err(e) => {
-                        log::error!("could not create the capture card surface: {e}");
+                        log::error!("could not create the toast surface: {e}");
                         return;
                     }
                 };
@@ -2643,60 +3393,52 @@ impl App {
                 id
             }
         };
-        // Free the previous thumbnail before replacing the state.
+        // The old content and image go; timers and opacity start over.
         if let (Some(old), Some(win)) = (self.toast.take(), self.wins.get_mut(&id)) {
             if let Some(tex) = old.tex {
                 win.surface.free_texture(tex);
             }
         }
-        let seconds = self.card_seconds.take().unwrap_or(self.settings.task().card_seconds).clamp(1.0, 60.0);
-        self.toast = Some(Toast { capture, tex: None, copied, saved: None, error: None, deadline: Instant::now() + Duration::from_secs_f32(seconds), hovered: false, uploading: std::mem::take(&mut self.pending_upload), link: None, link_copied: false, seq: self.capture_seq, video: None });
+        t.shown_at = Instant::now();
+        t.hovered = false;
+        self.toast = Some(t);
         if let Some(win) = self.wins.get_mut(&id) {
+            wins::set_window_alpha(hwnd_of(&win.window).0 as isize, 1.0);
             win.window.set_outer_position(pos);
             let _ = win.window.request_inner_size(size);
         }
         self.render(id);
+        // A text card knows its height once its text is laid out.
+        if let Some((ww, wh)) = self.toast.as_ref().and_then(|t| t.want) {
+            if (ww - tw).abs() > 0.5 || (wh - th).abs() > 0.5 {
+                let size = PhysicalSize::new((ww * m.scale).round().max(1.0) as u32, (wh * m.scale).round().max(1.0) as u32);
+                let (x, y) = toast::place(work, (size.width as i32, size.height as i32), self.toast.as_ref().map(|t| t.config.placement).unwrap_or(toast::Placement::BottomRight));
+                if let Some(win) = self.wins.get_mut(&id) {
+                    win.window.set_outer_position(PhysicalPosition::new(x, y));
+                    let _ = win.window.request_inner_size(size);
+                }
+                self.render(id);
+            }
+        }
         if let Some(win) = self.wins.get_mut(&id) {
             wins::show_no_activate(hwnd_of(&win.window).0 as isize);
-            win.repaint_at = Some(Instant::now() + Duration::from_secs_f32(seconds));
             win.window.request_redraw();
         }
+        self.toast_next = Some(Instant::now());
     }
 
-    /// A message in the toast, with no image of its own.
-    fn show_notice(&mut self, el: &ActiveEventLoop, msg: String) {
-        let blank = Capture { bitmap: Arc::new(lx_core::Bitmap::filled(180, 100, [32, 32, 32, 255])), rect: Rect::new(0, 0, 180, 100), app: String::new(), title: String::new() };
-        self.show_text_toast(el, blank, Err(msg));
-    }
-
-    /// Copies text read from an area and shows the area in the toast, with the text (or
-    /// why there was none) along its top.
-    fn show_text_toast(&mut self, el: &ActiveEventLoop, capture: Capture, result: Result<String, String>) {
-        let copied = result.as_ref().map(|t| os::clipboard::set_text(t)).unwrap_or(false);
-        self.capture_seq += 1;
-        self.show_toast(el, capture, false);
-        if let Some(t) = self.toast.as_mut() {
-            match result {
-                Ok(text) => {
-                    t.link = Some(text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("  ·  "));
-                    t.link_copied = copied;
-                }
-                Err(e) => t.error = Some(e),
-            }
-            // Long enough to read.
-            t.deadline = Instant::now() + Duration::from_secs(6);
-            let at = t.deadline;
-            if let Some(w) = self.toast_window().and_then(|id| self.wins.get_mut(&id)) {
-                w.repaint_at = Some(at);
-                w.window.request_redraw();
-            }
+    fn redraw_toast(&self) {
+        if let Some(w) = self.toast_window().and_then(|id| self.wins.get(&id)) {
+            w.window.request_redraw();
         }
     }
 
     fn hide_toast(&mut self) {
+        self.toast_next = None;
         let Some(id) = self.toast_window() else { return };
         if let Some(win) = self.wins.get_mut(&id) {
             wins::hide_window(hwnd_of(&win.window).0 as isize);
+            wins::set_window_alpha(hwnd_of(&win.window).0 as isize, 1.0);
             win.repaint_at = None;
             if let Some(tex) = self.toast.take().and_then(|t| t.tex) {
                 win.surface.free_texture(tex);
@@ -2708,97 +3450,352 @@ impl App {
         }
     }
 
+    /// ToastWindowAutoHide: the toast goes when a screen capture or recording starts.
+    fn auto_hide_toast(&mut self) {
+        if self.toast.as_ref().is_some_and(|t| t.config.auto_hide) {
+            self.hide_toast();
+        }
+    }
+
     fn toast_action(&mut self, action: toast::Action) {
         match action {
-            toast::Action::Close => self.hide_toast(),
             toast::Action::DragOut => {
                 let Some(t) = self.toast.as_ref() else { return };
                 // Drop targets want a file. Use the saved one, or write a temporary copy.
-                let path = t.video.as_ref().map(|v| v.0.clone()).or_else(|| t.saved.clone()).or_else(|| {
+                let path = t.file().cloned().filter(|p| p.is_file()).or_else(|| {
+                    let c = t.capture.as_ref()?;
                     let dir = std::env::temp_dir().join("LawyerX");
                     let _ = std::fs::create_dir_all(&dir);
                     let path = dir.join(pipeline::file_name(chrono::Local::now()));
-                    let png = lx_core::encode::png_bytes(&t.capture.bitmap, lx_core::encode::PngEffort::Fast).ok()?;
+                    let png = lx_core::encode::png_bytes(&c.bitmap, lx_core::encode::PngEffort::Fast).ok()?;
                     std::fs::write(&path, png).ok().map(|_| path)
                 });
                 if let Some(path) = path {
                     if os::dragdrop::drag_file(&path) {
-                        log::info!("capture dropped into another application");
-                        self.hide_toast();
+                        log::info!("file dropped into another application");
                     }
                 }
-            }
-            toast::Action::Reveal => {
-                if let Some(path) = self.toast.as_ref().and_then(|t| t.saved.clone()) {
-                    wins::reveal_in_folder(&path);
+                // The fade starts over once the pointer is away (toast_tick).
+                if let Some(t) = self.toast.as_mut() {
+                    t.fade_from = None;
                 }
             }
-            toast::Action::Edit if self.toast.as_ref().map(|t| t.video.is_some()).unwrap_or(false) => {
-                // A recording opens in the system's player.
-                if let Some((path, _, _)) = self.toast.as_ref().and_then(|t| t.video.clone()) {
-                    wins::shell_open(&path);
-                }
+            toast::Action::Run(a) => {
+                // The window always closes first, then the action runs if it can.
+                let Some(t) = self.toast.as_ref() else { return };
+                let job = ToastJob::of(t, a);
                 self.hide_toast();
-            }
-            toast::Action::Edit => {
-                if let Some(t) = self.toast.as_ref() {
-                    self.pending_edit = Some(t.capture.clone());
-                    let _ = self.proxy.send_event(UserEvent::Wake);
+                if let Some(job) = job {
+                    self.run_toast_job(job);
                 }
-                self.hide_toast();
+            }
+            toast::Action::Button(a, dismiss) => {
+                let Some(t) = self.toast.as_ref() else { return };
+                let job = ToastJob::of(t, a);
+                if dismiss {
+                    self.hide_toast();
+                }
+                if let Some(job) = job {
+                    self.run_toast_job(job);
+                }
             }
         }
     }
 
-    /// Called when the card's timer fires: hide it unless the pointer is resting on it.
-    fn toast_tick(&mut self) {
-        let Some(t) = self.toast.as_mut() else { return };
-        if Instant::now() < t.deadline {
-            return;
-        }
-        if t.hovered || t.uploading {
-            // Being read, about to be clicked, or still uploading: give it another moment.
-            t.deadline = Instant::now() + Duration::from_millis(1500);
-            let at = t.deadline;
-            if let Some(id) = self.toast_window() {
-                if let Some(win) = self.wins.get_mut(&id) {
-                    win.repaint_at = Some(at);
+    /// NW.cs:725-743: what each toast action does.
+    fn run_toast_job(&mut self, job: ToastJob) {
+        use toast::ClickAction as C;
+        // The file when there is one (it may have changed since), else the image in memory.
+        let image = || -> Option<Capture> {
+            match job.file.as_ref() {
+                Some(p) => {
+                    let b = os::image::load(p).ok()?;
+                    let rect = Rect::new(0, 0, b.width() as i32, b.height() as i32);
+                    Some(Capture { bitmap: Arc::new(b), rect, app: String::new(), title: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() })
+                }
+                None => job.capture.clone(),
+            }
+        };
+        match job.action {
+            C::CloseNotification => {}
+            C::AnnotateImage => {
+                if let Some(c) = image() {
+                    self.pending_edit = Some(c);
+                    let _ = self.proxy.send_event(UserEvent::Wake);
                 }
             }
-        } else {
-            self.hide_toast();
+            C::CopyImageToClipboard => {
+                if let Some(c) = image() {
+                    os::clipboard::set_image(c.bitmap);
+                }
+            }
+            C::PinToScreen => {
+                if let Some(c) = image() {
+                    self.pending_pin = Some(c);
+                    let _ = self.proxy.send_event(UserEvent::Wake);
+                }
+            }
+            C::Upload => match self.settings.upload_destination().cloned() {
+                Some(dest) => match (&job.file, &job.capture) {
+                    (Some(f), _) => self.upload_path(dest, f.clone()),
+                    (None, Some(c)) => {
+                        self.capture_seq += 1;
+                        self.service(Job::Add { seq: self.capture_seq, capture: c.clone(), save_dir: None, clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: Some(dest), format: self.settings.save_format(), actions: Vec::new(), save_as: None });
+                        self.pending_upload = true;
+                        self.pending_toast = Some((c.clone(), false));
+                        let _ = self.proxy.send_event(UserEvent::Wake);
+                    }
+                    _ => {}
+                },
+                None => log::warn!("no upload destination is set"),
+            },
+            C::CopyFile => {
+                if let Some(f) = &job.file {
+                    os::clipboard::set_files(std::slice::from_ref(f));
+                }
+            }
+            C::CopyFilePath => {
+                if let Some(f) = &job.file {
+                    os::clipboard::set_text(&f.to_string_lossy());
+                }
+            }
+            C::OpenFile => {
+                if let Some(f) = &job.file {
+                    wins::shell_open(f);
+                }
+            }
+            C::OpenFolder => {
+                if let Some(f) = &job.file {
+                    wins::reveal_in_folder(f);
+                }
+            }
+            C::CopyUrl => match (&job.url, &job.file) {
+                (Some(u), _) => {
+                    os::clipboard::set_text(u);
+                }
+                (None, Some(f)) => {
+                    os::clipboard::set_text(&f.to_string_lossy());
+                }
+                _ => {}
+            },
+            C::OpenUrl => match (&job.url, &job.file) {
+                (Some(u), _) => wins::shell_open(std::path::Path::new(u)),
+                (None, Some(f)) => wins::shell_open(f),
+                _ => {}
+            },
+            C::DeleteFile => {
+                // TaskHelpers.ConfirmFileDelete (a message box), then the Recycle Bin.
+                if let Some(f) = job.file.clone() {
+                    self.delete_file_asking(f);
+                }
+            }
+        }
+    }
+
+    /// The toast's timers (NW.cs:162-196, 325-487), polled every 40 ms while it shows.
+    fn toast_tick(&mut self) {
+        let Some(id) = self.toast_window() else {
+            self.toast_next = None;
+            return;
+        };
+        let Some(win) = self.wins.get(&id) else { return };
+        let hwnd = hwnd_of(&win.window).0 as isize;
+        // Hover is the global cursor over the card, so it works without the window active.
+        let over = match (win.window.outer_position(), win.window.outer_size()) {
+            (Ok(p), s) => Rect::new(p.x, p.y, s.width as i32, s.height as i32).contains(wins::cursor_pos()),
+            _ => false,
+        };
+        let now = Instant::now();
+        let Some(t) = self.toast.as_mut() else {
+            self.toast_next = None;
+            return;
+        };
+        let changed = t.hovered != over;
+        t.hovered = over;
+        let was_fading = t.fade_from.is_some();
+        match toast::step(t, now, over) {
+            toast::Phase::Shown(at) => {
+                if was_fading {
+                    wins::set_window_alpha(hwnd, 1.0);
+                }
+                self.toast_next = Some(at.min(now + Duration::from_millis(40)));
+            }
+            toast::Phase::Fading(a) => {
+                wins::set_window_alpha(hwnd, a);
+                self.toast_next = Some(now + Duration::from_millis(16));
+                if !was_fading {
+                    // Present once more with the layered style on.
+                    win.window.request_redraw();
+                }
+            }
+            toast::Phase::Close => {
+                self.hide_toast();
+                return;
+            }
+        }
+        if changed {
+            win.window.request_redraw();
         }
     }
 
     // ---- pins ----
 
-    /// Pins a capture to the screen. A capture from the screen is pinned exactly where
-    /// it was taken, so it appears to stay in place; others open under the pointer.
-    fn open_pin(&mut self, el: &ActiveEventLoop, capture: Capture) {
+    /// ShareX's Measure window (RulerWindow): one screenshot of every monitor, measured in
+    /// windows that show it (RW.cs:52-82).
+    fn open_ruler(&mut self, el: &ActiveEventLoop) {
+        if self.ruler.is_some() {
+            if let Some(w) = self.wins.values().find(|w| matches!(w.kind, WinKind::Ruler(_))) {
+                focus(&w.window);
+                return;
+            }
+            self.ruler = None;
+        }
+        self.sync_painters();
+        let Some(monitors) = self.gfx.as_ref().map(|g| g.monitors().to_vec()) else { return };
+        if monitors.is_empty() {
+            return;
+        }
+        let desktop = monitors.iter().skip(1).fold(monitors[0].rect, |a, m| {
+            let (l, t) = (a.x.min(m.rect.x), a.y.min(m.rect.y));
+            let (r, b) = ((a.x + a.w).max(m.rect.x + m.rect.w), (a.y + a.h).max(m.rect.y + m.rect.h));
+            Rect::new(l, t, r - l, b - t)
+        });
+        let bitmap = match self.grab(desktop) {
+            Some(Ok(b)) => b,
+            Some(Err(e)) => {
+                log::error!("Measure: the screen could not be read: {e}");
+                return;
+            }
+            None => return,
+        };
+        self.ruler = Some(crate::ruler::Session::new(desktop, &bitmap, monitors.iter().map(|m| m.rect).collect()));
+        let cursor = wins::cursor_pos();
+        let mut first = None;
+        for (i, m) in monitors.iter().enumerate() {
+            let Some(device) = self.gfx.as_ref().map(|g| g.device_index_for_monitor(&m.id)) else { return };
+            if device >= self.painters.len() {
+                continue;
+            }
+            let attrs = Window::default_attributes()
+                .with_title("LawyerX - Measure")
+                .with_decorations(false)
+                .with_resizable(false)
+                .with_visible(false)
+                .with_position(PhysicalPosition::new(m.rect.x, m.rect.y))
+                .with_inner_size(PhysicalSize::new(m.rect.w as u32, m.rect.h as u32))
+                .with_window_level(WindowLevel::AlwaysOnTop)
+                .with_skip_taskbar(true)
+                .with_undecorated_shadow(false)
+                .with_corner_preference(CornerPreference::DoNotRound);
+            let window = match el.create_window(attrs) {
+                Ok(w) => Arc::new(w),
+                Err(e) => {
+                    log::error!("could not create a Measure window: {e}");
+                    continue;
+                }
+            };
+            os::wins::prepare_overlay_window(hwnd_of(&window).0 as isize);
+            let surface = match self.painters[device].create_surface(hwnd_of(&window), m.rect.w as u32, m.rect.h as u32) {
+                Ok(s) => s,
+                Err(e) => {
+                    log::error!("could not create a Measure surface: {e}");
+                    continue;
+                }
+            };
+            let id = window.id();
+            let (egui, input) = self.new_egui(&window, id);
+            self.wins.insert(id, Win { window, kind: WinKind::Ruler(i), egui, input, surface, device, repaint_at: None, last_present: Instant::now(), frame_tex: None, monitor: Some(m.clone()) });
+            self.render(id);
+            if let Some(w) = self.wins.get(&id) {
+                w.window.set_visible(true);
+            }
+            if m.rect.contains(cursor) || first.is_none() {
+                first = Some(id);
+            }
+        }
+        if first.is_none() {
+            self.ruler = None;
+            return;
+        }
+        if let Some(w) = first.and_then(|id| self.wins.get(&id)) {
+            if std::env::var_os("LAWYERX_TEST_NOFOCUS").is_none() {
+                focus(&w.window);
+            }
+        }
+        log::info!("Measure opened over {}x{}", desktop.w, desktop.h);
+    }
+
+    fn close_ruler(&mut self) {
+        let ids: Vec<WindowId> = self.wins.iter().filter(|(_, w)| matches!(w.kind, WinKind::Ruler(_))).map(|(id, _)| *id).collect();
+        for id in ids {
+            self.close_window(id);
+        }
+        self.ruler = None;
+    }
+
+    /// The hotkey row whose own Tools settings hold the pin options, else the defaults
+    /// (ShareX's ToolsSettingsReference.PinToScreenOptions).
+    /// A hotkey row by name.
+    fn row_named(&self, name: Option<&str>) -> Option<usize> {
+        let name = name?;
+        self.settings.workflows.iter().position(|w| w.name == name)
+    }
+
+    /// The row's name, for keeping it across reorders.
+    fn row_name(&self, i: Option<usize>) -> Option<String> {
+        i.and_then(|i| self.settings.workflows.get(i)).map(|w| w.name.clone())
+    }
+
+    /// The row keeps this section of its own (TaskSettings.UseDefault... off; a missing flag
+    /// means the defaults, as the task settings read it).
+    fn own_section(&self, i: usize, flag: &str) -> bool {
+        self.settings.workflows.get(i).is_some_and(|w| w.custom() && w.task.get(flag).and_then(serde_json::Value::as_bool) == Some(false))
+    }
+
+    fn pin_options(&mut self) -> (pin::PinOptions, Option<String>) {
+        let name = self.pin_row.take();
+        let row = self.row_named(name.as_deref()).filter(|i| self.own_section(*i, "UseDefaultToolsSettings"));
+        let v = match row {
+            Some(i) => self.settings.workflows[i].task.get(pin::PATH).cloned(),
+            None => self.settings.task_doc().get(pin::PATH).cloned(),
+        };
+        (pin::PinOptions::from_value(v.as_ref()), row.map(|i| self.settings.workflows[i].name.clone()))
+    }
+
+    /// Pins an image (ShareX's PinToScreenManager.Pin). `at` is where the image was on screen
+    /// (a region pinned from the screen); without it the options' placement decides, in the
+    /// working area of the screen under the pointer (PTW.cs:91-120).
+    fn open_pin(&mut self, el: &ActiveEventLoop, capture: Capture, at: Option<lx_core::Point>) {
+        let (options, owner) = self.pin_options();
         let Some(gfx) = self.gfx.as_ref() else { return };
         let monitors = gfx.monitors();
-        let pin = Pin::new(capture);
-        let (w, h) = pin.physical_size();
-        let on_screen = monitors.iter().any(|m| m.rect.contains(lx_core::Point::new(pin.capture.rect.x, pin.capture.rect.y)));
-        let anchor = if on_screen { lx_core::Point::new(pin.capture.rect.x, pin.capture.rect.y) } else { wins::cursor_pos() };
-        let Some(m) = monitors.iter().find(|m| m.rect.contains(anchor)).or(monitors.first()).cloned() else { return };
+        let pin = Pin::new(capture, options, owner);
+        let anchor = at.unwrap_or_else(wins::cursor_pos);
+        let Some(m) = monitors.iter().find(|m| m.rect.contains(anchor)).or_else(|| monitors.iter().find(|m| m.primary)).or(monitors.first()).cloned() else { return };
         let device = gfx.device_index_for_monitor(&m.id);
-        let pos = if on_screen {
-            PhysicalPosition::new(anchor.x, anchor.y)
-        } else {
-            let r = Rect::new(anchor.x - w as i32 / 2, anchor.y - h as i32 / 2, w as i32, h as i32).clamp_inside(&m.rect);
-            PhysicalPosition::new(r.x, r.y)
+        let (w, h) = pin.window_px(m.scale);
+        let pos = match at {
+            Some(p) => {
+                let inset = pin.border_px(m.scale) as i32;
+                PhysicalPosition::new(p.x - inset, p.y - inset)
+            }
+            None => {
+                let area = wins::work_area_at(anchor).unwrap_or(m.rect);
+                let p = pin::position(pin.options.placement, pin.options.placement_offset, area, (w as i32, h as i32));
+                PhysicalPosition::new(p.x, p.y)
+            }
         };
         let attrs = Window::default_attributes()
-            .with_title("LawyerX pin")
+            .with_title("Pinned image")
             .with_decorations(false)
             .with_resizable(false)
             .with_visible(false)
             .with_position(pos)
             .with_inner_size(PhysicalSize::new(w, h))
-            .with_window_level(WindowLevel::AlwaysOnTop)
+            .with_window_level(if pin.options.top_most { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal })
             .with_skip_taskbar(true)
-            .with_undecorated_shadow(true)
+            // ShareX's 10 px drop shadow; here the system's (no per-pixel transparency).
+            .with_undecorated_shadow(pin.options.shadow)
             .with_corner_preference(CornerPreference::DoNotRound);
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
@@ -2816,20 +3813,44 @@ impl App {
                 return;
             }
         };
+        let alpha = pin.alpha();
         let id = window.id();
         let (egui, input) = self.new_egui(&window, id);
+        // Ctrl + / Ctrl - change the pin's opacity, not egui's zoom.
+        egui.options_mut(|o| o.zoom_with_keyboard = false);
         let pid = self.next_pin;
         self.next_pin += 1;
         self.pins.insert(pid, pin);
         self.wins.insert(id, Win { window, kind: WinKind::Pin(pid), egui, input, surface, device, repaint_at: None, last_present: Instant::now(), frame_tex: None, monitor: Some(m) });
         self.render(id);
         if let Some(w) = self.wins.get(&id) {
+            if alpha < 1.0 {
+                wins::set_window_alpha(hwnd_of(&w.window).0 as isize, alpha);
+            }
             w.window.set_visible(true);
             if std::env::var_os("LAWYERX_TEST_NOFOCUS").is_none() {
                 focus(&w.window);
             }
         }
-        log::info!("pinned a {w}x{h} capture");
+        log::info!("pinned a {w}x{h} image");
+    }
+
+    /// Sizes a pin's window for its scale, border and minimised state, around its centre when
+    /// asked (ShareX's ResizeWindow).
+    fn pin_resize(&mut self, id: WindowId, pid: u64, keep_center: bool) {
+        let (Some(pin), Some(w)) = (self.pins.get(&pid), self.wins.get(&id)) else { return };
+        let (pw, ph) = pin.window_px(w.window.scale_factor() as f32);
+        let old = w.window.inner_size();
+        if old.width == pw && old.height == ph {
+            return;
+        }
+        if keep_center {
+            if let Ok(pos) = w.window.outer_position() {
+                w.window.set_outer_position(PhysicalPosition::new(pos.x + (old.width as i32 - pw as i32) / 2, pos.y + (old.height as i32 - ph as i32) / 2));
+            }
+        }
+        let _ = w.window.request_inner_size(PhysicalSize::new(pw, ph));
+        w.window.request_redraw();
     }
 
     fn pin_action(&mut self, id: WindowId, pid: u64, action: pin::Action) {
@@ -2839,36 +3860,14 @@ impl App {
                     let _ = w.window.drag_window();
                 }
             }
-            pin::Action::Zoom => {
-                if let (Some(pin), Some(w)) = (self.pins.get(&pid), self.wins.get(&id)) {
-                    let (pw, ph) = pin.physical_size();
-                    let _ = w.window.request_inner_size(PhysicalSize::new(pw, ph));
-                    w.window.request_redraw();
-                }
+            pin::Action::Resize => {
+                let keep = self.pins.get(&pid).is_some_and(|p| p.options.keep_center);
+                self.pin_resize(id, pid, keep);
             }
-            pin::Action::Menu => {
-                let Some(hwnd) = self.wins.get(&id).map(|w| hwnd_of(&w.window).0 as isize) else { return };
-                use tray_icon::menu::ContextMenu;
-                let menu = Menu::new();
-                let items: [(&str, &'static str, &str); 7] = [
-                    ("copy", "clipboard-copy", "Copy image"),
-                    ("save", "save", "Save image"),
-                    ("edit", "image-editor", "Edit image..."),
-                    ("upload", "upload", "Upload image"),
-                    ("ocr", "text-recognition", "OCR"),
-                    ("original", "zoom", "Original size"),
-                    ("close", "caption-close", "Close"),
-                ];
-                for (n, (what, icon, label)) in items.iter().enumerate() {
-                    if n == 5 || n == 6 {
-                        let _ = menu.append(&PredefinedMenuItem::separator());
-                    }
-                    let image = self.tray_icon_image(icon);
-                    let _ = menu.append(&IconMenuItem::with_id(format!("pin:{pid}:{what}"), *label, true, image, None));
-                }
-                // Shows at the pointer; the choice arrives as a menu event.
-                unsafe {
-                    menu.show_context_menu_for_hwnd(hwnd, None);
+            pin::Action::Opacity => {
+                if let (Some(pin), Some(w)) = (self.pins.get(&pid), self.wins.get(&id)) {
+                    wins::set_window_alpha(hwnd_of(&w.window).0 as isize, pin.alpha());
+                    w.window.request_redraw();
                 }
             }
             pin::Action::Copy => {
@@ -2876,50 +3875,47 @@ impl App {
                     os::clipboard::set_image(pin.capture.bitmap.clone());
                 }
             }
-            pin::Action::Edit => {
-                if let Some(capture) = self.pins.get(&pid).map(|p| p.capture.clone()) {
-                    self.close_window(id);
-                    self.pending_edit = Some(capture);
-                    let _ = self.proxy.send_event(UserEvent::Wake);
+            pin::Action::Options => {
+                self.pending_cmds.push(Cmd::Dialog(Dialog::PinOptions(pid)));
+                let _ = self.proxy.send_event(UserEvent::Wake);
+            }
+            pin::Action::Move(dx, dy) => {
+                if let Some(w) = self.wins.get(&id) {
+                    if let Ok(pos) = w.window.outer_position() {
+                        w.window.set_outer_position(PhysicalPosition::new(pos.x + dx, pos.y + dy));
+                    }
                 }
             }
             pin::Action::Close => self.close_window(id),
         }
     }
 
-    /// A choice from a pin's right-click menu.
-    fn pin_menu(&mut self, el: &ActiveEventLoop, pid: u64, what: &str) {
+    /// The pin options window's Save: the pin takes them at once, and they are kept where they
+    /// came from (PTOVM Save, PTW.cs:133-151).
+    fn apply_pin_options(&mut self, pid: u64, options: pin::PinOptions) {
         let Some(id) = self.wins.iter().find(|(_, w)| w.kind == WinKind::Pin(pid)).map(|(id, _)| *id) else { return };
-        let Some(capture) = self.pins.get(&pid).map(|p| p.capture.clone()) else { return };
-        match what {
-            "copy" => self.pin_action(id, pid, pin::Action::Copy),
-            "edit" => self.pin_action(id, pid, pin::Action::Edit),
-            "close" => self.pin_action(id, pid, pin::Action::Close),
-            "original" => {
-                if let Some(p) = self.pins.get_mut(&pid) {
-                    p.zoom = 1.0;
-                }
-                self.pin_action(id, pid, pin::Action::Zoom);
-            }
-            "save" => {
-                self.capture_seq += 1;
-                self.service(Job::Add { seq: self.capture_seq, capture, save_dir: Some(self.settings.save_dir()), clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: None, format: self.settings.save_format(), actions: Vec::new(), save_as: None });
-            }
-            "upload" => match self.settings.upload_destination().cloned() {
-                Some(dest) => {
-                    self.capture_seq += 1;
-                    self.service(Job::Add { seq: self.capture_seq, capture: capture.clone(), save_dir: self.settings.task().save.then(|| self.settings.save_dir()), clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: Some(dest), format: self.settings.save_format(), actions: Vec::new(), save_as: None });
-                    self.pending_upload = true;
-                    self.pending_toast = Some((capture, false));
-                    let _ = self.proxy.send_event(UserEvent::Wake);
-                }
-                None => self.open_dialog(el, Dialog::CustomUploaders),
-            },
-            "ocr" => {
-                self.pending_ocr = Some(capture.clone());
-                self.service(Job::Recognize { tag: COPY_TEXT_TAG, bitmap: capture.bitmap.clone() });
-            }
-            _ => {}
+        let owner = self.pins.get(&pid).and_then(|p| p.owner.clone());
+        let row = self.row_by_name(owner.as_deref());
+        match row {
+            Some(i) => self.settings.workflows[i].task.set(pin::PATH, options.to_value()),
+            None => self.settings.task_mut().set(pin::PATH, options.to_value()),
+        }
+        if let Err(e) = self.settings.save() {
+            log::error!("could not save the pin options: {e}");
+        }
+        let Some(pin) = self.pins.get_mut(&pid) else { return };
+        pin.options = options;
+        let (top, shadow, alpha) = (pin.options.top_most, pin.options.shadow, pin.alpha());
+        if let Some(w) = self.wins.get(&id) {
+            use winit::platform::windows::WindowExtWindows;
+            w.window.set_window_level(if top { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal });
+            w.window.set_undecorated_shadow(shadow);
+            wins::set_window_alpha(hwnd_of(&w.window).0 as isize, alpha);
+        }
+        let keep = self.pins.get(&pid).is_some_and(|p| p.options.keep_center);
+        self.pin_resize(id, pid, keep);
+        if let Some(w) = self.wins.get(&id) {
+            w.window.request_redraw();
         }
     }
 
@@ -3122,6 +4118,8 @@ impl App {
     fn raise(&self, id: Option<WindowId>) -> bool {
         let Some(w) = id.and_then(|id| self.wins.get(&id)) else { return false };
         w.window.set_minimized(false);
+        // A window hidden while it waits on a capture (Pin to screen) comes back too.
+        w.window.set_visible(true);
         if std::env::var_os("LAWYERX_TEST_NOFOCUS").is_none() {
             focus(&w.window);
         }
@@ -3131,7 +4129,12 @@ impl App {
 
     /// Creates a normal, decorated app window (main window or a dialog), drawn before it shows.
     fn open_app_window(&mut self, el: &ActiveEventLoop, kind: WinKind, title: &str, size_pt: (f32, f32), min_pt: (f32, f32)) -> Option<WindowId> {
-        let no_focus = std::env::var_os("LAWYERX_TEST_NOFOCUS").is_some();
+        self.open_app_window_with(el, kind, title, size_pt, min_pt, true)
+    }
+
+    /// `active`: take the focus when shown (ShareX's ShowActivated).
+    fn open_app_window_with(&mut self, el: &ActiveEventLoop, kind: WinKind, title: &str, size_pt: (f32, f32), min_pt: (f32, f32), active: bool) -> Option<WindowId> {
+        let no_focus = !active || std::env::var_os("LAWYERX_TEST_NOFOCUS").is_some();
         let gfx = self.gfx.as_ref()?;
         let monitors = gfx.monitors();
         // Open where the pointer is: that is the screen the user is looking at.
@@ -3199,7 +4202,12 @@ impl App {
                     w.window.set_decorations(false);
                     w.window.set_undecorated_shadow(true);
                 }
-                self.show_new(id)
+                self.show_new(id);
+                // IconPackPromptWindow.ShowOnceWithMainWindow.
+                if self.settings.app_doc().bool("ShowIconPackPrompt") {
+                    self.pending_cmds.push(Cmd::Dialog(Dialog::IconPackPrompt));
+                    let _ = self.proxy.send_event(UserEvent::Wake);
+                }
             }
             None => self.main = None,
         }
@@ -3226,8 +4234,11 @@ impl App {
             return self.open_task_settings(el, None);
         }
         // A tool window hidden while it works (the Inspect window's pick) shows again.
-        if let Some(w) = self.dialog_window(d).and_then(|id| self.wins.get(&id)).filter(|w| w.window.is_visible() == Some(false) && matches!(d, Dialog::Tool(_))) {
+        if let Some(w) = self.dialog_window(d).and_then(|id| self.wins.get(&id)).filter(|w| w.window.is_visible() == Some(false) && matches!(d, Dialog::Utility(_))) {
             w.window.set_visible(true);
+        }
+        if let Dialog::Upload(w) = d {
+            return self.open_upload_window(el, w);
         }
         if self.raise(self.dialog_window(d)) {
             return;
@@ -3241,23 +4252,50 @@ impl App {
         if matches!(d, Dialog::History | Dialog::ImageHistory) {
             self.dialogs.refresh();
         }
-        self.dialogs.hotkey_errors = self.hotkey_errors.clone();
-        if let Dialog::Tool(_) = d {
-            self.dialogs.tools.set_waker(self.tool_waker());
+        if d == Dialog::PinToScreen {
+            self.pin_start_row = self.pin_row.take();
+            self.pin_start_region = false;
         }
-        if let (Dialog::Tool(t), Some(gfx)) = (d, self.gfx.as_ref()) {
-            self.dialogs.tools.opening(t, &gfx.monitors(), &self.settings);
+        if let Dialog::PinOptions(pid) = d {
+            // A modal of its pin (PTW.cs:360-368): a copy of the pin's options. One at a time.
+            let others: Vec<WindowId> = self.wins.iter().filter(|(_, w)| matches!(w.kind, WinKind::Dialog(Dialog::PinOptions(p)) if p != pid)).map(|(id, _)| *id).collect();
+            for id in others {
+                self.close_window(id);
+            }
+            let Some(options) = self.pins.get(&pid).map(|p| p.options.clone()) else { return };
+            self.dialogs.pinopts = Some((pid, crate::pinopts::PinOptsWin::new(options)));
+        }
+        self.dialogs.hotkey_errors = self.hotkey_errors.clone();
+        if let Dialog::Utility(_) = d {
+            self.dialogs.utility.set_waker(self.tool_waker());
+        }
+        if let (Dialog::Utility(t), Some(gfx)) = (d, self.gfx.as_ref()) {
+            self.dialogs.utility.opening(t, &gfx.monitors(), &self.settings);
         }
         let (w, h) = dialogs::size(d);
         if let Some(id) = self.open_app_window(el, WinKind::Dialog(d), dialogs::title(d), (w, h), dialogs::min_size(d)) {
-            if let (Dialog::Tool(t), Some(w)) = (d, self.wins.get(&id)) {
-                self.dialogs.tools.opened(t, hwnd_of(&w.window).0 as isize);
+            if let (Dialog::Utility(t), Some(w)) = (d, self.wins.get(&id)) {
+                self.dialogs.utility.opened(t, hwnd_of(&w.window).0 as isize);
             }
             if let Some(c) = match d {
-                Dialog::Tool(t) => t.cover(),
+                Dialog::Utility(t) => t.cover(),
                 _ => None,
             } {
                 self.cover(id, c == crate::tools::Cover::Desktop);
+            }
+            if d == Dialog::PinToScreen {
+                // CanResize="False", centred on the screen.
+                if let Some(win) = self.wins.get(&id) {
+                    win.window.set_resizable(false);
+                }
+            }
+            if let Dialog::PinOptions(pid) = d {
+                // WindowStartupLocation="CenterOwner": over its pin.
+                let pin_win = self.wins.values().find(|w| w.kind == WinKind::Pin(pid)).and_then(|w| Some((w.window.outer_position().ok()?, w.window.outer_size())));
+                if let (Some((pos, size)), Some(win)) = (pin_win, self.wins.get(&id)) {
+                    let own = win.window.outer_size();
+                    win.window.set_outer_position(PhysicalPosition::new(pos.x + (size.width as i32 - own.width as i32) / 2, pos.y + (size.height as i32 - own.height as i32) / 2));
+                }
             }
             self.show_new(id);
         }
@@ -3266,7 +4304,7 @@ impl App {
     /// The Inspect window's picker: the window hides and a light layer over every monitor
     /// takes one click (InspectWindowWindow.StartPicking).
     fn inspect_pick(&mut self, top_level: bool) {
-        let d = Dialog::Tool(crate::tools::Tool::InspectWindow);
+        let d = Dialog::Utility(crate::tools::Tool::InspectWindow);
         let Some(id) = self.dialog_window(d) else { return };
         let (Some(gfx), Some(fonts)) = (self.gfx.as_ref(), self.fonts.as_ref()) else { return };
         let mut layers = Vec::new();
@@ -3277,7 +4315,7 @@ impl App {
             }
         }
         if let Some(w) = self.wins.get(&id) {
-            self.dialogs.tools.inspect.set_own(hwnd_of(&w.window).0 as isize);
+            self.dialogs.utility.inspect.set_own(hwnd_of(&w.window).0 as isize);
             w.window.set_visible(false);
         }
         let proxy = self.proxy.clone();
@@ -3291,7 +4329,7 @@ impl App {
             }
             return;
         }
-        self.dialogs.tools.inspect.start_pick(overlay, top_level);
+        self.dialogs.utility.inspect.start_pick(overlay, top_level);
     }
 
     /// A tool's region capture ended without an image (cancelled, unreadable, or it never
@@ -3300,11 +4338,11 @@ impl App {
     /// open shows it empty, as ShareX's new window would be.
     fn no_tool_region(&mut self, purpose: Purpose) {
         use crate::tools::Tool;
-        let qr = self.dialogs.tools.qr.asked() || self.dialog_window(Dialog::Tool(Tool::QrCode)).is_none();
-        let ocr = self.dialogs.tools.ocr.asked();
-        let ai = self.dialog_window(Dialog::Tool(Tool::AnalyzeImage)).is_some();
+        let qr = self.dialogs.utility.qr.asked() || self.dialog_window(Dialog::Utility(Tool::QrCode)).is_none();
+        let ocr = self.dialogs.utility.ocr.asked();
+        let ai = self.dialog_window(Dialog::Utility(Tool::AnalyzeImage)).is_some();
         let waker = self.tool_waker();
-        let tools = &mut self.dialogs.tools;
+        let tools = &mut self.dialogs.utility;
         match purpose {
             Purpose::QrCode if qr => {
                 tools.set_waker(waker);
@@ -3354,6 +4392,81 @@ impl App {
         }
     }
 
+    /// The Pin to screen window's height follows its content (SizeToContent="Height").
+    fn fit_pin_start(&mut self) {
+        let Some(id) = self.dialog_window(Dialog::PinToScreen) else { return };
+        let Some(win) = self.wins.get(&id) else { return };
+        let h = self.dialogs.pinstart.height(&win.egui);
+        let scale = win.window.scale_factor() as f32;
+        let size = PhysicalSize::new((crate::pinstart::WIDTH * scale).round() as u32, (h * scale).round() as u32);
+        win.window.set_min_inner_size(Some(size));
+        let _ = win.window.request_inner_size(size);
+        win.window.request_redraw();
+    }
+
+    /// A choice in the Pin to screen window (PTSVM:54-105).
+    fn pin_start(&mut self, el: &ActiveEventLoop, r: crate::pinstart::StartRequest) {
+        use crate::pinstart::{self as ps, StartRequest as S};
+        let win = self.dialog_window(Dialog::PinToScreen);
+        let mut pinned = None;
+        match r {
+            S::Close => {
+                if let Some(id) = win {
+                    self.close_window(id);
+                }
+                return;
+            }
+            S::Region => {
+                if self.overlay.is_some() || self.scrolling.is_some() || self.pin_start_region {
+                    return;
+                }
+                // The window hides, and the region capture starts 200 ms later.
+                self.dialogs.pinstart.error.clear();
+                self.dialogs.pinstart.busy = true;
+                if let Some(w) = win.and_then(|id| self.wins.get(&id)) {
+                    w.window.set_visible(false);
+                }
+                self.pin_start_region = true;
+                // Its own timer: a capture waiting out its delay is not replaced.
+                self.pin_start_at = Some(Instant::now() + Duration::from_millis(200));
+                return;
+            }
+            S::Clipboard => {
+                let image = os::clipboard::get_image().or_else(|| os::clipboard::get_files().into_iter().filter(|p| p.is_file()).find_map(|p| crate::services::load_file(&p).ok()));
+                match image {
+                    Some(b) => pinned = Some(Capture { rect: Rect::new(0, 0, b.width() as i32, b.height() as i32), bitmap: Arc::new(b), app: String::new(), title: "Clipboard".into() }),
+                    None => self.dialogs.pinstart.error = ps::NO_CLIPBOARD_IMAGE.into(),
+                }
+            }
+            S::File => {
+                let owner = win.and_then(|id| self.wins.get(&id)).map(|w| hwnd_of(&w.window).0 as isize).unwrap_or(0);
+                match wins::pick_file(owner, "Select image", "Images", "*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp;*.tif;*.tiff;*.ico") {
+                    None => self.dialogs.pinstart.error = ps::NO_IMAGE.into(),
+                    Some(path) => match os::image::load(&path) {
+                        Ok(b) => {
+                            let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            pinned = Some(Capture { rect: Rect::new(0, 0, b.width() as i32, b.height() as i32), bitmap: Arc::new(b), app: String::new(), title });
+                        }
+                        Err(e) => {
+                            log::warn!("Pin to screen: could not load {}: {e}", path.display());
+                            self.dialogs.pinstart.error = ps::unable_to_load(&e.to_string());
+                        }
+                    },
+                }
+            }
+        }
+        match pinned {
+            Some(capture) => {
+                if let Some(id) = win {
+                    self.close_window(id);
+                }
+                self.pin_row = self.pin_start_row.clone();
+                self.open_pin(el, capture, None);
+            }
+            None => self.fit_pin_start(),
+        }
+    }
+
     fn handle_requests(&mut self, requests: Vec<mainwin::Request>, from_main: bool) {
         use mainwin::Request as R;
         // Deletes and tag changes of one frame go to the history together, so the windows
@@ -3367,7 +4480,7 @@ impl App {
                     if let Some(w) = self.main_window().and_then(|id| self.wins.get(&id)) {
                         w.window.set_minimized(true);
                     }
-                    let screenshot = !matches!(cmd, Cmd::Capture(Action::Record | Action::RecordGif));
+                    let screenshot = !matches!(cmd, Cmd::Capture(Action::Record | Action::RecordGif) | Cmd::Ruler);
                     let delay = if screenshot { Duration::from_secs_f32(self.settings.task().delay_s) } else { Duration::ZERO };
                     if let Cmd::CaptureWindow(id) = cmd {
                         wins::bring_to_front(id as isize);
@@ -3387,13 +4500,45 @@ impl App {
                     let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                     self.service(Job::SetPath { id, path: Some(std::path::PathBuf::from(path)), bytes });
                 }
-                R::UploadPath(path) => match self.settings.upload_destination().cloned() {
-                    Some(dest) => self.upload_path(dest, std::path::PathBuf::from(path)),
-                    None => log::warn!("no upload destination is set"),
+                R::UploadPath(path) => match self.settings.upload_destination() {
+                    Some(_) => self.upload_files(vec![std::path::PathBuf::from(path)]),
+                    // Nowhere to upload to yet: show where to add a destination (as Upload file...).
+                    None => {
+                        self.pending_cmds.push(Cmd::Dialog(Dialog::CustomUploaders));
+                        let _ = self.proxy.send_event(UserEvent::Wake);
+                    }
                 },
-                R::UploadText(text) => match self.settings.upload_destination().cloned() {
+                R::ActionsToolbarChanged => {
+                    if let Err(e) = self.settings.save() {
+                        log::error!("could not save settings: {e}");
+                    }
+                    if let Some(w) = self.actions_bar.and_then(|id| self.wins.get(&id)) {
+                        w.window.request_redraw();
+                    }
+                }
+                R::Auto(a) => {
+                    use crate::autocapture::AutoRequest as A;
+                    match a {
+                        A::Start => self.start_auto_capture(),
+                        A::Stop => self.stop_auto_capture(),
+                        A::SelectRegion => {
+                            self.pick_for_auto = true;
+                            self.pending_pick_region = true;
+                            let _ = self.proxy.send_event(UserEvent::Wake);
+                        }
+                        A::Save => {
+                            if let Err(e) = self.settings.save() {
+                                log::error!("could not save settings: {e}");
+                            }
+                        }
+                    }
+                }
+                R::UploadText(text) => match crate::customuploaders::destination_for(&self.settings, crate::customuploaders::Type::Text).cloned() {
                     Some(dest) => self.upload_text(dest, text, "Debug log"),
-                    None => log::warn!("no upload destination is set"),
+                    None => {
+                        self.pending_text_notice = Some("No uploader is set up. Add one in Destinations first.".into());
+                        let _ = self.proxy.send_event(UserEvent::Wake);
+                    }
                 },
                 R::UploadTextFile(text, ext) => match self.settings.upload_destination().cloned() {
                     Some(dest) => self.upload_text_as(dest, text, "Directory index", &ext),
@@ -3431,15 +4576,36 @@ impl App {
                     self.pending_cmds.push(Cmd::EditTask(i));
                     let _ = self.proxy.send_event(UserEvent::Wake);
                 }
+                R::Pick(pick) => {
+                    let paths = crate::vtkit::run_pick(self.owner_hwnd(), &pick);
+                    self.dialogs.video.picked(pick.dialog, pick.slot, paths);
+                    self.redraw_dialogs();
+                }
+                R::DeleteFiles(files) => {
+                    // TaskHelpers.ConfirmFileDelete, then FileHelpers.DeleteFile to the Recycle Bin.
+                    let ask = self.settings.app_doc().bool("ShowFileDeleteConfirmation");
+                    if !ask || wins::ask_yes_no("LawyerX - File delete confirmation", "Do you really want to delete this file?") {
+                        for (_, f) in files.iter().filter(|(_, f)| !f.is_empty() && std::path::Path::new(f).is_file()) {
+                            if !wins::recycle(std::path::Path::new(f)) {
+                                log::warn!("could not delete {f}");
+                            }
+                        }
+                        if let Some(m) = self.main.as_mut() {
+                            m.hide(files.iter().map(|(id, _)| *id));
+                        }
+                        self.redraw_main();
+                    }
+                }
+                R::Effects(r) => self.effects_request(r),
                 R::CloseDialog(d) => {
                     if let Some(id) = self.dialog_window(d) {
                         self.close_window(id);
                     }
                 }
-                R::Pick(pick) => {
-                    let owner = self.dialog_window(Dialog::Tool(pick.tool)).and_then(|id| self.wins.get(&id)).map(|w| hwnd_of(&w.window).0 as isize).unwrap_or(0);
+                R::UtilityPick(pick) => {
+                    let owner = self.dialog_window(Dialog::Utility(pick.tool)).and_then(|id| self.wins.get(&id)).map(|w| hwnd_of(&w.window).0 as isize).unwrap_or(0);
                     if let Some(path) = pick.run(owner) {
-                        self.dialogs.tools.picked(pick.tool, pick.slot, path);
+                        self.dialogs.utility.picked(pick.tool, pick.slot, path);
                         self.redraw_dialogs();
                     }
                 }
@@ -3462,6 +4628,71 @@ impl App {
                         let _ = w.window.request_inner_size(PhysicalSize::new(width, (height as f64 * scale) as u32));
                     }
                 }
+                R::Upload(r) => self.upload_request(r),
+                R::PinStart(r) => {
+                    self.pending_pin_start.push(r);
+                    let _ = self.proxy.send_event(UserEvent::Wake);
+                }
+                R::Scroll(r) => {
+                    use crate::scrollwin::ScrollRequest as S;
+                    match r {
+                        S::Capture => self.scroll_start_stop(),
+                        S::Upload => self.scroll_upload(),
+                        S::Copy => {
+                            if let Some(b) = self.dialogs.scrollwin.result() {
+                                os::clipboard::set_image(b);
+                            }
+                        }
+                        S::OpenUrl(u) => wins::shell_open(std::path::Path::new(&u)),
+                        S::SaveOptions(o) => {
+                            let path = crate::scrollwin::PATH;
+                            match self.scroll_options_row() {
+                                Some(i) => self.settings.workflows[i].task.set(path, o.to_value()),
+                                None => self.settings.task_mut().set(path, o.to_value()),
+                            }
+                            self.dialogs.scroll_opts = o;
+                            if let Err(e) = self.settings.save() {
+                                log::error!("could not save the scrolling capture options: {e}");
+                            }
+                        }
+                    }
+                    self.redraw_dialogs();
+                }
+                R::BgRemover(r) => {
+                    use crate::bgremove::BgRequest as B;
+                    let owner = self.dialog_window(Dialog::BackgroundRemover).and_then(|id| self.wins.get(&id)).map(|w| hwnd_of(&w.window).0 as isize).unwrap_or(0);
+                    match r {
+                        B::Browse => {
+                            if let Some(path) = wins::pick_file(owner, "Select image", "Images", "*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp;*.tif;*.tiff;*.ico") {
+                                self.dialogs.bgremove.load_image(&path);
+                            }
+                        }
+                        B::SaveAs(name, dir) => {
+                            // PNG only: WebP is not in LawyerX yet.
+                            if let Some(path) = wins::save_file(owner, "Save image as", &name, dir.as_deref(), &[("PNG", "*.png")], 0, "png") {
+                                self.dialogs.bgremove.save_to(&path);
+                            }
+                        }
+                        B::OpenPath(p) => wins::shell_open(std::path::Path::new(&p)),
+                        B::SaveSettings => {
+                            if let Err(e) = self.settings.save() {
+                                log::error!("could not save settings: {e}");
+                            }
+                        }
+                    }
+                    self.redraw_dialogs();
+                }
+                R::PinOptions(pid, r) => {
+                    if let crate::pinopts::OptsRequest::Save(o) = r {
+                        self.apply_pin_options(pid, o);
+                    }
+                    if let Some(id) = self.dialog_window(Dialog::PinOptions(pid)) {
+                        self.close_window(id);
+                    }
+                }
+                R::Show(ask) => {
+                    self.boxes.ask(ask, crate::boxes::Then::Nothing);
+                }
                 R::SetAutostart(on) => {
                     if !wins::set_autostart(on) {
                         log::warn!("could not change the start-with-Windows setting");
@@ -3470,6 +4701,20 @@ impl App {
                     self.dialogs.appwin.integration.autostart = self.dialogs.autostart;
                 }
                 R::Combine(ids, vertical) => self.service(Job::Combine { ids, vertical }),
+                R::ToolPick { tool, slot, pick } => {
+                    let got = crate::toolwin::run_pick(self.owner_hwnd(), &pick);
+                    self.dialogs.tools.picked(tool, slot, got);
+                    self.redraw_dialogs();
+                }
+                R::RunImageTask(bitmap) => {
+                    // Not a capture: the default tasks, placed around the cursor (pin, card), and
+                    // the last capture and any pending hotkey left as they were.
+                    let (w, h, c) = (bitmap.width() as i32, bitmap.height() as i32, wins::cursor_pos());
+                    let rect = Rect::new(c.x - w / 2, c.y - h / 2, w, h);
+                    let kept = (self.active_workflow.take(), self.forced_tasks.take(), self.last_capture.take(), self.last_capture_at.take(), self.last_capture_rect.take());
+                    self.deliver(Capture { bitmap, rect, app: String::new(), title: String::new() }, Instant::now());
+                    (self.active_workflow, self.forced_tasks, self.last_capture, self.last_capture_at, self.last_capture_rect) = kept;
+                }
                 R::BrowseActionProgram => {
                     if let Some(p) = wins::pick_file(self.owner_hwnd(), "Choose program", "All files", "*.*") {
                         if let Some(e) = self.dialogs.taskwin.actions.edit.as_mut() {
@@ -3522,7 +4767,6 @@ impl App {
                     }
                     self.redraw_main();
                 }
-                R::ImportDestination => self.import_destination(),
                 R::ImportShareXHistory(db) => self.service(Job::ImportShareXHistory { db }),
                 R::WorkflowRemoved(i) => {
                     self.close_row_task_settings();
@@ -3550,31 +4794,6 @@ impl App {
             self.service(Job::SetTags { items: tags });
         }
     }
-
-    /// Lets the user pick a ShareX custom uploader file and adds it as a destination.
-    fn import_destination(&mut self) {
-        let owner = self.owner_hwnd();
-        let Some(path) = wins::pick_file(owner, "Import a ShareX uploader", "ShareX custom uploader", "*.sxcu;*.json") else { return };
-        let notice = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|text| lx_core::upload::import_sxcu(&text).map_err(|e| e.to_string())) {
-            Ok((mut dest, warnings)) => {
-                if dest.name.trim().is_empty() {
-                    dest.name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Uploader".into());
-                }
-                let name = dest.name.clone();
-                self.settings.destinations.retain(|d| d.name != name);
-                self.settings.destinations.push(dest);
-                self.settings_changed();
-                if warnings.is_empty() {
-                    format!("Added “{name}”.")
-                } else {
-                    format!("Added “{name}”. Not everything in the file is supported: {}", warnings.join("; "))
-                }
-            }
-            Err(e) => format!("That file could not be imported: {e}"),
-        };
-        self.dialogs.notice = Some(notice);
-        self.redraw_dialogs();
-    }
     /// Opens the editor on the most recent capture, from memory or from its file.
     fn edit_last(&mut self, el: &ActiveEventLoop) {
         if let Some(c) = self.last_capture.clone() {
@@ -3587,21 +4806,33 @@ impl App {
     /// Pins the most recent capture, from memory or from its file.
     fn pin_last(&mut self, el: &ActiveEventLoop) {
         if let Some(c) = self.last_capture.clone() {
-            self.open_pin(el, c);
+            self.open_pin(el, c, None);
         } else if let Some(id) = self.last_saved {
             self.pin_rect_pending = self.last_capture_rect;
             self.service(Job::Load { id, purpose: LoadPurpose::Pin });
         }
     }
 
-    fn service(&self, job: Job) {        if let Some(s) = &self.services {
+    fn service(&self, job: Job) {
+        self.track_upload(&job);
+        if let Some(s) = &self.services {
             s.send(job);
         }
+    }
+
+    /// Notes a job that uploads, until its result comes back.
+    fn track_upload(&self, job: &Job) {
+        let seq = match job {
+            Job::Add { seq, upload: Some(_), .. } | Job::AddFile { seq, upload: Some(_), .. } | Job::UploadBytes { seq, .. } => *seq,
+            _ => return,
+        };
+        self.uploads_in_flight.borrow_mut().insert(seq);
     }
 
     /// Recomputes dark or light from settings (and the system, when following it) and
     /// restyles every open window.
     fn apply_theme(&mut self, system_dark: Option<bool>) {
+        self.sync_icon_pack();
         let dark = match self.settings.app().theme {
             ThemePref::Dark => true,
             ThemePref::Light => false,
@@ -3687,13 +4918,12 @@ impl App {
                     log::error!("save failed: {e}");
                 }
                 // Only the card of the capture this reply is about may show it.
-                if let Some(t) = self.toast.as_mut().filter(|t| t.seq == seq) {
-                    t.saved = path;
+                if self.toast.as_ref().is_some_and(|t| t.seq == seq) {
                     if error.is_some() {
-                        t.error = Some("Could not save".into());
-                    }
-                    if let Some(w) = self.toast_window().and_then(|id| self.wins.get(&id)) {
-                        w.window.request_redraw();
+                        self.show_error_toast(el, "Could not save the capture".into());
+                    } else if let Some(t) = self.toast.as_mut() {
+                        t.saved = path;
+                        self.redraw_toast();
                     }
                 }
             }
@@ -3750,6 +4980,7 @@ impl App {
                 self.redraw_dialogs();
             }
             Reply::Uploaded { seq, destination, result } => {
+                self.uploads_in_flight.borrow_mut().remove(&seq);
                 let ok = result.is_ok();
                 if let Some(p) = self.delete_after_upload.remove(&seq) {
                     if let Err(e) = std::fs::remove_file(&p) {
@@ -3770,22 +5001,31 @@ impl App {
                         wins::shell_open(std::path::Path::new(url));
                     }
                 }
-                if let Some(t) = self.toast.as_mut().filter(|t| t.seq == seq) {
-                    t.uploading = false;
-                    t.link_copied = copied;
+                let _ = ok;
+                if self.toast.as_ref().is_some_and(|t| t.seq == seq) {
                     match result {
-                        Ok(url) => t.link = Some(url),
-                        Err(_) => t.error = Some(format!("Upload to {destination} failed")),
-                    }
-                    // Leave the outcome on screen long enough to read.
-                    t.deadline = Instant::now() + Duration::from_millis(if ok { 3000 } else { 6000 });
-                    let at = t.deadline;
-                    if let Some(w) = self.toast_window().and_then(|id| self.wins.get_mut(&id)) {
-                        w.repaint_at = Some(at);
-                        w.window.request_redraw();
+                        Ok(url) => {
+                            if let Some(t) = self.toast.as_mut() {
+                                t.uploading = false;
+                                t.link_copied = copied;
+                                t.link = Some(url);
+                                // The task is complete now: its duration starts (ShareX shows the toast here).
+                                t.shown_at = Instant::now();
+                                t.fade_from = None;
+                            }
+                            if let Some(w) = self.toast_window().and_then(|id| self.wins.get(&id)) {
+                                wins::set_window_alpha(hwnd_of(&w.window).0 as isize, 1.0);
+                            }
+                            self.redraw_toast();
+                        }
+                        Err(_) => self.show_error_toast(el, format!("Upload to {destination} failed")),
                     }
                 }
+                self.upload_finished(el, seq, ok);
             }
+            Reply::UploadInfo(record) => self.dialogs.up.record(*record),
+            Reply::UploadCancelled { seq } => self.upload_cancelled(seq),
+            Reply::Upload(r) => self.upload_reply(el, r),
             Reply::Recognized { tag: COPY_TEXT_TAG, result } => {
                 // OCRHelper.OCR with the OCR options' Single line and Separate paragraphs.
                 let o = crate::ocrwin::options(self.settings.task_doc());
@@ -3829,8 +5069,7 @@ impl App {
             Reply::Loaded { purpose, capture, error, .. } => {
                 if let Some(e) = error {
                     log::warn!("could not load the capture: {e}");
-                    let blank = Capture { bitmap: Arc::new(lx_core::Bitmap::filled(180, 100, [32, 32, 32, 255])), rect: Rect::new(0, 0, 180, 100), app: String::new(), title: String::new() };
-                    self.show_text_toast(el, blank, Err(e));
+                    self.show_error_toast(el, e);
                 }
                 if let Some(capture) = capture {
                     match purpose {
@@ -3840,9 +5079,9 @@ impl App {
                         }
                         LoadPurpose::Preview(_) => {}
                         LoadPurpose::Pin => {
-                            // Back where it was taken if this is the last capture; else under the pointer.
-                            let rect = self.pin_rect_pending.take().filter(|r| r.w == capture.rect.w && r.h == capture.rect.h).unwrap_or(Rect::new(i32::MIN, i32::MIN, capture.rect.w, capture.rect.h));
-                            self.open_pin(el, Capture { rect, ..capture })
+                            // ShareX's PinToScreen(filePath): placed by the options, not where it was taken.
+                            self.pin_rect_pending = None;
+                            self.open_pin(el, capture, None)
                         }
                     }
                 }
@@ -4046,6 +5285,29 @@ impl App {
                         return;
                     }
                 }
+                Request::PickImage => {
+                    let Some(w) = self.wins.get(&id) else { continue };
+                    let hwnd = hwnd_of(&w.window).0 as isize;
+                    // The centre of the monitor the pointer is on, in the window's points.
+                    let scale = w.window.scale_factor() as f32;
+                    let origin = w.window.inner_position().map(|p| (p.x, p.y)).unwrap_or((0, 0));
+                    let path = wins::pick_file(hwnd, "Select image", "Image files", "*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.ico;*.tif;*.tiff");
+                    let centre = wins::monitor_rect_at(wins::cursor_pos()).map(|m| {
+                        let c = m.center();
+                        egui::pos2((c.x - origin.0) as f32 / scale, (c.y - origin.1) as f32 / scale)
+                    });
+                    let Some(path) = path else { continue };
+                    let loaded = os::image::load(&path);
+                    if let Some(ed) = self.editors.get_mut(&eid) {
+                        match loaded {
+                            Ok(bmp) => ed.insert_image(bmp, centre),
+                            Err(e) => ed.image_load_failed(&e),
+                        }
+                    }
+                    if let Some(w) = self.wins.get(&id) {
+                        w.window.request_redraw();
+                    }
+                }
                 Request::Transform(t) => {
                     // Annotations go into the image first, so they turn with it.
                     if let Some(flat) = self.export_editor(eid, device) {
@@ -4134,17 +5396,43 @@ impl App {
             if let WinKind::Dialog(d) = win.kind {
                 self.dialogs.closed(d);
                 // Tool windows that share state (Analyze image and its options) draw again.
-                if let Dialog::Tool(_) = d {
-                    for w in self.wins.values().filter(|w| matches!(w.kind, WinKind::Dialog(Dialog::Tool(_)))) {
+                if let Dialog::Utility(_) = d {
+                    for w in self.wins.values().filter(|w| matches!(w.kind, WinKind::Dialog(Dialog::Utility(_)))) {
                         w.window.request_redraw();
                     }
+                }
+                if matches!(d, Dialog::Effects(_)) {
+                    self.effects_closed();
+                }
+                // Closing the Auto capture window stops the run and its count.
+                if d == Dialog::AutoCapture {
+                    self.stop_auto_capture();
+                    self.auto_count = 0;
+                }
+                if let Dialog::Upload(w) = d {
+                    self.upload_closed(w);
+                }
+                if std::mem::take(&mut self.dialogs.video.save_pending) {
+                    self.settings_changed();
                 }
             }
             if win.kind == WinKind::Main {
                 self.main = None;
             }
+            if let WinKind::AfterCapture(aid) = win.kind {
+                // Closed with the title bar: cancelled.
+                self.afters.remove(&aid);
+            }
+            self.tool_window_closed(id, &win.kind);
             if let WinKind::Pin(pid) = win.kind {
                 self.pins.remove(&pid);
+                // Its options window goes with it (a modal of the pin in ShareX).
+                if let Some(opts) = self.dialog_window(Dialog::PinOptions(pid)) {
+                    self.close_window(opts);
+                }
+            }
+            if let WinKind::Box(bid) = win.kind {
+                self.boxes.closed(bid);
             }
             // Release the swap chain before its window goes away.
             let Win { surface, window, .. } = win;
@@ -4170,12 +5458,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.run_action(el, action);
                 }
             }
-            UserEvent::Menu(id) if id.starts_with("pin:") => {
-                let mut parts = id.splitn(3, ':').skip(1);
-                if let (Some(pid), Some(what)) = (parts.next().and_then(|p| p.parse::<u64>().ok()), parts.next()) {
-                    self.pin_menu(el, pid, what);
-                }
-            }
+            UserEvent::Menu(id) if id.starts_with("atb:") => self.actions_bar_menu(el, &id[4..]),
             UserEvent::Menu(id) => {
                 let cmd = id.strip_prefix("cmd:").and_then(|n| n.parse::<usize>().ok()).and_then(|n| self.tray_cmds.get(n).cloned());
                 if let Some(cmd) = cmd {
@@ -4191,6 +5474,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Recorded(capture, result) => self.recorded(el, *capture, result),
             UserEvent::CommandPath(code, path) => self.file_command(el, code, path),
             UserEvent::Service(reply) => self.service_reply(el, reply),
+            UserEvent::Ask(p) => self.on_ask(el, *p),
             UserEvent::Command(code) => match code {
                 command::SHOW => self.open_main(el),
                 command::SETTINGS => self.open_dialog(el, Dialog::ApplicationSettings),
@@ -4232,8 +5516,8 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
                 // A tool window's work that ended while it was hidden (the Inspect window's pick).
-                let ctx = self.dialog_window(Dialog::Tool(crate::tools::Tool::InspectWindow)).and_then(|id| self.wins.get(&id)).map(|w| w.egui.clone());
-                let requests = self.dialogs.tools.background(ctx.as_ref());
+                let ctx = self.dialog_window(Dialog::Utility(crate::tools::Tool::InspectWindow)).and_then(|id| self.wins.get(&id)).map(|w| w.egui.clone());
+                let requests = self.dialogs.utility.background(ctx.as_ref());
                 if !requests.is_empty() {
                     self.handle_requests(requests, false);
                 }
@@ -4249,12 +5533,31 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some((capture, copied)) = self.pending_toast.take() {
                     self.show_toast(el, capture, copied);
                 }
+                self.tools_wake(el);
+                for job in std::mem::take(&mut self.pending_jobs) {
+                    self.run_job(el, job);
+                }
+                for id in std::mem::take(&mut self.pending_after) {
+                    if let Some(w) = self.open_app_window(el, WinKind::AfterCapture(id), "LawyerX - After capture", (1040.0, 680.0), (820.0, 540.0)) {
+                        // Topmost, as ShareX's.
+                        if let Some(win) = self.wins.get(&w) {
+                            win.window.set_window_level(WindowLevel::AlwaysOnTop);
+                        }
+                        self.show_new(w);
+                    } else {
+                        self.afters.remove(&id);
+                    }
+                }
                 if let Some(capture) = self.pending_edit.take() {
                     let row = self.pending_edit_row.take();
                     self.open_editor_for(el, &capture, row);
                 }
                 if let Some(capture) = self.pending_pin.take() {
-                    self.open_pin(el, capture);
+                    let at = self.pending_pin_at.take();
+                    self.open_pin(el, capture, at);
+                }
+                for r in std::mem::take(&mut self.pending_pin_start) {
+                    self.pin_start(el, r);
                 }
                 if self.pending_live.is_some_and(|(_, _, at)| Instant::now() >= at) && self.overlay.is_none() {
                     if let Some((rect, row, _)) = self.pending_live.take() {
@@ -4276,8 +5579,16 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(msg) = self.pending_text_notice.take() {
                     self.show_notice(el, msg);
                 }
-                if let Some(area) = self.pending_scroll.take() {
-                    self.start_scrolling(area);
+                if self.scroll_select_at.is_some_and(|at| Instant::now() >= at) && self.overlay.is_none() {
+                    self.scroll_select_at = None;
+                    self.capture_now(el, Cmd::ScrollingCapture);
+                }
+                if self.pin_start_at.is_some_and(|at| Instant::now() >= at) && self.overlay.is_none() {
+                    self.pin_start_at = None;
+                    self.capture_now(el, Cmd::PinRegion);
+                }
+                if let Some((area, hwnd)) = self.pending_scroll.take() {
+                    self.start_scrolling(el, area, hwnd);
                 }
                 if self.scrolling.as_ref().is_some_and(|s| Instant::now() >= s.next_at) {
                     self.scrolling_step();
@@ -4285,6 +5596,7 @@ impl ApplicationHandler<UserEvent> for App {
                 for cmd in std::mem::take(&mut self.pending_cmds) {
                     self.run_cmd(el, cmd);
                 }
+                self.open_upload_windows(el);
                 if self.pending_tray_click.is_some_and(|at| Instant::now() >= at) {
                     self.pending_tray_click = None;
                     let job = self.settings.app().tray_click;
@@ -4292,6 +5604,9 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 if let Some((capture, gif)) = self.pending_recording.take() {
                     self.start_recording(el, capture, gif);
+                }
+                if let Some(a) = self.pending_setup_action.take() {
+                    self.setup_action(el, a);
                 }
                 if let Some(command) = self.pending_command.take() {
                     self.run_palette_command(el, command);
@@ -4320,16 +5635,89 @@ impl ApplicationHandler<UserEvent> for App {
                         return;
                     }
                 }
-                if matches!(kind, WinKind::Toast) {
-                    self.toast_tick();
-                    if self.toast.is_none() {
-                        return;
-                    }
+                if matches!(kind, WinKind::Toast) && self.toast.is_none() {
+                    return;
                 }
                 self.render(id);
                 return;
             }
             WindowEvent::CloseRequested if matches!(win.kind, WinKind::RecBar | WinKind::RecFrame) => return,
+            // A Yes/No message box has no close answer: it stays (MessageBox.axaml.cs:404-419).
+            WindowEvent::CloseRequested if matches!(win.kind, WinKind::Box(_)) => {
+                if let WinKind::Box(bid) = win.kind {
+                    if self.boxes.close_requested(bid) {
+                        self.close_window(id);
+                        self.box_outputs();
+                    }
+                }
+                return;
+            }
+            WindowEvent::CloseRequested if win.kind == WinKind::RecSetup => {
+                self.pending_setup_action = Some(crate::recsetup::SetupAction::Cancel);
+                let _ = self.proxy.send_event(UserEvent::Wake);
+                return;
+            }
+            // Minimising the Auto capture window hides it to the tray when that is set.
+            WindowEvent::Resized(_) if win.kind == WinKind::Dialog(Dialog::AutoCapture) && win.window.is_minimized() == Some(true) && self.settings.app_doc().bool("AutoCaptureMinimizeToTray") => {
+                win.window.set_visible(false);
+            }
+            WindowEvent::Moved(_) if win.kind == WinKind::ActionsBar => {
+                self.clamp_actions_bar();
+            }
+            WindowEvent::HoveredFile(_) if win.kind == WinKind::ActionsBar => {
+                self.atb_drop = true;
+                win.window.request_redraw();
+            }
+            WindowEvent::HoveredFileCancelled if win.kind == WinKind::ActionsBar => {
+                self.atb_drop = false;
+                win.window.request_redraw();
+            }
+            WindowEvent::DroppedFile(path) if win.kind == WinKind::ActionsBar => {
+                self.atb_drop = false;
+                win.window.request_redraw();
+                // UploadManager.DragDropUpload: files are uploaded.
+                match self.settings.upload_destination().cloned() {
+                    Some(dest) if path.is_file() => self.upload_path(dest, path.clone()),
+                    Some(_) => {}
+                    None => {
+                        self.pending_text_notice = Some("No uploader is set up. Add one in Destinations first.".into());
+                        let _ = self.proxy.send_event(UserEvent::Wake);
+                    }
+                }
+                return;
+            }
+            // The image viewer closes when it loses the focus (ImageViewerWindow.axaml.cs:190).
+            WindowEvent::Focused(false) if matches!(win.kind, WinKind::Box(_)) => {
+                if let WinKind::Box(bid) = win.kind {
+                    self.boxes.focus_lost(bid);
+                    if self.boxes.finished(bid) {
+                        self.close_window(id);
+                        self.box_outputs();
+                        return;
+                    }
+                }
+            }
+            WindowEvent::Focused(false) if win.kind == WinKind::RecSetup => {
+                // Losing focus closes the open settings panel.
+                if let Some(s) = self.rec_setup.as_mut() {
+                    s.ui.close_panel();
+                }
+                win.window.request_redraw();
+            }
+            // Closing while capturing stops first (SCW.cs OnClosing).
+            WindowEvent::CloseRequested if win.kind == WinKind::Dialog(Dialog::ScrollingCapture) && self.scrolling.is_some() => {
+                self.scroll_close_after = true;
+                self.scroll_start_stop();
+                return;
+            }
+            // Activating the window stops a running capture (SCW.cs OnActivated).
+            WindowEvent::Focused(true) if win.kind == WinKind::Dialog(Dialog::ScrollingCapture) && self.scrolling.as_ref().is_some_and(|s| !s.stop) => {
+                self.scroll_start_stop();
+            }
+            WindowEvent::CloseRequested if matches!(win.kind, WinKind::Ruler(_)) => {
+                self.close_ruler();
+                return;
+            }
             WindowEvent::CloseRequested => {
                 if matches!(win.kind, WinKind::Overlay(_)) {
                     if self.overlay.is_some() {
@@ -4341,6 +5729,22 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
             WindowEvent::Resized(_) => win.window.request_redraw(),
+            // An image dropped on the Background remover (BRW.cs:144-176).
+            WindowEvent::DroppedFile(path) if win.kind == WinKind::Dialog(Dialog::BackgroundRemover) => {
+                self.dialogs.bgremove.load_image(path);
+                win.window.request_redraw();
+                return;
+            }
+            WindowEvent::DroppedFile(path) => {
+                let path = path.clone();
+                self.dropped_file(id, path);
+                return;
+            }
+            WindowEvent::HoveredFile(_) | WindowEvent::HoveredFileCancelled => {
+                let over = matches!(event, WindowEvent::HoveredFile(_));
+                self.drag_hover(id, over);
+                return;
+            }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::ThemeChanged(t) => {
                 let dark = *t == winit::window::Theme::Dark;
@@ -4379,11 +5783,13 @@ impl ApplicationHandler<UserEvent> for App {
                 // moves to a monitor of another DPI (winit would scale it by new/old; ShareX
                 // re-applies the pixel size), and its place is set again once Windows has moved it.
                 let cover = match &win.kind {
-                    WinKind::Dialog(Dialog::Tool(t)) => t.cover(),
+                    WinKind::Dialog(Dialog::Utility(t)) => t.cover(),
                     _ => None,
                 };
                 if let Some(desktop) = cover.map(|c| c == crate::tools::Cover::Desktop) {
-                    if let Some(r) = self.cover_rect(id, desktop) {
+                    // As cover_rect (the window is borrowed here).
+                    let rect = if desktop { self.gfx.as_ref().and_then(|g| g.monitors().into_iter().map(|m| m.rect).reduce(|a, b| a.union(&b))) } else { win.monitor.as_ref().map(|m| m.rect) };
+                    if let Some(r) = rect {
                         let _ = inner_size_writer.clone().request_inner_size(PhysicalSize::new(r.w as u32, r.h as u32));
                         self.recover.push((id, desktop));
                         let _ = self.proxy.send_event(UserEvent::Wake);
@@ -4391,6 +5797,14 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 if let Some(gfx) = self.gfx.as_mut() {
                     gfx.invalidate_outputs();
+                }
+                // A pin stays pixel for pixel on a monitor with another scale (PTW.cs:122-131):
+                // its size goes through winit's writer, which would otherwise scale it.
+                if let (WindowEvent::ScaleFactorChanged { scale_factor, inner_size_writer }, WinKind::Pin(pid)) = (&event, &win.kind) {
+                    if let Some(pin) = self.pins.get(pid) {
+                        let (w, h) = pin.window_px(*scale_factor as f32);
+                        let _ = inner_size_writer.clone().request_inner_size(PhysicalSize::new(w, h));
+                    }
                 }
             }
             _ => {}
@@ -4403,6 +5817,8 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
+        // An open Image effects window keeps its presets.
+        self.fx_exit();
         // Tool options changed in an editor that is still open.
         if std::mem::take(&mut self.options_unsaved) {
             if let Err(e) = self.settings.save() {
@@ -4426,11 +5842,20 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.sync_hotkey_recording();
+        self.open_boxes(el);
         // Any image promised to the clipboard (captures, the editor, history) becomes real
         // data once the event that copied it has been handled.
         os::clipboard::settle();
         let now = Instant::now();
         let mut next: Option<Instant> = None;
+        if self.toast_next.is_some_and(|at| at <= now) {
+            self.toast_tick();
+        }
+        // The recording's countdown, fixed duration and health, whether or not its toolbar
+        // window draws.
+        if self.recording.is_some() {
+            self.recording_health();
+        }
         // Recording a shortcut gives up after 20 s without a key; wake for that.
         if let Some(t) = self.keyrec_since {
             next = Some(t + Duration::from_secs(20) + Duration::from_millis(50));
@@ -4482,6 +5907,14 @@ impl ApplicationHandler<UserEvent> for App {
                 next = Some(next.map_or(at, |n: Instant| n.min(at)));
             }
         }
+        // Waiting while a capture overlay is open; its end wakes the loop.
+        for at in [self.scroll_select_at, self.pin_start_at].into_iter().flatten().filter(|_| self.overlay.is_none()) {
+            if at <= now {
+                let _ = self.proxy.send_event(UserEvent::Wake);
+            } else {
+                next = Some(next.map_or(at, |n: Instant| n.min(at)));
+            }
+        }
         if let Some(at) = self.scrolling.as_ref().map(|s| s.next_at) {
             if at <= now {
                 let _ = self.proxy.send_event(UserEvent::Wake);
@@ -4513,9 +5946,247 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
         }
+        // The toast's timers and a delayed recording start (merged last, so nothing above
+        // replaces them).
+        if let Some(at) = self.toast_next {
+            next = Some(next.map_or(at, |n: Instant| n.min(at)));
+        }
+        if let Some(at) = self.recording_next_check(now) {
+            next = Some(next.map_or(at, |n: Instant| n.min(at)));
+        }
         el.set_control_flow(match next {
             Some(at) => ControlFlow::WaitUntil(at),
             None => ControlFlow::Wait,
         });
     }
 }
+
+/// What a toast action needs, taken before the toast closes (ShareX copies the image first).
+struct ToastJob {
+    action: toast::ClickAction,
+    capture: Option<Capture>,
+    file: Option<std::path::PathBuf>,
+    url: Option<String>,
+}
+
+impl ToastJob {
+    fn of(t: &Toast, action: toast::ClickAction) -> Option<Self> {
+        t.can_run(action).then(|| ToastJob { action, capture: t.capture.clone(), file: t.file().cloned(), url: t.url().map(String::from) })
+    }
+}
+
+/// A capture waiting in its After capture window.
+struct PendingAfter {
+    ui: crate::aftercapture::AfterWin,
+    capture: Capture,
+    since: Instant,
+    row: Option<usize>,
+    /// The task's settings (the hotkey's own, or the defaults), changed on Continue.
+    doc: crate::tasksettings::TaskDoc,
+    /// A window capture (named with the window pattern).
+    window: bool,
+}
+
+impl App {
+    /// Opens the After capture window for this capture (TaskHelpers.ShowAfterCaptureWindow).
+    fn ask_after_capture(&mut self, capture: Capture, since: Instant, row: Option<usize>, doc: crate::tasksettings::TaskDoc, window: bool) {
+        let flags: Vec<String> = doc.flags("AfterCaptureJob").into_iter().map(String::from).collect();
+        let upload: Vec<String> = doc.flags("AfterUploadJob").into_iter().map(String::from).collect();
+        let destinations: Vec<String> = self.settings.destinations.iter().map(|d| d.name.clone()).collect();
+        let view = crate::tasksettings::TaskView::of(&doc);
+        let pattern = if window && !view.name_pattern_window.trim().is_empty() { view.name_pattern_window.clone() } else { self.settings.format_of(&view).pattern };
+        let full = pipeline::name_from_pattern(&pattern, chrono::Local::now(), &capture.app, &capture.title, "x");
+        let name = full.strip_suffix(".x").unwrap_or(&full).to_string();
+        let ui = crate::aftercapture::AfterWin::new(Some(capture.bitmap.clone()), false, flags, upload, destinations, self.settings.upload_to.as_deref(), name);
+        self.after_seq += 1;
+        let id = self.after_seq;
+        self.afters.insert(id, PendingAfter { ui, capture, since, row, doc, window });
+        self.pending_after.push(id);
+        let _ = self.proxy.send_event(UserEvent::Wake);
+    }
+
+    /// Continue, Copy image or Cancel in an After capture window.
+    fn after_capture_done(&mut self, win: WindowId, id: u64) {
+        let Some(mut a) = self.afters.remove(&id) else { return };
+        self.close_window(win);
+        match a.ui.result.take() {
+            Some(crate::aftercapture::AfterResult::Continue { capture, upload, destination, name }) => {
+                a.doc.set("AfterCaptureJob", if capture.is_empty() { "None".to_string() } else { capture.join(", ") });
+                a.doc.set("AfterUploadJob", if upload.is_empty() { "None".to_string() } else { upload.join(", ") });
+                let view = crate::tasksettings::TaskView::of(&a.doc);
+                let dest = destination.or_else(|| self.settings.upload_to.clone());
+                let tasks = crate::settings::Tasks::of(&view, dest.as_deref());
+                self.after_override = Some((a.row, view, tasks, name, a.window));
+                self.deliver(a.capture, a.since);
+            }
+            Some(crate::aftercapture::AfterResult::CopyImage) => {
+                os::clipboard::set_image(a.capture.bitmap.clone());
+                let _ = self.proxy.send_event(UserEvent::Wake);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl App {
+    /// ATWI.Toggle: open the Actions toolbar, or close it.
+    fn toggle_actions_bar(&mut self, el: &ActiveEventLoop) {
+        if let Some(id) = self.actions_bar.take() {
+            self.close_window(id);
+            if let Err(e) = self.settings.save() {
+                log::error!("could not save settings: {e}");
+            }
+            return;
+        }
+        let Some(gfx) = self.gfx.as_ref() else { return };
+        let monitors = gfx.monitors();
+        let d = self.settings.app_doc();
+        let saved = crate::tasksettings::parse_rect(&format!("{}, 0, 0", d.str("ActionsToolbarPosition")));
+        let saved = lx_core::Point::new(saved.x, saved.y);
+        let topmost = d.bool("ActionsToolbarStayTopMost");
+        // A saved spot inside a work area, else the bottom-right of the screen under the pointer.
+        let cursor = wins::cursor_pos();
+        let m = monitors.iter().find(|m| m.rect.contains(cursor)).or_else(|| monitors.iter().find(|m| m.primary)).or(monitors.first()).cloned();
+        let Some(m) = m else { return };
+        let device = gfx.device_index_for_monitor(&m.id);
+        let size = PhysicalSize::new((300.0 * m.scale) as u32, (crate::actionsbar::HEIGHT * m.scale).round() as u32);
+        let use_saved = (saved.x != 0 || saved.y != 0) && wins::work_area_at(saved).is_some_and(|w| w.contains(saved));
+        let work = wins::work_area_at(m.rect.center()).unwrap_or(m.rect);
+        let pos = if use_saved { PhysicalPosition::new(saved.x, saved.y) } else { PhysicalPosition::new(work.right() - size.width as i32, work.bottom() - size.height as i32) };
+        let attrs = Window::default_attributes()
+            .with_title("LawyerX - Actions toolbar")
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_visible(false)
+            .with_position(pos)
+            .with_inner_size(size)
+            .with_window_level(if topmost { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal })
+            .with_skip_taskbar(true)
+            .with_undecorated_shadow(true)
+            .with_corner_preference(CornerPreference::RoundSmall);
+        let window = match el.create_window(attrs) {
+            Ok(w) => Arc::new(w),
+            Err(e) => {
+                log::error!("could not create the actions toolbar: {e}");
+                return;
+            }
+        };
+        let hwnd = hwnd_of(&window);
+        let Some(surface) = self.painters.get(device).and_then(|p| p.create_surface(hwnd, size.width, size.height).map_err(|e| log::error!("could not create the actions toolbar surface: {e}")).ok()) else { return };
+        let id = window.id();
+        let (egui, input) = self.new_egui(&window, id);
+        self.wins.insert(id, Win { window, kind: WinKind::ActionsBar, egui, input, surface, device, repaint_at: None, last_present: Instant::now(), frame_tex: None, monitor: Some(m.clone()) });
+        self.actions_bar = Some(id);
+        // The first frame measures it; it is then sized, shown and activated.
+        self.render(id);
+        if let Some(w) = self.wins.get(&id) {
+            if !use_saved {
+                // Bottom-right, now its width is known.
+                let s = w.window.outer_size();
+                w.window.set_outer_position(PhysicalPosition::new(work.right() - s.width as i32, work.bottom() - s.height as i32));
+            }
+            w.window.set_visible(true);
+            // Out of Alt+Tab, after winit has set its own styles.
+            wins::make_tool_window(hwnd_of(&w.window).0 as isize, false);
+            w.window.focus_window();
+        }
+        self.clamp_actions_bar();
+    }
+
+    /// After a frame: fit the width, then act on the click.
+    fn actions_bar_after_frame(&mut self, id: WindowId, action: Option<crate::actionsbar::BarAction>, width: f32) {
+        use crate::actionsbar::BarAction as B;
+        if let Some(w) = self.wins.get(&id) {
+            let s = w.window.scale_factor() as f32;
+            let want = PhysicalSize::new((width * s).round().max(1.0) as u32, (crate::actionsbar::HEIGHT * s).round() as u32);
+            if w.window.inner_size() != want {
+                // Grows to the left when it sits at the bottom-right (it keeps inside the screen).
+                let _ = w.window.request_inner_size(want);
+                w.window.request_redraw();
+                self.clamp_actions_bar();
+            }
+        }
+        match action {
+            Some(B::Drag) => {
+                if let Some(w) = self.wins.get(&id) {
+                    let _ = w.window.drag_window();
+                }
+            }
+            Some(B::Close) => {
+                self.actions_bar = Some(id);
+                self.pending_cmds.push(Cmd::ToggleActionsToolbar);
+                let _ = self.proxy.send_event(UserEvent::Wake);
+            }
+            Some(B::Run(job)) => {
+                self.pending_jobs.push(job);
+                let _ = self.proxy.send_event(UserEvent::Wake);
+            }
+            Some(B::Menu) => {
+                let Some(hwnd) = self.wins.get(&id).map(|w| hwnd_of(&w.window).0 as isize) else { return };
+                use tray_icon::menu::ContextMenu;
+                let d = self.settings.app_doc();
+                let menu = Menu::new();
+                let _ = menu.append(&MenuItem::with_id("atb:close", "Close", true, None));
+                let _ = menu.append(&PredefinedMenuItem::separator());
+                let _ = menu.append(&CheckMenuItem::with_id("atb:lock", "Lock position", true, d.bool("ActionsToolbarLockPosition"), None));
+                let _ = menu.append(&CheckMenuItem::with_id("atb:top", "Stay on top", true, d.bool("ActionsToolbarStayTopMost"), None));
+                let _ = menu.append(&CheckMenuItem::with_id("atb:startup", "Open at LawyerX startup", true, d.bool("ActionsToolbarRunAtStartup"), None));
+                let _ = menu.append(&PredefinedMenuItem::separator());
+                let _ = menu.append(&MenuItem::with_id("atb:edit", "Edit...", true, None));
+                unsafe {
+                    menu.show_context_menu_for_hwnd(hwnd, None);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// The toolbar's menu (ATW.cs:147-206).
+    fn actions_bar_menu(&mut self, el: &ActiveEventLoop, what: &str) {
+        let flip = |s: &mut crate::settings::Settings, key: &str| {
+            let on = !s.app_doc().bool(key);
+            s.app_mut().set(key, on);
+            on
+        };
+        match what {
+            "close" => {
+                if self.actions_bar.is_some() {
+                    self.toggle_actions_bar(el);
+                }
+            }
+            "lock" => {
+                flip(&mut self.settings, "ActionsToolbarLockPosition");
+            }
+            "top" => {
+                let on = flip(&mut self.settings, "ActionsToolbarStayTopMost");
+                if let Some(w) = self.actions_bar.and_then(|id| self.wins.get(&id)) {
+                    w.window.set_window_level(if on { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal });
+                    wins::make_tool_window(hwnd_of(&w.window).0 as isize, false);
+                }
+            }
+            "startup" => {
+                flip(&mut self.settings, "ActionsToolbarRunAtStartup");
+            }
+            "edit" => self.open_dialog(el, Dialog::ActionsToolbarEditor),
+            _ => return,
+        }
+        if let Err(e) = self.settings.save() {
+            log::error!("could not save settings: {e}");
+        }
+    }
+
+    /// Keeps the toolbar inside the work area of its screen and remembers where it is.
+    fn clamp_actions_bar(&mut self) {
+        let Some(w) = self.actions_bar.and_then(|id| self.wins.get(&id)) else { return };
+        let Ok(p) = w.window.outer_position() else { return };
+        let size = w.window.outer_size();
+        let work = wins::work_area_at(lx_core::Point::new(p.x, p.y)).unwrap_or(Rect::new(p.x, p.y, size.width as i32, size.height as i32));
+        let x = p.x.clamp(work.x, (work.right() - size.width as i32).max(work.x));
+        let y = p.y.clamp(work.y, (work.bottom() - size.height as i32).max(work.y));
+        if (x, y) != (p.x, p.y) {
+            w.window.set_outer_position(PhysicalPosition::new(x, y));
+        }
+        self.settings.app_mut().set("ActionsToolbarPosition", format!("{x}, {y}"));
+    }
+}
+

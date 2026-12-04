@@ -190,7 +190,7 @@ impl OcrWin {
             out.push(Request::Cmd(Cmd::ToolRegion(Tool::Ocr)));
         }
         if std::mem::take(&mut self.awaiting_region) {
-            out.push(Request::Cmd(Cmd::Dialog(Dialog::Tool(Tool::Ocr))));
+            out.push(Request::Cmd(Cmd::Dialog(Dialog::Utility(Tool::Ocr))));
         }
         out
     }
@@ -322,7 +322,7 @@ impl OcrWin {
                 self.editing = None;
                 self.save(s, out);
             } else {
-                out.push(Request::CloseDialog(Dialog::Tool(Tool::Ocr)));
+                out.push(Request::CloseDialog(Dialog::Utility(Tool::Ocr)));
             }
         }
     }
@@ -483,7 +483,7 @@ impl OcrWin {
             if resp.clicked() {
                 if i == 0 {
                     // SelectRegionAsync: the window gets out of the way first.
-                    out.push(Request::ShowDialog(Dialog::Tool(Tool::Ocr), false));
+                    out.push(Request::ShowDialog(Dialog::Utility(Tool::Ocr), false));
                     self.asked = true;
                     self.region_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(250));
                     let w = self.waker.clone();
@@ -592,7 +592,7 @@ impl OcrWin {
             if let Some(url) = o.services.get(sel).and_then(|(_, u)| service_link(u, self.result.trim())) {
                 out.push(Request::OpenPath(url));
                 if o.close_after_service {
-                    out.push(Request::CloseDialog(Dialog::Tool(Tool::Ocr)));
+                    out.push(Request::CloseDialog(Dialog::Utility(Tool::Ocr)));
                 }
             }
         }

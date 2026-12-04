@@ -60,6 +60,103 @@ pub enum Tool {
     Pixelate,
     Redact,
     Crop,
+    Magnify,
+    SmartEraser,
+    Spotlight,
+    CutOut,
+    Clone,
+    Cursor,
+    Balloon,
+}
+
+/// A cursor type's picture (ShareX's WindowsCursorBitmapRenderer), made once per type: the
+/// bundled `.cur` for the split, no-move and pan cursors, else the Windows system cursor.
+pub(crate) fn cursor_picture(kind: u8) -> Option<Arc<Bitmap>> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<u8, Option<Arc<Bitmap>>>>> = OnceLock::new();
+    const BUNDLED: [(u8, &[u8]); 13] = [
+        (6, include_bytes!("../res/cursors/hsplit.cur")),
+        (9, include_bytes!("../res/cursors/nomove2d.cur")),
+        (10, include_bytes!("../res/cursors/nomoveh.cur")),
+        (11, include_bytes!("../res/cursors/nomovev.cur")),
+        (12, include_bytes!("../res/cursors/east.cur")),
+        (13, include_bytes!("../res/cursors/ne.cur")),
+        (14, include_bytes!("../res/cursors/north.cur")),
+        (15, include_bytes!("../res/cursors/nw.cur")),
+        (16, include_bytes!("../res/cursors/se.cur")),
+        (17, include_bytes!("../res/cursors/south.cur")),
+        (18, include_bytes!("../res/cursors/sw.cur")),
+        (19, include_bytes!("../res/cursors/west.cur")),
+        (26, include_bytes!("../res/cursors/vsplit.cur")),
+    ];
+    // LoadCursor ids by CursorType (0 for the bundled ones).
+    const SYSTEM: [u16; 28] = [32650, 32512, 32515, 32512, 32649, 32651, 0, 32513, 32648, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32646, 32643, 32645, 32642, 32644, 32516, 0, 32514];
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    cache
+        .entry(kind)
+        .or_insert_with(|| {
+            let bmp = match BUNDLED.iter().find(|(k, _)| *k == kind) {
+                Some((_, data)) => annotate::mono_cur(data),
+                None => SYSTEM.get(kind as usize).filter(|id| **id != 0).and_then(|id| lx_platform::os::wins::system_cursor_bitmap(*id)),
+            };
+            bmp.map(Arc::new)
+        })
+        .clone()
+}
+
+/// The image as textures draw it: premultiplied alpha (captures are opaque and stay as they
+/// are; a transparent PNG is converted once).
+fn premultiplied(base: Arc<Bitmap>) -> Arc<Bitmap> {
+    if base.is_opaque() {
+        return base;
+    }
+    let mut b = (*base).clone();
+    b.premultiply();
+    Arc::new(b)
+}
+
+/// ShareX's emoji catalog (Assets/emoji-catalog.json) and its groups, read once.
+pub(crate) fn emoji_catalog() -> &'static (Vec<lx_core::emoji::Entry>, Vec<String>) {
+    static CATALOG: std::sync::OnceLock<(Vec<lx_core::emoji::Entry>, Vec<String>)> = std::sync::OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let c = lx_core::emoji::parse_catalog(include_str!("../res/emoji-catalog.json"));
+        let g = lx_core::emoji::groups(&c);
+        (c, g)
+    })
+}
+
+/// An emoji drawn into a `size` square (WindowsEmojiBitmapRenderer.RenderSquareBitmap).
+pub(crate) fn emoji_bitmap(unicode: &str, size: u32, padding: u32) -> Option<Bitmap> {
+    let (canvas, font) = lx_core::emoji::raw_canvas(size);
+    let raw = lx_platform::os::emoji::render_glyph(&lx_core::emoji::glyph(unicode), canvas, font)?;
+    lx_core::emoji::square(&raw, size, padding)
+}
+
+/// The largest size an emoji picture is drawn at.
+const EMOJI_MAX: u32 = 1024;
+
+/// The Canvas size tool (EditorView.CanvasResize): the new canvas being dragged, in image
+/// pixels, the edge drag under way, and the zoom it replaced.
+pub(crate) struct Sizing {
+    pub frame: Rect,
+    /// Edges being dragged (1 left, 2 top, 4 right, 8 bottom), the frame and the pointer at
+    /// the press.
+    pub drag: Option<(u8, Rect, Pos2)>,
+    pub saved_zoom: Option<f32>,
+}
+
+/// The emoji picker's state: the search text and the group shown.
+#[derive(Default)]
+pub(crate) struct EmojiPicker {
+    pub search: String,
+    pub group: usize,
+    pub focused_once: bool,
+}
+
+/// A picture drawn at exactly its own pixel size.
+fn at_own_size(p: &Bitmap, a: Pt, b: Pt) -> bool {
+    ((a.x - b.x).abs() - p.width() as f32).abs() < 0.01 && ((a.y - b.y).abs() - p.height() as f32).abs() < 0.01
 }
 
 /// Height kept free at the top for the toolbar and its options row, and at the bottom for
@@ -167,7 +264,21 @@ pub enum Request {
     /// Flatten the annotations into the image and rotate or flip it; the host answers with
     /// `replace_base`.
     Transform(Transform),
+    /// The Image tool: pick an image file ("Select image"); the host answers with
+    /// `insert_image`.
+    PickImage,
     Close,
+}
+
+/// Where Insert image puts the incoming image (InsertImageDialogView).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InsertAt {
+    /// Keeps the canvas size.
+    Centre,
+    /// Grows the canvas downward.
+    Below,
+    /// Grows the canvas to the right.
+    Right,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,6 +297,12 @@ enum Drag {
     Handle { id: u64, first: bool },
     Pan { last: Pos2 },
     Crop { from: Pt, to: Pt },
+    /// Cut out: the press, and the pointer (both clamped into the image).
+    CutOut { from: Pt, to: Pt },
+    /// Clone: the box being dragged (clamped into the image).
+    Clone { from: Pt, to: Pt },
+    /// A speech balloon's tail tip.
+    Tail { id: u64 },
 }
 
 struct EffectTex {
@@ -199,6 +316,8 @@ struct TextEditing {
     at: Pt,
     buf: String,
     focused_once: bool,
+    /// A speech balloon's text (the box is the balloon's body).
+    balloon: bool,
 }
 
 pub struct Editor {
@@ -216,6 +335,31 @@ pub struct Editor {
     fit: bool,
     base_tex: Option<[TextureId; 2]>,
     effects: HashMap<u64, EffectTex>,
+    /// The whole image blurred for spotlights, and the blur it was made with.
+    spot_blur: Option<(u32, TextureId)>,
+    /// Picture annotations' textures, by picture key: [smooth, nearest].
+    pictures: HashMap<u64, [TextureId; 2]>,
+    /// An image waiting for the Insert image dialog, and the point (window points) it is
+    /// centred on if put in the centre.
+    pub(crate) insert_pending: Option<(Bitmap, Option<Pos2>)>,
+    /// The canvas as last drawn: where the image is, and the visible area.
+    view: Option<(Xf, ERect)>,
+    /// Where the window's client area is on screen (physical pixels), set by the host each
+    /// frame, to find the centre of the monitor the pointer is on.
+    pub window_origin: Option<(i32, i32)>,
+    /// The Canvas size tool, while open, and a toolbar click asking to apply it.
+    pub(crate) sizing: Option<Sizing>,
+    pending_sizing_apply: bool,
+    /// The emoji picker, while open.
+    pub(crate) emoji: Option<EmojiPicker>,
+    /// The picker's tile previews by code (None: it could not be drawn), and those the last
+    /// frame showed without one.
+    emoji_previews: HashMap<String, Option<TextureId>>,
+    emoji_wanted: Vec<String>,
+    /// Each emoji picture's code, by picture key, to draw it again at a new size.
+    emoji_codes: HashMap<u64, String>,
+    /// The cursor type picker's previews, by cursor type.
+    cursor_previews: HashMap<u8, (TextureId, Vec2)>,
     text: Option<TextEditing>,
     pub requests: Vec<Request>,
     pub dark: bool,
@@ -274,6 +418,8 @@ fn effect_code(shape: &Shape) -> Option<u8> {
         Shape::Highlight { .. } => Some(0),
         Shape::Blur { .. } => Some(1),
         Shape::Pixelate { .. } => Some(2),
+        Shape::Magnify { .. } => Some(3),
+        Shape::SmartEraser { .. } => Some(4),
         _ => None,
     }
 }
@@ -287,11 +433,74 @@ fn effect_bitmap(base: &Bitmap, item: &Item) -> Option<(Rect, Bitmap)> {
         Shape::Highlight { .. } => annotate::highlight(base, rect, item.style.rgb),
         Shape::Blur { .. } => annotate::blur(base, rect, strength),
         Shape::Pixelate { .. } => annotate::pixelate(base, rect, strength),
+        Shape::Magnify { .. } => annotate::magnify(base, rect, item.style.strength.max(1.0)),
+        // Sampled at the corner the box was drawn from.
+        Shape::SmartEraser { a, .. } => annotate::smart_erase(base, rect, item.style.sample.unwrap_or(a)),
         _ => return None,
     };
     Some((rect, bmp))
 }
 
+
+/// A speech balloon (SpeechBalloonControl): the rounded body joined with the tail, filled with
+/// the fill colour, stroked with the border colour; then the text, wrapped inside a padding
+/// of 12 and centred up and down.
+#[allow(clippy::too_many_arguments)]
+fn paint_balloon(painter: &egui::Painter, st: &Style, xf: &Xf, a: Pt, b: Pt, tail: Option<Pt>, text: &str, with_text: bool) {
+    let (mn, mx) = annotate::balloon_body(a, b);
+    let tri = if st.tail { annotate::balloon_tail(mn, mx, annotate::balloon_tip(a, b, tail)) } else { None };
+    let (outline, star) = annotate::balloon_outline(mn, mx, st.radius, tri);
+    let pts: Vec<Pos2> = outline.iter().map(|p| xf.p(*p)).collect();
+    let fill = rgba(st.fill);
+    let color = border(st);
+    let w = st.width * xf.scale;
+    if fill.a() > 0 && pts.len() >= 3 {
+        // A fan from a point that sees the whole outline; a 1 px line of the fill smooths the
+        // edge where no border covers it.
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(xf.p(star), fill);
+        for p in &pts {
+            mesh.colored_vertex(*p, fill);
+        }
+        let n = pts.len() as u32;
+        for i in 0..n {
+            mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+        }
+        painter.add(mesh);
+        if color.a() == 0 || w <= 0.0 {
+            painter.add(EShape::closed_line(pts.clone(), Stroke::new(1.0, fill)));
+        }
+    }
+    if color.a() > 0 && w > 0.0 {
+        painter.add(EShape::closed_line(pts, Stroke::new(w.max(1.0), color)));
+    }
+    if with_text && !text.is_empty() {
+        let pad = 12.0 * xf.scale;
+        let body = ERect::from_min_max(xf.p(mn), xf.p(mx));
+        let wrap = (body.width() - 2.0 * pad).max(1.0);
+        let galley = balloon_galley(painter, st, xf.scale, text, wrap, rgba(st.text));
+        let h = galley.size().y;
+        // Centred, but at least the padding from the top and the bottom.
+        let y = (body.center().y - h / 2.0).min(body.max.y - pad - h).max(body.min.y + pad);
+        // A centred layout is drawn about its middle.
+        painter.with_clip_rect(body).galley(pos2(body.min.x + pad + wrap / 2.0, y), galley, rgba(st.text));
+    }
+}
+
+/// A balloon's text laid out at `wrap` points wide, centred.
+fn balloon_galley(painter: &egui::Painter, st: &Style, scale: f32, text: &str, wrap: f32, color: Color32) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(text.to_string(), text_font_of(st, scale), color, wrap);
+    job.halign = egui::Align::Center;
+    painter.layout_job(job)
+}
+
+/// A selected balloon's tail node: the tip, when the tail shows.
+fn balloon_tail_node(item: &Item) -> Option<Pt> {
+    let Shape::Balloon { a, b, tail, .. } = &item.shape else { return None };
+    // Shown whenever the tail is on, even with the tip inside the body, so it can be dragged
+    // back out (EditorSelectionController 1127-1130).
+    item.style.tail.then(|| annotate::balloon_tip(*a, *b, *tail))
+}
 
 /// Measured size of a text item in image pixels.
 fn text_size(painter: &egui::Painter, item: &Item) -> Option<(f32, f32)> {
@@ -435,10 +644,10 @@ const SHADOW_OFFSET: f32 = 3.0;
 /// Draws one annotation. Used for the screen and for export.
 pub fn paint_item(painter: &egui::Painter, item: &Item, xf: &Xf, effect: Option<(TextureId, Rect)>) {
     let st = &item.style;
-    if st.shadow && matches!(item.shape, Shape::Rect { .. } | Shape::Ellipse { .. } | Shape::Line { .. } | Shape::Arrow { .. } | Shape::Pen { .. } | Shape::Text { .. } | Shape::Step { .. }) {
+    if st.shadow && matches!(item.shape, Shape::Rect { .. } | Shape::Ellipse { .. } | Shape::Line { .. } | Shape::Arrow { .. } | Shape::Pen { .. } | Shape::Text { .. } | Shape::Step { .. } | Shape::Balloon { .. }) {
         let mut shadow = item.clone();
         shadow.style.shadow = false;
-        shadow.shape.translate(SHADOW_OFFSET, SHADOW_OFFSET);
+        shadow.shape.map_points(|p| Pt::new(p.x + SHADOW_OFFSET, p.y + SHADOW_OFFSET));
         let dark = [0, 0, 0, 0x80];
         shadow.style.rgb = [0, 0, 0];
         shadow.style.alpha = if st.alpha == 0 { 0 } else { 0x80 };
@@ -574,6 +783,95 @@ fn paint_shape(painter: &egui::Painter, item: &Item, xf: &Xf, effect: Option<(Te
         Shape::Redact { a, b } => {
             painter.rect_filled(ERect::from_two_pos(xf.p(*a), xf.p(*b)), 0.0, Color32::from_rgb(0x0B, 0x0B, 0x0C));
         }
+        Shape::SmartEraser { .. } => {
+            if let Some((tex, rect)) = effect {
+                painter.image(tex, xf.rect(rect), ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            }
+        }
+        // MagnifyAnnotation: the zoomed pixels over the box (clipped to an ellipse when set),
+        // and a border inside the bounds when its colour is not transparent.
+        Shape::Magnify { a, b } => {
+            let r = ERect::from_two_pos(xf.p(*a), xf.p(*b));
+            // The pixels cover the box's part on the image (V = R ∩ image), not past its edge.
+            if let Some((tex, v)) = effect {
+                let vr = xf.rect(v);
+                if st.ellipse {
+                    // The ellipse of the whole box, its uv mapped from V, clipped to V.
+                    let uv = |p: Pos2| pos2((p.x - vr.min.x) / vr.width().max(0.001), (p.y - vr.min.y) / vr.height().max(0.001));
+                    textured_ellipse(&painter.with_clip_rect(vr.intersect(painter.clip_rect())), tex, r, ERect::from_min_max(uv(r.min), uv(r.max)));
+                } else {
+                    painter.image(tex, vr, ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                }
+            }
+            if color.a() > 0 && w > 0.0 {
+                let inner = r.shrink(w / 2.0);
+                let pts: Vec<Pos2> = if st.ellipse { ellipse_points(inner) } else { vec![inner.left_top(), inner.right_top(), inner.right_bottom(), inner.left_bottom()] };
+                stroke_path(painter, &pts, true, Stroke::new(w, color), st.dash, false);
+            }
+        }
+        // Spotlights share one overlay (paint_spotlights); their own item draws nothing.
+        Shape::Spotlight { .. } => {}
+        Shape::Balloon { a, b, tail, text, .. } => paint_balloon(painter, st, xf, *a, *b, *tail, text, true),
+        // A picture stretched over its box.
+        Shape::Picture { a, b, .. } => {
+            if let Some((tex, _)) = effect {
+                painter.image(tex, ERect::from_two_pos(xf.p(*a), xf.p(*b)), ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            }
+        }
+    }
+}
+
+/// A texture drawn into the ellipse inscribed in `r`, `uv` covering `r`'s bounds.
+fn textured_ellipse(painter: &egui::Painter, tex: TextureId, r: ERect, uv: ERect) {
+    let pts = ellipse_points(r);
+    if pts.len() < 3 {
+        return;
+    }
+    let mut mesh = egui::Mesh::with_texture(tex);
+    let uv_of = |p: Pos2| pos2(uv.min.x + (p.x - r.min.x) / r.width().max(0.001) * uv.width(), uv.min.y + (p.y - r.min.y) / r.height().max(0.001) * uv.height());
+    let c = r.center();
+    mesh.vertices.push(egui::epaint::Vertex { pos: c, uv: uv_of(c), color: Color32::WHITE });
+    for p in &pts {
+        mesh.vertices.push(egui::epaint::Vertex { pos: *p, uv: uv_of(*p), color: Color32::WHITE });
+    }
+    let n = pts.len() as u32;
+    for i in 0..n {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+    }
+    painter.add(mesh);
+}
+
+/// SpotlightOverlayControl: over the whole image, the blur (the largest of all spotlights,
+/// when any), then black at the largest darkness, with each spotlight's box or ellipse
+/// showing the image itself. `base` covers `base_rect` (image pixels).
+fn paint_spotlights(painter: &egui::Painter, items: &[Item], xf: &Xf, base: TextureId, base_rect: Rect, blurred: Option<TextureId>) {
+    let spots: Vec<&Item> = items.iter().filter(|i| matches!(i.shape, Shape::Spotlight { .. })).collect();
+    if spots.is_empty() {
+        return;
+    }
+    let full = xf.rect(base_rect);
+    let whole = ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    if let Some(t) = blurred {
+        painter.image(t, full, whole, Color32::WHITE);
+    }
+    let darkness = spots.iter().map(|s| (s.style.strength.clamp(0.0, 100.0) / 100.0 * 255.0) as u8).max().unwrap_or(0);
+    painter.rect_filled(full, 0.0, Color32::from_black_alpha(darkness));
+    for s in spots {
+        let Some((a, b)) = s.shape.ends() else { continue };
+        let (mn, mx) = (Pt::new(a.x.min(b.x), a.y.min(b.y)), Pt::new(a.x.max(b.x), a.y.max(b.y)));
+        let r = ERect::from_min_max(xf.p(mn), xf.p(mx)).intersect(full);
+        if r.width() <= 0.0 || r.height() <= 0.0 {
+            continue;
+        }
+        let uv = |p: Pos2| pos2((p.x - full.min.x) / full.width().max(0.001), (p.y - full.min.y) / full.height().max(0.001));
+        let sub = ERect::from_min_max(uv(r.min), uv(r.max));
+        if s.style.ellipse {
+            // The ellipse of the spotlight's own box (clipped to the image above).
+            let box_r = ERect::from_min_max(xf.p(mn), xf.p(mx));
+            textured_ellipse(&painter.with_clip_rect(full), base, box_r, ERect::from_min_max(uv(box_r.min), uv(box_r.max)));
+        } else {
+            painter.image(base, r, sub, Color32::WHITE);
+        }
     }
 }
 
@@ -587,7 +885,14 @@ enum Handles {
 fn handles(item: &Item) -> Handles {
     match &item.shape {
         Shape::Arrow { from, to } | Shape::Line { from, to } => Handles::Ends(*from, *to),
-        Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } => {
+        // The body's 8 handles (the tail has its own node).
+        Shape::Balloon { a, b, .. } => {
+            let (mn, mx) = annotate::balloon_body(*a, *b);
+            Handles::Box(mn, mx)
+        }
+        // Cursors only move (EIC: no handles, no rotation).
+        Shape::Picture { kind: annotate::PictureKind::Cursor(_), .. } => Handles::None,
+        Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } | Shape::Picture { a, b, .. } => {
             Handles::Box(Pt::new(a.x.min(b.x), a.y.min(b.y)), Pt::new(a.x.max(b.x), a.y.max(b.y)))
         }
         _ => Handles::None,
@@ -607,6 +912,12 @@ pub(crate) fn outline(painter: &egui::Painter, item: &Item, xf: &Xf, text: Optio
         Shape::Arrow { from, to } | Shape::Line { from, to } => vec![xf.p(*from), xf.p(*to)],
         Shape::Pen { points } => points.iter().map(|p| xf.p(*p)).collect(),
         Shape::Ellipse { a, b } => ellipse_points(ERect::from_two_pos(xf.p(*a), xf.p(*b)).expand(2.0 * xf.scale)),
+        // The body (the tail has its own node).
+        Shape::Balloon { a, b, .. } => {
+            let (mn, mx) = annotate::balloon_body(*a, *b);
+            let r = ERect::from_min_max(xf.p(mn), xf.p(mx)).expand(2.0 * xf.scale);
+            vec![r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()]
+        }
         _ => {
             let (mn, mx) = item.bounds(text);
             let r = ERect::from_min_max(xf.p(mn), xf.p(mx)).expand(2.0 * xf.scale);
@@ -631,6 +942,7 @@ fn text_font_of(st: &Style, scale: f32) -> egui::FontId {
 
 impl Editor {
     pub fn new(base: Arc<Bitmap>, source: String, dark: bool) -> Self {
+        let base = premultiplied(base);
         let doc = Document::new(base.width(), base.height());
         Self {
             base,
@@ -645,6 +957,18 @@ impl Editor {
             fit: true,
             base_tex: None,
             effects: HashMap::new(),
+            spot_blur: None,
+            pictures: HashMap::new(),
+            cursor_previews: HashMap::new(),
+            insert_pending: None,
+            window_origin: None,
+            sizing: None,
+            pending_sizing_apply: false,
+            emoji: None,
+            emoji_previews: HashMap::new(),
+            emoji_wanted: Vec::new(),
+            emoji_codes: HashMap::new(),
+            view: None,
             text: None,
             requests: Vec::new(),
             dark,
@@ -674,13 +998,197 @@ impl Editor {
 
     /// Replaces the image after a rotate or flip (the annotations are already in it). The
     /// previous image and annotations are kept for undo.
-    pub fn replace_base(&mut self, bitmap: Bitmap) {
+    pub fn replace_base(&mut self, mut bitmap: Bitmap) {
+        bitmap.premultiply();
         let fresh = Document::new(bitmap.width(), bitmap.height());
         let old_doc = std::mem::replace(&mut self.doc, fresh);
         let old_base = std::mem::replace(&mut self.base, Arc::new(bitmap));
         self.before_transform.push((old_base, old_doc));
         self.after_transform.clear();
         self.reset_view();
+    }
+
+    /// An image from the Image tool (EV.II:45-269): through the Insert image dialog when
+    /// ShowInsertImageDialog is on, else in the centre. `centre` is the centre of the monitor
+    /// the pointer is on, in window points.
+    pub fn insert_image(&mut self, mut img: Bitmap, centre: Option<Pos2>) {
+        if img.width() == 0 || img.height() == 0 {
+            return;
+        }
+        img.premultiply();
+        if self.styles.show_insert_dialog {
+            self.insert_pending = Some((img, centre));
+        } else {
+            self.place_image(img, InsertAt::Centre, centre);
+        }
+    }
+
+    /// The centre of the monitor the pointer is on, in window points.
+    fn monitor_centre(&self, ppp: f32) -> Option<Pos2> {
+        let (ox, oy) = self.window_origin?;
+        let c = lx_platform::os::wins::monitor_rect_at(lx_platform::os::wins::cursor_pos())?.center();
+        Some(pos2((c.x - ox) as f32 / ppp, (c.y - oy) as f32 / ppp))
+    }
+
+    /// A picked emoji (EV:1741-1780): a 160 x 160 picture centred on the centre of the
+    /// pointer's monitor (clamped into the canvas), else the canvas centre; selected, with the
+    /// tool on Select.
+    pub(crate) fn insert_emoji(&mut self, code: &str, centre: Option<Pos2>) {
+        let size = lx_core::emoji::STICKER_SIZE;
+        let Some(bmp) = emoji_bitmap(code, size, lx_core::emoji::STICKER_PADDING) else { return };
+        let o = self.doc.output_rect();
+        let (ox, oy, ow, oh) = (o.x as f32, o.y as f32, o.w as f32, o.h as f32);
+        let c = match centre.and_then(|c| self.view.map(|(xf, _)| xf.inv(c))) {
+            Some(c) => Pt::new(c.x.clamp(ox, ox + ow), c.y.clamp(oy, oy + oh)),
+            None => Pt::new(ox + ow / 2.0, oy + oh / 2.0),
+        };
+        let half = size as f32 / 2.0;
+        let at = Pt::new((c.x - half).round(), (c.y - half).round());
+        self.set_tool(Tool::Select);
+        self.doc.checkpoint();
+        let key = self.doc.add_picture(bmp);
+        self.emoji_codes.insert(key, code.to_string());
+        let id = self.doc.add(Shape::Picture { a: at, b: Pt::new(at.x + size as f32, at.y + size as f32), key, kind: annotate::PictureKind::Emoji }, self.style);
+        self.selected = Some(id);
+    }
+
+    /// An emoji resized: drawn again at its new size (ceil of the larger side), in the same
+    /// undo step as the resize.
+    fn redraw_emoji(&mut self, id: u64) {
+        let Some(Shape::Picture { a, b, key, kind: annotate::PictureKind::Emoji }) = self.doc.get(id).map(|i| i.shape.clone()) else { return };
+        let Some(code) = self.emoji_codes.get(&key).cloned() else { return };
+        // Drawn at most 1024 square and stretched beyond that, so a big resize cannot stall
+        // the editor.
+        let size = ((b.x - a.x).abs().max((b.y - a.y).abs()).ceil().max(1.0) as u32).min(EMOJI_MAX);
+        if self.doc.picture(key).is_some_and(|p| p.width() == size) {
+            return;
+        }
+        if let Some(bmp) = emoji_bitmap(&code, size, lx_core::emoji::STICKER_PADDING) {
+            let fresh = self.doc.add_picture(bmp);
+            self.emoji_codes.insert(fresh, code);
+            self.doc.edit(id, |i| {
+                if let Shape::Picture { key, .. } = &mut i.shape {
+                    *key = fresh;
+                }
+            });
+        }
+    }
+
+    /// The picked image could not be read.
+    pub fn image_load_failed(&mut self, error: &str) {
+        self.notify(format!("Failed to load image file.\n{error}"), "image-editor.image");
+    }
+
+    /// Adds the image as a picture at its natural size, selected, with the tool back on Select.
+    pub(crate) fn place_image(&mut self, img: Bitmap, how: InsertAt, centre: Option<Pos2>) {
+        let (w, h) = (img.width() as f32, img.height() as f32);
+        // The canvas is what the output covers (a crop, else the whole image).
+        let o = self.doc.output_rect();
+        let (ox, oy, ow, oh) = (o.x as f32, o.y as f32, o.w as f32, o.h as f32);
+        let at = match how {
+            InsertAt::Centre => {
+                // The monitor's centre on the canvas, else the visible canvas's centre;
+                // clamped into the canvas.
+                let c = self.view.map(|(xf, area)| xf.inv(centre.unwrap_or(area.center()))).unwrap_or(Pt::new(ox + ow / 2.0, oy + oh / 2.0));
+                let c = Pt::new(c.x.clamp(ox, ox + ow), c.y.clamp(oy, oy + oh));
+                Pt::new((c.x - w / 2.0).round(), (c.y - h / 2.0).round())
+            }
+            InsertAt::Below => {
+                // The grown canvas starts at 0,0.
+                self.grow_output((w - ow).max(0.0) as u32, h as u32);
+                Pt::new(0.0, oh)
+            }
+            InsertAt::Right => {
+                self.grow_output(w as u32, (h - oh).max(0.0) as u32);
+                Pt::new(ow, 0.0)
+            }
+        };
+        self.set_tool(Tool::Select);
+        self.doc.checkpoint();
+        let key = self.doc.add_picture(img);
+        let id = self.doc.add(Shape::Picture { a: at, b: Pt::new(at.x + w, at.y + h), key, kind: annotate::PictureKind::Image }, self.style);
+        self.selected = Some(id);
+        self.notify("Image inserted.", "image-editor.image");
+    }
+
+    /// Grows the canvas (the output: a crop, else the whole image) right and down with
+    /// transparent pixels; a crop is applied first. Annotations keep their place on the
+    /// canvas. Undo goes back to the smaller canvas.
+    fn grow_output(&mut self, right: u32, down: u32) {
+        if right == 0 && down == 0 {
+            return;
+        }
+        let o = self.doc.output_rect();
+        self.set_canvas(Rect::new(o.x, o.y, o.w + right as i32, o.h + down as i32), [0, 0, 0, 0]);
+        self.reset_view();
+    }
+
+    /// Makes `frame` (image pixels, may reach past the image) the new canvas: the image's
+    /// pixels inside it are kept, the rest is `fill` (RGBA); annotations keep their place on
+    /// the canvas; a crop is dropped. Undo goes back to the old canvas. The view is the
+    /// caller's to reset.
+    fn set_canvas(&mut self, frame: Rect, fill: [u8; 4]) {
+        let (w, h) = (frame.w.max(1) as u32, frame.h.max(1) as u32);
+        let a = fill[3] as u32;
+        let pm = |c: u8| ((c as u32 * a + 127) / 255) as u8;
+        let mut bitmap = Bitmap::filled(w, h, [pm(fill[2]), pm(fill[1]), pm(fill[0]), fill[3]]);
+        if let Some(keep) = frame.intersect(&self.base.bounds()) {
+            let src = self.base.crop(keep);
+            let (ox, oy) = ((keep.x - frame.x) as u32, (keep.y - frame.y) as u32);
+            let row = src.width() as usize * 4;
+            for y in 0..src.height() {
+                let s = (y as usize) * row;
+                let d = (((oy + y) * w + ox) * 4) as usize;
+                bitmap.bgra_mut()[d..d + row].copy_from_slice(&src.bgra()[s..s + row]);
+            }
+        }
+        let mut doc = Document::new(w, h);
+        doc.copy_pictures_from(&self.doc);
+        let (dx, dy) = (-(frame.x as f32), -(frame.y as f32));
+        for item in self.doc.items() {
+            let mut shape = item.shape.clone();
+            shape.map_points(|p| Pt::new(p.x + dx, p.y + dy));
+            doc.add(shape, item.style);
+        }
+        let old_doc = std::mem::replace(&mut self.doc, doc);
+        let old_base = std::mem::replace(&mut self.base, Arc::new(bitmap));
+        self.before_transform.push((old_base, old_doc));
+        self.after_transform.clear();
+    }
+
+    /// Cut out (EC:747-794): the strip goes and the two parts join. Annotations inside it go,
+    /// those after it move back, those across it are squeezed. One undo step.
+    fn cut_out(&mut self, vertical: bool, start: i32, len: i32) {
+        let bitmap = annotate::cut_strip(&self.base, vertical, start, len);
+        let mut doc = Document::new(bitmap.width(), bitmap.height());
+        doc.copy_pictures_from(&self.doc);
+        let map = |p: Pt| if vertical { Pt::new(annotate::cut_map(p.x, start, len), p.y) } else { Pt::new(p.x, annotate::cut_map(p.y, start, len)) };
+        let (s, e) = (start as f32, (start + len) as f32);
+        for item in self.doc.items() {
+            let (mn, mx) = item.bounds(None);
+            let (lo, hi) = if vertical { (mn.x, mx.x) } else { (mn.y, mx.y) };
+            if lo >= s && hi <= e {
+                continue;
+            }
+            let mut shape = item.shape.clone();
+            shape.map_points(map);
+            doc.add(shape, item.style);
+        }
+        if let Some(c) = self.doc.crop() {
+            let a = map(Pt::new(c.x as f32, c.y as f32));
+            let b = map(Pt::new(c.right() as f32, c.bottom() as f32));
+            let r = Rect::new(a.x as i32, a.y as i32, (b.x - a.x) as i32, (b.y - a.y) as i32);
+            doc.set_crop((r.w > 0 && r.h > 0).then_some(r));
+        }
+        let (w, h) = (bitmap.width(), bitmap.height());
+        let old_doc = std::mem::replace(&mut self.doc, doc);
+        let old_base = std::mem::replace(&mut self.base, Arc::new(bitmap));
+        self.before_transform.push((old_base, old_doc));
+        self.after_transform.clear();
+        self.selected = None;
+        self.reset_view();
+        self.notify(format!("Image cut out.
+Size: {w}x{h}"), "image-editor.cut-out");
     }
 
     /// Undo, reaching back past rotations and flips.
@@ -721,6 +1229,11 @@ impl Editor {
     fn reset_view(&mut self) {
         self.retired.extend(self.base_tex.take().into_iter().flatten());
         self.retired.extend(self.effects.drain().map(|(_, e)| e.tex));
+        // The spotlight blur was made from the old image.
+        self.retired.extend(self.spot_blur.take().map(|s| s.1));
+        self.retired.extend(self.pictures.drain().flat_map(|(_, t)| t));
+        // The Canvas size tool closes when the image changes under it.
+        self.sizing = None;
         self.selected = None;
         self.drag = None;
         self.findings.clear();
@@ -742,11 +1255,74 @@ impl Editor {
                 gpu.free(e.tex);
             }
         }
+        // The emoji picker's previews: a few per frame, so it opens at once.
+        for code in std::mem::take(&mut self.emoji_wanted).into_iter().take(12) {
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.emoji_previews.entry(code) {
+                let tex = emoji_bitmap(slot.key(), lx_core::emoji::PREVIEW_SIZE, lx_core::emoji::PREVIEW_PADDING).and_then(|b| gpu.upload(&b, false));
+                slot.insert(tex);
+            }
+        }
+        // The cursor type picker's previews, while it can show.
+        if self.current_tool() == Tool::Cursor && self.cursor_previews.is_empty() {
+            for k in 0..annotate::CURSOR_TYPES.len() as u8 {
+                if let Some(b) = cursor_picture(k) {
+                    if let Some(t) = gpu.upload(&b, false) {
+                        self.cursor_previews.insert(k, (t, vec2(b.width() as f32, b.height() as f32)));
+                    }
+                }
+            }
+        }
+        // Pictures: their textures, once each.
+        // Pictures: their textures, once each; freed once no item shows them (undo uploads
+        // them again).
+        let keys: Vec<u64> = self.doc.items().iter().filter_map(|i| if let Shape::Picture { key, .. } = i.shape { Some(key) } else { None }).collect();
+        let unused: Vec<u64> = self.pictures.keys().copied().filter(|k| !keys.contains(k)).collect();
+        for k in unused {
+            for t in self.pictures.remove(&k).into_iter().flatten() {
+                gpu.free(t);
+            }
+        }
+        for key in keys {
+            if !self.pictures.contains_key(&key) {
+                if let Some(t) = self.doc.picture(key).and_then(|b| gpu.upload_pair(b)) {
+                    self.pictures.insert(key, t);
+                }
+            }
+        }
+        // Spotlights: the image blurred by the largest blur of them.
+        let blur = self.doc.items().iter().filter(|i| matches!(i.shape, Shape::Spotlight { .. })).map(|i| i.style.blur.max(0.0).round() as u32).max().unwrap_or(0);
+        if self.spot_blur.map(|s| s.0) != Some(blur).filter(|b| *b > 0) {
+            if let Some((_, t)) = self.spot_blur.take() {
+                gpu.free(t);
+            }
+            if blur > 0 {
+                let all = Rect::new(0, 0, self.base.width() as i32, self.base.height() as i32);
+                if let Some(t) = gpu.upload(&annotate::blur(&self.base, all, blur), false) {
+                    self.spot_blur = Some((blur, t));
+                }
+            }
+        }
         for item in self.doc.items() {
             let Some(code) = effect_code(&item.shape) else { continue };
             let Some((a, b)) = item.shape.ends() else { continue };
-            let Some(rect) = annotate::pixel_rect(a, b, self.base.width(), self.base.height()) else { continue };
-            let key = (rect, code, if code == 0 { item.style.rgb } else { [0; 3] });
+            let Some(rect) = annotate::pixel_rect(a, b, self.base.width(), self.base.height()) else {
+                // Wholly off the image: nothing to show (as the export).
+                if let Some(old) = self.effects.remove(&item.id) {
+                    gpu.free(old.tex);
+                }
+                continue;
+            };
+            // Also the colour (highlight), the zoom (magnify) or the sampled corner (smart eraser).
+            let extra = match &item.shape {
+                Shape::Highlight { .. } => item.style.rgb,
+                Shape::Magnify { .. } => [item.style.strength.clamp(0.0, 255.0) as u8, 0, 0],
+                Shape::SmartEraser { a, .. } => {
+                    let s = item.style.sample.unwrap_or(*a);
+                    [(s.x.round() as i32 & 0xFF) as u8, (s.y.round() as i32 & 0xFF) as u8, ((s.x.round() as i32 >> 8) ^ (s.y.round() as i32 >> 8)) as u8]
+                }
+                _ => [0; 3],
+            };
+            let key = (rect, code, extra);
             if self.effects.get(&item.id).map(|e| e.key == key).unwrap_or(false) {
                 continue;
             }
@@ -823,8 +1399,93 @@ impl Editor {
         }
     }
 
+    /// Opens a balloon's text editor. A new balloon smaller than 50 x 30 grows to 200 x 100
+    /// from its top-left first, unless it sizes itself (ESC.TE:64-96).
+    fn start_balloon_text(&mut self, id: u64, new: bool) {
+        let Some(item) = self.doc.get(id) else { return };
+        let Shape::Balloon { a, b, text, .. } = &item.shape else { return };
+        let (mn, mx) = annotate::balloon_body(*a, *b);
+        let buf = text.clone();
+        let style = item.style;
+        if new && !style.auto_size && (mx.x - mn.x < 50.0 || mx.y - mn.y < 30.0) {
+            let (w, h) = ((mx.x - mn.x).max(200.0), (mx.y - mn.y).max(100.0));
+            self.doc.edit(id, |i| i.shape.set_ends(mn, Pt::new(mn.x + w, mn.y + h)));
+        }
+        self.style = style;
+        self.selected = Some(id);
+        self.text = Some(TextEditing { id: Some(id), at: mn, buf, focused_once: false, balloon: true });
+    }
+
+    /// Auto size (SpeechBalloonAnnotation.TextFit): the body fits the text, keeping its
+    /// top-left; the tail is pinned first so it keeps pointing at the same spot.
+    fn fit_balloon(&mut self, id: u64, text: &str, measure: impl Fn(&Style, &str) -> (f32, f32)) {
+        let Some(item) = self.doc.get(id) else { return };
+        let Shape::Balloon { a, b, tail, .. } = &item.shape else { return };
+        if !item.style.auto_size {
+            return;
+        }
+        let (mn, _) = annotate::balloon_body(*a, *b);
+        let (tw, th) = measure(&item.style, text);
+        let stroke = item.style.width;
+        let (w, h) = ((tw + 24.0 + stroke + 1.0).ceil(), (th + 24.0 + stroke).ceil());
+        // The tail point is set (not placed: it still moves with the box), so resizing does not
+        // swing it (EnsureTailPointInitialized).
+        let pin = item.style.tail && tail.is_none();
+        let tip = annotate::balloon_tip(*a, *b, *tail);
+        let fresh = Pt::new(mn.x + w, mn.y + h);
+        if (fresh.x - b.x.max(a.x)).abs() > 0.01 || (fresh.y - b.y.max(a.y)).abs() > 0.01 {
+            self.doc.edit(id, |i| {
+                if let Shape::Balloon { a, b, tail, .. } = &mut i.shape {
+                    *a = mn;
+                    *b = fresh;
+                    if pin {
+                        *tail = Some(tip);
+                    }
+                }
+            });
+        }
+    }
+
+    /// A moved picture lands on whole pixels, so it stays sharp.
+    fn snap_picture(&mut self, id: u64) {
+        if let Some(Shape::Picture { a, .. }) = self.doc.get(id).map(|i| &i.shape) {
+            let (dx, dy) = (a.x.round() - a.x, a.y.round() - a.y);
+            if dx != 0.0 || dy != 0.0 {
+                self.doc.edit(id, |i| i.shape.translate(dx, dy));
+            }
+        }
+    }
+
+    /// The cursor type picker: remembered for the Cursor tool, and a selected cursor takes it.
+    fn set_cursor_type(&mut self, kind: u8) {
+        self.styles.set_cursor(kind);
+        let Some(id) = self.selected else { return };
+        let Some(Shape::Picture { a, kind: annotate::PictureKind::Cursor(old), .. }) = self.doc.get(id).map(|i| i.shape.clone()) else { return };
+        if old == kind {
+            return;
+        }
+        if let Some(bmp) = cursor_picture(kind) {
+            self.doc.checkpoint();
+            let (w, h) = (bmp.width() as f32, bmp.height() as f32);
+            let key = self.doc.add_shared_picture(bmp);
+            self.doc.edit(id, |i| i.shape = Shape::Picture { a, b: Pt::new(a.x + w, a.y + h), key, kind: annotate::PictureKind::Cursor(kind) });
+        }
+    }
+
     fn commit_text(&mut self) {
         let Some(t) = self.text.take() else { return };
+        // A balloon's text is set as it is (no undo step of its own; ESC.TE:42-133).
+        if t.balloon {
+            if let Some(id) = t.id {
+                self.doc.edit(id, |i| {
+                    if let Shape::Balloon { text, .. } = &mut i.shape {
+                        *text = t.buf.clone();
+                    }
+                });
+                self.selected = Some(id);
+            }
+            return;
+        }
         let text = t.buf.trim_end().to_string();
         match (t.id, text.is_empty()) {
             (Some(id), true) => {
@@ -847,6 +1508,12 @@ impl Editor {
     }
 
     fn apply_style(&mut self, f: impl Fn(&mut Style)) {
+        self.apply_style_step(f, true);
+    }
+
+    /// As `apply_style`; `step` false changes a selected shape without a new undo step (the
+    /// frames of a slider drag after its first).
+    fn apply_style_step(&mut self, f: impl Fn(&mut Style), step: bool) {
         f(&mut self.style);
         // The tool whose options these are: the selected shape's, or the current tool's.
         let mut tool = self.tool;
@@ -856,7 +1523,9 @@ impl Editor {
                 let mut after = i.style;
                 f(&mut after);
                 if after != i.style {
-                    self.doc.checkpoint();
+                    if step {
+                        self.doc.checkpoint();
+                    }
                     self.doc.edit(id, |i| f(&mut i.style));
                 }
             }
@@ -901,12 +1570,20 @@ impl Editor {
         // Before anything reacts to this frame's presses: whether a press or Escape was
         // meant for an open menu, popup, text box or toolbar.
         self.chrome.before_input(ui, self.text.is_some());
-        self.keys(ui);
+        // A modal dialog takes the keys and the pointer.
+        if self.insert_pending.is_none() && self.emoji.is_none() {
+            self.keys(ui);
+        }
         // The canvas fills the window less an 8 px margin; the toolbars float over it, and the
         // image fits between them.
         let canvas = full.shrink(8.0);
         self.canvas(ui, canvas, &p);
         self.chrome_ui(ui, full);
+        self.insert_dialog(ui, full);
+        self.emoji_dialog(ui, full);
+        if !self.emoji_wanted.is_empty() {
+            ui.ctx().request_repaint();
+        }
         // Effect textures may have changed during this frame's input handling.
         self.sync_textures(gpu);
     }
@@ -928,9 +1605,14 @@ impl Editor {
             if let Some(at) = resp.interact_pointer_pos() {
                 if let Some(drag) = self.drag.take() {
                     // A right press while drawing cancels the shape (and its undo step).
-                    if let Drag::Create { id, .. } = drag {
-                        self.doc.remove(id);
-                        self.doc.undo();
+                    match drag {
+                        Drag::Create { id, .. } => {
+                            self.doc.remove(id);
+                            self.doc.undo();
+                        }
+                        Drag::Move { id, .. } => self.snap_picture(id),
+                        Drag::Resize { id, .. } => self.redraw_emoji(id),
+                        _ => {}
                     }
                 } else if !self.chrome.press_blocked {
                     self.open_canvas_menu(ui, at);
@@ -980,6 +1662,7 @@ impl Editor {
         let raw = canvas.center() - size / 2.0 + self.pan;
         let origin = pos2((raw.x * ppp).round() / ppp, (raw.y * ppp).round() / ppp);
         let xf = Xf { origin, scale };
+        self.view = Some((xf, canvas));
         let painter = ui.painter().with_clip_rect(canvas);
         let image_rect = ERect::from_min_size(origin, size);
 
@@ -992,13 +1675,31 @@ impl Editor {
             let tex = if self.zoom >= 1.0 { nearest } else { linear };
             painter.image(tex, image_rect, ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
+        if let Some([linear, nearest]) = self.base_tex {
+            let tex = if self.zoom >= 1.0 { nearest } else { linear };
+            paint_spotlights(&painter, self.doc.items(), &xf, tex, Rect::new(0, 0, self.base.width() as i32, self.base.height() as i32), self.spot_blur.map(|s| s.1));
+        }
         let editing_id = self.text.as_ref().and_then(|t| t.id);
         for pass_effects in [true, false] {
             for item in self.doc.items() {
-                if item.shape.is_effect() != pass_effects || Some(item.id) == editing_id {
+                if item.shape.is_effect() != pass_effects {
                     continue;
                 }
-                let effect = self.effects.get(&item.id).map(|e| (e.tex, e.key.0));
+                // A balloon being typed into shows its body under the text box.
+                if Some(item.id) == editing_id {
+                    if let Shape::Balloon { a, b, tail, .. } = &item.shape {
+                        paint_balloon(&painter, &item.style, &xf, *a, *b, *tail, "", false);
+                    }
+                    continue;
+                }
+                let effect = match item.shape {
+                    // Pixel for pixel when drawn at its own size and zoomed in, as the image.
+                    Shape::Picture { key, a, b, .. } => self.pictures.get(&key).map(|[smooth, sharp]| {
+                        let own = self.doc.picture(key).is_some_and(|p| at_own_size(p, a, b));
+                        (if own && self.zoom >= 1.0 { *sharp } else { *smooth }, Rect::default())
+                    }),
+                    _ => self.effects.get(&item.id).map(|e| (e.tex, e.key.0)),
+                };
                 paint_item(&painter, item, &xf, effect);
             }
         }
@@ -1007,6 +1708,25 @@ impl Editor {
             Some(Drag::Crop { from, to }) => annotate::pixel_rect(*from, *to, self.base.width(), self.base.height()),
             _ => self.doc.crop(),
         };
+        // Clone: the box being taken (EIC:363-375).
+        if let Some(Drag::Clone { from, to }) = &self.drag {
+            let r = ERect::from_two_pos(xf.p(*from), xf.p(*to));
+            painter.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(0, 120, 215, 40));
+            let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+            painter.extend(egui::Shape::dashed_line(&pts, Stroke::new(1.0, Color32::from_rgb(0x1E, 0x90, 0xFF)), 5.0, 3.0));
+        }
+        // Cut out: the strip to remove, or a small square until the direction is known.
+        if let Some(Drag::CutOut { from, to }) = &self.drag {
+            let (w, h) = (self.base.width() as f32, self.base.height() as f32);
+            let r = match annotate::cut_out_strip(*from, *to, self.base.width(), self.base.height()) {
+                Some((true, s, l)) => ERect::from_min_max(xf.p(Pt::new(s as f32, 0.0)), xf.p(Pt::new((s + l) as f32, h))),
+                Some((false, s, l)) => ERect::from_min_max(xf.p(Pt::new(0.0, s as f32)), xf.p(Pt::new(w, (s + l) as f32))),
+                None => ERect::from_center_size(xf.p(*from), vec2(30.0, 30.0) * xf.scale),
+            };
+            painter.rect_filled(r, 0.0, Color32::from_black_alpha(150));
+            let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+            painter.extend(egui::Shape::dashed_line(&pts, Stroke::new(1.0, Color32::WHITE), 5.0, 3.0));
+        }
         if let Some(c) = crop {
             let r = xf.rect(c);
             let dim = Color32::from_black_alpha(140);
@@ -1020,7 +1740,7 @@ impl Editor {
         // Hover and selection outline (a black and a white dashed line), then the handles.
         let measure = |item: &Item| text_size(&painter, item);
         let ctrl_held = ui.input(|i| i.modifiers.ctrl);
-        let hovered = if self.drag.is_some() || matches!(self.tool, Tool::Crop | Tool::Pen) || (ctrl_held && self.tool != Tool::Select) {
+        let hovered = if self.drag.is_some() || matches!(self.tool, Tool::Crop | Tool::CutOut | Tool::Pen) || (ctrl_held && self.tool != Tool::Select) {
             None
         } else {
             hover.map(|h| xf.inv(h)).and_then(|at| match self.tool {
@@ -1034,11 +1754,12 @@ impl Editor {
             }
         }
         if let Some(item) = self.selected.and_then(|id| self.doc.get(id)) {
-            let nodes: Vec<Pt> = match handles(item) {
+            let mut nodes: Vec<Pt> = match handles(item) {
                 Handles::Ends(a, b) => vec![a, b],
                 Handles::Box(mn, mx) => box_nodes(mn, mx).to_vec(),
                 Handles::None => Vec::new(),
             };
+            nodes.extend(balloon_tail_node(item));
             // 15 x 15 image pixels: the nodes grow and shrink with the zoom.
             let r = 7.5 * xf.scale;
             for n in nodes {
@@ -1097,8 +1818,64 @@ impl Editor {
             }
         }
 
+        // ---- a balloon's text box: over the body, padding 12, wrapping, same font ----
+        let mut fit = None;
+        if let Some(t) = self.text.as_mut().filter(|t| t.balloon) {
+            if let Some((a, b, st)) = t.id.and_then(|id| self.doc.get(id)).and_then(|i| match &i.shape {
+                Shape::Balloon { a, b, .. } => Some((*a, *b, i.style)),
+                _ => None,
+            }) {
+                let (mn, mx) = annotate::balloon_body(a, b);
+                let body = ERect::from_min_max(xf.p(mn), xf.p(mx));
+                // The fill, or a see-through dark or light one when the fill is nearly clear;
+                // the text black or white when it would not stand out from the fill.
+                let bg = if st.fill[3] < 20 {
+                    if st.text[0] > 127 { Color32::from_black_alpha(0xAA) } else { Color32::from_white_alpha(0xAA) }
+                } else {
+                    rgba(st.fill)
+                };
+                let lum = |c: [u8; 4]| (0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32) / 255.0;
+                let ink = if st.fill[3] as f32 / 255.0 > 0.1 && (lum(st.text) - lum(st.fill)).abs() < 0.3 {
+                    if lum(st.fill) > 0.5 { Color32::BLACK } else { Color32::WHITE }
+                } else {
+                    rgba(st.text)
+                };
+                painter.rect_filled(body, 0.0, bg);
+                let pad = 12.0 * scale;
+                let inner = body.shrink(pad);
+                let edit = egui::TextEdit::multiline(&mut t.buf)
+                    .frame(egui::Frame::NONE)
+                    .margin(egui::Margin::ZERO)
+                    .font(text_font_of(&st, scale))
+                    .text_color(ink)
+                    .align(egui::Align2::CENTER_CENTER)
+                    .min_size(inner.size())
+                    .desired_width(inner.width().max(1.0))
+                    .desired_rows(1);
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+                child.set_clip_rect(body);
+                let r = child.add(edit);
+                if r.changed() {
+                    fit = t.id.map(|id| (id, t.buf.clone()));
+                }
+                if !t.focused_once {
+                    r.request_focus();
+                    t.focused_once = true;
+                } else if r.lost_focus() {
+                    self.commit_text();
+                }
+            }
+        }
+        if let Some((id, text)) = fit {
+            let measure = |st: &Style, text: &str| {
+                let g = painter.layout_no_wrap(if text.is_empty() { " ".into() } else { text.to_string() }, text_font_of(st, 1.0), Color32::WHITE);
+                (if text.is_empty() { 0.0 } else { g.size().x }, g.size().y)
+            };
+            self.fit_balloon(id, &text, measure);
+        }
+
         // ---- text box ----
-        if let Some(t) = &mut self.text {
+        if let Some(t) = self.text.as_mut().filter(|t| !t.balloon) {
             // Typed where and as it will be drawn: the text colour and font, inside the padding.
             let font = text_font_of(&self.style, scale);
             let pad = (8.0 + self.style.width) * scale;
@@ -1123,6 +1900,12 @@ impl Editor {
             }
         }
 
+        // ---- the Canvas size tool takes the pointer ----
+        if self.sizing.is_some() {
+            self.sizing_ui(ui, &resp, canvas, xf);
+            return;
+        }
+
         // ---- pointer ----
         let pos_img = hover.map(|h| xf.inv(h));
         // ShareX's hit tolerance is 10 image pixels.
@@ -1137,7 +1920,10 @@ impl Editor {
             if let Some(start) = origin {
                 let at = xf.inv(start);
                 if panning {
-                    self.drag = Some(Drag::Pan { last: start });
+                    // Only a real drag pans; a click would leave the pan stuck.
+                    if !resp.clicked() {
+                        self.drag = Some(Drag::Pan { last: start });
+                    }
                 } else {
                     self.begin(at, tol, &measure, resp.clicked(), ctrl);
                 }
@@ -1146,6 +1932,15 @@ impl Editor {
         if resp.dragged() {
             if let Some(cur) = resp.interact_pointer_pos() {
                 self.drag_to(xf.inv(cur), cur, ctrl, shift);
+            }
+        }
+        // Double-click a balloon (with Select or Speech balloon) to type into it (2.0.3).
+        if resp.double_clicked() && self.text.is_none() && matches!(self.tool, Tool::Select | Tool::Balloon) && !self.chrome.press_blocked {
+            if let Some(at) = pos_img {
+                let id = self.doc.hit(at, tol, &measure).filter(|id| matches!(self.doc.get(*id).map(|i| &i.shape), Some(Shape::Balloon { .. })));
+                if let Some(id) = id {
+                    self.start_balloon_text(id, false);
+                }
             }
         }
         if resp.drag_stopped() {
@@ -1170,14 +1965,27 @@ impl Editor {
             self.commit_text();
             return;
         }
-        // A press on a selection handle starts that handle's drag, with any tool.
+        // A press on a selection handle starts that handle's drag, with any tool (a click on
+        // one does nothing).
         if let Some(item) = self.selected.and_then(|id| self.doc.get(id)) {
             let id = item.id;
             let reach = 7.5 + 2.0 * tol / 10.0;
+            if let Some(tip) = balloon_tail_node(item) {
+                if at.dist(tip) <= reach {
+                    if !click_only {
+                        self.doc.checkpoint();
+                        self.drag = Some(Drag::Tail { id });
+                    }
+                    return;
+                }
+            }
             match handles(item) {
                 Handles::Ends(a, b) => {
                     for (p, first) in [(a, true), (b, false)] {
                         if at.dist(p) <= reach {
+                            if click_only {
+                                return;
+                            }
                             self.doc.checkpoint();
                             self.drag = Some(Drag::Handle { id, first });
                             return;
@@ -1186,6 +1994,9 @@ impl Editor {
                 }
                 Handles::Box(mn, mx) => {
                     if let Some(node) = box_nodes(mn, mx).iter().position(|p| at.dist(*p) <= reach) {
+                        if click_only {
+                            return;
+                        }
                         self.doc.checkpoint();
                         self.drag = Some(Drag::Resize { id, node: node as u8, start: (mn, mx), press: at });
                         return;
@@ -1206,6 +2017,10 @@ impl Editor {
             self.selected = Some(id);
             if let Some(item) = self.doc.get(id) {
                 self.style = item.style;
+                // Picking a cursor makes its type the one remembered (MVM.TO:479-498).
+                if let Shape::Picture { kind: annotate::PictureKind::Cursor(k), .. } = item.shape {
+                    self.styles.set_cursor(k);
+                }
             }
             if !click_only {
                 self.doc.checkpoint();
@@ -1227,9 +2042,9 @@ impl Editor {
                         self.style = style;
                         // Options changed while editing apply to this text.
                         self.selected = Some(id);
-                        TextEditing { id: Some(id), at: pos, buf, focused_once: false }
+                        TextEditing { id: Some(id), at: pos, buf, focused_once: false, balloon: false }
                     }
-                    None => TextEditing { id: None, at, buf: String::new(), focused_once: false },
+                    None => TextEditing { id: None, at, buf: String::new(), focused_once: false, balloon: false },
                 });
             }
             Tool::Step => {
@@ -1242,8 +2057,34 @@ impl Editor {
                     self.drag = Some(Drag::Move { id, last: at });
                 }
             }
+            // A click without a drag never ends one: these only start on a press that may drag.
+            Tool::Crop | Tool::CutOut | Tool::Clone if click_only => {}
             Tool::Crop => {
                 self.drag = Some(Drag::Crop { from: at, to: at });
+            }
+            // Cursor (EIC:398-425): the picture's top-left at the pointer, its own size, selected;
+            // dragging before release moves it.
+            Tool::Cursor => {
+                let at = Pt::new(at.x.round(), at.y.round());
+                let kind = self.styles.cursor;
+                if let Some(bmp) = cursor_picture(kind) {
+                    self.doc.checkpoint();
+                    let (w, h) = (bmp.width() as f32, bmp.height() as f32);
+                    let key = self.doc.add_shared_picture(bmp);
+                    let id = self.doc.add(Shape::Picture { a: at, b: Pt::new(at.x + w, at.y + h), key, kind: annotate::PictureKind::Cursor(kind) }, self.style);
+                    self.selected = Some(id);
+                    if !click_only {
+                        self.drag = Some(Drag::Move { id, last: at });
+                    }
+                }
+            }
+            Tool::CutOut => {
+                let at = Pt::new(at.x.clamp(0.0, self.base.width() as f32), at.y.clamp(0.0, self.base.height() as f32));
+                self.drag = Some(Drag::CutOut { from: at, to: at });
+            }
+            Tool::Clone => {
+                let at = Pt::new(at.x.clamp(0.0, self.base.width() as f32), at.y.clamp(0.0, self.base.height() as f32));
+                self.drag = Some(Drag::Clone { from: at, to: at });
             }
             tool => {
                 if click_only {
@@ -1259,10 +2100,23 @@ impl Editor {
                     Tool::Blur => Shape::Blur { a: at, b: at },
                     Tool::Pixelate => Shape::Pixelate { a: at, b: at },
                     Tool::Redact => Shape::Redact { a: at, b: at },
+                    Tool::Magnify => Shape::Magnify { a: at, b: at },
+                    Tool::SmartEraser => Shape::SmartEraser { a: at, b: at },
+                    Tool::Spotlight => Shape::Spotlight { a: at, b: at },
+                    Tool::Balloon => Shape::Balloon { a: at, b: at, tail: None, placed: false, text: String::new() },
                     _ => return,
                 };
                 self.doc.checkpoint();
-                let id = self.doc.add(shape, self.style);
+                // A smart eraser samples the colour where it starts, whatever happens after.
+                let mut style = if tool == Tool::SmartEraser { Style { sample: Some(at), ..self.style } } else { self.style };
+                // A balloon with no fill gets black or white, whichever stands out from the
+                // border (EIC:464-479).
+                // ("#00000000" only: the picker's Transparent is #00FFFFFF and stays clear.)
+                if tool == Tool::Balloon && style.fill == [0, 0, 0, 0] {
+                    let light = (0.299 * style.rgb[0] as f32 + 0.587 * style.rgb[1] as f32 + 0.114 * style.rgb[2] as f32) / 255.0 > 0.5;
+                    style.fill = if light { [0, 0, 0, 255] } else { [255, 255, 255, 255] };
+                }
+                let id = self.doc.add(shape, style);
                 self.drag = Some(Drag::Create { id, start: at, last: at, ctrl_was: ctrl, moving: false });
             }
         }
@@ -1334,6 +2188,44 @@ impl Editor {
                 if matches!(node, 4..=6) {
                     b = (b + dy).max(t + 1.0);
                 }
+                // A balloon's body is at least 20 x 20 (ESC:772-862).
+                if matches!(self.doc.get(id).map(|i| &i.shape), Some(Shape::Balloon { .. })) {
+                    if matches!(node, 0 | 6 | 7) {
+                        l = l.min(r - 20.0);
+                    } else {
+                        r = r.max(l + 20.0);
+                    }
+                    if matches!(node, 0..=2) {
+                        t = t.min(b - 20.0);
+                    } else {
+                        b = b.max(t + 20.0);
+                    }
+                }
+                // An emoji stays square, at least 16, whole pixels (2.14; EditorSelectionController
+                // 815-860): a corner takes the larger side from the opposite corner; an edge
+                // takes its own axis and keeps the other centred.
+                if matches!(self.doc.get(id).map(|i| &i.shape), Some(Shape::Picture { kind: annotate::PictureKind::Emoji, .. })) {
+                    let hd: f32 = match node { 0 | 6 | 7 => -1.0, 2..=4 => 1.0, _ => 0.0 };
+                    let vd: f32 = match node { 0..=2 => -1.0, 4..=6 => 1.0, _ => 0.0 };
+                    let (cx, cy) = ((mn.x + mx.x) / 2.0, (mn.y + mx.y) / 2.0);
+                    let half = (mx.x - mn.x).max(mx.y - mn.y) / 2.0;
+                    let (ax, ay) = (cx - hd * half, cy - vd * half);
+                    let from_x = hd * (at.x - ax);
+                    let from_y = vd * (at.y - ay);
+                    let side = match (hd != 0.0, vd != 0.0) {
+                        (true, true) => from_x.max(from_y),
+                        (true, false) => from_x,
+                        _ => from_y,
+                    }
+                    .max(16.0)
+                    .round();
+                    let ncx = if hd != 0.0 { ax + hd * side / 2.0 } else { cx };
+                    let ncy = if vd != 0.0 { ay + vd * side / 2.0 } else { cy };
+                    l = ncx - side / 2.0;
+                    r = l + side;
+                    t = ncy - side / 2.0;
+                    b = t + side;
+                }
                 self.doc.edit(id, |item| item.shape.set_ends(Pt::new(l, t), Pt::new(r, b)));
             }
             Some(Drag::Move { id, last }) => {
@@ -1360,12 +2252,24 @@ impl Editor {
                 self.fit = false;
             }
             Some(Drag::Crop { to, .. }) => *to = at,
+            Some(Drag::Tail { id }) => {
+                let id = *id;
+                self.doc.edit(id, |i| {
+                    if let Shape::Balloon { tail, placed, .. } = &mut i.shape {
+                        *tail = Some(at);
+                        *placed = true;
+                    }
+                });
+            }
+            Some(Drag::CutOut { to, .. }) | Some(Drag::Clone { to, .. }) => *to = Pt::new(at.x.clamp(0.0, self.base.width() as f32), at.y.clamp(0.0, self.base.height() as f32)),
             None => {}
         }
     }
 
     fn end_drag(&mut self) {
         match self.drag.take() {
+            Some(Drag::Move { id, .. }) => self.snap_picture(id),
+            Some(Drag::Resize { id, .. }) => self.redraw_emoji(id),
             Some(Drag::Create { id, .. }) => {
                 // ShareX throws a shape away when it is under 5 px both ways (a click is not a
                 // shape; a 2 x 300 line is). Freehand keeps even one point.
@@ -1379,6 +2283,7 @@ impl Editor {
                 } else if !pen {
                     // Selected after drawing (not freehand).
                     self.selected = Some(id);
+                    self.start_balloon_text(id, true);
                 }
             }
             Some(Drag::Crop { from, to }) => {
@@ -1388,6 +2293,21 @@ impl Editor {
                         self.doc.set_crop(Some(rect));
                         self.fit = true;
                     }
+                }
+            }
+            Some(Drag::CutOut { from, to }) => {
+                if let Some((vertical, start, len)) = annotate::cut_out_strip(from, to, self.base.width(), self.base.height()) {
+                    self.cut_out(vertical, start, len);
+                }
+            }
+            // Clone (EV.II:271-298): the image's pixels of the box (rounded out) become a
+            // picture at the same spot, selected; the tool stays Clone to drag it away.
+            Some(Drag::Clone { from, to }) if (from.x - to.x).abs() >= 5.0 && (from.y - to.y).abs() >= 5.0 => {
+                if let Some((rect, bmp)) = annotate::clone_rect(&self.base, from, to) {
+                    self.doc.checkpoint();
+                    let key = self.doc.add_picture(bmp);
+                    let id = self.doc.add(Shape::Picture { a: Pt::new(rect.x as f32, rect.y as f32), b: Pt::new(rect.right() as f32, rect.bottom() as f32), key, kind: annotate::PictureKind::Clone }, self.style);
+                    self.selected = Some(id);
                 }
             }
             _ => {}
@@ -1402,16 +2322,42 @@ impl Editor {
         if out.is_empty() {
             return None;
         }
+        // Out as straight alpha (the image is kept premultiplied).
+        let straight = |mut b: Bitmap| {
+            b.unpremultiply();
+            b
+        };
         if !self.doc.is_modified() {
-            return Some((*self.base).clone());
+            return Some(straight((*self.base).clone()));
         }
         if self.doc.items().is_empty() {
-            return Some(self.base.crop(out));
+            return Some(straight(self.base.crop(out)));
         }
         let mut surface = painter.create_offscreen(out.w as u32, out.h as u32).ok()?;
         let cropped = self.base.crop(out);
         let base_tex = painter.upload_bgra(&mut surface, cropped.width(), cropped.height(), cropped.bgra(), true).ok()?;
         let mut effects: HashMap<u64, (TextureId, Rect)> = HashMap::new();
+        // Pictures at their own size are copied pixel for pixel; stretched ones are smoothed.
+        let mut pictures: HashMap<(u64, bool), TextureId> = HashMap::new();
+        for item in self.doc.items() {
+            if let Shape::Picture { key, a, b, .. } = item.shape {
+                if let Some(p) = self.doc.picture(key) {
+                    let own = at_own_size(p, a, b);
+                    if let std::collections::hash_map::Entry::Vacant(e) = pictures.entry((key, own)) {
+                        if let Ok(t) = painter.upload_bgra(&mut surface, p.width(), p.height(), p.bgra(), own) {
+                            e.insert(t);
+                        }
+                    }
+                }
+            }
+        }
+        let blur = self.doc.items().iter().filter(|i| matches!(i.shape, Shape::Spotlight { .. })).map(|i| i.style.blur.max(0.0).round() as u32).max().unwrap_or(0);
+        let spot_blur = if blur > 0 {
+            let b = annotate::blur(&self.base, out, blur).crop(Rect::new(0, 0, out.w, out.h));
+            painter.upload_bgra(&mut surface, b.width(), b.height(), b.bgra(), true).ok()
+        } else {
+            None
+        };
         for item in self.doc.items() {
             if let Some((rect, bmp)) = effect_bitmap(&self.base, item) {
                 if let Ok(tex) = painter.upload_bgra(&mut surface, bmp.width(), bmp.height(), bmp.bgra(), true) {
@@ -1428,19 +2374,27 @@ impl Editor {
         let mut output = ctx.run_ui(input, |ui| {
             let painter = ui.painter().with_clip_rect(screen);
             painter.image(base_tex, screen, ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            paint_spotlights(&painter, self.doc.items(), &xf, base_tex, out, spot_blur);
             for pass_effects in [true, false] {
                 for item in self.doc.items() {
                     if item.shape.is_effect() == pass_effects {
-                        paint_item(&painter, item, &xf, effects.get(&item.id).copied());
+                        let effect = match item.shape {
+                            Shape::Picture { key, a, b, .. } => self.doc.picture(key).and_then(|p| pictures.get(&(key, at_own_size(p, a, b)))).map(|t| (*t, Rect::default())),
+                            _ => effects.get(&item.id).copied(),
+                        };
+                        paint_item(&painter, item, &xf, effect);
                     }
                 }
             }
         });
         let prims = ctx.tessellate(std::mem::take(&mut output.shapes), 1.0);
-        let result = painter.paint(&mut surface, [0.0, 0.0, 0.0, 1.0], 1.0, &prims, &mut output.textures_delta);
+        // Onto transparent, so a grown canvas stays transparent; out as straight alpha.
+        let result = painter.paint(&mut surface, [0.0, 0.0, 0.0, 0.0], 1.0, &prims, &mut output.textures_delta);
         output.textures_delta.clear();
         result.ok()?;
-        painter.read_offscreen(&surface).ok()
+        let mut out = painter.read_offscreen_alpha(&surface).ok()?;
+        out.unpremultiply();
+        Some(out)
     }
 }
 
@@ -1553,6 +2507,229 @@ mod tests {
                 }
             }
         };
+    }
+
+    #[test]
+    fn clone_copies_the_box_as_a_picture_that_drags_away() {
+        let mut base = white();
+        for y in 20..60 {
+            for x in 20..60 {
+                base.set_pixel(x, y, [0, 0, 255, 255]);
+            }
+        }
+        let mut rig = rig!(base);
+        rig.editor.set_tool(Tool::Clone);
+        rig.drag(screen(20.0, 20.0), screen(60.0, 60.0));
+        assert_eq!(rig.editor.doc.items().len(), 1);
+        assert!(matches!(rig.editor.doc.items()[0].shape, Shape::Picture { kind: annotate::PictureKind::Clone, .. }));
+        assert_eq!(rig.editor.tool, Tool::Clone, "the tool stays Clone");
+        // Dragging the clone moves it (and makes no second one).
+        rig.drag(screen(40.0, 40.0), screen(240.0, 140.0));
+        assert_eq!(rig.editor.doc.items().len(), 1);
+        let out = rig.export();
+        assert!(is_red(out.pixel(240, 140)), "the clone was moved there");
+        assert!(is_red(out.pixel(40, 40)), "the image itself is unchanged");
+        // A box too small makes nothing.
+        rig.drag(screen(300.0, 200.0), screen(302.0, 260.0));
+        assert_eq!(rig.editor.doc.items().len(), 1);
+        rig.editor.undo();
+        rig.editor.undo();
+        assert!(rig.editor.doc.items().is_empty());
+    }
+
+    #[test]
+    fn cursor_places_its_picture_at_the_pointer_and_swaps_type() {
+        let mut rig = rig!(white());
+        rig.editor.set_tool(Tool::Cursor);
+        assert_eq!(rig.editor.styles.cursor, annotate::DEFAULT_CURSOR);
+        rig.click(screen(100.0, 80.0));
+        assert_eq!(rig.editor.doc.items().len(), 1);
+        let Shape::Picture { a, b, kind, .. } = rig.editor.doc.items()[0].shape else { panic!("a picture") };
+        assert_eq!(a, Pt::new(100.0, 80.0), "top-left at the pointer");
+        assert_eq!(kind, annotate::PictureKind::Cursor(annotate::DEFAULT_CURSOR));
+        assert!(b.x - a.x >= 16.0 && b.y - a.y >= 16.0, "its own size");
+        assert!(rig.editor.selected.is_some());
+        // The picker changes the selected cursor and is remembered.
+        rig.editor.set_cursor_type(12);
+        let Shape::Picture { a: a2, b: b2, kind, .. } = rig.editor.doc.items()[0].shape else { panic!() };
+        assert_eq!((a2, kind), (a, annotate::PictureKind::Cursor(12)));
+        assert_eq!((b2.x - a2.x, b2.y - a2.y), (32.0, 32.0), "Pan east is a 32 x 32 .cur");
+        assert_eq!(rig.editor.styles.cursor, 12);
+        let out = rig.export();
+        let dark = (80..112).flat_map(|y| (100..132).map(move |x| (x, y))).filter(|&(x, y)| out.pixel(x, y)[0] < 60).count();
+        assert!(dark > 10, "the cursor is in the export ({dark} dark pixels)");
+        // Pressing elsewhere places another; dragging it moves it there.
+        rig.drag(screen(250.0, 150.0), screen(300.0, 200.0));
+        assert_eq!(rig.editor.doc.items().len(), 2);
+        let Shape::Picture { a, .. } = rig.editor.doc.items()[1].shape else { panic!() };
+        assert_eq!(a, Pt::new(300.0, 200.0));
+        rig.editor.undo();
+        assert_eq!(rig.editor.doc.items().len(), 1);
+    }
+
+    #[test]
+    fn inserted_images_go_centre_below_or_right() {
+        let mut rig = rig!(white());
+        let red = || Bitmap::filled(100, 50, [0, 0, 255, 255]);
+        rig.editor.insert_image(red(), Some(screen(150.0, 100.0)));
+        assert!(rig.editor.insert_pending.is_some(), "the dialog asks first");
+        // Centre: on the given point.
+        let (img, centre) = rig.editor.insert_pending.take().unwrap();
+        rig.editor.place_image(img, InsertAt::Centre, centre);
+        assert_eq!(rig.editor.tool, Tool::Select);
+        let Shape::Picture { a, b, kind, .. } = rig.editor.doc.items()[0].shape else { panic!() };
+        assert_eq!((a, b, kind), (Pt::new(100.0, 75.0), Pt::new(200.0, 125.0), annotate::PictureKind::Image));
+        assert!(is_red(rig.export().pixel(150, 100)));
+        // Below: the canvas grows by its height (and its extra width, if wider).
+        rig.editor.place_image(Bitmap::filled(500, 50, [0, 0, 255, 255]), InsertAt::Below, None);
+        assert_eq!((rig.editor.base.width(), rig.editor.base.height()), (500, 350));
+        assert_eq!(rig.editor.doc.items().len(), 2, "earlier annotations stay");
+        let Shape::Picture { a, .. } = rig.editor.doc.items()[1].shape else { panic!() };
+        assert_eq!(a, Pt::new(0.0, 300.0));
+        // Right side.
+        rig.frame(vec![]);
+        rig.editor.place_image(red(), InsertAt::Right, None);
+        assert_eq!((rig.editor.base.width(), rig.editor.base.height()), (600, 350));
+        let out = rig.export();
+        assert!(is_red(out.pixel(550, 20)));
+        assert_eq!(out.pixel(450, 200)[3], 0, "the new canvas is transparent");
+        // With a crop, the cropped image is the canvas that grows.
+        let mut rig2 = rig!(white());
+        rig2.editor.doc.set_crop(Some(Rect::new(100, 50, 200, 100)));
+        rig2.editor.place_image(Bitmap::filled(50, 40, [0, 0, 255, 255]), InsertAt::Below, None);
+        assert_eq!((rig2.editor.base.width(), rig2.editor.base.height()), (200, 140));
+        let out2 = rig2.export();
+        assert_eq!((out2.width(), out2.height()), (200, 140));
+        assert!(is_red(out2.pixel(20, 120)));
+        // Undo goes back through the canvas growth.
+        for _ in 0..4 {
+            rig.editor.undo();
+        }
+        assert_eq!((rig.editor.base.width(), rig.editor.base.height()), (400, 300));
+    }
+
+    #[test]
+    fn emoji_goes_in_as_a_160_square_and_redraws_when_resized() {
+        let mut rig = rig!(white());
+        rig.editor.insert_emoji("1f600", Some(screen(200.0, 150.0)));
+        if rig.editor.doc.items().is_empty() {
+            eprintln!("skipped: no Direct2D");
+            return;
+        }
+        let Shape::Picture { a, b, kind, key } = rig.editor.doc.items()[0].shape else { panic!() };
+        assert_eq!((a, b, kind), (Pt::new(120.0, 70.0), Pt::new(280.0, 230.0), annotate::PictureKind::Emoji));
+        assert_eq!(rig.editor.tool, Tool::Select);
+        let out = rig.export();
+        assert!((60..240).any(|y| (100..300).any(|x| {
+            let p = out.pixel(x, y);
+            p[2] > 200 && p[1] > 150 && p[0] < 100
+        })), "a yellow face");
+        // The bottom-right handle: it stays square and is drawn again at the new size.
+        rig.frame(vec![]);
+        rig.drag(screen(280.0, 230.0), screen(330.0, 250.0));
+        let Shape::Picture { a, b, key: k2, .. } = rig.editor.doc.items()[0].shape else { panic!() };
+        assert_eq!((a, b), (Pt::new(120.0, 70.0), Pt::new(330.0, 280.0)));
+        assert_ne!(k2, key);
+        assert_eq!(rig.editor.doc.picture(k2).unwrap().width(), 210);
+        // The right edge handle shrinks it, keeping it centred up and down.
+        rig.drag(screen(330.0, 175.0), screen(230.0, 175.0));
+        let Shape::Picture { a, b, .. } = rig.editor.doc.items()[0].shape else { panic!() };
+        assert_eq!((a, b), (Pt::new(120.0, 120.0), Pt::new(230.0, 230.0)));
+    }
+
+    #[test]
+    fn speech_balloon_grows_takes_text_and_keeps_a_placed_tail() {
+        let mut rig = rig!(white());
+        rig.key(Key::O);
+        assert_eq!(rig.editor.tool, Tool::Balloon);
+        rig.drag(screen(50.0, 50.0), screen(80.0, 70.0));
+        // Under 50 x 30: grown to 200 x 100 from its top-left, and the text box is open.
+        let Shape::Balloon { a, b, .. } = rig.editor.doc.items()[0].shape.clone() else { panic!() };
+        assert_eq!(annotate::balloon_body(a, b), (Pt::new(50.0, 50.0), Pt::new(250.0, 150.0)));
+        assert!(rig.editor.text.as_ref().is_some_and(|t| t.balloon));
+        rig.frame(vec![egui::Event::Text("Hi".into())]);
+        rig.key(Key::Enter);
+        assert!(rig.editor.text.is_none());
+        let Shape::Balloon { text, .. } = &rig.editor.doc.items()[0].shape else { panic!() };
+        assert_eq!(text, "Hi");
+        let out = rig.export();
+        assert!(is_red(out.pixel(60, 100)), "the red fill");
+        assert!(is_red(out.pixel(150, 165)), "the tail below the body");
+        // Drag the tail tip (150, 180) away: it is placed and stays when the body moves.
+        rig.drag(screen(150.0, 180.0), screen(320.0, 260.0));
+        rig.drag(screen(100.0, 70.0), screen(110.0, 90.0));
+        let Shape::Balloon { a, tail, .. } = rig.editor.doc.items()[0].shape.clone() else { panic!() };
+        assert_eq!(a, Pt::new(60.0, 70.0));
+        assert_eq!(tail, Some(Pt::new(320.0, 260.0)));
+        // A tip dragged into the body hides the tail, but its node stays to drag it out again.
+        rig.drag(screen(320.0, 260.0), screen(100.0, 100.0));
+        assert!(balloon_tail_node(&rig.editor.doc.items()[0]).is_some());
+        rig.drag(screen(100.0, 100.0), screen(320.0, 260.0));
+        // Auto size: the body fits the text, keeping its top-left.
+        let id = rig.editor.doc.items()[0].id;
+        rig.editor.doc.edit(id, |i| i.style.auto_size = true);
+        rig.editor.fit_balloon(id, "Hi", |_, _| (30.0, 40.0));
+        let Shape::Balloon { a, b, .. } = rig.editor.doc.items()[0].shape.clone() else { panic!() };
+        assert_eq!((a, b), (Pt::new(60.0, 70.0), Pt::new(60.0 + 59.0, 70.0 + 68.0)));
+    }
+
+    #[test]
+    fn canvas_size_adds_and_cuts_space_and_moves_annotations() {
+        let mut rig = rig!(white());
+        rig.editor.doc.add(Shape::Rect { a: Pt::new(10.0, 10.0), b: Pt::new(40.0, 40.0) }, Style::default());
+        rig.key(Key::X);
+        assert!(rig.editor.sizing.is_some());
+        // Right edge out by 50, left edge out by 20, bottom edge in by 100.
+        rig.drag(screen(400.0, 150.0), screen(450.0, 150.0));
+        rig.drag(screen(0.0, 150.0), screen(-20.0, 150.0));
+        rig.drag(screen(200.0, 300.0), screen(200.0, 200.0));
+        assert_eq!(rig.editor.sizing.as_ref().unwrap().frame, Rect::new(-20, 0, 470, 200));
+        rig.key(Key::Enter);
+        assert!(rig.editor.sizing.is_none());
+        assert_eq!((rig.editor.base.width(), rig.editor.base.height()), (470, 200));
+        assert_eq!(rig.editor.doc.items()[0].shape, Shape::Rect { a: Pt::new(30.0, 10.0), b: Pt::new(60.0, 40.0) });
+        let out = rig.export();
+        assert_eq!(out.pixel(5, 100)[3], 0, "added space is the (transparent) fill");
+        assert_eq!(out.pixel(100, 100), [255, 255, 255, 255]);
+        rig.editor.undo();
+        assert_eq!((rig.editor.base.width(), rig.editor.base.height()), (400, 300));
+        // Escape cancels without a change.
+        rig.key(Key::X);
+        rig.drag(screen(400.0, 150.0), screen(450.0, 150.0));
+        rig.frame(vec![egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }]);
+        assert!(rig.editor.sizing.is_none());
+        rig.frame(vec![egui::Event::Key { key: Key::Escape, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE }]);
+        assert!(rig.editor.requests.iter().all(|r| *r != Request::Close), "its Escape does not close the editor");
+        assert_eq!(rig.editor.base.width(), 400);
+    }
+
+    #[test]
+    fn a_click_with_clone_leaves_no_drag_and_still_picks() {
+        let mut rig = rig!(white());
+        rig.editor.set_tool(Tool::Clone);
+        rig.click(screen(50.0, 50.0));
+        assert!(rig.editor.drag.is_none());
+        rig.drag(screen(20.0, 20.0), screen(60.0, 60.0));
+        rig.editor.selected = None;
+        rig.click(screen(40.0, 40.0));
+        assert_eq!(rig.editor.selected, Some(rig.editor.doc.items()[0].id), "a click picks the clone");
+    }
+
+    #[test]
+    fn cut_out_removes_the_strip_moves_annotations_and_undoes() {
+        let mut rig = rig!(white());
+        let (w, h) = (rig.editor.base.width(), rig.editor.base.height());
+        let after = rig.editor.doc.add(Shape::Rect { a: Pt::new(100.0, 20.0), b: Pt::new(150.0, 60.0) }, Style::default());
+        let inside = rig.editor.doc.add(Shape::Rect { a: Pt::new(20.0, 20.0), b: Pt::new(30.0, 30.0) }, Style::default());
+        let _ = (after, inside);
+        rig.editor.cut_out(true, 10, 40);
+        assert_eq!((rig.editor.base.width(), rig.editor.base.height()), (w - 40, h));
+        // The one inside the strip is gone; the other moved back by 40.
+        assert_eq!(rig.editor.doc.items().len(), 1);
+        assert_eq!(rig.editor.doc.items()[0].shape, Shape::Rect { a: Pt::new(60.0, 20.0), b: Pt::new(110.0, 60.0) });
+        rig.editor.undo();
+        assert_eq!(rig.editor.base.width(), w, "undo puts the strip back");
+        assert_eq!(rig.editor.doc.items().len(), 2);
     }
 
     #[test]

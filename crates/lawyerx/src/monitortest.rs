@@ -249,7 +249,7 @@ impl MonitorTestWin {
             if surface.clicked() {
                 self.controls = !self.controls;
             } else if surface.secondary_clicked() {
-                out.push(Request::CloseDialog(Dialog::Tool(Tool::MonitorTest)));
+                out.push(Request::CloseDialog(Dialog::Utility(Tool::MonitorTest)));
             }
             // One step per wheel event (Math.Sign of the delta).
             let wheel: f32 = ui.input(|i| i.events.iter().map(|e| if let egui::Event::MouseWheel { delta, .. } = e { delta.y.signum() } else { 0.0 }).sum());
@@ -262,7 +262,7 @@ impl MonitorTestWin {
         if !ui.ctx().text_edit_focused() && !popup_open {
             let (esc, space, left, right) = ui.input(|i| (i.key_pressed(Key::Escape), i.key_pressed(Key::Space), i.key_pressed(Key::ArrowLeft), i.key_pressed(Key::ArrowRight)));
             if esc {
-                out.push(Request::CloseDialog(Dialog::Tool(Tool::MonitorTest)));
+                out.push(Request::CloseDialog(Dialog::Utility(Tool::MonitorTest)));
             }
             if space {
                 self.controls = !self.controls;
@@ -311,7 +311,7 @@ impl MonitorTestWin {
         let close = Rect::from_min_size(pos2(x1 - 33.0, y), vec2(33.0, CONTROL_H));
         let popup_open = self.flyout.is_some() || self.menus.is_open();
         if tu::button(ui, sx, close, id.with("close"), Some("close"), "", true).on_hover_text("Close").clicked() && !popup_open {
-            out.push(Request::CloseDialog(Dialog::Tool(Tool::MonitorTest)));
+            out.push(Request::CloseDialog(Dialog::Utility(Tool::MonitorTest)));
         }
         y += CONTROL_H + 12.0;
         let bw = (x1 - x0 - 4.0 * 8.0) / 5.0;

@@ -169,7 +169,7 @@ impl BorderlessWin {
         out.push(Request::SaveSettings);
         self.error.clear();
         if o.auto_close {
-            out.push(Request::CloseDialog(Dialog::Tool(Tool::BorderlessWindow)));
+            out.push(Request::CloseDialog(Dialog::Utility(Tool::BorderlessWindow)));
         }
     }
 }

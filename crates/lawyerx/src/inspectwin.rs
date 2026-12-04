@@ -211,7 +211,7 @@ impl InspectWin {
         if let Some(h) = picked {
             self.select(h, top_level, ctx);
         }
-        vec![Request::ShowDialog(Dialog::Tool(Tool::InspectWindow), true)]
+        vec![Request::ShowDialog(Dialog::Utility(Tool::InspectWindow), true)]
     }
 
     pub fn set_own(&mut self, own: isize) {

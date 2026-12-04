@@ -222,16 +222,33 @@ pub const AFTER_UPLOAD_INFO: &[(&str, &str, &str)] = &[
 
 /// The after capture tasks LawyerX carries out; the others are listed greyed out.
 pub const AFTER_CAPTURE_DONE: &[&str] = &[
-    "BeautifyImage", "AnnotateImage", "CopyImageToClipboard", "PinToScreen", "SaveImageToFile", "SaveImageToFileWithDialog", "SaveThumbnailImageToFile", "PerformActions", "CopyFileToClipboard", "CopyFilePathToClipboard", "CopyFolderPathToClipboard", "ShowInExplorer", "DoOCR", "UploadImageToHost", "DeleteFile",
+    "ShowQuickTaskMenu", "ShowAfterCaptureWindow", "BeautifyImage", "AnnotateImage", "CopyImageToClipboard", "PinToScreen", "SaveImageToFile", "SaveImageToFileWithDialog", "SaveThumbnailImageToFile", "PerformActions", "CopyFileToClipboard", "CopyFilePathToClipboard", "CopyFolderPathToClipboard", "ShowInExplorer", "DoOCR", "UploadImageToHost", "DeleteFile", "ShowBeforeUploadWindow", "AddImageEffects", "SendImageToPrinter",
 ];
-pub const AFTER_UPLOAD_DONE: &[&str] = &["CopyURLToClipboard", "OpenURL"];
+pub const AFTER_UPLOAD_DONE: &[&str] = &["CopyURLToClipboard", "OpenURL", "ShowAfterUploadWindow"];
 
 /// Every field `TaskView` reads. The settings window greys out the rest.
 pub const HONOURED: &[&str] = &[
+    "ImageSettings.ImageEffectPresets",
+    "ImageSettings.SelectedImageEffectPreset",
+    "ImageSettings.ShowImageEffectsWindowAfterCapture",
+    "ImageSettings.ImageEffectOnlyRegionCapture",
+    "ImageSettings.UseRandomImageEffect",
     "AfterCaptureJob",
     "AfterUploadJob",
     "GeneralSettings.ShowToastNotificationAfterTaskCompleted",
     "GeneralSettings.ToastWindowDuration",
+    "GeneralSettings.ToastWindowFadeDuration",
+    "GeneralSettings.ToastWindowPlacement",
+    "GeneralSettings.ToastWindowMonitor",
+    "GeneralSettings.ToastWindowMonitorDeviceName",
+    "GeneralSettings.ToastWindowSize",
+    "GeneralSettings.ToastWindowLeftClickAction",
+    "GeneralSettings.ToastWindowRightClickAction",
+    "GeneralSettings.ToastWindowMiddleClickAction",
+    "GeneralSettings.ToastWindowButtonSize",
+    "GeneralSettings.ToastWindowButtons",
+    "GeneralSettings.ToastWindowAutoHide",
+    "GeneralSettings.DisableNotificationsOnFullscreen",
     "ImageSettings.ImageFormat",
     "ImageSettings.ImageJPEGQuality",
     "ImageSettings.ImageAutoUseJPEG",
@@ -243,14 +260,26 @@ pub const HONOURED: &[&str] = &[
     "CaptureSettings.ShowCursor",
     "CaptureSettings.ScreenshotDelay",
     "CaptureSettings.CaptureCustomRegion",
+    "CaptureSettings.CaptureCustomWindow",
     "ExternalPrograms",
     "AdvancedSettings.RegionCaptureDisableAnnotation",
     "CaptureSettings.ScreenRecordFPS",
     "CaptureSettings.GIFFPS",
     "CaptureSettings.ScreenRecordShowCursor",
     "CaptureSettings.ScreenRecordSystemAudio",
+    "CaptureSettings.ScreenRecordShowBar",
+    "CaptureSettings.ScreenRecordStartDelayEnabled",
+    "CaptureSettings.ScreenRecordStartDelay",
+    "CaptureSettings.ScreenRecordFixedDuration",
+    "CaptureSettings.ScreenRecordDuration",
+    "CaptureSettings.ScreenRecordVideoBitrate",
+    "CaptureSettings.ScreenRecordShowTimer",
+    "CaptureSettings.ScreenRecordShowButtonLabels",
+    "CaptureSettings.ScreenRecordAskConfirmationOnAbort",
     "UploadSettings.NameFormatPattern",
     "UploadSettings.NameFormatPatternActiveWindow",
+    "ImageSettings.FileExistAction",
+    "AdvancedSettings.AutoCloseAfterUploadForm",
 ];
 
 pub fn honoured(path: &str) -> bool {
@@ -279,11 +308,18 @@ pub struct TaskView {
     pub upload: bool,
     pub open_editor: bool,
     pub pin: bool,
+    /// "Print image" (SendImageToPrinter).
+    pub print: bool,
     pub copy_text: bool,
     pub copy_file: bool,
     pub copy_path: bool,
     pub show_in_folder: bool,
     pub beautify: bool,
+    /// "Add image effects", and its image settings (TaskHelpers.ApplyImageEffects).
+    pub image_effects: bool,
+    pub effects_window: bool,
+    pub effects_region_only: bool,
+    pub effects_random: bool,
     pub copy_folder: bool,
     pub delete_file: bool,
     pub save_thumbnail: bool,
@@ -293,6 +329,24 @@ pub struct TaskView {
     /// The card shown after a capture (ShareX's toast notification).
     pub show_card: bool,
     pub card_seconds: f32,
+    /// "Show After capture window": the capture waits for that window.
+    pub after_capture_window: bool,
+    /// "Show quick task menu": the capture waits for that menu (before the After capture window).
+    pub quick_task_menu: bool,
+    /// The screen recorder setup bar shows before recording.
+    pub record_bar: bool,
+    /// Seconds to wait before recording starts, when on.
+    pub start_delay: Option<f32>,
+    /// Recording stops by itself after this many seconds, when on.
+    pub fixed_duration: Option<f32>,
+    pub bitrate_kbps: u32,
+    pub show_timer: bool,
+    /// The recording window's buttons show their labels (86 wide) rather than icons only.
+    pub button_labels: bool,
+    /// Abort asks "Abort this recording?" first.
+    pub ask_abort: bool,
+    /// The toast's look and behaviour (ShareX's ToastWindow* settings).
+    pub toast: crate::toast::ToastConfig,
     pub jpeg: bool,
     pub auto_jpeg: bool,
     pub jpeg_quality: u8,
@@ -312,10 +366,14 @@ pub struct TaskView {
     pub picker: crate::overlay::PickerOpts,
     /// The pre-configured region ("X, Y, Width, Height").
     pub custom_region: lx_core::Rect,
+    /// The pre-configured window's title (CaptureCustomWindow).
+    pub custom_window: String,
     /// "Save image to file as...".
     pub save_as: bool,
     /// "Perform actions": the active actions, run on the saved file in order.
     pub actions: Vec<crate::pipeline::ExternalProgram>,
+    /// ImageSettings.FileExistAction: Ask, Overwrite, UniqueName or Cancel.
+    pub file_exist: String,
 }
 
 impl TaskView {
@@ -330,11 +388,16 @@ impl TaskView {
             upload: has("UploadImageToHost"),
             open_editor: has("AnnotateImage"),
             pin: has("PinToScreen"),
+            print: has("SendImageToPrinter"),
             copy_text: has("DoOCR"),
             copy_file: has("CopyFileToClipboard"),
             copy_path: has("CopyFilePathToClipboard"),
             show_in_folder: has("ShowInExplorer"),
             beautify: has("BeautifyImage"),
+            image_effects: has("AddImageEffects"),
+            effects_window: doc.bool("ImageSettings.ShowImageEffectsWindowAfterCapture"),
+            effects_region_only: doc.bool("ImageSettings.ImageEffectOnlyRegionCapture"),
+            effects_random: doc.bool("ImageSettings.UseRandomImageEffect"),
             copy_folder: has("CopyFolderPathToClipboard"),
             delete_file: has("DeleteFile"),
             save_thumbnail: has("SaveThumbnailImageToFile"),
@@ -348,13 +411,25 @@ impl TaskView {
             open_link: au.contains(&"OpenURL"),
             show_card: doc.bool("GeneralSettings.ShowToastNotificationAfterTaskCompleted"),
             card_seconds: doc.num("GeneralSettings.ToastWindowDuration").clamp(0.0, 60.0) as f32,
+            toast: crate::toast::ToastConfig::of(doc),
+            record_bar: doc.bool("CaptureSettings.ScreenRecordShowBar"),
+            after_capture_window: has("ShowAfterCaptureWindow"),
+            quick_task_menu: has("ShowQuickTaskMenu"),
+            start_delay: doc.bool("CaptureSettings.ScreenRecordStartDelayEnabled").then(|| doc.num("CaptureSettings.ScreenRecordStartDelay").clamp(0.0, 3600.0) as f32).filter(|d| *d > 0.0),
+            // ShareX: a duration of 0 means no limit.
+            fixed_duration: doc.bool("CaptureSettings.ScreenRecordFixedDuration").then(|| doc.num("CaptureSettings.ScreenRecordDuration").min(86400.0) as f32).filter(|d| *d > 0.0),
+            bitrate_kbps: doc.num("CaptureSettings.ScreenRecordVideoBitrate").clamp(100.0, 200000.0) as u32,
+            show_timer: doc.bool("CaptureSettings.ScreenRecordShowTimer"),
+            button_labels: doc.bool("CaptureSettings.ScreenRecordShowButtonLabels"),
+            ask_abort: doc.bool("CaptureSettings.ScreenRecordAskConfirmationOnAbort"),
             jpeg: format.eq_ignore_ascii_case("JPEG"),
             auto_jpeg: format.eq_ignore_ascii_case("PNG") && doc.bool("ImageSettings.ImageAutoUseJPEG"),
             jpeg_quality: doc.num("ImageSettings.ImageJPEGQuality").clamp(1.0, 100.0) as u8,
             auto_jpeg_kb: doc.num("ImageSettings.ImageAutoUseJPEGSize").clamp(1.0, u32::MAX as f64) as u32,
             show_cursor: doc.bool("CaptureSettings.ShowCursor"),
             delay_s: doc.num("CaptureSettings.ScreenshotDelay").clamp(0.0, 60.0) as f32,
-            fps: (doc.num("CaptureSettings.ScreenRecordFPS") as u32).clamp(1, 240),
+            // The recorder takes up to 120.
+            fps: (doc.num("CaptureSettings.ScreenRecordFPS") as u32).clamp(1, 120),
             gif_fps: (doc.num("CaptureSettings.GIFFPS") as u32).clamp(1, 60),
             record_cursor: doc.bool("CaptureSettings.ScreenRecordShowCursor"),
             system_audio: doc.bool("CaptureSettings.ScreenRecordSystemAudio"),
@@ -363,7 +438,9 @@ impl TaskView {
             region: crate::overlay::RegionOpts::of(doc),
             picker: crate::overlay::PickerOpts::of(doc),
             custom_region: parse_rect(doc.str("CaptureSettings.CaptureCustomRegion")),
+            custom_window: doc.str("CaptureSettings.CaptureCustomWindow").to_string(),
             save_as: has("SaveImageToFileWithDialog"),
+            file_exist: doc.str("ImageSettings.FileExistAction").to_string(),
             actions: if has("PerformActions") {
                 doc.get("ExternalPrograms").and_then(|v| v.as_array()).map(|a| a.iter().map(crate::pipeline::ExternalProgram::of).filter(|p| p.active).collect()).unwrap_or_default()
             } else {

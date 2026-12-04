@@ -61,6 +61,17 @@ pub fn dims(w: u32, h: u32, sep: &str) -> String {
     if w == 0 || h == 0 { String::new() } else { format!("{w}{sep}{h}") }
 }
 
+/// Ctrl+C this frame. egui-winit turns Ctrl+C into a Copy event and sends no key press.
+pub fn copy_pressed(i: &egui::InputState) -> bool {
+    i.events.iter().any(|e| matches!(e, egui::Event::Copy)) || (i.modifiers.command && i.key_pressed(egui::Key::C))
+}
+
+/// Shift+Delete this frame. On Windows egui-winit turns it into a Cut event (as it does
+/// Ctrl+X, which this does not count).
+pub fn shift_delete_pressed(i: &egui::InputState) -> bool {
+    i.modifiers.shift && (i.key_pressed(egui::Key::Delete) || (!i.modifiers.command && i.events.iter().any(|e| matches!(e, egui::Event::Cut))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::pretty_keys;

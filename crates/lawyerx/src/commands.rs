@@ -6,7 +6,7 @@
 use crate::app::Action;
 use crate::menus::Entry;
 use crate::settings::Settings;
-use crate::tools::Tool;
+use crate::toolwin::Tool;
 use lx_platform::{MonitorInfo, WindowInfo};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -20,10 +20,46 @@ pub enum Dialog {
     About,
     /// ShareX's Debug log window.
     DebugLog,
+    /// ShareX's Auto capture window.
+    AutoCapture,
+    /// The Actions toolbar's editor.
+    ActionsToolbarEditor,
     /// Bring hotkeys, settings, uploaders and history over from ShareX.
     ImportShareX,
+    /// One of ShareX's upload windows (crate::uploadwins).
+    Upload(crate::uploadwins::Win),
+    /// One of ShareX's image tools (Image combiner, splitter, ...).
+    Tool(crate::toolwin::Tool),
+    /// ShareX's video tools (videotools.rs).
+    VideoConverter,
+    VideoThumbnailer,
+    FFmpegOptions,
+    GifMaker,
+    GifTrimmer,
+    VideoPlayer,
+    VideoTrimmer,
+    /// ShareX's quick task menu editor.
+    QuickTaskEditor,
+    /// ShareX's first-run start screen.
+    StartScreen,
+    /// ShareX's Pin to screen window (the PinToScreen hotkey).
+    PinToScreen,
+    /// ShareX's Pin to screen options window, for the pin with this number.
+    PinOptions(u64),
+    /// ShareX's Background remover window.
+    BackgroundRemover,
+    /// ShareX's Scrolling capture window.
+    ScrollingCapture,
+    /// ShareX's image effects windows (fxwin.rs).
+    Effects(crate::fxwin::FxDialog),
+    /// ShareX's Stats window.
+    Stats,
+    /// ShareX's Display diagnostics window.
+    DisplayDiagnostics,
+    /// ShareX's icon pack prompt, shown once with the main window.
+    IconPackPrompt,
     /// One of ShareX's utility tool windows (tools.rs).
-    Tool(crate::tools::Tool),
+    Utility(crate::tools::Tool),
 }
 
 /// A flag in "After capture tasks" or "After upload tasks" (ShareX's flag name), or Capture >
@@ -69,6 +105,8 @@ pub enum Cmd {
     RegionTransparent,
     /// The task settings' pre-configured region.
     CustomRegion,
+    /// The window with the task settings' window title.
+    CustomWindow,
     /// Measure on screen.
     Ruler,
     ScrollingCapture,
@@ -107,6 +145,22 @@ pub enum Cmd {
     /// Task settings for this hotkey row.
     EditTask(usize),
     Exit,
+    /// Open the tray icon's menu (ShareX's Toggle tray menu).
+    ShowTrayMenu,
+    /// Show or close ShareX's Actions toolbar.
+    ToggleActionsToolbar,
+    /// Open one of ShareX's upload windows or run its upload (crate::uploadwins).
+    Upload(crate::uploadwins::UpCmd),
+    /// ShareX's image effects (fxapp.rs).
+    Effects(crate::fxwin::FxCmd),
+    /// A common dialog from a menu or hotkey (image viewer, colour picker, ...).
+    Common(crate::boxes::Common),
+}
+
+/// A delay in seconds as .NET's "0.#" writes it (1.5, 2, 0.3).
+fn delay_text(seconds: f32) -> String {
+    let t = (seconds * 10.0).round() / 10.0;
+    if t.fract() == 0.0 { format!("{t:.0}") } else { format!("{t:.1}") }
 }
 
 /// Builds menus: entries refer to commands by index into `cmds`.
@@ -155,11 +209,13 @@ impl Builder {
             window_items.push(Entry::item("window", "No windows found", u32::MAX).enabled(false));
         }
         let monitor_items: Vec<Entry> = monitors.iter().enumerate().map(|(i, m)| self.item("monitor", &format!("{}. {}x{}", i + 1, m.rect.w, m.rect.h), Cmd::CaptureMonitor(i))).collect();
-        let delay = s.task().delay_s.round() as u32;
+        // ShareX: the current delay as "0.#", and a tick only on an exact match (within 0.01).
+        let current = s.task().delay_s;
+        let delay = delay_text(current);
         let mut delays: Vec<Entry> = (0..=5u32)
             .map(|d| {
                 let id = self.id(Cmd::SetDelay(d));
-                Entry::Item { icon: Some(if d == 0 { "timer-off" } else { "timer" }), label: format!("Screenshot delay: {d}s"), shortcut: String::new(), checked: Some(delay == d), enabled: true, action: id }
+                Entry::Item { icon: Some(if d == 0 { "timer-off" } else { "timer" }), label: format!("Screenshot delay: {d}s"), shortcut: String::new(), checked: Some((current - d as f32).abs() < 0.01), enabled: true, action: id }
             })
             .collect();
         delays.push(Entry::Sep);
@@ -189,12 +245,12 @@ impl Builder {
     pub fn upload(&mut self) -> Vec<Entry> {
         vec![
             self.item("file-upload", "Upload file...", Cmd::UploadFile),
-            Self::soon("folder-upload", "Upload folder..."),
-            self.item("upload-clipboard", "Upload clipboard...", Cmd::UploadClipboard),
-            Self::soon("file-text", "Upload text..."),
-            Self::soon("link", "Upload URL..."),
-            Self::soon("drag-drop-upload", "Drag and drop upload..."),
-            Self::soon("short-link", "Shorten URL..."),
+            self.item("folder-upload", "Upload folder...", Cmd::Upload(crate::uploadwins::UpCmd::Folder)),
+            self.item("upload-clipboard", "Upload clipboard...", Cmd::Upload(crate::uploadwins::UpCmd::ClipboardMain)),
+            self.item("file-text", "Upload text...", Cmd::Upload(crate::uploadwins::UpCmd::Text)),
+            self.item("link", "Upload URL...", Cmd::Upload(crate::uploadwins::UpCmd::Url)),
+            self.item("drag-drop-upload", "Drag and drop upload...", Cmd::Upload(crate::uploadwins::UpCmd::DragDrop)),
+            self.item("short-link", "Shorten URL...", Cmd::Upload(crate::uploadwins::UpCmd::Shorten)),
         ]
     }
 
@@ -235,53 +291,53 @@ impl Builder {
     pub fn tool_categories(&mut self) -> Vec<(&'static str, Vec<Entry>)> {
         vec![
             ("Screen & color", vec![
-                Self::soon("palette", "Color picker..."),
+                self.item("palette", "Color picker...", Cmd::Common(crate::boxes::Common::ColorPicker)),
                 self.item("measure", "Measure...", Cmd::Ruler),
                 Self::soon("mouse-highlighter", "Mouse highlighter..."),
                 self.item("pin", "Pin to screen...", Cmd::PinRegion),
-                self.item("ruler", "Ruler...", Cmd::Dialog(Dialog::Tool(Tool::ClassicRuler))),
+                self.item("ruler", "Ruler...", Cmd::Dialog(Dialog::Utility(crate::tools::Tool::ClassicRuler))),
                 self.item("screen-color-picker", "Screen color picker...", Cmd::ScreenColorPicker),
             ]),
             ("Images", vec![
                 Self::soon("background-remover", "Background remover..."),
-                Self::soon("icon-converter", "Icon converter..."),
+                self.item("icon-converter", "Icon converter...", Cmd::Dialog(Dialog::Tool(Tool::IconConverter))),
                 Self::soon("image-beautifier", "Image beautifier..."),
-                Self::soon("combine", "Image combiner..."),
-                Self::soon("image-comparer", "Image comparer..."),
-                Self::soon("image-converter", "Image converter..."),
+                self.item("combine", "Image combiner...", Cmd::Dialog(Dialog::Tool(Tool::ImageCombiner))),
+                self.item("image-comparer", "Image comparer...", Cmd::Dialog(Dialog::Tool(Tool::ImageComparer))),
+                self.item("image-converter", "Image converter...", Cmd::Dialog(Dialog::Tool(Tool::ImageConverter))),
                 self.item("image-editor", "Image editor...", Cmd::OpenImageEditor),
-                Self::soon("magic-wand", "Image effects..."),
-                Self::soon("resize", "Image resizer..."),
-                Self::soon("split", "Image splitter..."),
-                Self::soon("image-thumbnailer", "Image thumbnailer..."),
+                self.item("magic-wand", "Image effects...", Cmd::Effects(crate::fxwin::FxCmd::Tool)),
+                self.item("resize", "Image resizer...", Cmd::Dialog(Dialog::Tool(Tool::ImageResizer))),
+                self.item("split", "Image splitter...", Cmd::Dialog(Dialog::Tool(Tool::ImageSplitter))),
+                self.item("image-thumbnailer", "Image thumbnailer...", Cmd::Dialog(Dialog::Tool(Tool::ImageThumbnailer))),
                 Self::soon("layers", "Photo editor..."),
                 Self::soon("pixel-editor", "Pixel editor..."),
-                Self::soon("eye", "Image viewer..."),
-                Self::soon("stamp", "Image watermark..."),
+                self.item("eye", "Image viewer...", Cmd::Common(crate::boxes::Common::ImageViewer)),
+                self.item("stamp", "Image watermark...", Cmd::Dialog(Dialog::Tool(Tool::ImageWatermark))),
             ]),
             ("Video", vec![
-                Self::soon("animated-gif-maker", "Animated GIF maker..."),
-                Self::soon("scissors-frame", "Animated GIF trimmer..."),
-                Self::soon("video-converter", "Video converter..."),
-                Self::soon("circle-play", "Video player..."),
-                Self::soon("clapperboard", "Video thumbnailer..."),
-                Self::soon("scissors", "Video trimmer..."),
+                self.item("animated-gif-maker", "Animated GIF maker...", Cmd::Dialog(Dialog::GifMaker)),
+                self.item("scissors-frame", "Animated GIF trimmer...", Cmd::Dialog(Dialog::GifTrimmer)),
+                self.item("video-converter", "Video converter...", Cmd::Dialog(Dialog::VideoConverter)),
+                self.item("circle-play", "Video player...", Cmd::Dialog(Dialog::VideoPlayer)),
+                self.item("clapperboard", "Video thumbnailer...", Cmd::Dialog(Dialog::VideoThumbnailer)),
+                self.item("scissors", "Video trimmer...", Cmd::Dialog(Dialog::VideoTrimmer)),
             ]),
             ("Data & text", vec![
                 self.item("robot", "Analyze image...", Cmd::AnalyzeImage),
-                self.item("hash", "Hash checker...", Cmd::Dialog(Dialog::Tool(Tool::HashChecker))),
-                self.item("folder-tree", "Index folder...", Cmd::Dialog(Dialog::Tool(Tool::DirectoryIndexer))),
-                self.item("tag", "Metadata...", Cmd::Dialog(Dialog::Tool(Tool::Metadata))),
+                self.item("hash", "Hash checker...", Cmd::Dialog(Dialog::Utility(crate::tools::Tool::HashChecker))),
+                self.item("folder-tree", "Index folder...", Cmd::Dialog(Dialog::Utility(crate::tools::Tool::DirectoryIndexer))),
+                self.item("tag", "Metadata...", Cmd::Dialog(Dialog::Utility(crate::tools::Tool::Metadata))),
                 self.item("text-recognition", "OCR...", Cmd::OcrRegion),
                 self.item("qr-code", "QR code...", Cmd::QrFromClipboard),
                 Self::soon("remote-storage-browser", "Remote storage browser..."),
             ]),
             ("System", vec![
-                self.item("borderless-window", "Borderless window...", Cmd::Dialog(Dialog::Tool(Tool::BorderlessWindow))),
-                self.item("clipboard-viewer", "Clipboard viewer...", Cmd::Dialog(Dialog::Tool(Tool::ClipboardViewer))),
-                self.item("inspect-window", "Inspect window...", Cmd::Dialog(Dialog::Tool(Tool::InspectWindow))),
-                self.item("monitor-test", "Monitor test...", Cmd::Dialog(Dialog::Tool(Tool::MonitorTest))),
-                self.item("activity", "Network monitor...", Cmd::Dialog(Dialog::Tool(Tool::NetworkMonitor))),
+                self.item("borderless-window", "Borderless window...", Cmd::Dialog(Dialog::Utility(crate::tools::Tool::BorderlessWindow))),
+                self.item("clipboard-viewer", "Clipboard viewer...", Cmd::Dialog(Dialog::Utility(crate::tools::Tool::ClipboardViewer))),
+                self.item("inspect-window", "Inspect window...", Cmd::Dialog(Dialog::Utility(crate::tools::Tool::InspectWindow))),
+                self.item("monitor-test", "Monitor test...", Cmd::Dialog(Dialog::Utility(crate::tools::Tool::MonitorTest))),
+                self.item("activity", "Network monitor...", Cmd::Dialog(Dialog::Utility(crate::tools::Tool::NetworkMonitor))),
             ]),
         ]
     }
@@ -314,7 +370,32 @@ impl Builder {
                     Entry::Item { icon: Some(icon), label: (*label).into(), shortcut: String::new(), checked: Some(on), enabled: false, action: u32::MAX }
                 }
             })
-            .collect()
+            .collect::<Vec<Entry>>()
+            .into_iter()
+            .fold(Vec::new(), |mut out, e| {
+                let effects = matches!(&e, Entry::Item { label, .. } if label == "Add image effects");
+                out.push(e);
+                if effects {
+                    out.push(self.effect_presets(s));
+                }
+                out
+            })
+    }
+
+    /// The presets of "Add image effects" (MainMenuBuilder.BuildImageEffectPresetMenu), as a
+    /// submenu after it: LawyerX's menus cannot hang a submenu off a check item.
+    fn effect_presets(&mut self, s: &Settings) -> Entry {
+        let doc = s.task_doc();
+        let presets = lx_core::effects::json::presets_from(doc.get("ImageSettings.ImageEffectPresets"));
+        let sel = doc.num("ImageSettings.SelectedImageEffectPreset").max(0.0) as usize;
+        let mut items: Vec<Entry> = presets.iter().enumerate().map(|(i, p)| {
+            let id = self.id(Cmd::Effects(crate::fxwin::FxCmd::Select(i)));
+            Entry::check(p.menu_name(), i == sel, id)
+        }).collect();
+        if items.is_empty() {
+            items.push(Entry::plain("No image effect presets", u32::MAX).enabled(false));
+        }
+        Entry::sub("magic-wand", "Image effect preset", items)
     }
 
     /// After upload tasks (AfterUploadTasks).
@@ -335,28 +416,32 @@ impl Builder {
             .collect()
     }
 
-    /// Destinations (MainMenuBuilder.BuildDestinationsMenu): the image uploader is the custom
-    /// uploader chosen (LawyerX has custom uploaders only, so far).
+    /// Destinations (MainMenuBuilder.BuildDestinationsMenu). LawyerX uploads through custom
+    /// uploaders only (ShareX's built-in services are out of scope), and the one chosen here
+    /// takes images, text and files alike, so there is one choice.
     pub fn destinations(&mut self, s: &Settings) -> Vec<Entry> {
         let current = s.upload_to.clone().unwrap_or_else(|| "None".into());
         let mut uploaders = vec![self.check("None", s.upload_to.is_none(), Cmd::SetDestination(None))];
         for d in &s.destinations {
             uploaders.push(self.check(&d.name, s.upload_to.as_deref() == Some(d.name.as_str()), Cmd::SetDestination(Some(d.name.clone()))));
         }
-        vec![
-            Entry::sub("image", format!("Image uploader: {current}"), uploaders),
-            Self::soon("file-text", "Text uploader"),
-            Self::soon("file-upload", "File uploader"),
-            Self::soon("short-link", "URL shortener"),
-            Self::soon("share", "URL sharing service"),
-        ]
+        let mut out = vec![Entry::sub("image", format!("Image uploader: {current}"), uploaders)];
+        // The other kinds go to the custom uploader chosen for them (LawyerX has no built-in services).
+        use crate::customuploaders::Type;
+        for (t, icon) in [(Type::Text, "file-text"), (Type::File, "file-upload"), (Type::Shortener, "short-link"), (Type::Sharing, "share")] {
+            let chosen = crate::customuploaders::selected_name(s, t).map(str::to_string);
+            let list: Vec<Entry> = crate::destsettings::candidates(s, t).into_iter().map(|i| &s.destinations[i]).map(|d| self.check(&crate::customuploaders::title_of(d), chosen.as_deref() == Some(d.name.as_str()), Cmd::Upload(crate::uploadwins::UpCmd::Choose(t, d.name.clone())))).collect();
+            let shown = chosen.as_deref().and_then(|n| s.destinations.iter().find(|d| d.name == n)).map(crate::customuploaders::title_of).unwrap_or_else(|| "None".into());
+            out.push(if list.is_empty() { Self::soon(icon, &format!("{}: None", t.label())) } else { Entry::sub(icon, format!("{}: {shown}", t.label()), list) });
+        }
+        out
     }
 
     /// Debug (MainMenuBuilder.BuildDebugMenu).
     pub fn debug(&mut self) -> Vec<Entry> {
         vec![
             self.item("file-text", "Show debug log...", Cmd::DebugLog),
-            Self::soon("monitor", "Display diagnostics..."),
+            self.item("monitor", "Display diagnostics...", Cmd::Dialog(Dialog::DisplayDiagnostics)),
             Self::soon("image-upload", "Test image upload"),
             Self::soon("file-upload", "Test text upload"),
             Self::soon("upload", "Test file upload"),
@@ -388,7 +473,7 @@ impl Builder {
             self.item("sliders", "Task settings...", Cmd::Dialog(Dialog::TaskSettings)),
             self.item("keyboard", "Hotkey settings...", Cmd::Dialog(Dialog::HotkeySettings)),
             self.item(if hotkeys_on { "keyboard-off" } else { "keyboard" }, if hotkeys_on { "Disable hotkeys" } else { "Enable hotkeys" }, Cmd::ToggleHotkeys),
-            Self::soon("destination-settings", "Destination settings..."),
+            self.item("destination-settings", "Destination settings...", Cmd::Dialog(Dialog::Upload(crate::uploadwins::Win::Destinations))),
             self.item("custom-uploader-settings", "Custom uploader settings...", Cmd::Dialog(Dialog::CustomUploaders)),
             Entry::Sep,
             self.item("screenshots-folder", "Screenshots folder...", Cmd::ScreenshotsFolder),
@@ -396,7 +481,7 @@ impl Builder {
             self.item("image-history", "Image history...", Cmd::Dialog(Dialog::ImageHistory)),
             Entry::Sep,
             Self::soon("restart-as-admin", "Restart as administrator"),
-            Self::soon("toolbar", "Actions toolbar"),
+            self.item("toolbar", "Actions toolbar", Cmd::ToggleActionsToolbar),
             self.item("window", "Show LawyerX", Cmd::OpenMain),
             self.item("exit", "Exit", Cmd::Exit),
         ]
@@ -419,6 +504,13 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    #[test]
+    fn the_delay_reads_as_sharex_writes_it() {
+        assert_eq!(delay_text(0.0), "0");
+        assert_eq!(delay_text(1.5), "1.5");
+        assert_eq!(delay_text(2.04), "2");
     }
 
     #[test]

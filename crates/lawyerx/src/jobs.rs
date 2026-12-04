@@ -5,6 +5,7 @@
 use crate::app::Action;
 use crate::commands::{Cmd, Dialog, RecordArea};
 use crate::settings::CaptureKind;
+use crate::uploadwins::UpCmd;
 use serde::{Deserialize, Serialize};
 
 // The names are ShareX's, so settings and ShareX's HotkeysConfig.json read the same.
@@ -138,11 +139,11 @@ impl Job {
             Job::LastRegion => CaptureKind::LastRegion,
             Job::RectangleTransparent => CaptureKind::RegionTransparent,
             Job::CustomRegion => CaptureKind::CustomRegion,
+            Job::CustomWindow => CaptureKind::CustomWindow,
             Job::ScrollingCapture => CaptureKind::ScrollingCapture,
             Job::OCR => CaptureKind::Ocr,
             Job::QRCodeScanRegion => CaptureKind::QrScan,
             Job::ScreenColorPicker => CaptureKind::ColorPicker,
-            Job::Ruler => CaptureKind::Ruler,
             Job::PinToScreenFromScreen => CaptureKind::PinRegion,
             Job::ClipboardUpload => CaptureKind::UploadClipboard,
             _ => return None,
@@ -156,6 +157,10 @@ impl Job {
             Job::ImageEditor => Cmd::OpenImageEditor,
             Job::QRCode => Cmd::QrFromClipboard,
             Job::PinToScreenFromFile => Cmd::PinFile,
+            Job::PinToScreen => Cmd::Dialog(Dialog::PinToScreen),
+            // ShareX's Measure window, not a region capture.
+            Job::Ruler => Cmd::Ruler,
+            Job::BackgroundRemover => Cmd::Dialog(Dialog::BackgroundRemover),
             Job::AutoCapture => Cmd::ToggleAutoCapture,
             Job::StartAutoCapture => Cmd::SetAutoCapture(true),
             Job::StopAutoCapture => Cmd::SetAutoCapture(false),
@@ -176,20 +181,43 @@ impl Job {
             Job::OpenScreenshotsFolder => Cmd::ScreenshotsFolder,
             Job::OpenHistory => Cmd::Dialog(Dialog::History),
             Job::OpenImageHistory => Cmd::Dialog(Dialog::ImageHistory),
-            Job::HashCheck => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::HashChecker)),
+            Job::HashCheck => Cmd::Dialog(Dialog::Utility(crate::tools::Tool::HashChecker)),
             Job::IndexFolder => Cmd::IndexFolder,
-            Job::ClipboardViewer => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::ClipboardViewer)),
-            Job::MonitorTest => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::MonitorTest)),
-            Job::NetworkMonitor => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::NetworkMonitor)),
-            Job::InspectWindow => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::InspectWindow)),
-            Job::BorderlessWindow => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::BorderlessWindow)),
-            Job::ClassicRuler => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::ClassicRuler)),
-            Job::Metadata => Cmd::Dialog(Dialog::Tool(crate::tools::Tool::Metadata)),
+            Job::ClipboardViewer => Cmd::Dialog(Dialog::Utility(crate::tools::Tool::ClipboardViewer)),
+            Job::MonitorTest => Cmd::Dialog(Dialog::Utility(crate::tools::Tool::MonitorTest)),
+            Job::NetworkMonitor => Cmd::Dialog(Dialog::Utility(crate::tools::Tool::NetworkMonitor)),
+            Job::InspectWindow => Cmd::Dialog(Dialog::Utility(crate::tools::Tool::InspectWindow)),
+            Job::BorderlessWindow => Cmd::Dialog(Dialog::Utility(crate::tools::Tool::BorderlessWindow)),
+            Job::ClassicRuler => Cmd::Dialog(Dialog::Utility(crate::tools::Tool::ClassicRuler)),
+            Job::Metadata => Cmd::Dialog(Dialog::Utility(crate::tools::Tool::Metadata)),
             Job::QRCodeDecodeFromScreen => Cmd::QrScanScreen,
             Job::AnalyzeImage => Cmd::AnalyzeImage,
             Job::StripMetadata => Cmd::StripMetadata,
             Job::ActiveWindowBorderless => Cmd::ActiveWindowBorderless,
+            Job::ImageCombiner => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageCombiner)),
+            Job::ImageSplitter => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageSplitter)),
+            Job::ImageResizer => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageResizer)),
+            Job::ImageConverter => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageConverter)),
+            Job::ImageThumbnailer => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageThumbnailer)),
+            Job::ImageWatermark => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageWatermark)),
+            Job::ImageComparer => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::ImageComparer)),
+            Job::IconConverter => Cmd::Dialog(Dialog::Tool(crate::toolwin::Tool::IconConverter)),
+            Job::VideoConverter => Cmd::Dialog(Dialog::VideoConverter),
+            Job::VideoThumbnailer => Cmd::Dialog(Dialog::VideoThumbnailer),
+            Job::VideoTrimmer => Cmd::Dialog(Dialog::VideoTrimmer),
+            Job::AnimatedGifTrimmer => Cmd::Dialog(Dialog::GifTrimmer),
+            Job::ImageEffects => Cmd::Effects(crate::fxwin::FxCmd::Tool),
             Job::ExitShareX => Cmd::Exit,
+            Job::ToggleTrayMenu => Cmd::ShowTrayMenu,
+            Job::ToggleActionsToolbar => Cmd::ToggleActionsToolbar,
+            Job::FolderUpload => Cmd::Upload(UpCmd::Folder),
+            Job::ClipboardUploadWithContentViewer => Cmd::Upload(UpCmd::ClipboardViewer),
+            Job::UploadText => Cmd::Upload(UpCmd::Text),
+            Job::UploadURL => Cmd::Upload(UpCmd::Url),
+            Job::DragDropUpload => Cmd::Upload(UpCmd::DragDrop),
+            Job::ShortenURL => Cmd::Upload(UpCmd::Shorten),
+            Job::ImageViewer => Cmd::Common(crate::boxes::Common::ImageViewer),
+            Job::ColorPicker => Cmd::Common(crate::boxes::Common::ColorPicker),
             _ => return None,
         })
     }
@@ -562,7 +590,7 @@ mod tests {
         assert_eq!(Job::ScreenRecorder.run(true), Some(Run::Action(Action::Record)));
         assert_eq!(Job::OCR.run(false), Some(Run::Capture(CaptureKind::Ocr)));
         assert_eq!(Job::OpenHistory.run(false), Some(Run::Cmd(Cmd::Dialog(Dialog::History))));
-        assert_eq!(Job::ToggleActionsToolbar.run(false), None);
+        assert_eq!(Job::MouseHighlighter.run(false), None);
         assert!(!Job::None.supported());
     }
 }

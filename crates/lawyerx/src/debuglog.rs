@@ -21,6 +21,9 @@ pub struct DebugLogWin {
     text: String,
     generation: Option<u64>,
     confirm: bool,
+    /// The laid-out log, kept until the log, the scale or the theme changes (laying out up
+    /// to 1 MB every frame would be wasted work).
+    galley: Option<((u64, u32, bool), std::sync::Arc<egui::Galley>)>,
 }
 
 /// DLW.cs:204-230: the run of non-whitespace around `at`, trimmed of quotes and brackets, if it
@@ -129,9 +132,18 @@ impl DebugLogWin {
         child.set_clip_rect(body);
         let font = theme::mono(12.0);
         let colour = sx.text;
+        let key = (self.generation.unwrap_or(0), ui.ctx().pixels_per_point().to_bits(), dark);
+        let cache = &mut self.galley;
         let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
+            if let Some((k, g)) = cache.as_ref() {
+                if *k == key {
+                    return g.clone();
+                }
+            }
             let job = egui::text::LayoutJob::simple(text.as_str().to_owned(), font.clone(), colour, f32::INFINITY);
-            ui.ctx().fonts_mut(|f| f.layout_job(job))
+            let g = ui.ctx().fonts_mut(|f| f.layout_job(job));
+            *cache = Some((key, g.clone()));
+            g
         };
         let mut shown: &str = self.text.as_str();
         let mut double: Option<usize> = None;
@@ -143,6 +155,10 @@ impl DebugLogWin {
                 .desired_width(f32::INFINITY)
                 .layouter(&mut layouter)
                 .show(ui);
+            // Read-only: keep no undo copies of the whole log.
+            let mut st = out.state.clone();
+            st.clear_undoer();
+            st.store(ui.ctx(), out.response.id);
             if out.response.double_clicked() {
                 double = out.cursor_range.map(|c| c.primary.index.0);
             }

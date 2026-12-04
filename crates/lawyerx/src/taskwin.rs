@@ -29,6 +29,10 @@ pub enum TaskRequest {
     SelectRegion,
     /// Choose the program for the action being edited.
     BrowseProgram,
+    /// Open Screen recording options (FFmpegOptionsWindow) for this task.
+    ScreenRecordingOptions,
+    /// Image effects configuration...: the preset window for this hotkey (or the defaults).
+    ImageEffects,
 }
 
 pub struct TaskWin {
@@ -93,6 +97,7 @@ impl TaskWin {
         let destinations: Vec<String> = s.destinations.iter().map(|d| d.name.clone()).collect();
         let mut pick_folder = false;
         let mut select_region = false;
+        let mut open_effects = false;
         let mut goto: Option<&'static str> = None;
         let items = nav(row.is_some());
         let is_row = row.is_some();
@@ -109,7 +114,7 @@ impl TaskWin {
                 }
                 "general-notifications" => notifications_page(p, &mut c),
                 "image" => image_page(p, &mut c),
-                "image-effects" => effects_page(p, &mut c),
+                "image-effects" => effects_page(p, &mut c, &mut open_effects),
                 "image-thumbnail" => thumbnail_page(p, &mut c),
                 "capture" => capture_page(p, &mut c, &mut select_region),
                 "capture-region" => region_page(p, &mut c),
@@ -153,11 +158,17 @@ impl TaskWin {
         if let Some(g) = goto {
             self.ui.selected = g;
         }
+        if crate::ffmpegopts::OPEN_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.requests.push(TaskRequest::ScreenRecordingOptions);
+        }
         if pick_folder {
             self.requests.push(TaskRequest::PickScreenshotsFolder);
         }
         if select_region {
             self.requests.push(TaskRequest::SelectRegion);
+        }
+        if open_effects {
+            self.requests.push(TaskRequest::ImageEffects);
         }
         let mut changed = false;
         if let (Some(i), Some(w)) = (row, wf) {
@@ -412,13 +423,15 @@ fn image_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     }
 }
 
-fn effects_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
+fn effects_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>, open: &mut bool) {
     let live = c.own("UseDefaultImageSettings");
     p.card_enabled(live, "Image effects", |p| {
         c.check(p, "Show image effects window after capture", "ImageSettings.ShowImageEffectsWindowAfterCapture");
         c.check(p, "Only apply effects to region capture", "ImageSettings.ImageEffectOnlyRegionCapture");
         c.check(p, "Use random image effect", "ImageSettings.UseRandomImageEffect");
-        p.button_soon("Image effects configuration...");
+        if p.button("Image effects configuration...") {
+            *open = true;
+        }
         p.hint("You can enable or disable image effects from After capture tasks \u{2192} Add image effects.");
     });
 }
@@ -586,7 +599,9 @@ fn recorder_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) -> bool {
     p.card_enabled(live, "Encoding and capture", |p| {
         p.enabled(!native, |p| c.check(p, "Record losslessly first, then apply encoding options", &k("ScreenRecordTwoPassEncoding")));
         c.check(p, "Ask for confirmation when aborting", &k("ScreenRecordAskConfirmationOnAbort"));
-        p.button_soon("Screen recording options...");
+        if p.button("Screen recording options...") {
+            crate::ffmpegopts::OPEN_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
     });
     highlighter
 }
@@ -676,7 +691,7 @@ fn filters_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
         p.enabled(false, |p| {
             list_box(p, &rows, 180.0);
             let mut i = 0;
-            p.row("Uploader:", Some(NOT_YET), |p| p.combo("filter-uploader", &mut i, &["Imgur"], &[true]));
+            p.row("Uploader:", Some(NOT_YET), |p| p.combo("filter-uploader", &mut i, &["Custom file uploader"], &[true]));
             let mut ext = String::new();
             p.row("Extensions:", Some(NOT_YET), |p| p.text(&mut ext));
         });
@@ -857,7 +872,7 @@ mod tests {
                     }
                     "general-notifications" => notifications_page(&mut p, &mut c),
                     "image" => image_page(&mut p, &mut c),
-                    "image-effects" => effects_page(&mut p, &mut c),
+                    "image-effects" => effects_page(&mut p, &mut c, &mut false),
                     "image-thumbnail" => thumbnail_page(&mut p, &mut c),
                     "capture" => capture_page(&mut p, &mut c, &mut false),
                     "capture-region" => region_page(&mut p, &mut c),

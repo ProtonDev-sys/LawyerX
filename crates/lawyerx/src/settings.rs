@@ -227,6 +227,10 @@ pub struct Settings {
     pub destinations: Vec<lx_core::upload::Destination>,
     /// The custom uploader captures go to when "Upload image to host" is on.
     pub upload_to: Option<String>,
+    /// The custom uploaders chosen for text, files, URL shortening and URL sharing (ShareX's
+    /// Custom*Selected); unset ones use `upload_to`.
+    #[serde(default)]
+    pub custom_selected: crate::customuploaders::Selected,
     pub recording: RecordingSettings,
     /// The first-run welcome has been dismissed.
     pub welcomed: bool,
@@ -273,6 +277,8 @@ pub enum CaptureKind {
     RegionTransparent,
     /// The task settings' pre-configured region.
     CustomRegion,
+    /// The window with the task settings' window title.
+    CustomWindow,
     // Tools a hotkey can start, as in ShareX's hotkey task list. Their after-capture steps
     // are their own (copy the text, copy the colour, ...).
     ScrollingCapture,
@@ -287,7 +293,7 @@ pub enum CaptureKind {
 impl CaptureKind {
     /// A capture whose after-capture steps apply (the others are tools with their own result).
     pub fn is_capture(self) -> bool {
-        matches!(self, CaptureKind::Region | CaptureKind::Window | CaptureKind::Fullscreen | CaptureKind::LastRegion | CaptureKind::ActiveMonitor | CaptureKind::ScrollingCapture | CaptureKind::RegionTransparent | CaptureKind::CustomRegion)
+        matches!(self, CaptureKind::Region | CaptureKind::Window | CaptureKind::Fullscreen | CaptureKind::LastRegion | CaptureKind::ActiveMonitor | CaptureKind::ScrollingCapture | CaptureKind::RegionTransparent | CaptureKind::CustomRegion | CaptureKind::CustomWindow)
     }
 }
 
@@ -301,6 +307,8 @@ pub struct Tasks {
     pub upload: Option<String>,
     pub open_editor: bool,
     pub pin: bool,
+    /// "Print image" (SendImageToPrinter).
+    pub print: bool,
     /// Read the text in the capture and put it on the clipboard.
     pub copy_text: bool,
     pub show_card: bool,
@@ -335,6 +343,7 @@ impl Tasks {
             upload: upload_to.filter(|_| v.upload).map(str::to_string),
             open_editor: v.open_editor,
             pin: v.pin,
+            print: v.print,
             copy_text: v.copy_text,
             show_card: v.show_card,
             copy_file: v.copy_file,
@@ -353,7 +362,7 @@ impl Tasks {
 
 impl Default for Tasks {
     fn default() -> Self {
-        Self { copy_image: true, save: true, upload: None, open_editor: false, pin: false, copy_text: false, show_card: true, copy_file: false, copy_path: false, show_in_folder: false, beautify: false, copy_link: true, open_link: false, copy_folder: false, delete_file: false, actions: Vec::new(), save_as: false }
+        Self { copy_image: true, save: true, upload: None, open_editor: false, pin: false, print: false, copy_text: false, show_card: true, copy_file: false, copy_path: false, show_in_folder: false, beautify: false, copy_link: true, open_link: false, copy_folder: false, delete_file: false, actions: Vec::new(), save_as: false }
     }
 }
 
@@ -446,7 +455,7 @@ impl Default for RecordingSettings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { app: fresh_app(), app_view: AppCache::default(), default_task: TaskDoc::default(), view: ViewCache::default(), destinations: Vec::new(), upload_to: None, recording: RecordingSettings::default(), welcomed: false, workflows: default_hotkeys(), beautify_padding: 64, beautify_radius: 12, beautify_shadow: true, beautify_background: 0, auto_capture_area: CaptureKind::Fullscreen, auto_capture_interval_s: 60, auto_capture_running: false, last_record_region: None }
+        Self { app: fresh_app(), app_view: AppCache::default(), default_task: TaskDoc::default(), view: ViewCache::default(), destinations: Vec::new(), upload_to: None, custom_selected: Default::default(), recording: RecordingSettings::default(), welcomed: false, workflows: default_hotkeys(), beautify_padding: 64, beautify_radius: 12, beautify_shadow: true, beautify_background: 0, auto_capture_area: CaptureKind::Fullscreen, auto_capture_interval_s: 60, auto_capture_running: false, last_record_region: None }
     }
 }
 
@@ -601,7 +610,7 @@ impl Settings {
     pub fn format_of(&self, v: &TaskView) -> crate::services::SaveFormat {
         let format = if v.jpeg { ImageFormat::Jpeg } else if v.auto_jpeg { ImageFormat::Auto } else { ImageFormat::Png };
         let thumbnail = v.save_thumbnail.then(|| v.thumbnail.clone());
-        crate::services::SaveFormat { pattern: v.name_pattern.clone(), format, jpeg_quality: v.jpeg_quality.clamp(1, 100), auto_jpeg_kb: v.auto_jpeg_kb.max(1), thumbnail, sub_folder: self.app().sub_folder.clone() }
+        crate::services::SaveFormat { pattern: v.name_pattern.clone(), format, jpeg_quality: v.jpeg_quality.clamp(1, 100), auto_jpeg_kb: v.auto_jpeg_kb.max(1), thumbnail, sub_folder: self.app().sub_folder.clone(), file_exist: v.file_exist.clone() }
     }
 
     /// The custom uploader uploads go to (the After capture task "Upload image to host"

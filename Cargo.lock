@@ -1247,6 +1247,8 @@ dependencies = [
  "serde",
  "serde_json",
  "simd-adler32",
+ "skrifa",
+ "tiny-skia",
  "ureq",
 ]
 
@@ -1258,6 +1260,7 @@ dependencies = [
  "lx-core",
  "windows",
  "windows-core",
+ "windows-numerics",
 ]
 
 [[package]]

@@ -44,6 +44,11 @@ fn proper(name: &str) -> String {
     out
 }
 
+/// A known colour by its .NET name ("Red", "AliceBlue"), as 0xRRGGBB.
+pub fn by_name(name: &str) -> Option<u32> {
+    KNOWN.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| *v)
+}
+
 /// The closest known colour's name. Ties keep the earlier colour, starting from black.
 pub fn name_of(r: u8, g: u8, b: u8) -> &'static str {
     static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
@@ -59,9 +64,53 @@ pub fn name_of(r: u8, g: u8, b: u8) -> &'static str {
     &names[best]
 }
 
+/// A System.Drawing.Color as Json.NET writes it (ColorConverter): a known name ("CornflowerBlue",
+/// "Transparent"), "R, G, B", or "A, R, G, B".
+pub fn parse_drawing(s: &str) -> Option<egui::Color32> {
+    let s = s.trim();
+    if s.eq_ignore_ascii_case("Transparent") {
+        return Some(egui::Color32::TRANSPARENT);
+    }
+    if let Some((_, v)) = KNOWN.iter().find(|(n, _)| n.eq_ignore_ascii_case(s)) {
+        return Some(egui::Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, *v as u8));
+    }
+    let n: Vec<u8> = s.split(',').map(|x| x.trim().parse::<u8>()).collect::<Result<_, _>>().ok()?;
+    match n[..] {
+        [r, g, b] => Some(egui::Color32::from_rgb(r, g, b)),
+        [a, r, g, b] => Some(egui::Color32::from_rgba_unmultiplied(r, g, b, a)),
+        _ => None,
+    }
+}
+
+/// The text `parse_drawing` reads: a known name when the colour is one, else "R, G, B" or "A, R, G, B".
+pub fn drawing_text(c: egui::Color32) -> String {
+    let [r, g, b, a] = c.to_srgba_unmultiplied();
+    if a == 255 {
+        let v = (r as u32) << 16 | (g as u32) << 8 | b as u32;
+        if let Some((n, _)) = KNOWN.iter().find(|(_, k)| *k == v) {
+            return n.to_string();
+        }
+        format!("{r}, {g}, {b}")
+    } else {
+        format!("{a}, {r}, {g}, {b}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drawing_colours_round_trip() {
+        assert_eq!(parse_drawing("CornflowerBlue"), Some(egui::Color32::from_rgb(0x64, 0x95, 0xED)));
+        assert_eq!(parse_drawing("White"), Some(egui::Color32::WHITE));
+        assert_eq!(parse_drawing("10, 20, 30"), Some(egui::Color32::from_rgb(10, 20, 30)));
+        assert_eq!(drawing_text(egui::Color32::from_rgb(0x64, 0x95, 0xED)), "CornflowerBlue");
+        assert_eq!(drawing_text(egui::Color32::from_rgb(10, 20, 30)), "10, 20, 30");
+        let half = egui::Color32::from_rgba_unmultiplied(10, 20, 30, 128);
+        assert_eq!(parse_drawing(&drawing_text(half)), Some(half));
+        assert_eq!(parse_drawing("nonsense"), None);
+    }
 
     #[test]
     fn names_read_as_sharex_writes_them() {

@@ -3,6 +3,9 @@
 //! The model mirrors what ShareX custom uploader files (`.sxcu`) can express, so people
 //! switching can import the uploaders they already have. It was written from the published
 //! file-format documentation and example files only; no ShareX code (GPL-3.0) was read.
+//! Later additions do follow ShareX 22.5's source, which LawyerX's windows are now ported from:
+//! the `{select:}` chooser (CustomUploaderFunctionSelect.cs), the response headers and URL kept
+//! for the Response window, and `download` for Upload from URL (WorkerTask.DownloadFromURL).
 //!
 //! Template syntax, shared by request and response fields:
 //! - `{name}` or `{name:arg1|arg2}`; arguments may nest other functions.
@@ -16,6 +19,9 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Asks the user to pick one of these values ({select:} in a custom uploader).
+pub type Select<'a> = &'a (dyn Fn(&[String]) -> Option<String> + Send + Sync);
 
 /// Responses larger than this are refused: a link never needs more, and an uploader pointed
 /// at the wrong endpoint must not be able to fill memory.
@@ -106,6 +112,9 @@ pub struct Uploaded {
     pub deletion_url: Option<String>,
     pub status: u16,
     pub body: String,
+    /// The response headers and the URL that finally answered (for ShareX's Response window).
+    pub headers: Vec<(String, String)>,
+    pub response_url: String,
 }
 
 /// What response templates can see.
@@ -181,8 +190,11 @@ pub struct File<'a> {
     pub bytes: &'a [u8],
 }
 
+/// Picks one of the options of `{select:a|b}` (ShareX asks in a window); `None` takes the first.
+pub type Chooser = std::sync::Arc<dyn Fn(&[String]) -> Option<String> + Send + Sync>;
+
 /// Things the engine cannot know by itself, because lx-core makes no OS calls.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct UploadOptions {
     /// Local time offset for `%y`, `%h`, ... tokens. Zero means UTC.
     pub utc_offset_seconds: i32,
@@ -190,6 +202,19 @@ pub struct UploadOptions {
     /// are read as UTF-8.
     pub input: Option<String>,
     pub max_response_bytes: u64,
+    /// Answers `{select:...}`. Without one the first option is used.
+    pub select: Option<Chooser>,
+}
+
+impl fmt::Debug for UploadOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UploadOptions")
+            .field("utc_offset_seconds", &self.utc_offset_seconds)
+            .field("input", &self.input)
+            .field("max_response_bytes", &self.max_response_bytes)
+            .field("select", &self.select.is_some())
+            .finish()
+    }
 }
 
 impl Default for UploadOptions {
@@ -198,6 +223,7 @@ impl Default for UploadOptions {
             utc_offset_seconds: 0,
             input: None,
             max_response_bytes: MAX_RESPONSE_BYTES,
+            select: None,
         }
     }
 }
@@ -443,6 +469,7 @@ struct Ctx<'a> {
     now: Option<Civil>,
     rng: Rng,
     json: Option<Result<serde_json::Value, String>>,
+    select: Option<Select<'a>>,
 }
 
 fn template_error(m: impl Into<String>) -> UploadError {
@@ -458,6 +485,7 @@ impl<'a> Ctx<'a> {
             now: None,
             rng: Rng::new(),
             json: None,
+            select: None,
         }
     }
 
@@ -518,12 +546,14 @@ impl<'a> Ctx<'a> {
                     Ok(a[self.rng.below(a.len())].clone())
                 }
             }
-            // These open windows in ShareX. Without UI the first choice, the default text
-            // and the shown text are the closest non-interactive meaning.
-            "select" => a
-                .first()
-                .cloned()
-                .ok_or_else(|| template_error("{select} needs options")),
+            // ShareX asks in a window (CustomUploaderFunctionSelect: the non-empty options).
+            // Without one, the first choice. The input and output boxes are not asked: the
+            // default text and the shown text are the closest non-interactive meaning.
+            "select" => {
+                let options: Vec<String> = a.iter().filter(|o| !o.is_empty()).cloned().collect();
+                let first = options.first().cloned().ok_or_else(|| template_error("{select} needs options"))?;
+                Ok(self.select.and_then(|f| f(&options)).unwrap_or(first))
+            }
             "inputbox" => Ok(a.get(1).cloned().unwrap_or_default()),
             "outputbox" => Ok(a.last().cloned().unwrap_or_default()),
             // Base64 takes one argument; a `|` in it was a separator only to the parser.
@@ -1056,6 +1086,7 @@ pub fn upload_with(
     ctx.file_name = Some(file.name);
     ctx.input = Some(input);
     ctx.now = Some(Civil::now(options.utc_offset_seconds));
+    ctx.select = options.select.as_deref();
     let built = build_request(dest, file, &mut ctx)?;
 
     let mut builder = ureq::http::Request::builder()
@@ -1112,11 +1143,12 @@ pub fn upload_with(
         body: String::from_utf8_lossy(&bytes).into_owned(),
         url: final_url,
     };
-    finish(dest, file, view)
+    finish_with(dest, file, view, options.select.as_deref())
 }
 
-fn finish(dest: &Destination, file: &File, view: ResponseView) -> Result<Uploaded, UploadError> {
+fn finish_with(dest: &Destination, file: &File, view: ResponseView, select: Option<Select<'_>>) -> Result<Uploaded, UploadError> {
     let mut ctx = Ctx::new();
+    ctx.select = select;
     ctx.file_name = Some(file.name);
     ctx.response = Some(&view);
 
@@ -1166,6 +1198,8 @@ fn finish(dest: &Destination, file: &File, view: ResponseView) -> Result<Uploade
         thumbnail_url,
         deletion_url,
         status: view.status,
+        headers: view.headers.clone(),
+        response_url: view.url.clone(),
         body: view.body,
     })
 }
@@ -1184,6 +1218,83 @@ fn map_ureq_error(e: ureq::Error) -> UploadError {
         }
         other => UploadError::Network(other.to_string()),
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// Download (Upload from URL)
+
+/// A file fetched for "Upload from URL".
+#[derive(Clone, Debug, PartialEq)]
+pub struct Downloaded {
+    pub bytes: Vec<u8>,
+    /// The URL that finally answered, after redirects.
+    pub url: String,
+    pub content_type: Option<String>,
+    /// The name the server gave in Content-Disposition, if any.
+    pub file_name: Option<String>,
+}
+
+/// Blocking GET of an http or https URL, at most `max_bytes`. Called from a worker thread.
+pub fn download(url: &str, timeout: Duration, max_bytes: u64) -> Result<Downloaded, UploadError> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .http_status_as_error(false)
+        .max_redirects(10)
+        .user_agent(concat!("LawyerX/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .into();
+    let mut response = agent.get(url).call().map_err(map_ureq_error)?;
+    use ureq::ResponseExt;
+    let status = response.status().as_u16();
+    let final_url = response.get_uri().to_string();
+    let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let content_type = header("content-type");
+    let file_name = header("content-disposition").and_then(|d| disposition_name(&d));
+    if !(200..300).contains(&status) {
+        return Err(UploadError::Status { status, message: None, body: String::new() });
+    }
+    let bytes = response.body_mut().with_config().limit(max_bytes).read_to_vec().map_err(map_ureq_error)?;
+    Ok(Downloaded { bytes, url: final_url, content_type, file_name })
+}
+
+/// `attachment; filename="a b.png"` -> `a b.png` (also `filename*=UTF-8''a%20b.png`).
+pub fn disposition_name(header: &str) -> Option<String> {
+    let mut plain = None;
+    for part in header.split(';').map(str::trim) {
+        let Some((key, value)) = part.split_once('=') else { continue };
+        let value = value.trim().trim_matches('"');
+        match key.trim().to_ascii_lowercase().as_str() {
+            "filename*" => {
+                let encoded = value.splitn(3, '\'').nth(2).unwrap_or(value);
+                let decoded = percent_decode(encoded);
+                if !decoded.is_empty() {
+                    return Some(decoded);
+                }
+            }
+            "filename" if !value.is_empty() => plain = Some(value.to_string()),
+            _ => {}
+        }
+    }
+    plain
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let hex = |c: u8| (c as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2458,4 +2569,51 @@ mod tests {
             assert!(d.result_url.is_empty(), "the response body is the link");
         }
     }
+
+    #[test]
+    fn content_disposition_names() {
+        assert_eq!(disposition_name("attachment; filename=\"a b.png\"").as_deref(), Some("a b.png"));
+        assert_eq!(disposition_name("attachment; filename*=UTF-8''caf%C3%A9.txt; filename=x.txt").as_deref(), Some("café.txt"));
+        assert_eq!(disposition_name("inline").as_deref(), None);
+    }
+
+    #[test]
+    fn select_asks_the_chooser_with_the_non_empty_options() {
+        let dest = Destination { url: "http://127.0.0.1:9/{select:a||b}".into(), ..Default::default() };
+        let file = File { name: "x.txt", mime: "text/plain", bytes: b"x" };
+        let mut ctx = Ctx::new();
+        let seen = std::sync::Mutex::new(Vec::new());
+        let chooser = |o: &[String]| -> Option<String> {
+            seen.lock().unwrap().extend(o.iter().cloned());
+            Some("b".into())
+        };
+        ctx.select = Some(&chooser);
+        assert_eq!(ctx.eval_str(&dest.url, false).unwrap(), "http://127.0.0.1:9/b");
+        assert_eq!(*seen.lock().unwrap(), vec!["a".to_string(), "b".to_string()]);
+        let mut plain = Ctx::new();
+        assert_eq!(plain.eval_str("{select:a|b}", false).unwrap(), "a", "no chooser: the first");
+        let _ = file;
+    }
+
+    #[test]
+    fn download_reads_a_local_server() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            let body = b"hello";
+            let head = "HTTP/1.1 200 OK|Content-Type: text/plain|Content-Disposition: attachment; filename=\"greeting.txt\"|Content-Length: 5|Connection: close||";
+            s.write_all(head.replace('|', "\r\n").as_bytes()).unwrap();
+            s.write_all(body).unwrap();
+        });
+        let d = download(&format!("http://127.0.0.1:{port}/files/a"), Duration::from_secs(5), 1024).unwrap();
+        server.join().unwrap();
+        assert_eq!(d.bytes, b"hello");
+        assert_eq!(d.file_name.as_deref(), Some("greeting.txt"));
+        assert_eq!(d.content_type.as_deref(), Some("text/plain"));
+    }
+
 }

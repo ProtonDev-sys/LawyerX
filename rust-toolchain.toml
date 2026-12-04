@@ -1,0 +1,6 @@
+# The toolchain every build uses, here and in CI (rustup installs it on first use).
+# Bump on purpose, together with any new clippy lints it brings.
+[toolchain]
+channel = "1.99.1"
+components = ["clippy"]
+profile = "minimal"

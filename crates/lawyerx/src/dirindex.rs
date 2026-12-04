@@ -167,7 +167,7 @@ impl DirIndexWin {
                 let mut bytes = vec![0xEF, 0xBB, 0xBF];
                 bytes.extend_from_slice(self.source.as_bytes());
                 match std::fs::write(&path, bytes) {
-                    Ok(()) => self.pending.push(Request::CloseDialog(Dialog::Tool(Tool::DirectoryIndexer))),
+                    Ok(()) => self.pending.push(Request::CloseDialog(Dialog::Utility(Tool::DirectoryIndexer))),
                     Err(e) => self.error = e.to_string(),
                 }
             }
@@ -246,7 +246,7 @@ impl DirIndexWin {
         if tu::button(ui, &sx, up, id.with("upload"), Some("upload"), "Upload", has).clicked() {
             if s.upload_destination().is_some() {
                 out.push(Request::UploadTextFile(self.source.clone(), self.output().ext().into()));
-                out.push(Request::CloseDialog(Dialog::Tool(Tool::DirectoryIndexer)));
+                out.push(Request::CloseDialog(Dialog::Utility(Tool::DirectoryIndexer)));
             } else {
                 // Nowhere to upload to yet: show where to add a destination (the index stays).
                 out.push(Request::Cmd(crate::commands::Cmd::Dialog(Dialog::CustomUploaders)));
