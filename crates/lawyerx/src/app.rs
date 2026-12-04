@@ -455,6 +455,8 @@ pub struct App {
     keyrec_since: Option<Instant>,
     hotkey_actions: HashMap<u32, Action>,
     _tray: Option<TrayIcon>,
+    /// The tray shows the white icon.
+    tray_white: bool,
     settings: Settings,
     dark: bool,
 }
@@ -653,6 +655,7 @@ impl App {
             watches: Vec::new(),
             watch_sig: String::new(),
             last_hotkey: None,
+            tray_white: false,
             mh_manual: false,
             mh_recording: false,
             delete_after_upload: HashMap::new(),
@@ -758,6 +761,7 @@ impl App {
         crate::spacing::apply(self.settings.app_doc());
         crate::accent::apply(crate::accent::from_settings(self.settings.app_doc()));
         wins::set_browser_path(self.settings.app_doc().str("BrowserPath"));
+        self.upload_limits();
         self.settings.load_counter();
         self.update_watches();
         // CleanupManager.CleanupAsync.
@@ -1049,6 +1053,15 @@ impl App {
         self.dialogs.hotkey_errors = self.hotkey_errors.clone();
         self.refresh_tray();
     }
+    /// The tray icon: the mark, or in white (Application settings > UseWhiteShareXIcon).
+    fn tray_rgba(&self, size: u32) -> Vec<u8> {
+        if self.settings.app_doc().bool("UseWhiteShareXIcon") {
+            crate::logo::rgba_white(size)
+        } else {
+            crate::logo::rgba(size)
+        }
+    }
+
     fn create_tray(&mut self) {
         // Benchmarks and headless tests leave the notification area alone.
         if std::env::var_os("LAWYERX_TEST_NOTRAY").is_some() || !self.settings.app().show_tray || self._tray.is_some() {
@@ -1059,7 +1072,7 @@ impl App {
             let _ = proxy.send_event(UserEvent::Menu(e.id.0));
         })));
         let size = 32;
-        let icon = tray_icon::Icon::from_rgba(crate::logo::rgba(size), size, size).ok();
+        let icon = tray_icon::Icon::from_rgba(self.tray_rgba(size), size, size).ok();
         let proxy = self.proxy.clone();
         tray_icon::TrayIconEvent::set_event_handler(Some(move |e: tray_icon::TrayIconEvent| {
             use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
@@ -1077,7 +1090,10 @@ impl App {
             builder = builder.with_icon(icon);
         }
         match builder.build() {
-            Ok(t) => self._tray = Some(t),
+            Ok(t) => {
+                self._tray = Some(t);
+                self.tray_white = self.settings.app_doc().bool("UseWhiteShareXIcon");
+            }
             Err(e) => log::warn!("tray icon unavailable: {e}"),
         }
         // The menu (40 icons and the window list) is built just after ready.
@@ -2948,7 +2964,15 @@ impl App {
     fn settings_changed(&mut self) {
         self.settings.sync_counter();
         wins::set_browser_path(self.settings.app_doc().str("BrowserPath"));
+        self.upload_limits();
         let accent = crate::accent::apply(crate::accent::from_settings(self.settings.app_doc()));
+        if let Some(t) = &self._tray {
+            let white = self.settings.app_doc().bool("UseWhiteShareXIcon");
+            if self.tray_white != white {
+                self.tray_white = white;
+                let _ = t.set_icon(tray_icon::Icon::from_rgba(self.tray_rgba(32), 32, 32).ok());
+            }
+        }
         if crate::spacing::apply(self.settings.app_doc()) | accent {
             for w in self.wins.values() {
                 w.window.request_redraw();
@@ -5272,6 +5296,10 @@ impl App {
                 }
                 if let Some(p) = &path {
                     self.recent_task(Some(&p.to_string_lossy()), None);
+                    // SaveSettingsAfterTaskCompleted.
+                    if self.settings.app_doc().bool("SaveSettingsAfterTaskCompleted") {
+                        let _ = self.settings.save();
+                    }
                     log::info!("saved {} ({ms:.1} ms){}", p.display(), id.map(|i| format!(", history entry {i}")).unwrap_or_default());
                     // After capture steps that need the file, in ShareX's order (after the
                     // actions, when there are any).
@@ -5751,6 +5779,13 @@ impl App {
             log::error!("editor export failed");
         }
         out
+    }
+
+    fn upload_limits(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let app = self.settings.app_doc();
+        crate::services::UPLOAD_LIMIT.store(app.num("UploadLimit").clamp(0.0, 25.0) as u32, Relaxed);
+        crate::services::UPLOAD_RETRIES.store(app.num("MaxUploadFailRetry").clamp(0.0, 5.0) as u32, Relaxed);
     }
 
     /// RecentTaskManager.Add: kept (if asked) and listed in the tray.

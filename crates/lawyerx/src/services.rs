@@ -736,8 +736,45 @@ fn mime_of(p: &Path) -> &'static str {
     }
 }
 
+/// Application settings > Upload: the simultaneous upload limit (0: none) and how many times a
+/// failed upload is tried again (MaxUploadFailRetry). Set from the settings by the app.
+pub static UPLOAD_LIMIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub static UPLOAD_RETRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+/// Uploads running now, and the signal a finished one gives to those waiting (TaskManager's
+/// queue: a task over the limit waits in the queue until one ends).
+static RUNNING: (std::sync::Mutex<u32>, std::sync::Condvar) = (std::sync::Mutex::new(0), std::sync::Condvar::new());
+
+struct Slot;
+
+impl Slot {
+    fn take() -> Slot {
+        let (lock, cv) = &RUNNING;
+        let mut n = lock.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            let limit = UPLOAD_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
+            if limit == 0 || *n < limit {
+                break;
+            }
+            n = cv.wait(n).unwrap_or_else(|e| e.into_inner());
+        }
+        *n += 1;
+        Slot
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let (lock, cv) = &RUNNING;
+        let mut n = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *n = n.saturating_sub(1);
+        cv.notify_all();
+    }
+}
+
 fn spawn_upload(seq: u64, dest: Destination, name: String, png: Arc<Vec<u8>>, mime: &'static str, history_id: Option<i64>, store: Sender<Job>, proxy: EventLoopProxy<UserEvent>) {
     let _ = std::thread::Builder::new().name("lx-upload".into()).spawn(move || {
+        let _slot = Slot::take();
         // The large file warning and Before upload, waited for as ShareX's DoUploadJob does.
         let Some(dest) = crate::uploadwins::before_upload(seq, &name, &png, dest) else {
             let _ = proxy.send_event(UserEvent::Service(Reply::UploadCancelled { seq }));
@@ -745,7 +782,15 @@ fn spawn_upload(seq: u64, dest: Destination, name: String, png: Arc<Vec<u8>>, mi
         };
         let t = Instant::now();
         let file = upload::File { name: &name, mime, bytes: &png };
-        let outcome = upload::upload_with(&dest, &file, std::time::Duration::from_secs(60), &crate::uploadwins::upload_options());
+        let mut outcome = upload::upload_with(&dest, &file, std::time::Duration::from_secs(60), &crate::uploadwins::upload_options());
+        // WorkerTask.DoUploadJob: a failed upload is tried again, up to MaxUploadFailRetry times.
+        let retries = UPLOAD_RETRIES.load(std::sync::atomic::Ordering::Relaxed);
+        let mut retry = 1;
+        while outcome.is_err() && retry <= retries {
+            log::info!("Upload failed. Retrying upload.");
+            outcome = upload::upload_with(&dest, &file, std::time::Duration::from_secs(60), &crate::uploadwins::upload_options());
+            retry += 1;
+        }
         let record = crate::uploadwins::Record::of(seq, &dest.name, &name, &outcome);
         let result = match outcome {
             Ok(done) => {

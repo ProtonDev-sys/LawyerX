@@ -7,6 +7,16 @@
 
 /// Returns straight (non-premultiplied) RGBA pixels, `size` x `size`.
 pub fn rgba(size: u32) -> Vec<u8> {
+    mark(size, false)
+}
+
+/// The mark alone in white, without its tile (ShareX's white tray icon, UseWhiteShareXIcon).
+#[allow(dead_code)]
+pub fn rgba_white(size: u32) -> Vec<u8> {
+    mark(size, true)
+}
+
+fn mark(size: u32, white_only: bool) -> Vec<u8> {
     const SS: u32 = 4; // supersampling per axis
     let mut out = vec![0u8; (size * size * 4) as usize];
     let tile = [0x16u8, 0x18, 0x1B];
@@ -34,7 +44,12 @@ pub fn rgba(size: u32) -> Vec<u8> {
                     if !in_tile(x, y) {
                         continue;
                     }
-                    let c = if in_l(x, y) {
+                    let c = if white_only {
+                        if !in_l(x, y) && !in_corner(x, y) {
+                            continue;
+                        }
+                        [0xFF, 0xFF, 0xFF]
+                    } else if in_l(x, y) {
                         yellow
                     } else if in_corner(x, y) {
                         white

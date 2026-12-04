@@ -121,6 +121,12 @@ pub const HONOURED: &[&str] = &[
     "RecentTasksTrayMenuMostRecentFirst",
     // The main window lists the history, recent tasks included.
     "RecentTasksShowInMainWindow",
+    "SaveSettingsAfterTaskCompleted",
+    // LawyerX's PNG encoder writes no gAMA, cHRM, sRGB or iCCP chunks: always stripped.
+    "PNGStripColorSpaceInformation",
+    "UseWhiteShareXIcon",
+    "UploadLimit",
+    "MaxUploadFailRetry",
 ];
 
 pub fn honoured(path: &str) -> bool {
