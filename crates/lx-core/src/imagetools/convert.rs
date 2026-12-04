@@ -28,8 +28,9 @@ impl Format {
         }
     }
 
+    /// Every format can be written (WebP through libwebp).
     pub fn can_encode(self) -> bool {
-        self != Format::Webp
+        true
     }
 }
 
@@ -132,7 +133,7 @@ pub fn encode(img: &Bitmap, opts: &Options) -> Result<Vec<u8>, String> {
             Ok(bmp(src, opts.bmp_depth))
         }
         Format::Gif => gif(img, opts.gif_quality),
-        Format::Webp => Err("Failed to encode the image as Webp.".into()),
+        Format::Webp => crate::encode::webp_bytes(img, opts.webp_lossless, if opts.webp_lossless { opts.webp_effort } else { opts.quality }).map_err(|_| "Failed to encode the image as Webp.".to_string()),
     }
 }
 

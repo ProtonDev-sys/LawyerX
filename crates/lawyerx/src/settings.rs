@@ -679,7 +679,7 @@ impl Settings {
     pub fn format_of(&self, v: &TaskView) -> crate::services::SaveFormat {
         let format = if v.jpeg { ImageFormat::Jpeg } else if v.auto_jpeg { ImageFormat::Auto } else { ImageFormat::Png };
         let thumbnail = v.save_thumbnail.then(|| v.thumbnail.clone());
-        crate::services::SaveFormat { pattern: v.name_pattern.clone(), format, jpeg_quality: v.jpeg_quality.clamp(1, 100), auto_jpeg_kb: v.auto_jpeg_kb.max(1), thumbnail, sub_folder: self.app().sub_folder.clone(), file_exist: v.file_exist.clone(), name: name_opts(v) }
+        crate::services::SaveFormat { pattern: v.name_pattern.clone(), format, jpeg_quality: v.jpeg_quality.clamp(1, 100), auto_jpeg_kb: v.auto_jpeg_kb.max(1), thumbnail, sub_folder: self.app().sub_folder.clone(), file_exist: v.file_exist.clone(), name: name_opts(v), image: Some(Box::new(v.image.clone())) }
     }
 
     /// The custom uploader uploads go to (the After capture task "Upload image to host"

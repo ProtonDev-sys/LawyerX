@@ -75,8 +75,53 @@ pub fn png_single_core<W: Write>(bitmap: &Bitmap, out: W) -> Result<(), EncodeEr
     Ok(())
 }
 
+/// JPEG chroma subsampling (ImageSettings.ImageJPEGSubsampling).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Subsampling {
+    S420,
+    S422,
+    S444,
+}
+
+impl Subsampling {
+    fn factor(self) -> jpeg_encoder::SamplingFactor {
+        match self {
+            Subsampling::S420 => jpeg_encoder::SamplingFactor::F_2_2,
+            Subsampling::S422 => jpeg_encoder::SamplingFactor::F_2_1,
+            Subsampling::S444 => jpeg_encoder::SamplingFactor::F_1_1,
+        }
+    }
+
+    /// The MCU's width and height in pixels.
+    fn mcu(self) -> (usize, usize) {
+        match self {
+            Subsampling::S420 => (16, 16),
+            Subsampling::S422 => (16, 8),
+            Subsampling::S444 => (8, 8),
+        }
+    }
+}
+
 /// Encodes to JPEG at `quality` (1-100). Alpha is dropped (JPEG has none).
 pub fn jpeg_bytes(bitmap: &Bitmap, quality: u8) -> Result<Vec<u8>, EncodeError> {
+    jpeg_with(bitmap, quality, None)
+}
+
+/// SkiaImageHelpers.SaveJPEGAutoQuality(limit, 2, 70, 100): from quality 100 down in steps of
+/// 2 to 70, the first that fits in `limit` bytes (else the one at 70).
+pub fn jpeg_auto_quality(bitmap: &Bitmap, limit: u64, sampling: Option<Subsampling>) -> Result<Vec<u8>, EncodeError> {
+    let mut last = Err(EncodeError::Empty);
+    for q in (70..=100u8).rev().step_by(2) {
+        last = jpeg_with(bitmap, q, sampling);
+        if last.as_ref().is_ok_and(|v| v.len() as u64 <= limit) {
+            break;
+        }
+    }
+    last
+}
+
+/// JPEG with a chroma subsampling (None: 4:2:0 below quality 90, else 4:4:4).
+pub fn jpeg_with(bitmap: &Bitmap, quality: u8, sampling: Option<Subsampling>) -> Result<Vec<u8>, EncodeError> {
     if bitmap.width() == 0 || bitmap.height() == 0 {
         return Err(EncodeError::Empty);
     }
@@ -88,10 +133,11 @@ pub fn jpeg_bytes(bitmap: &Bitmap, quality: u8) -> Result<Vec<u8>, EncodeError> 
     let white = bitmap.on_white();
     let bitmap: &Bitmap = &white;
     let (w, h) = (bitmap.width() as usize, bitmap.height() as usize);
-    // As the encoder chooses by itself: 4:2:0 below quality 90, else full colour. Its
-    // blocks of pixels (MCUs) are then 16 or 8 px square.
-    let mcu = if quality < 90 { 16 } else { 8 };
-    let per_row = w.div_ceil(mcu);
+    // As the encoder chooses by itself: 4:2:0 below quality 90, else full colour; or as asked.
+    // Its blocks of pixels (MCUs) are then 16 or 8 px wide and tall.
+    let sampling = sampling.unwrap_or(if quality < 90 { Subsampling::S420 } else { Subsampling::S444 });
+    let (mcu_w, mcu) = sampling.mcu();
+    let per_row = w.div_ceil(mcu_w);
     let mcu_rows = h.div_ceil(mcu);
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
     // Under ~0.5 MP one core is quicker than starting threads. A restart interval is at
@@ -100,7 +146,7 @@ pub fn jpeg_bytes(bitmap: &Bitmap, quality: u8) -> Result<Vec<u8>, EncodeError> 
     let rows_per = mcu_rows.div_ceil(strips).min(u16::MAX as usize / per_row).max(1);
     let strips = mcu_rows.div_ceil(rows_per);
     if strips == 1 {
-        return jpeg_strip(bitmap.bgra(), w, h, quality, None);
+        return jpeg_strip(bitmap.bgra(), w, h, quality, sampling, None);
     }
     // Strips of whole MCU rows, encoded on separate cores, each restarting its prediction
     // as a restart marker requires; then one header and the strips joined by RSTn
@@ -114,7 +160,7 @@ pub fn jpeg_bytes(bitmap: &Bitmap, quality: u8) -> Result<Vec<u8>, EncodeError> 
             .map(|i| {
                 let (y0, y1) = (i * rows_per * mcu, ((i + 1) * rows_per * mcu).min(h));
                 let px = &bitmap.bgra()[y0 * stride..y1 * stride];
-                s.spawn(move || jpeg_strip(px, w, y1 - y0, quality, Some(interval)))
+                s.spawn(move || jpeg_strip(px, w, y1 - y0, quality, sampling, Some(interval)))
             })
             .collect();
         handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(EncodeError::Io(std::io::Error::other("JPEG strip encoder panicked"))))).collect()
@@ -124,10 +170,10 @@ pub fn jpeg_bytes(bitmap: &Bitmap, quality: u8) -> Result<Vec<u8>, EncodeError> 
 }
 
 /// One complete JPEG of `h` rows of BGRA pixels.
-fn jpeg_strip(px: &[u8], w: usize, h: usize, quality: u8, restart_interval: Option<u16>) -> Result<Vec<u8>, EncodeError> {
+fn jpeg_strip(px: &[u8], w: usize, h: usize, quality: u8, sampling: Subsampling, restart_interval: Option<u16>) -> Result<Vec<u8>, EncodeError> {
     let mut out = Vec::with_capacity(px.len() / 10 + 1024);
     let mut enc = jpeg_encoder::Encoder::new(&mut out, quality);
-    enc.set_sampling_factor(if quality < 90 { jpeg_encoder::SamplingFactor::F_2_2 } else { jpeg_encoder::SamplingFactor::F_1_1 });
+    enc.set_sampling_factor(sampling.factor());
     if let Some(n) = restart_interval {
         enc.set_restart_interval(n);
     }
@@ -175,6 +221,72 @@ fn join_jpeg_strips(parts: &[Vec<u8>], height: u16) -> Option<Vec<u8>> {
     }
     out.extend_from_slice(&[0xFF, 0xD9]);
     Some(out)
+}
+
+/// ShareX's PNG settings: compression level 0-9 (1 is LawyerX's fast fixed code), the filter
+/// (None: the best per row; else None, Sub, Up, Average, Paeth as 0-4), and the alpha channel
+/// (None: only when needed; Some(true) 32 bit; Some(false) 24 bit).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PngSettings {
+    pub level: u8,
+    pub filter: Option<u8>,
+    pub alpha: Option<bool>,
+}
+
+impl Default for PngSettings {
+    fn default() -> Self {
+        Self { level: 1, filter: None, alpha: None }
+    }
+}
+
+pub fn png_with(bitmap: &Bitmap, s: &PngSettings) -> Result<Vec<u8>, EncodeError> {
+    if bitmap.width() == 0 || bitmap.height() == 0 {
+        return Err(EncodeError::Empty);
+    }
+    let mode = if s.level == 1 { crate::fastpng::Mode::Fixed } else { crate::fastpng::Mode::Deflate(s.level.min(9)) };
+    let mut out = Vec::with_capacity(bitmap.bgra().len() / 8 + 1024);
+    crate::fastpng::encode_opts(bitmap, &mut out, mode, &crate::fastpng::Opts { filter: s.filter, alpha: s.alpha })?;
+    Ok(out)
+}
+
+/// WebP through libwebp (SkiaImageHelpers.SaveWebP): lossless with a compression effort
+/// (0-100), or lossy at a quality (0-100).
+pub fn webp_bytes(bitmap: &Bitmap, lossless: bool, quality_or_effort: u8) -> Result<Vec<u8>, EncodeError> {
+    use libwebp_sys as w;
+    let (wd, ht) = (bitmap.width(), bitmap.height());
+    if wd == 0 || ht == 0 {
+        return Err(EncodeError::Empty);
+    }
+    if wd > 16383 || ht > 16383 {
+        return Err(EncodeError::Io(std::io::Error::other("too large for WebP (16383 px per side)")));
+    }
+    let fail = |what: &str| EncodeError::Io(std::io::Error::other(format!("WebP: {what}")));
+    unsafe {
+        let mut config = w::WebPConfig::new().map_err(|_| fail("no encoder configuration"))?;
+        config.lossless = i32::from(lossless);
+        config.quality = quality_or_effort.min(100) as f32;
+        config.method = if lossless { (quality_or_effort.min(100) as i32 * 6 + 50) / 100 } else { 4 };
+        if w::WebPValidateConfig(&config) == 0 {
+            return Err(fail("invalid configuration"));
+        }
+        let mut pic = w::WebPPicture::new().map_err(|_| fail("no picture"))?;
+        pic.use_argb = i32::from(lossless);
+        pic.width = wd as i32;
+        pic.height = ht as i32;
+        if w::WebPPictureImportBGRA(&mut pic, bitmap.bgra().as_ptr(), (wd * 4) as i32) == 0 {
+            w::WebPPictureFree(&mut pic);
+            return Err(fail("out of memory"));
+        }
+        let mut writer = std::mem::zeroed::<w::WebPMemoryWriter>();
+        w::WebPMemoryWriterInit(&mut writer);
+        pic.writer = Some(w::WebPMemoryWrite);
+        pic.custom_ptr = &mut writer as *mut _ as *mut std::ffi::c_void;
+        let ok = w::WebPEncode(&config, &mut pic) != 0;
+        let out = if ok && !writer.mem.is_null() { std::slice::from_raw_parts(writer.mem, writer.size).to_vec() } else { Vec::new() };
+        w::WebPMemoryWriterClear(&mut writer);
+        w::WebPPictureFree(&mut pic);
+        if ok { Ok(out) } else { Err(fail("encoding failed")) }
+    }
 }
 
 pub fn png_bytes(bitmap: &Bitmap, effort: PngEffort) -> Result<Vec<u8>, EncodeError> {
@@ -226,6 +338,23 @@ pub fn decode_png(bytes: &[u8]) -> Result<Bitmap, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn webp_and_png_options_write_files_their_readers_take() {
+        let mut b = Bitmap::new(33, 17);
+        for y in 0..17 {
+            for x in 0..33 {
+                b.set_pixel(x, y, [(x * 7) as u8, (y * 15) as u8, 100, if x < 3 { 0 } else { 255 }]);
+            }
+        }
+        for lossless in [true, false] {
+            let wp = webp_bytes(&b, lossless, 80).unwrap();
+            assert_eq!((&wp[..4], &wp[8..12]), (&b"RIFF"[..], &b"WEBP"[..]));
+        }
+        let png = png_with(&b, &PngSettings { level: 9, filter: Some(4), alpha: Some(false) }).unwrap();
+        let dec = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+        assert_eq!(dec.info().color_type, png::ColorType::Rgb, "24 bit: no alpha");
+    }
 
     #[test]
     fn bmp_has_its_header_and_pixels_top_down() {
@@ -325,7 +454,8 @@ mod tests {
             let (per_row, rows) = ((w as usize).div_ceil(mcu), (h as usize).div_ceil(mcu));
             let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
             let rows_per = rows.div_ceil(cores.min(rows)).min(u16::MAX as usize / per_row).max(1);
-            let one = jpeg_strip(b.bgra(), w as usize, h as usize, q, Some((rows_per * per_row) as u16)).unwrap();
+            let sampling = if q < 90 { Subsampling::S420 } else { Subsampling::S444 };
+            let one = jpeg_strip(b.bgra(), w as usize, h as usize, q, sampling, Some((rows_per * per_row) as u16)).unwrap();
             assert!(joined == one, "{w}x{h} q{q}: {} vs {} bytes", joined.len(), one.len());
         }
     }

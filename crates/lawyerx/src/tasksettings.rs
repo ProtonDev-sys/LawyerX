@@ -352,6 +352,16 @@ pub const HONOURED: &[&str] = &[
     "AdvancedSettings.UseAfterCaptureTasksDuringFileUpload",
     // For the browser extension, which LawyerX leaves out.
     "AdvancedSettings.ProcessImagesDuringExtensionUpload",
+    "ImageSettings.ImagePNGBitDepth",
+    "ImageSettings.ImagePNGCompressionLevel",
+    "ImageSettings.ImagePNGFilter",
+    "ImageSettings.ImageJPEGSubsampling",
+    "ImageSettings.ImageGIFQuality",
+    "ImageSettings.ImageBMPBitDepth",
+    "ImageSettings.ImageWebPQuality",
+    "ImageSettings.ImageWebPLossless",
+    "ImageSettings.ImageWebPCompressionEffort",
+    "ImageSettings.ImageAutoJPEGQuality",
 ];
 
 pub fn honoured(path: &str) -> bool {
@@ -456,6 +466,8 @@ pub struct TaskView {
     pub ask_abort: bool,
     /// The toast's look and behaviour (ShareX's ToastWindow* settings).
     pub toast: crate::toast::ToastConfig,
+    /// Every ImageSettings field that decides how the image is written.
+    pub image: crate::services::ImageSave,
     pub jpeg: bool,
     pub auto_jpeg: bool,
     pub jpeg_quality: u8,
@@ -568,6 +580,7 @@ impl TaskView {
             show_timer: doc.bool("CaptureSettings.ScreenRecordShowTimer"),
             button_labels: doc.bool("CaptureSettings.ScreenRecordShowButtonLabels"),
             ask_abort: doc.bool("CaptureSettings.ScreenRecordAskConfirmationOnAbort"),
+            image: image_save(doc),
             jpeg: format.eq_ignore_ascii_case("JPEG"),
             auto_jpeg: format.eq_ignore_ascii_case("PNG") && doc.bool("ImageSettings.ImageAutoUseJPEG"),
             jpeg_quality: doc.num("ImageSettings.ImageJPEGQuality").clamp(1.0, 100.0) as u8,
@@ -622,6 +635,59 @@ impl TaskView {
             },
         }
     }
+}
+
+/// ImageSettings as TaskHelpers.PrepareImage reads them.
+pub fn image_save(doc: &TaskDoc) -> crate::services::ImageSave {
+    use lx_core::imagetools::convert::{Depth, Format, GifQuality, Options, PngFilter, Subsampling};
+    let s = |k: &str| doc.str(&format!("ImageSettings.{k}")).to_string();
+    let n = |k: &str| doc.num(&format!("ImageSettings.{k}"));
+    let format = match s("ImageFormat").as_str() {
+        "JPEG" => Format::Jpeg,
+        "WebP" => Format::Webp,
+        "GIF" => Format::Gif,
+        "BMP" => Format::Bmp,
+        _ => Format::Png,
+    };
+    let depth = |v: String| match v.as_str() {
+        "Bit32" => Depth::Bit32,
+        "Bit24" => Depth::Bit24,
+        _ => Depth::Automatic,
+    };
+    let webp_lossless = doc.bool("ImageSettings.ImageWebPLossless");
+    let opts = Options {
+        format,
+        // Lossy WebP takes its own quality; JPEG the JPEG quality.
+        quality: if format == Format::Webp { n("ImageWebPQuality") } else { n("ImageJPEGQuality") }.clamp(0.0, 100.0) as u8,
+        webp_lossless,
+        webp_effort: n("ImageWebPCompressionEffort").clamp(0.0, 100.0) as u8,
+        png_level: n("ImagePNGCompressionLevel").clamp(0.0, 9.0) as u8,
+        png_filter: match s("ImagePNGFilter").as_str() {
+            "NoFilters" | "None" => PngFilter::None,
+            "Sub" => PngFilter::Sub,
+            "Up" => PngFilter::Up,
+            "Avg" => PngFilter::Average,
+            "Paeth" => PngFilter::Paeth,
+            _ => PngFilter::Automatic,
+        },
+        png_depth: depth(s("ImagePNGBitDepth")),
+        bmp_depth: depth(s("ImageBMPBitDepth")),
+        subsampling: match s("ImageJPEGSubsampling").as_str() {
+            "Downsample422" => Subsampling::S422,
+            "Downsample444" => Subsampling::S444,
+            _ => Subsampling::S420,
+        },
+        gif_quality: match s("ImageGIFQuality").as_str() {
+            "Default" => GifQuality::Default,
+            "Bit8" => GifQuality::Bit8,
+            "Bit4" => GifQuality::Bit4,
+            "Grayscale" => GifQuality::Grayscale,
+            _ => GifQuality::Adaptive,
+        },
+        background: [255, 255, 255],
+    };
+    let auto = doc.bool("ImageSettings.ImageAutoUseJPEG") && format != Format::Jpeg;
+    crate::services::ImageSave { opts, auto_jpeg: auto.then(|| n("ImageAutoUseJPEGSize").max(0.0) as u64 * 1000), auto_quality: doc.bool("ImageSettings.ImageAutoJPEGQuality") }
 }
 
 #[cfg(test)]

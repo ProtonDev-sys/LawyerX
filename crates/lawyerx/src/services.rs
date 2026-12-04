@@ -36,6 +36,65 @@ pub struct SaveFormat {
     pub file_exist: String,
     /// The name pattern's limits and time zone.
     pub name: pipeline::NameOpts,
+    /// ImageSettings beyond PNG and JPEG: the format chosen and every format's options
+    /// (`format` then only says whether JPEG or automatic JPEG applies).
+    pub image: Option<Box<ImageSave>>,
+}
+
+/// TaskHelpers.PrepareImage's settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageSave {
+    pub opts: lx_core::imagetools::convert::Options,
+    /// ImageAutoUseJPEG: switch to JPEG above this many bytes (ImageAutoUseJPEGSize x 1000).
+    pub auto_jpeg: Option<u64>,
+    /// ImageAutoJPEGQuality: then the quality that keeps it near the size.
+    pub auto_quality: bool,
+}
+
+impl ImageSave {
+    /// The encoded image, its extension and MIME type.
+    pub fn encode(&self, b: &Bitmap) -> Option<(Vec<u8>, &'static str, &'static str)> {
+        use lx_core::imagetools::convert::{Depth, Format, PngFilter, Subsampling as S};
+        let o = &self.opts;
+        let sub = match o.subsampling {
+            S::S420 => encode::Subsampling::S420,
+            S::S422 => encode::Subsampling::S422,
+            S::S444 => encode::Subsampling::S444,
+        };
+        let jpeg = |q: u8| encode::jpeg_with(b, q, Some(sub)).ok().map(|v| (v, "jpg", "image/jpeg"));
+        let first = match o.format {
+            Format::Jpeg => return jpeg(o.quality),
+            // PNG on every core, with ShareX's level, filter and bit depth.
+            Format::Png => {
+                let filter = match o.png_filter {
+                    PngFilter::Automatic => None,
+                    PngFilter::None => Some(0),
+                    PngFilter::Sub => Some(1),
+                    PngFilter::Up => Some(2),
+                    PngFilter::Average => Some(3),
+                    PngFilter::Paeth => Some(4),
+                };
+                let alpha = match o.png_depth {
+                    Depth::Bit32 => Some(true),
+                    Depth::Bit24 => Some(false),
+                    Depth::Automatic => None,
+                };
+                encode::png_with(b, &encode::PngSettings { level: o.png_level, filter, alpha }).ok().map(|v| (v, "png", "image/png"))
+            }
+            f => lx_core::imagetools::convert::encode(b, o).ok().map(|v| (v, f.extension(), match f {
+                Format::Webp => "image/webp",
+                Format::Gif => "image/gif",
+                _ => "image/bmp",
+            })),
+        };
+        match (first, self.auto_jpeg) {
+            (Some(f), Some(limit)) if f.0.len() as u64 > limit => {
+                let j = if self.auto_quality { encode::jpeg_auto_quality(b, limit, Some(sub)).ok().map(|v| (v, "jpg", "image/jpeg")) } else { jpeg(o.quality) };
+                j.or(Some(f))
+            }
+            (f, _) => f,
+        }
+    }
 }
 
 /// ShareX's thumbnail settings (TaskSettingsImage.Thumbnail*).
@@ -85,6 +144,9 @@ impl SaveFormat {
     /// The encoded image, its extension and its MIME type.
     pub fn encode(&self, b: &Bitmap) -> Option<(Vec<u8>, &'static str, &'static str)> {
         use crate::settings::ImageFormat;
+        if let Some(image) = &self.image {
+            return image.encode(b);
+        }
         let png = || encode::png_bytes(b, encode::PngEffort::Fast).ok().map(|v| (v, "png", "image/png"));
         let jpeg = || encode::jpeg_bytes(b, self.jpeg_quality).ok().map(|v| (v, "jpg", "image/jpeg"));
         match self.format {
@@ -98,6 +160,8 @@ impl SaveFormat {
     }
 }
 
+// A handful of jobs a second at most: the size of the largest one costs nothing measurable.
+#[allow(clippy::large_enum_variant)]
 pub enum Job {
     /// Record a new capture: optionally save it, add it to history, index its text.
     /// `actions` run on the saved file (Perform actions) before it is uploaded.
@@ -877,8 +941,32 @@ mod format_tests {
     }
 
     #[test]
+    fn every_sharex_image_format_is_written_with_its_options() {
+        use lx_core::imagetools::convert::{Format, Options};
+        let mut noisy = Bitmap::new(200, 150);
+        let mut seed = 7u32;
+        for y in 0..150 {
+            for x in 0..200 {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                noisy.set_pixel(x, y, [(seed >> 24) as u8, (seed >> 16) as u8, (seed >> 8) as u8, 255]);
+            }
+        }
+        let save = |format, auto: Option<u64>| ImageSave { opts: Options { format, ..Default::default() }, auto_jpeg: auto, auto_quality: true };
+        for (f, ext, magic) in [(Format::Png, "png", &[0x89, b'P', b'N', b'G'][..]), (Format::Webp, "webp", &b"RIFF"[..]), (Format::Gif, "gif", &b"GIF8"[..]), (Format::Bmp, "bmp", &b"BM"[..]), (Format::Jpeg, "jpg", &[0xFF, 0xD8][..])] {
+            let (bytes, e, _) = save(f, None).encode(&noisy).unwrap();
+            assert_eq!(e, ext);
+            assert!(bytes.starts_with(magic), "{ext}");
+        }
+        // Over the size limit: JPEG, at the quality that fits (or 70).
+        let (bytes, e, mime) = save(Format::Bmp, Some(30_000)).encode(&noisy).unwrap();
+        assert_eq!((e, mime), ("jpg", "image/jpeg"));
+        assert!(bytes.len() < 90_000 * 4);
+        assert_eq!(save(Format::Bmp, Some(10_000_000)).encode(&noisy).unwrap().1, "bmp", "under the limit it stays");
+    }
+
+    #[test]
     fn auto_keeps_png_for_screens_and_switches_for_photos() {
-        let f = |format| SaveFormat { pattern: String::new(), format, jpeg_quality: 85, auto_jpeg_kb: 64, thumbnail: None, sub_folder: String::new(), file_exist: "UniqueName".into(), name: Default::default() };
+        let f = |format| SaveFormat { pattern: String::new(), format, jpeg_quality: 85, auto_jpeg_kb: 64, thumbnail: None, sub_folder: String::new(), file_exist: "UniqueName".into(), name: Default::default(), image: None };
         let flat = Bitmap::filled(400, 300, [240, 240, 240, 255]);
         let mut noisy = Bitmap::new(400, 300);
         let mut seed = 1u32;

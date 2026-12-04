@@ -420,8 +420,7 @@ fn image_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
     let live = c.override_card(p, "UseDefaultImageSettings", "Override image settings");
     let format = c.doc.str("ImageSettings.ImageFormat").to_string();
     p.card_enabled(live, "Image quality", |p| {
-        // LawyerX writes PNG and JPEG; the other formats are listed, greyed out.
-        c.combo_some(p, "Image format:", "ImageSettings.ImageFormat", &[("PNG", "PNG"), ("JPEG", "JPEG"), ("WebP", "WebP"), ("GIF", "GIF"), ("BMP", "BMP")], &[true, true, false, false, false]);
+        c.combo(p, "Image format:", "ImageSettings.ImageFormat", &[("PNG", "PNG"), ("JPEG", "JPEG"), ("WebP", "WebP"), ("GIF", "GIF"), ("BMP", "BMP")], None);
         match format.as_str() {
             "PNG" => {
                 c.combo(p, "PNG bit depth:", "ImageSettings.ImagePNGBitDepth", &[("Default", "Default"), ("Automatic", "Automatically detect"), ("Bit32", "32 bit"), ("Bit24", "24 bit")], None);
@@ -429,9 +428,9 @@ fn image_page(p: &mut PageUi, c: &mut Ctx<TaskDoc>) {
                 let opts: Vec<(&str, &str)> = levels.iter().map(|x| (x.as_str(), x.as_str())).collect();
                 let mut i = c.doc.num("ImageSettings.ImagePNGCompressionLevel").clamp(0.0, 9.0) as usize;
                 let texts: Vec<&str> = opts.iter().map(|o| o.1).collect();
-                p.enabled(false, |p| {
-                    p.row("PNG compression level:", Some("0 = no compression, 1 = fastest, 9 = smallest files. All levels are lossless."), |p| p.combo("png-level", &mut i, &texts, &[true; 10]));
-                });
+                if p.row("PNG compression level:", Some("0 = no compression, 1 = fastest, 9 = smallest files. All levels are lossless."), |p| p.combo("png-level", &mut i, &texts, &[true; 10])) == Some(true) {
+                    c.doc.set("ImageSettings.ImagePNGCompressionLevel", i as i64);
+                }
                 c.combo(p, "PNG filter:", "ImageSettings.ImagePNGFilter", &[("AllFilters", "Automatic (all filters)"), ("NoFilters", "No filtering"), ("Sub", "Sub (left pixel)"), ("Up", "Up (pixel above)"), ("Avg", "Average (left and above)"), ("Paeth", "Paeth (prediction)")], None);
             }
             "JPEG" => {

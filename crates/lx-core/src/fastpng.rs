@@ -230,7 +230,7 @@ fn sum_abs(v: &[u8]) -> u32 {
 /// of absolute values (as signed bytes), the same choice the png crate makes in Fast mode.
 /// Each filter is its own tight loop so the compiler vectorises it. Writes the filter type
 /// byte and the filtered row to `out`. `scratch` buffers must be `cur.len()` long.
-fn filter_row(cur: &[u8], prev: &[u8], bpp: usize, scratch: &mut [Vec<u8>; 5], out: &mut Vec<u8>) {
+fn filter_row(cur: &[u8], prev: &[u8], bpp: usize, scratch: &mut [Vec<u8>; 5], out: &mut Vec<u8>, forced: Option<u8>) {
     let n = cur.len();
     let [none, sub, up, avg, pae] = scratch;
     none[..n].copy_from_slice(cur);
@@ -257,8 +257,13 @@ fn filter_row(cur: &[u8], prev: &[u8], bpp: usize, scratch: &mut [Vec<u8>; 5], o
         let pred = if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c };
         *d = x.wrapping_sub(pred);
     }
-    let sums = [sum_abs(&none[..n]), sum_abs(&sub[..n]), sum_abs(&up[..n]), sum_abs(&avg[..n]), sum_abs(&pae[..n])];
-    let best = (0..5).min_by_key(|&f| sums[f]).unwrap();
+    let best = match forced {
+        Some(f) => (f as usize).min(4),
+        None => {
+            let sums = [sum_abs(&none[..n]), sum_abs(&sub[..n]), sum_abs(&up[..n]), sum_abs(&avg[..n]), sum_abs(&pae[..n])];
+            (0..5).min_by_key(|&f| sums[f]).unwrap()
+        }
+    };
     out.push(best as u8);
     out.extend_from_slice(&scratch[best][..n]);
 }
@@ -277,7 +282,7 @@ pub enum Mode {
 fn deflate_strip(data: &[u8], level: u8, last: bool) -> Vec<u8> {
     use miniz_oxide::deflate::core::{compress, create_comp_flags_from_zip_params, CompressorOxide, TDEFLFlush, TDEFLStatus};
     // Negative window bits: raw deflate, no zlib header of its own.
-    let mut c = CompressorOxide::new(create_comp_flags_from_zip_params(level.clamp(1, 9) as i32, -15, 0));
+    let mut c = CompressorOxide::new(create_comp_flags_from_zip_params(level.min(9) as i32, -15, 0));
     let mut out = Vec::with_capacity(data.len() / 4 + 64);
     let mut buf = vec![0u8; 1 << 16];
     let mut input = data;
@@ -303,7 +308,7 @@ struct Strip {
     raw_len: u64,
 }
 
-fn encode_strip(bitmap: &Bitmap, rows: std::ops::Range<u32>, bpp: usize, last: bool, mode: Mode) -> Strip {
+fn encode_strip(bitmap: &Bitmap, rows: std::ops::Range<u32>, bpp: usize, last: bool, mode: Mode, filter: Option<u8>) -> Strip {
     let w = bitmap.width() as usize;
     let line = w * bpp;
     let mut prev = vec![0u8; line];
@@ -330,7 +335,7 @@ fn encode_strip(bitmap: &Bitmap, rows: std::ops::Range<u32>, bpp: usize, last: b
         let mut all = Vec::with_capacity((line + 1) * rows.len());
         for y in rows {
             convert_row(bitmap.row(y), &mut cur, bpp);
-            filter_row(&cur, &prev, bpp, &mut scratch, &mut all);
+            filter_row(&cur, &prev, bpp, &mut scratch, &mut all, filter);
             std::mem::swap(&mut prev, &mut cur);
         }
         adler.write(&all);
@@ -347,7 +352,7 @@ fn encode_strip(bitmap: &Bitmap, rows: std::ops::Range<u32>, bpp: usize, last: b
     for y in rows {
         convert_row(bitmap.row(y), &mut cur, bpp);
         filtered.clear();
-        filter_row(&cur, &prev, bpp, &mut scratch, &mut filtered);
+        filter_row(&cur, &prev, bpp, &mut scratch, &mut filtered, filter);
         adler.write(&filtered);
         raw_len += filtered.len() as u64;
         bits.data(&filtered);
@@ -404,11 +409,27 @@ pub fn encode<W: Write>(bitmap: &Bitmap, out: W) -> std::io::Result<()> {
 }
 
 /// As `encode`, choosing how strips are compressed.
-pub fn encode_with<W: Write>(bitmap: &Bitmap, mut out: W, mode: Mode) -> std::io::Result<()> {
+pub fn encode_with<W: Write>(bitmap: &Bitmap, out: W, mode: Mode) -> std::io::Result<()> {
+    encode_opts(bitmap, out, mode, &Opts::default())
+}
+
+/// ShareX's PNG options: one filter for every row (None: the best per row), and the alpha
+/// channel always kept (Some(true), 32 bit), always dropped (Some(false), 24 bit) or kept only
+/// when some pixel is not opaque (None).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Opts {
+    pub filter: Option<u8>,
+    pub alpha: Option<bool>,
+}
+
+pub fn encode_opts<W: Write>(bitmap: &Bitmap, mut out: W, mode: Mode, o: &Opts) -> std::io::Result<()> {
     let (w, h) = (bitmap.width(), bitmap.height());
     let n = strip_count(h, w as usize * 4);
     let bounds: Vec<std::ops::Range<u32>> = (0..n).map(|i| (h as u64 * i as u64 / n as u64) as u32..(h as u64 * (i + 1) as u64 / n as u64) as u32).collect();
-    let opaque = if n == 1 {
+    let filter = o.filter;
+    let opaque = if let Some(alpha) = o.alpha {
+        !alpha
+    } else if n == 1 {
         opaque_rows(bitmap, 0..h)
     } else {
         std::thread::scope(|s| {
@@ -419,11 +440,11 @@ pub fn encode_with<W: Write>(bitmap: &Bitmap, mut out: W, mode: Mode) -> std::io
     };
     let bpp = if opaque { 3 } else { 4 };
     let strips: Vec<Strip> = if n == 1 {
-        vec![encode_strip(bitmap, 0..h, bpp, true, mode)]
+        vec![encode_strip(bitmap, 0..h, bpp, true, mode, filter)]
     } else {
         std::thread::scope(|s| {
-            let handles: Vec<_> = bounds.iter().enumerate().skip(1).map(|(i, r)| s.spawn(move || encode_strip(bitmap, r.clone(), bpp, i == n - 1, mode))).collect();
-            let mut v = vec![encode_strip(bitmap, bounds[0].clone(), bpp, n == 1, mode)];
+            let handles: Vec<_> = bounds.iter().enumerate().skip(1).map(|(i, r)| s.spawn(move || encode_strip(bitmap, r.clone(), bpp, i == n - 1, mode, filter))).collect();
+            let mut v = vec![encode_strip(bitmap, bounds[0].clone(), bpp, n == 1, mode, filter)];
             v.extend(handles.into_iter().map(|hd| hd.join().expect("PNG strip encoder panicked")));
             v
         })

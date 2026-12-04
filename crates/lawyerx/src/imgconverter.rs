@@ -406,9 +406,9 @@ mod tests {
         w.picked(0, vec![a.clone()]);
         assert!(w.can_convert());
         w.opts.format = Format::Webp;
-        assert!(!w.can_convert(), "WebP cannot be written yet");
+        assert!(w.can_convert(), "WebP is written too");
         let out = tw::Output { template: w.template.clone(), folder: w.folder.clone(), ..tw::Output::new("") };
-        for f in [Format::Png, Format::Jpeg, Format::Gif, Format::Bmp] {
+        for f in [Format::Png, Format::Jpeg, Format::Gif, Format::Bmp, Format::Webp] {
             let opts = Options { format: f, ..Default::default() };
             let files = tw::batch(std::slice::from_ref(&a), &out, f.extension(), |src| convert::encode(src, &opts)).unwrap();
             assert_eq!(files, vec![dir.join(format!("shot_converted.{}", f.extension()))]);
