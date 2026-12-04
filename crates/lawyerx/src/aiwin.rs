@@ -132,6 +132,8 @@ pub struct AiWin {
     region_at: Option<Instant>,
     /// InitializeAsync has run.
     started: bool,
+    /// A frame has been drawn: the window is on screen from the next one.
+    drawn: bool,
     menus: tu::Menus,
     pub waker: Option<crate::qrwin::Waker>,
     /// The options window's draft while it is open (the window is modal to this one).
@@ -156,7 +158,7 @@ impl AiWin {
         let mut out = Vec::new();
         if self.region_at.is_some_and(|t| Instant::now() >= t) {
             self.region_at = None;
-            out.push(Request::Cmd(Cmd::AnalyzeRegion));
+            out.push(Request::Cmd(Cmd::ToolRegion(Tool::AnalyzeImage)));
         }
         if std::mem::take(&mut self.awaiting_region) {
             out.push(Request::Cmd(Cmd::Dialog(Dialog::Tool(Tool::AnalyzeImage))));
@@ -309,8 +311,11 @@ impl AiWin {
         } else if std::mem::take(&mut self.analyze_next) {
             self.analyze(&ctx);
         }
-        // InitializeAsync.
-        if !self.started {
+        // InitializeAsync, from the second frame (a new window is shown after its first, and
+        // stepping aside for a region before then would leave it on screen).
+        if !self.started && !self.drawn {
+            ctx.request_repaint();
+        } else if !self.started {
             self.started = true;
             let o = self.opts().clone();
             if !self.has_image() && o.auto_start_region {
@@ -319,6 +324,7 @@ impl AiWin {
                 self.analyze(&ctx);
             }
         }
+        self.drawn = true;
         // A dropped file is loaded (not analyzed).
         if !self.is_busy() && !modal {
             if let Some(p) = tu::dropped_paths(ui).into_iter().next() {
@@ -370,7 +376,7 @@ impl AiWin {
             let scale = (room.width() / w).min(room.height() / h);
             if scale > 0.0 && w > 0.0 && h > 0.0 {
                 if self.texture.is_none() {
-                    let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], &img.to_rgba());
+                    let ci = tu::texture_image(&ctx, &img);
                     self.texture = Some(ctx.load_texture("analyze-image", ci, egui::TextureOptions::LINEAR));
                 }
                 let r = Rect::from_center_size(room.center(), vec2(w * scale, h * scale));
@@ -401,6 +407,7 @@ impl AiWin {
         let mut prompt = self.opts().input.clone();
         let resp = multiline(ui, &sx, text_r, id.with("prompt"), &mut prompt, 13.0, !modal, false);
         if prompt != self.opts().input {
+            s.task_mut().set(&format!("{KEY}.Input"), prompt.as_str());
             self.opts().input = prompt;
         }
         if resp.lost_focus() {
@@ -448,7 +455,7 @@ impl AiWin {
             self.analyze(&ctx);
         }
 
-        if let Some((_, i)) = self.menus.show(&ctx, dark) {
+        if let Some((_, i)) = self.menus.show(&ctx, dark).filter(|(_, i)| self.preset != Some(*i as usize)) {
             let i = i as usize;
             self.preset = Some(i);
             self.opts().input = ai::PRESET_PROMPTS[i].to_string();
@@ -558,7 +565,7 @@ impl OptionsWin {
             let reply = ai::models_request(&o).and_then(|req| ai::send(&req).map(|r| (r, req.secret)));
             let done = if test {
                 match reply {
-                    Ok((r, _)) => Done::Test(ai::connection_result(&r).1),
+                    Ok((r, secret)) => Done::Test(ai::redact(&ai::connection_result(&r).1, &secret)),
                     Err(e) => Done::Test(e),
                 }
             } else if !o.provider.is_openai() {
@@ -586,6 +593,8 @@ impl OptionsWin {
                     self.status = "No models found.".into();
                 }
                 self.openai_models = models;
+                // An open model list shows the old names.
+                self.menus = Default::default();
             }
             Done::Models(Err(e)) => self.status = e,
         }
@@ -744,15 +753,12 @@ impl OptionsWin {
             let i = i as usize;
             match tag {
                 0 => self.draft.provider = Provider::ALL[i],
-                1 => self.draft.openai_model = self.openai_models[i].clone(),
-                2 => self.draft.gemini_model = self.gemini_models[i].clone(),
-                3 => self.draft.openrouter_model = self.openrouter_models[i].clone(),
+                1 => self.draft.openai_model = self.openai_models.get(i).cloned().unwrap_or_else(|| self.draft.openai_model.clone()),
+                2 => self.draft.gemini_model = self.gemini_models.get(i).cloned().unwrap_or_else(|| self.draft.gemini_model.clone()),
+                3 => self.draft.openrouter_model = self.openrouter_models.get(i).cloned().unwrap_or_else(|| self.draft.openrouter_model.clone()),
                 4 => self.draft.openai_reasoning = ai::REASONING_EFFORTS[i].into(),
                 _ => self.draft.openai_verbosity = ai::VERBOSITY_LEVELS[i].into(),
             }
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) && !self.menus.is_open() && !busy {
-            result = Some(false);
         }
         result
     }
@@ -842,6 +848,13 @@ mod tests {
         assert!(!w.region_then_analyze);
         assert_eq!(w.background().len(), 1);
         assert!(w.background().is_empty());
+        // Select region: the window steps aside, then asks for its own region.
+        let mut out = Out::default();
+        w.begin_region(true, &mut out);
+        assert!(matches!(out.requests[..], [Request::ShowDialog(Dialog::Tool(Tool::AnalyzeImage), false)]));
+        assert!(w.background().is_empty(), "not before 250 ms");
+        w.region_at = Some(Instant::now());
+        assert!(matches!(w.background()[..], [Request::Cmd(Cmd::ToolRegion(Tool::AnalyzeImage))]));
     }
 
     #[test]

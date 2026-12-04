@@ -3,8 +3,6 @@
 //! combo boxes padded 8,6, check boxes, `tool-panel` borders, section headings and row labels
 //! (ToolStyles.axaml). Placed at absolute rectangles, as the windows lay their grids out by hand.
 //! Spec: docs/port/utility-tools-spec.md.
-// The kit is filled in as the tool windows are ported.
-#![allow(dead_code)]
 
 use crate::icons;
 use crate::menus::{self, Entry, Popup};
@@ -51,11 +49,6 @@ pub fn row_label(p: &Painter, x: f32, y: f32, text: &str, sx: &Sx) {
     p.text(pos2(x, y), Align2::LEFT_CENTER, text, font(), sx.text_secondary);
 }
 
-/// A plain TextBlock: SemiBold 13 in `Text.Secondary` unless told otherwise.
-pub fn label(p: &Painter, at: Pos2, align: Align2, text: &str, semibold: bool, color: Color32) {
-    p.text(at, align, text, if semibold { theme::semibold(13.0) } else { font() }, color);
-}
-
 /// The width a button with this icon and text takes (padding 10, icon 13, gap 8).
 pub fn button_w(p: &Painter, icon: Option<&str>, text: &str) -> f32 {
     let tw = if text.is_empty() { 0.0 } else { text_w(p, text, font()) };
@@ -89,11 +82,14 @@ pub fn button(ui: &mut Ui, sx: &Sx, r: Rect, id: Id, icon: Option<&str>, text: &
     resp
 }
 
-/// A ShareX button LawyerX cannot do yet: greyed out, with the tooltip saying so.
+/// A ShareX button LawyerX cannot do yet: greyed out, with the tooltip saying so. (Every tool
+/// window ported so far can do all its buttons; this stays for the ones to come.)
+#[allow(dead_code)]
 pub fn button_soon(ui: &mut Ui, sx: &Sx, r: Rect, id: Id, icon: Option<&str>, text: &str) {
     button(ui, sx, r, id, icon, text, false).on_hover_text(NOT_YET);
 }
 
+#[allow(dead_code)]
 pub const NOT_YET: &str = "Not in LawyerX yet";
 
 /// Options of a text box.
@@ -239,10 +235,6 @@ impl Menus {
         self.open = Some((Popup::new(id.with(("choices", tag)), r.left_bottom(), entries), tag));
     }
 
-    pub fn open(&mut self, id: Id, at: Pos2, tag: u32, entries: Vec<Entry>) {
-        self.open = Some((Popup::new(id.with(("menu", tag)), at, entries), tag));
-    }
-
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }
@@ -263,6 +255,20 @@ impl Menus {
             }
         }
     }
+}
+
+/// A bitmap as a texture image, shrunk to the largest side the GPU takes (a long scrolling
+/// capture can be taller than that).
+pub fn texture_image(ctx: &egui::Context, b: &lx_core::Bitmap) -> egui::ColorImage {
+    let max = ctx.input(|i| i.max_texture_side).max(1) as u32;
+    let fitted;
+    let b = if b.width() > max || b.height() > max {
+        fitted = b.thumbnail(max, max);
+        &fitted
+    } else {
+        b
+    };
+    egui::ColorImage::from_rgba_unmultiplied([b.width() as usize, b.height() as usize], &b.to_rgba())
 }
 
 /// Everything dropped on the window this frame.

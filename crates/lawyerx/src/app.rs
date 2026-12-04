@@ -301,6 +301,8 @@ pub struct App {
     pending_text_notice: Option<String>,
     /// An area chosen for scrolling capture, started once the overlay is hidden.
     pending_scroll: Option<Rect>,
+    /// Covering windows to place again after a DPI change (id, whole desktop).
+    recover: Vec<(WindowId, bool)>,
     /// Area of the last region screenshot, for "capture last region again".
     last_region: Option<Rect>,
     /// A transparent capture's area, captured live once the overlay is gone (for this row).
@@ -391,7 +393,7 @@ fn takes_screen(cmd: &Cmd, s: &Settings) -> bool {
     match cmd {
         Cmd::Workflow(i) => s.workflows.get(*i).is_some_and(row_takes_screen),
         Cmd::Capture(Action::Palette | Action::Workflow(_)) => false,
-        _ => matches!(cmd, Cmd::Capture(_) | Cmd::CaptureMonitor(_) | Cmd::CaptureWindow(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::AnalyzeRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::ScrollingCapture | Cmd::RegionTransparent | Cmd::CustomRegion),
+        _ => matches!(cmd, Cmd::Capture(_) | Cmd::CaptureMonitor(_) | Cmd::CaptureWindow(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::ScrollingCapture | Cmd::RegionTransparent | Cmd::CustomRegion),
     }
 }
 
@@ -529,6 +531,7 @@ impl App {
             pending_pin: None,
             pending_ocr: None,
             pending_scroll: None,
+            recover: Vec::new(),
             pending_text_notice: None,
             last_region: None,
             last_regions: Vec::new(),
@@ -1621,24 +1624,12 @@ impl App {
                 os::clipboard::set_text(text);
             }
             Outcome::Color(_) | Outcome::Text(_) => {}
-            Outcome::Cancelled => {
-                self.active_workflow = None;
-                if ov.session.purpose == Purpose::QrCode {
-                    self.dialogs.tools.set_waker(self.tool_waker());
-                    self.dialogs.tools.qr.region_result(None);
-                }
-                // The OCR window that asked for the region shows again.
-                if ov.session.purpose == Purpose::Ocr && self.dialog_window(Dialog::Tool(crate::tools::Tool::Ocr)).is_some() {
-                    self.dialogs.tools.set_waker(self.tool_waker());
-                    self.dialogs.tools.ocr.region_result(None);
-                }
-                if ov.session.purpose == Purpose::AnalyzeImage && self.dialog_window(Dialog::Tool(crate::tools::Tool::AnalyzeImage)).is_some() {
-                    self.dialogs.tools.set_waker(self.tool_waker());
-                    self.dialogs.tools.ai.region_result(None);
-                }
-            }
+            Outcome::Cancelled => self.active_workflow = None,
         }
         let completed = std::mem::take(&mut ov.session.completed);
+        if capture.is_none() {
+            self.no_tool_region(ov.session.purpose);
+        }
         if let Some(c) = capture {
             match ov.session.purpose {
                 Purpose::Pin => {
@@ -1648,7 +1639,8 @@ impl App {
                 // TaskHelpers.OCRImage: the OCR window reads the area; with OCR options > Silent the
                 // text is only copied.
                 Purpose::Ocr => {
-                    if self.settings.task_doc().bool("CaptureSettings.OCROptions.Silent") {
+                    // Silent is for the hotkey; the window's own Select region always shows.
+                    if self.settings.task_doc().bool("CaptureSettings.OCROptions.Silent") && !self.dialogs.tools.ocr.asked() {
                         self.pending_ocr = None;
                         self.service(Job::Recognize { tag: COPY_TEXT_TAG, bitmap: c.bitmap.clone() });
                     } else {
@@ -1987,7 +1979,21 @@ impl App {
         match cmd {
             Cmd::Capture(a @ (Action::Region | Action::Fullscreen | Action::ActiveWindow | Action::LastRegion)) => self.schedule_capture(Cmd::Capture(a), Duration::ZERO),
             Cmd::Capture(a) => self.run_action(el, a),
-            Cmd::CaptureMonitor(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::AnalyzeRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::ScrollingCapture | Cmd::RegionTransparent | Cmd::CustomRegion => self.schedule_capture(cmd, Duration::ZERO),
+            // A tool window's own region: it has stepped aside already.
+            Cmd::ToolRegion(tool) => {
+                let purpose = match tool {
+                    crate::tools::Tool::Ocr => Purpose::Ocr,
+                    crate::tools::Tool::QrCode => Purpose::QrCode,
+                    _ => Purpose::AnalyzeImage,
+                };
+                if self.overlay.is_none() {
+                    self.begin_region(el, purpose);
+                }
+                if self.overlay.is_none() {
+                    self.no_tool_region(purpose);
+                }
+            }
+            Cmd::CaptureMonitor(_) | Cmd::PinRegion | Cmd::OcrRegion | Cmd::QrScan | Cmd::ScreenColorPicker | Cmd::Ruler | Cmd::ScrollingCapture | Cmd::RegionTransparent | Cmd::CustomRegion => self.schedule_capture(cmd, Duration::ZERO),
             Cmd::CaptureWindow(id) => {
                 // As ShareX: bring the window forward, give it a moment to draw, then capture it.
                 wins::bring_to_front(id as isize);
@@ -2170,7 +2176,6 @@ impl App {
             },
             Cmd::PinRegion => self.begin_region(el, Purpose::Pin),
             Cmd::OcrRegion => self.begin_region(el, Purpose::Ocr),
-            Cmd::AnalyzeRegion => self.begin_region(el, Purpose::AnalyzeImage),
             Cmd::QrScan => self.begin_region(el, Purpose::QrCode),
             Cmd::ScreenColorPicker => self.begin_region(el, Purpose::ColorPicker),
             Cmd::Ruler => self.begin_region(el, Purpose::Ruler),
@@ -3281,6 +3286,34 @@ impl App {
         self.dialogs.tools.inspect.start_pick(overlay, top_level);
     }
 
+    /// A tool's region capture ended without an image (cancelled, unreadable, or it never
+    /// started): the window that stepped aside for it comes back. A hotkey's own scan leaves an
+    /// open window alone (ShareX would have opened another); a hotkey QR scan with no window
+    /// open shows it empty, as ShareX's new window would be.
+    fn no_tool_region(&mut self, purpose: Purpose) {
+        use crate::tools::Tool;
+        let qr = self.dialogs.tools.qr.asked() || self.dialog_window(Dialog::Tool(Tool::QrCode)).is_none();
+        let ocr = self.dialogs.tools.ocr.asked();
+        let ai = self.dialog_window(Dialog::Tool(Tool::AnalyzeImage)).is_some();
+        let waker = self.tool_waker();
+        let tools = &mut self.dialogs.tools;
+        match purpose {
+            Purpose::QrCode if qr => {
+                tools.set_waker(waker);
+                tools.qr.region_result(None);
+            }
+            Purpose::Ocr if ocr => {
+                tools.set_waker(waker);
+                tools.ocr.region_result(None);
+            }
+            Purpose::AnalyzeImage if ai => {
+                tools.set_waker(waker);
+                tools.ai.region_result(None);
+            }
+            _ => {}
+        }
+    }
+
     /// Wakes the app from a tool's worker (its window may be hidden, so it cannot repaint).
     fn tool_waker(&self) -> crate::qrwin::Waker {
         let proxy = self.proxy.clone();
@@ -3293,8 +3326,7 @@ impl App {
     /// every monitor.
     fn cover(&self, id: WindowId, desktop: bool) {
         let Some(w) = self.wins.get(&id) else { return };
-        let rect = if desktop { self.gfx.as_ref().and_then(|g| g.monitors().into_iter().map(|m| m.rect).reduce(|a, b| a.union(&b))) } else { w.monitor.as_ref().map(|m| m.rect) };
-        let Some(r) = rect else { return };
+        let Some(r) = self.cover_rect(id, desktop) else { return };
         use winit::platform::windows::WindowExtWindows;
         w.window.set_decorations(false);
         w.window.set_skip_taskbar(true);
@@ -3302,6 +3334,16 @@ impl App {
         w.window.set_min_inner_size(None::<PhysicalSize<u32>>);
         w.window.set_outer_position(PhysicalPosition::new(r.x, r.y));
         let _ = w.window.request_inner_size(PhysicalSize::new(r.w as u32, r.h as u32));
+    }
+
+    /// The pixels a covering window takes: the whole desktop, or its monitor.
+    fn cover_rect(&self, id: WindowId, desktop: bool) -> Option<Rect> {
+        let w = self.wins.get(&id)?;
+        if desktop {
+            self.gfx.as_ref().and_then(|g| g.monitors().into_iter().map(|m| m.rect).reduce(|a, b| a.union(&b)))
+        } else {
+            w.monitor.as_ref().map(|m| m.rect)
+        }
     }
 
     fn handle_requests(&mut self, requests: Vec<mainwin::Request>, from_main: bool) {
@@ -3737,9 +3779,12 @@ impl App {
                 }
             }
             Reply::Recognized { tag: COPY_TEXT_TAG, result } => {
+                // OCRHelper.OCR with the OCR options' Single line and Separate paragraphs.
+                let o = crate::ocrwin::options(self.settings.task_doc());
+                let none_found = matches!(&result, Ok(ocr) if ocr.text().trim().is_empty());
                 let shown = match result {
                     Ok(ocr) if !ocr.text().trim().is_empty() => {
-                        let text = ocr.text();
+                        let text = lx_core::ocr::lines_text(&lx_core::ocr::text_lines(&ocr.regions()), o.single_line, o.separate_paragraphs);
                         log::info!("copied {} lines of recognised text", ocr.lines.len());
                         Ok(text)
                     }
@@ -3751,11 +3796,14 @@ impl App {
                 };
                 match self.pending_ocr.take() {
                     Some(c) => self.show_text_toast(el, c, shown),
-                    None => {
-                        if let Ok(text) = &shown {
+                    // AsyncOCRImage: the text is copied, or the clipboard emptied when there is none.
+                    None => match &shown {
+                        Ok(text) => {
                             os::clipboard::set_text(text);
                         }
-                    }
+                        Err(_) if none_found => os::tools::clear_clipboard(),
+                        Err(_) => {}
+                    },
                 }
             }
             Reply::Recognized { tag, result } => {
@@ -4077,6 +4125,12 @@ impl App {
             }
             if let WinKind::Dialog(d) = win.kind {
                 self.dialogs.closed(d);
+                // Tool windows that share state (Analyze image and its options) draw again.
+                if let Dialog::Tool(_) = d {
+                    for w in self.wins.values().filter(|w| matches!(w.kind, WinKind::Dialog(Dialog::Tool(_)))) {
+                        w.window.request_redraw();
+                    }
+                }
             }
             if win.kind == WinKind::Main {
                 self.main = None;
@@ -4163,6 +4217,12 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Wake => {
                 os::clipboard::settle();
+                // Only the place: the size was kept, and a move that changes nothing ends here.
+                for (id, desktop) in std::mem::take(&mut self.recover) {
+                    if let (Some(r), Some(w)) = (self.cover_rect(id, desktop), self.wins.get(&id)) {
+                        w.window.set_outer_position(PhysicalPosition::new(r.x, r.y));
+                    }
+                }
                 // A tool window's work that ended while it was hidden (the Inspect window's pick).
                 let ctx = self.dialog_window(Dialog::Tool(crate::tools::Tool::InspectWindow)).and_then(|id| self.wins.get(&id)).map(|w| w.egui.clone());
                 let requests = self.dialogs.tools.background(ctx.as_ref());
@@ -4306,7 +4366,21 @@ impl ApplicationHandler<UserEvent> for App {
                     self.focus_check = Some(Instant::now() + Duration::from_millis(90));
                 }
             }
-            WindowEvent::ScaleFactorChanged { .. } => {
+            WindowEvent::ScaleFactorChanged { inner_size_writer, .. } => {
+                // A window covering the desktop or a monitor keeps its pixel size when part of it
+                // moves to a monitor of another DPI (winit would scale it by new/old; ShareX
+                // re-applies the pixel size), and its place is set again once Windows has moved it.
+                let cover = match &win.kind {
+                    WinKind::Dialog(Dialog::Tool(t)) => t.cover(),
+                    _ => None,
+                };
+                if let Some(desktop) = cover.map(|c| c == crate::tools::Cover::Desktop) {
+                    if let Some(r) = self.cover_rect(id, desktop) {
+                        let _ = inner_size_writer.clone().request_inner_size(PhysicalSize::new(r.w as u32, r.h as u32));
+                        self.recover.push((id, desktop));
+                        let _ = self.proxy.send_event(UserEvent::Wake);
+                    }
+                }
                 if let Some(gfx) = self.gfx.as_mut() {
                     gfx.invalidate_outputs();
                 }

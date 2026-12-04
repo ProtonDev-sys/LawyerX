@@ -60,7 +60,7 @@ impl Provider {
 }
 
 /// AIOptions. The keys here are plain text; the settings file holds them DPAPI-encrypted.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Options {
     pub provider: Provider,
     pub openai_key: String,
@@ -96,6 +96,19 @@ impl Default for Options {
             auto_start_analyze: true,
             auto_copy_result: false,
         }
+    }
+}
+
+/// Debug output leaves the keys out.
+impl std::fmt::Debug for Options {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Options")
+            .field("provider", &self.provider)
+            .field("openai_model", &self.openai_model)
+            .field("gemini_model", &self.gemini_model)
+            .field("openrouter_model", &self.openrouter_model)
+            .field("has_api_key", &self.has_api_key())
+            .finish_non_exhaustive()
     }
 }
 
@@ -154,7 +167,7 @@ pub struct Image {
 }
 
 /// An HTTP request, ready to send.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Request {
     pub get: bool,
     pub url: String,
@@ -162,6 +175,13 @@ pub struct Request {
     pub body: Option<String>,
     /// The key to blank out of anything shown to the user.
     pub secret: String,
+}
+
+/// Debug output leaves out the URL and headers, which hold the key.
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Request").field("get", &self.get).field("body_len", &self.body.as_ref().map(String::len)).finish_non_exhaustive()
+    }
 }
 
 /// A server's reply.
@@ -365,14 +385,23 @@ pub fn parse_analyze(provider: Provider, reply: &Reply) -> Result<String, String
                 return Err(format!("Error from Gemini API: {}", reply.body));
             }
             let v = json()?;
-            v["candidates"][0]["content"]["parts"][0]["text"].as_str().map(str::to_string).ok_or_else(|| UNEXPECTED.to_string())
+            // A part without text is null (an empty result); no part at all throws.
+            let part = &v["candidates"][0]["content"]["parts"][0];
+            if !part.is_object() {
+                return Err(UNEXPECTED.into());
+            }
+            Ok(part["text"].as_str().unwrap_or("").to_string())
         }
         Provider::OpenRouter => {
             if !reply.ok() {
                 return Err(format!("Error from OpenRouter API: {}", reply.body));
             }
             let v = json()?;
-            v["choices"][0]["message"]["content"].as_str().map(str::to_string).ok_or_else(|| UNEXPECTED.to_string())
+            let message = &v["choices"][0]["message"];
+            if !message.is_object() {
+                return Err(UNEXPECTED.into());
+            }
+            Ok(message["content"].as_str().unwrap_or("").to_string())
         }
     }
 }
@@ -490,7 +519,8 @@ pub fn redact(text: &str, secret: &str) -> String {
     t
 }
 
-/// Sends `req` (HttpClient's 100 second timeout). Errors never hold the URL or the key.
+/// Sends `req` (HttpClient's 100 second timeout). Its errors never hold the URL or the key; the
+/// reply's body is as sent, so redact errors made from it.
 pub fn send(req: &Request) -> Result<Reply, String> {
     let mut b = ureq::http::Request::builder().method(if req.get { "GET" } else { "POST" }).uri(req.url.as_str());
     for (k, v) in &req.headers {
@@ -510,7 +540,9 @@ pub fn send(req: &Request) -> Result<Reply, String> {
     let mut response = result.map_err(|e| redact(&net_error(e), &req.secret))?;
     let status = response.status();
     let body = response.body_mut().with_config().limit(32 << 20).read_to_string().map_err(|e| redact(&net_error(e), &req.secret))?;
-    Ok(Reply { status: status.as_u16(), reason: status.canonical_reason().unwrap_or("").to_string(), body: redact(&body, &req.secret) })
+    // The body is kept as sent (a result may contain a short dummy key's text); errors built
+    // from it are redacted by the caller.
+    Ok(Reply { status: status.as_u16(), reason: status.canonical_reason().unwrap_or("").to_string(), body })
 }
 
 fn net_error(e: ureq::Error) -> String {
@@ -682,6 +714,9 @@ mod tests {
         assert_eq!(parse_analyze(Provider::Gemini, &reply(200, g)).unwrap(), "Hello");
         assert_eq!(parse_analyze(Provider::Gemini, &reply(400, "bad")).unwrap_err(), "Error from Gemini API: bad");
         assert!(parse_analyze(Provider::Gemini, &reply(200, "{}")).is_err());
+        assert_eq!(parse_analyze(Provider::Gemini, &reply(200, r#"{"candidates":[{"content":{"parts":[{}]}}]}"#)).unwrap(), "");
+        assert_eq!(parse_analyze(Provider::OpenRouter, &reply(200, r#"{"choices":[{"message":{"content":null}}]}"#)).unwrap(), "");
+        assert!(!format!("{:?}", opts(Provider::OpenAI)).contains("sk-test"), "Debug leaves keys out");
         let o = r#"{"choices":[{"message":{"content":"Hi"}}]}"#;
         assert_eq!(parse_analyze(Provider::OpenRouter, &reply(200, o)).unwrap(), "Hi");
         assert_eq!(parse_analyze(Provider::OpenRouter, &reply(402, "x")).unwrap_err(), "Error from OpenRouter API: x");

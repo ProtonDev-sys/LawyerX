@@ -68,6 +68,12 @@ impl ClassicRulerWin {
         let Some(desk) = monitors.iter().map(|m| m.rect).reduce(|a, b| a.union(&b)) else { return };
         let Some(shot) = lx_platform::os::gdi_compose(monitors, desk) else { return };
         self.set_screen(Arc::new(shot), Point::new(desk.x, desk.y), monitors.iter().map(|m| Rect::new(m.rect.x - desk.x, m.rect.y - desk.y, m.rect.w, m.rect.h)).collect(), opts);
+        // SetPointer on open: the magnifier and card show before the mouse moves.
+        if let Some(a) = self.area {
+            let c = lx_platform::os::wins::cursor_pos();
+            self.pointer = Some(Point::new((c.x - desk.x).clamp(0, a.w - 1), (c.y - desk.y).clamp(0, a.h - 1)));
+            self.update_hover();
+        }
         // LoadWindowRectanglesAsync: windows (and controls) to outline, found on a worker.
         if self.opts.detect_windows {
             let (tx, rx) = std::sync::mpsc::channel();
@@ -212,7 +218,7 @@ impl ClassicRulerWin {
         let shot = self.shot.clone();
         if self.texture.is_none() {
             if let Some(s) = &shot {
-                let img = egui::ColorImage::from_rgba_unmultiplied([s.width() as usize, s.height() as usize], &s.to_rgba());
+                let img = crate::toolui::texture_image(ui.ctx(), s);
                 self.texture = Some(ui.ctx().load_texture("classic-ruler-screen", img, egui::TextureOptions::NEAREST));
             }
         }

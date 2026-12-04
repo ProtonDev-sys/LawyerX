@@ -658,7 +658,9 @@ options > Silent, which only copies the text) the window with the image. Options
   the boxes and the line and paragraph rules above.
 - The window hides (rather than minimizes) while a region is picked. Its size and place are not remembered yet; the
   result panel's width is.
-- With OCR options > Silent, the text is copied without a window, as ShareX; LawyerX shows no toast then.
+- With OCR options > Silent, the hotkey copies the text without a window, as ShareX (Single line and Separate
+  paragraphs apply; nothing found empties the clipboard); LawyerX shows no toast then. The window's own Select
+  region always shows the window.
 
 ## 12. Analyze image
 
@@ -748,3 +750,14 @@ Opened by the Analyze image hotkey (`TaskHelpers.AnalyzeImage`) and Tools > "Ana
 - The window hides (rather than minimizes) while a region is picked. The options window is a window of its own; the
   analyze window's controls are disabled while it is open.
 - The hotkey uses the default task settings' options, not a hotkey row's own.
+
+## 13. Across the tool windows (LawyerX)
+
+- Each tool has one window. A hotkey or menu item brings the open one forward instead of opening another, as ShareX
+  would; a hotkey's OCR or QR scan shows its result there. A cancelled hotkey scan leaves an open window as it was.
+- A window that steps aside for a region (OCR, QR code, Analyze image) waits 250 ms as ShareX, with no screenshot
+  delay on top, and always comes back: when the region is cancelled, cannot be read, or cannot start.
+- A window that starts a region or a screen scan as it opens does so from its second frame, once it is on screen.
+- No tool plays ShareX's notification sounds (LawyerX has none yet).
+- The Classic ruler and Monitor test cover the desktop or a monitor in pixels; when the desktop spans monitors of
+  different DPI, the ruler keeps its pixel size and place.

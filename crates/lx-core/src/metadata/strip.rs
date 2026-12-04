@@ -549,8 +549,11 @@ fn new_guid_n() -> String {
 fn rewrite(path: &Path, transform: fn(&mut Src, &mut Output) -> Result<bool, String>) -> Result<(), String> {
     let temporary = temporary_path(path)?;
     let original = std::fs::metadata(path).map_err(io_err)?;
-    let result = rewrite_inner(path, &temporary, &original, transform);
-    if result.is_err() && temporary.exists() {
+    let mut copying = false;
+    let result = rewrite_inner(path, &temporary, &original, transform, &mut copying);
+    // Once a copy over the original has started, the stripped file may be the only whole
+    // copy left, so it stays (ShareX deletes it here).
+    if result.is_err() && temporary.exists() && !copying {
         let _ = std::fs::remove_file(&temporary);
     }
     result
@@ -561,6 +564,7 @@ fn rewrite_inner(
     temporary: &Path,
     original: &std::fs::Metadata,
     transform: fn(&mut Src, &mut Output) -> Result<bool, String>,
+    copying: &mut bool,
 ) -> Result<(), String> {
     let changed = {
         let mut input = Src::open(path)?;
@@ -587,7 +591,8 @@ fn rewrite_inner(
         return Ok(());
     }
     if std::fs::rename(temporary, path).is_err() {
-        std::fs::copy(temporary, path).map_err(io_err)?;
+        *copying = true;
+        std::fs::copy(temporary, path).map_err(|e| format!("{} (the stripped file is kept at {})", io_err(e), temporary.display()))?;
         std::fs::remove_file(temporary).map_err(io_err)?;
     }
     #[cfg(windows)]

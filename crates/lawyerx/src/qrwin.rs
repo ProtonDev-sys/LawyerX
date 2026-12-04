@@ -52,12 +52,16 @@ pub struct QrWin {
     /// A region scan waits for this long, then asks for the region.
     region_at: Option<std::time::Instant>,
     start: Option<Start>,
+    /// The window asked for the region being taken (a hotkey's scan did not).
+    asked: bool,
+    /// A frame has been drawn: the window is on screen from the next one.
+    drawn: bool,
     pub waker: Option<Waker>,
 }
 
 impl Default for QrWin {
     fn default() -> Self {
-        Self { text: String::new(), size: 0.0, avail: 400, preview: None, scanning: false, found: None, region_at: None, start: None, waker: None }
+        Self { text: String::new(), size: 0.0, avail: 400, preview: None, scanning: false, found: None, region_at: None, start: None, asked: false, drawn: false, waker: None }
     }
 }
 
@@ -70,6 +74,11 @@ fn wake(w: &Option<Waker>) {
 impl QrWin {
     pub fn start(&mut self, s: Start) {
         self.start = Some(s);
+    }
+
+    /// The window asked for the region being taken.
+    pub fn asked(&self) -> bool {
+        self.asked
     }
 
     /// EffectiveSize.
@@ -113,6 +122,7 @@ impl QrWin {
             return;
         }
         self.scanning = true;
+        self.asked = true;
         out.push(Request::ShowDialog(Dialog::Tool(Tool::QrCode), false));
         self.region_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(250));
         let w = self.waker.clone();
@@ -124,6 +134,7 @@ impl QrWin {
 
     /// The region capture's image (None: cancelled); read on a worker.
     pub fn region_result(&mut self, image: Option<Arc<Bitmap>>) {
+        self.asked = false;
         self.scanning = true;
         let found: Found = Arc::new(Mutex::new(None));
         let (f, w) = (found.clone(), self.waker.clone());
@@ -150,7 +161,7 @@ impl QrWin {
         let mut out = Vec::new();
         if self.region_at.is_some_and(|t| std::time::Instant::now() >= t) {
             self.region_at = None;
-            out.push(Request::Cmd(Cmd::QrScan));
+            out.push(Request::Cmd(Cmd::ToolRegion(Tool::QrCode)));
         }
         let done = self.found.as_ref().and_then(|f| f.lock().unwrap().take());
         if let Some(result) = done {
@@ -193,9 +204,16 @@ impl QrWin {
         let sx = Sx::of(dark);
         match self.start.take() {
             Some(Start::Text(t)) => self.text = t,
+            // A new window is shown after its first frame: scan from the next one, or the window
+            // would be on the screen it scans.
+            Some(Start::Screen) if !self.drawn => {
+                self.start = Some(Start::Screen);
+                ui.ctx().request_repaint();
+            }
             Some(Start::Screen) => self.scan_screen(out),
             None => {}
         }
+        self.drawn = true;
         let id = Id::NULL.with("qr-code");
         let full = ui.max_rect();
         let p = ui.painter().clone();

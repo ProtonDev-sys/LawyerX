@@ -54,8 +54,9 @@ pub enum Cmd {
     /// Region capture whose result is pinned / read as text / used for its colour.
     PinRegion,
     OcrRegion,
-    /// A region for the Analyze image window that asked for it.
-    AnalyzeRegion,
+    /// A region for the tool window that asked for it (OCR, QR code, Analyze image): no
+    /// capture delay, and the window hears back even if no region could start.
+    ToolRegion(crate::tools::Tool),
     QrScan,
     /// The QR code window, with the clipboard's text (TaskHelpers.OpenQRCode).
     QrFromClipboard,

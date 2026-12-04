@@ -122,6 +122,8 @@ pub struct OcrWin {
     /// The window waits for a region it asked for.
     awaiting_region: bool,
     region_at: Option<std::time::Instant>,
+    /// The window asked for the region being taken (a hotkey's OCR did not).
+    asked: bool,
     zoom: f32,
     pan: Vec2,
     drag: Option<(Pos2, Vec2)>,
@@ -148,6 +150,7 @@ impl Default for OcrWin {
             pending: None,
             awaiting_region: false,
             region_at: None,
+            asked: false,
             zoom: 1.0,
             pan: Vec2::ZERO,
             drag: None,
@@ -164,6 +167,7 @@ impl Default for OcrWin {
 impl OcrWin {
     /// The image to read (from region capture, or the window's own Select region).
     pub fn region_result(&mut self, image: Option<Arc<Bitmap>>) {
+        self.asked = false;
         if let Some(i) = image {
             self.pending = Some(i);
         }
@@ -173,12 +177,17 @@ impl OcrWin {
         }
     }
 
+    /// The window asked for the region being taken.
+    pub fn asked(&self) -> bool {
+        self.asked
+    }
+
     /// Work that ends while the window is hidden or not yet open.
     pub fn background(&mut self) -> Vec<Request> {
         let mut out = Vec::new();
         if self.region_at.is_some_and(|t| std::time::Instant::now() >= t) {
             self.region_at = None;
-            out.push(Request::Cmd(Cmd::OcrRegion));
+            out.push(Request::Cmd(Cmd::ToolRegion(Tool::Ocr)));
         }
         if std::mem::take(&mut self.awaiting_region) {
             out.push(Request::Cmd(Cmd::Dialog(Dialog::Tool(Tool::Ocr))));
@@ -291,8 +300,10 @@ impl OcrWin {
         }
 
         self.canvas(ui, &sx, canvas, id, modal, out);
+        self.toolbar(ui, &sx, canvas, id, modal, out);
         self.sheet(ui, &sx, sheet, id, modal, s, out);
 
+        let menu_was_open = self.menus.is_open();
         if let Some((tag, i)) = self.menus.show(ui.ctx(), dark) {
             let i = i as usize;
             if tag == 0 {
@@ -306,7 +317,7 @@ impl OcrWin {
             self.editor(ui, &sx, full, id, s, out);
         }
         // Escape leaves the service editor first, then closes.
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) && !self.menus.is_open() {
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) && !menu_was_open {
             if self.editing.is_some() {
                 self.editing = None;
                 self.save(s, out);
@@ -328,7 +339,7 @@ impl OcrWin {
             // Enlarged pixels stay sharp; shrinking is smoothed.
             let sharp = scale > 1.0;
             if self.texture.as_ref().map(|t| t.0) != Some(sharp) {
-                let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], &img.to_rgba());
+                let ci = tu::texture_image(ui.ctx(), &img);
                 let opts = if sharp { egui::TextureOptions::NEAREST } else { egui::TextureOptions::LINEAR };
                 self.texture = Some((sharp, ui.ctx().load_texture("ocr-image", ci, opts)));
             }
@@ -434,14 +445,22 @@ impl OcrWin {
                 self.copied = None;
             }
             let cursor = if self.drag.is_some() { egui::CursorIcon::Move } else if self.zoom > 1.0 || self.hovered.is_some() { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default };
-            ui.ctx().set_cursor_icon(cursor);
+            // Not over the splitter, whose resize cursor this would replace.
+            if resp.hovered() || self.drag.is_some() {
+                ui.ctx().set_cursor_icon(cursor);
+            }
             if let Some(i) = self.hovered {
                 let tip = if self.copied == Some(i) { "Copied to clipboard".to_string() } else { self.regions[i].text.clone() };
                 resp.on_hover_text_at_pointer(tip);
             }
         }
 
-        // The floating toolbar: Select region..., Select image...
+    }
+
+    /// The floating toolbar: Select region..., Select image... (drawn while the service editor
+    /// is open too, disabled).
+    fn toolbar(&mut self, ui: &mut Ui, sx: &Sx, canvas: Rect, id: Id, modal: bool, out: &mut Out) {
+        let p = ui.painter().with_clip_rect(canvas);
         let font = tu::font();
         let items = [("crop", "Select region..."), ("image", "Select image...")];
         let widths: Vec<f32> = items.iter().map(|(_, t)| 14.0 + 13.0 + 8.0 + tu::text_w(&p, t, font.clone()) + 14.0).collect();
@@ -465,6 +484,7 @@ impl OcrWin {
                 if i == 0 {
                     // SelectRegionAsync: the window gets out of the way first.
                     out.push(Request::ShowDialog(Dialog::Tool(Tool::Ocr), false));
+                    self.asked = true;
                     self.region_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(250));
                     let w = self.waker.clone();
                     let _ = std::thread::Builder::new().name("lx-ocr-wait".into()).spawn(move || {
@@ -652,7 +672,8 @@ impl OcrWin {
                     (Some(i), _) => (&mut o.services[i].1, "Use {0} where the recognized text belongs"),
                     (None, _) => (&mut empty, if k == 1 { "Use {0} where the recognized text belongs" } else { "" }),
                 };
-                if tu::text_box(ui, sx, r, id.with(("svc-field", k, current)), value, BoxOpts { hint, disabled: current.is_none(), ..Default::default() }).changed() {
+                // Written when the field is left (or the editor closed), not on every key.
+                if tu::text_box(ui, sx, r, id.with(("svc-field", k, current)), value, BoxOpts { hint, disabled: current.is_none(), ..Default::default() }).lost_focus() {
                     save = true;
                 }
                 y += CONTROL_H + 10.0;
