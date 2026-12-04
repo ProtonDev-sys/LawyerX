@@ -66,6 +66,7 @@ pub enum Tool {
     CutOut,
     Clone,
     Cursor,
+    Balloon,
 }
 
 /// A cursor type's picture (ShareX's WindowsCursorBitmapRenderer), made once per type: the
@@ -290,6 +291,8 @@ enum Drag {
     CutOut { from: Pt, to: Pt },
     /// Clone: the box being dragged (clamped into the image).
     Clone { from: Pt, to: Pt },
+    /// A speech balloon's tail tip.
+    Tail { id: u64 },
 }
 
 struct EffectTex {
@@ -303,6 +306,8 @@ struct TextEditing {
     at: Pt,
     buf: String,
     focused_once: bool,
+    /// A speech balloon's text (the box is the balloon's body).
+    balloon: bool,
 }
 
 pub struct Editor {
@@ -423,6 +428,68 @@ fn effect_bitmap(base: &Bitmap, item: &Item) -> Option<(Rect, Bitmap)> {
     Some((rect, bmp))
 }
 
+
+/// A speech balloon (SpeechBalloonControl): the rounded body joined with the tail, filled with
+/// the fill colour, stroked with the border colour; then the text, wrapped inside a padding
+/// of 12 and centred up and down.
+#[allow(clippy::too_many_arguments)]
+fn paint_balloon(painter: &egui::Painter, st: &Style, xf: &Xf, a: Pt, b: Pt, tail: Option<Pt>, text: &str, with_text: bool) {
+    let (mn, mx) = annotate::balloon_body(a, b);
+    let tri = if st.tail { annotate::balloon_tail(mn, mx, annotate::balloon_tip(a, b, tail)) } else { None };
+    let (outline, star) = annotate::balloon_outline(mn, mx, st.radius, tri);
+    let pts: Vec<Pos2> = outline.iter().map(|p| xf.p(*p)).collect();
+    let fill = rgba(st.fill);
+    let color = border(st);
+    let w = st.width * xf.scale;
+    if fill.a() > 0 && pts.len() >= 3 {
+        // A fan from a point that sees the whole outline; a 1 px line of the fill smooths the
+        // edge where no border covers it.
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(xf.p(star), fill);
+        for p in &pts {
+            mesh.colored_vertex(*p, fill);
+        }
+        let n = pts.len() as u32;
+        for i in 0..n {
+            mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+        }
+        painter.add(mesh);
+        if color.a() == 0 || w <= 0.0 {
+            painter.add(EShape::closed_line(pts.clone(), Stroke::new(1.0, fill)));
+        }
+    }
+    if color.a() > 0 && w > 0.0 {
+        painter.add(EShape::closed_line(pts, Stroke::new(w.max(1.0), color)));
+    }
+    if with_text && !text.is_empty() {
+        let pad = 12.0 * xf.scale;
+        let body = ERect::from_min_max(xf.p(mn), xf.p(mx));
+        let wrap = (body.width() - 2.0 * pad).max(1.0);
+        let galley = balloon_galley(painter, st, xf.scale, text, wrap, rgba(st.text));
+        let h = galley.size().y;
+        // Centred, but at least the padding from the top and the bottom.
+        let y = (body.center().y - h / 2.0).min(body.max.y - pad - h).max(body.min.y + pad);
+        // A centred layout is drawn about its middle.
+        painter.with_clip_rect(body).galley(pos2(body.min.x + pad + wrap / 2.0, y), galley, rgba(st.text));
+    }
+}
+
+/// A balloon's text laid out at `wrap` points wide, centred.
+fn balloon_galley(painter: &egui::Painter, st: &Style, scale: f32, text: &str, wrap: f32, color: Color32) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(text.to_string(), text_font_of(st, scale), color, wrap);
+    job.halign = egui::Align::Center;
+    painter.layout_job(job)
+}
+
+/// A selected balloon's tail node: the tip, when the tail shows.
+fn balloon_tail_node(item: &Item) -> Option<Pt> {
+    let Shape::Balloon { a, b, tail, .. } = &item.shape else { return None };
+    if !item.style.tail {
+        return None;
+    }
+    let (mn, mx) = annotate::balloon_body(*a, *b);
+    annotate::balloon_tail(mn, mx, annotate::balloon_tip(*a, *b, *tail)).map(|t| t[1])
+}
 
 /// Measured size of a text item in image pixels.
 fn text_size(painter: &egui::Painter, item: &Item) -> Option<(f32, f32)> {
@@ -566,10 +633,10 @@ const SHADOW_OFFSET: f32 = 3.0;
 /// Draws one annotation. Used for the screen and for export.
 pub fn paint_item(painter: &egui::Painter, item: &Item, xf: &Xf, effect: Option<(TextureId, Rect)>) {
     let st = &item.style;
-    if st.shadow && matches!(item.shape, Shape::Rect { .. } | Shape::Ellipse { .. } | Shape::Line { .. } | Shape::Arrow { .. } | Shape::Pen { .. } | Shape::Text { .. } | Shape::Step { .. }) {
+    if st.shadow && matches!(item.shape, Shape::Rect { .. } | Shape::Ellipse { .. } | Shape::Line { .. } | Shape::Arrow { .. } | Shape::Pen { .. } | Shape::Text { .. } | Shape::Step { .. } | Shape::Balloon { .. }) {
         let mut shadow = item.clone();
         shadow.style.shadow = false;
-        shadow.shape.translate(SHADOW_OFFSET, SHADOW_OFFSET);
+        shadow.shape.map_points(|p| Pt::new(p.x + SHADOW_OFFSET, p.y + SHADOW_OFFSET));
         let dark = [0, 0, 0, 0x80];
         shadow.style.rgb = [0, 0, 0];
         shadow.style.alpha = if st.alpha == 0 { 0 } else { 0x80 };
@@ -733,6 +800,7 @@ fn paint_shape(painter: &egui::Painter, item: &Item, xf: &Xf, effect: Option<(Te
         }
         // Spotlights share one overlay (paint_spotlights); their own item draws nothing.
         Shape::Spotlight { .. } => {}
+        Shape::Balloon { a, b, tail, text } => paint_balloon(painter, st, xf, *a, *b, *tail, text, true),
         // A picture stretched over its box.
         Shape::Picture { a, b, .. } => {
             if let Some((tex, _)) = effect {
@@ -806,6 +874,11 @@ enum Handles {
 fn handles(item: &Item) -> Handles {
     match &item.shape {
         Shape::Arrow { from, to } | Shape::Line { from, to } => Handles::Ends(*from, *to),
+        // The body's 8 handles (the tail has its own node).
+        Shape::Balloon { a, b, .. } => {
+            let (mn, mx) = annotate::balloon_body(*a, *b);
+            Handles::Box(mn, mx)
+        }
         // Cursors only move (EIC: no handles, no rotation).
         Shape::Picture { kind: annotate::PictureKind::Cursor(_), .. } => Handles::None,
         Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } | Shape::Picture { a, b, .. } => {
@@ -828,6 +901,12 @@ pub(crate) fn outline(painter: &egui::Painter, item: &Item, xf: &Xf, text: Optio
         Shape::Arrow { from, to } | Shape::Line { from, to } => vec![xf.p(*from), xf.p(*to)],
         Shape::Pen { points } => points.iter().map(|p| xf.p(*p)).collect(),
         Shape::Ellipse { a, b } => ellipse_points(ERect::from_two_pos(xf.p(*a), xf.p(*b)).expand(2.0 * xf.scale)),
+        // The body (the tail has its own node).
+        Shape::Balloon { a, b, .. } => {
+            let (mn, mx) = annotate::balloon_body(*a, *b);
+            let r = ERect::from_min_max(xf.p(mn), xf.p(mx)).expand(2.0 * xf.scale);
+            vec![r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()]
+        }
         _ => {
             let (mn, mx) = item.bounds(text);
             let r = ERect::from_min_max(xf.p(mn), xf.p(mx)).expand(2.0 * xf.scale);
@@ -1290,6 +1369,48 @@ Size: {w}x{h}"), "image-editor.cut-out");
         }
     }
 
+    /// Opens a balloon's text editor. A new balloon smaller than 50 x 30 grows to 200 x 100
+    /// from its top-left first, unless it sizes itself (ESC.TE:64-96).
+    fn start_balloon_text(&mut self, id: u64, new: bool) {
+        let Some(item) = self.doc.get(id) else { return };
+        let Shape::Balloon { a, b, text, .. } = &item.shape else { return };
+        let (mn, mx) = annotate::balloon_body(*a, *b);
+        let buf = text.clone();
+        let style = item.style;
+        if new && !style.auto_size && (mx.x - mn.x < 50.0 || mx.y - mn.y < 30.0) {
+            let (w, h) = ((mx.x - mn.x).max(200.0), (mx.y - mn.y).max(100.0));
+            self.doc.edit(id, |i| i.shape.set_ends(mn, Pt::new(mn.x + w, mn.y + h)));
+        }
+        self.style = style;
+        self.selected = Some(id);
+        self.text = Some(TextEditing { id: Some(id), at: mn, buf, focused_once: false, balloon: true });
+    }
+
+    /// Auto size (SpeechBalloonAnnotation.TextFit): the body fits the text, keeping its
+    /// top-left; the tail is pinned first so it keeps pointing at the same spot.
+    fn fit_balloon(&mut self, id: u64, text: &str, measure: impl Fn(&Style, &str) -> (f32, f32)) {
+        let Some(item) = self.doc.get(id) else { return };
+        let Shape::Balloon { a, b, tail, .. } = &item.shape else { return };
+        if !item.style.auto_size {
+            return;
+        }
+        let (mn, _) = annotate::balloon_body(*a, *b);
+        let (tw, th) = measure(&item.style, text);
+        let stroke = item.style.width;
+        let (w, h) = ((tw + 24.0 + stroke + 1.0).ceil(), (th + 24.0 + stroke).ceil());
+        let tip = annotate::balloon_tip(*a, *b, *tail);
+        let fresh = Pt::new(mn.x + w, mn.y + h);
+        if (fresh.x - b.x.max(a.x)).abs() > 0.01 || (fresh.y - b.y.max(a.y)).abs() > 0.01 {
+            self.doc.edit(id, |i| {
+                if let Shape::Balloon { a, b, tail, .. } = &mut i.shape {
+                    *a = mn;
+                    *b = fresh;
+                    *tail = Some(tip);
+                }
+            });
+        }
+    }
+
     /// A moved picture lands on whole pixels, so it stays sharp.
     fn snap_picture(&mut self, id: u64) {
         if let Some(Shape::Picture { a, .. }) = self.doc.get(id).map(|i| &i.shape) {
@@ -1318,6 +1439,18 @@ Size: {w}x{h}"), "image-editor.cut-out");
 
     fn commit_text(&mut self) {
         let Some(t) = self.text.take() else { return };
+        // A balloon's text is set as it is (no undo step of its own; ESC.TE:42-133).
+        if t.balloon {
+            if let Some(id) = t.id {
+                self.doc.edit(id, |i| {
+                    if let Shape::Balloon { text, .. } = &mut i.shape {
+                        *text = t.buf.clone();
+                    }
+                });
+                self.selected = Some(id);
+            }
+            return;
+        }
         let text = t.buf.trim_end().to_string();
         match (t.id, text.is_empty()) {
             (Some(id), true) => {
@@ -1514,7 +1647,14 @@ Size: {w}x{h}"), "image-editor.cut-out");
         let editing_id = self.text.as_ref().and_then(|t| t.id);
         for pass_effects in [true, false] {
             for item in self.doc.items() {
-                if item.shape.is_effect() != pass_effects || Some(item.id) == editing_id {
+                if item.shape.is_effect() != pass_effects {
+                    continue;
+                }
+                // A balloon being typed into shows its body under the text box.
+                if Some(item.id) == editing_id {
+                    if let Shape::Balloon { a, b, tail, .. } = &item.shape {
+                        paint_balloon(&painter, &item.style, &xf, *a, *b, *tail, "", false);
+                    }
                     continue;
                 }
                 let effect = match item.shape {
@@ -1579,11 +1719,12 @@ Size: {w}x{h}"), "image-editor.cut-out");
             }
         }
         if let Some(item) = self.selected.and_then(|id| self.doc.get(id)) {
-            let nodes: Vec<Pt> = match handles(item) {
+            let mut nodes: Vec<Pt> = match handles(item) {
                 Handles::Ends(a, b) => vec![a, b],
                 Handles::Box(mn, mx) => box_nodes(mn, mx).to_vec(),
                 Handles::None => Vec::new(),
             };
+            nodes.extend(balloon_tail_node(item));
             // 15 x 15 image pixels: the nodes grow and shrink with the zoom.
             let r = 7.5 * xf.scale;
             for n in nodes {
@@ -1642,8 +1783,63 @@ Size: {w}x{h}"), "image-editor.cut-out");
             }
         }
 
+        // ---- a balloon's text box: over the body, padding 12, wrapping, same font ----
+        let mut fit = None;
+        if let Some(t) = self.text.as_mut().filter(|t| t.balloon) {
+            if let Some((a, b, st)) = t.id.and_then(|id| self.doc.get(id)).and_then(|i| match &i.shape {
+                Shape::Balloon { a, b, .. } => Some((*a, *b, i.style)),
+                _ => None,
+            }) {
+                let (mn, mx) = annotate::balloon_body(a, b);
+                let body = ERect::from_min_max(xf.p(mn), xf.p(mx));
+                // The fill, or a see-through dark or light one when the fill is nearly clear;
+                // the text black or white when it would not stand out from the fill.
+                let bg = if st.fill[3] < 20 {
+                    if st.text[0] > 127 { Color32::from_black_alpha(0xAA) } else { Color32::from_white_alpha(0xAA) }
+                } else {
+                    rgba(st.fill)
+                };
+                let lum = |c: [u8; 4]| (0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32) / 255.0;
+                let ink = if st.fill[3] as f32 / 255.0 > 0.1 && (lum(st.text) - lum(st.fill)).abs() < 0.3 {
+                    if lum(st.fill) > 0.5 { Color32::BLACK } else { Color32::WHITE }
+                } else {
+                    rgba(st.text)
+                };
+                painter.rect_filled(body, 0.0, bg);
+                let pad = 12.0 * scale;
+                let inner = body.shrink(pad);
+                let edit = egui::TextEdit::multiline(&mut t.buf)
+                    .frame(egui::Frame::NONE)
+                    .margin(egui::Margin::ZERO)
+                    .font(text_font_of(&st, scale))
+                    .text_color(ink)
+                    .align(egui::Align2::CENTER_TOP)
+                    .desired_width(inner.width().max(1.0))
+                    .desired_rows(1);
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+                child.set_clip_rect(body);
+                let r = child.add(edit);
+                if r.changed() {
+                    fit = t.id.map(|id| (id, t.buf.clone()));
+                }
+                if !t.focused_once {
+                    r.request_focus();
+                    t.focused_once = true;
+                } else if r.lost_focus() {
+                    self.commit_text();
+                }
+            }
+        }
+        if let Some((id, text)) = fit {
+            let measure = |st: &Style, text: &str| {
+                let g = painter.layout_no_wrap(if text.is_empty() { " ".into() } else { text.to_string() }, text_font_of(st, 1.0), Color32::WHITE);
+                (if text.is_empty() { 0.0 } else { g.size().x }, g.size().y)
+            };
+            self.fit_balloon(id, &text, measure);
+        }
+
         // ---- text box ----
-        if let Some(t) = &mut self.text {
+        if let Some(t) = self.text.as_mut().filter(|t| !t.balloon) {
             // Typed where and as it will be drawn: the text colour and font, inside the padding.
             let font = text_font_of(&self.style, scale);
             let pad = (8.0 + self.style.width) * scale;
@@ -1696,6 +1892,15 @@ Size: {w}x{h}"), "image-editor.cut-out");
                 self.drag_to(xf.inv(cur), cur, ctrl, shift);
             }
         }
+        // Double-click a balloon (with Select or Speech balloon) to type into it (2.0.3).
+        if resp.double_clicked() && self.text.is_none() && matches!(self.tool, Tool::Select | Tool::Balloon) && !self.chrome.press_blocked {
+            if let Some(at) = pos_img {
+                let id = self.doc.hit(at, tol, &measure).filter(|id| matches!(self.doc.get(*id).map(|i| &i.shape), Some(Shape::Balloon { .. })));
+                if let Some(id) = id {
+                    self.start_balloon_text(id, false);
+                }
+            }
+        }
         if resp.drag_stopped() {
             self.end_drag();
         }
@@ -1723,6 +1928,15 @@ Size: {w}x{h}"), "image-editor.cut-out");
         if let Some(item) = self.selected.and_then(|id| self.doc.get(id)) {
             let id = item.id;
             let reach = 7.5 + 2.0 * tol / 10.0;
+            if let Some(tip) = balloon_tail_node(item) {
+                if at.dist(tip) <= reach {
+                    if !click_only {
+                        self.doc.checkpoint();
+                        self.drag = Some(Drag::Tail { id });
+                    }
+                    return;
+                }
+            }
             match handles(item) {
                 Handles::Ends(a, b) => {
                     for (p, first) in [(a, true), (b, false)] {
@@ -1786,9 +2000,9 @@ Size: {w}x{h}"), "image-editor.cut-out");
                         self.style = style;
                         // Options changed while editing apply to this text.
                         self.selected = Some(id);
-                        TextEditing { id: Some(id), at: pos, buf, focused_once: false }
+                        TextEditing { id: Some(id), at: pos, buf, focused_once: false, balloon: false }
                     }
-                    None => TextEditing { id: None, at, buf: String::new(), focused_once: false },
+                    None => TextEditing { id: None, at, buf: String::new(), focused_once: false, balloon: false },
                 });
             }
             Tool::Step => {
@@ -1847,11 +2061,18 @@ Size: {w}x{h}"), "image-editor.cut-out");
                     Tool::Magnify => Shape::Magnify { a: at, b: at },
                     Tool::SmartEraser => Shape::SmartEraser { a: at, b: at },
                     Tool::Spotlight => Shape::Spotlight { a: at, b: at },
+                    Tool::Balloon => Shape::Balloon { a: at, b: at, tail: None, text: String::new() },
                     _ => return,
                 };
                 self.doc.checkpoint();
                 // A smart eraser samples the colour where it starts, whatever happens after.
-                let style = if tool == Tool::SmartEraser { Style { sample: Some(at), ..self.style } } else { self.style };
+                let mut style = if tool == Tool::SmartEraser { Style { sample: Some(at), ..self.style } } else { self.style };
+                // A balloon with no fill gets black or white, whichever stands out from the
+                // border (EIC:464-479).
+                if tool == Tool::Balloon && style.fill[3] == 0 && (style.fill[..3] == [0, 0, 0] || style.fill[..3] == [255, 255, 255]) {
+                    let light = (0.299 * style.rgb[0] as f32 + 0.587 * style.rgb[1] as f32 + 0.114 * style.rgb[2] as f32) / 255.0 > 0.5;
+                    style.fill = if light { [0, 0, 0, 255] } else { [255, 255, 255, 255] };
+                }
                 let id = self.doc.add(shape, style);
                 self.drag = Some(Drag::Create { id, start: at, last: at, ctrl_was: ctrl, moving: false });
             }
@@ -1924,6 +2145,19 @@ Size: {w}x{h}"), "image-editor.cut-out");
                 if matches!(node, 4..=6) {
                     b = (b + dy).max(t + 1.0);
                 }
+                // A balloon's body is at least 20 x 20 (ESC:772-862).
+                if matches!(self.doc.get(id).map(|i| &i.shape), Some(Shape::Balloon { .. })) {
+                    if matches!(node, 0 | 6 | 7) {
+                        l = l.min(r - 20.0);
+                    } else {
+                        r = r.max(l + 20.0);
+                    }
+                    if matches!(node, 0..=2) {
+                        t = t.min(b - 20.0);
+                    } else {
+                        b = b.max(t + 20.0);
+                    }
+                }
                 // An emoji stays square, at least 16, whole pixels (2.14; EditorSelectionController
                 // 815-860): a corner takes the larger side from the opposite corner; an edge
                 // takes its own axis and keeps the other centred.
@@ -1975,6 +2209,14 @@ Size: {w}x{h}"), "image-editor.cut-out");
                 self.fit = false;
             }
             Some(Drag::Crop { to, .. }) => *to = at,
+            Some(Drag::Tail { id }) => {
+                let id = *id;
+                self.doc.edit(id, |i| {
+                    if let Shape::Balloon { tail, .. } = &mut i.shape {
+                        *tail = Some(at);
+                    }
+                });
+            }
             Some(Drag::CutOut { to, .. }) | Some(Drag::Clone { to, .. }) => *to = Pt::new(at.x.clamp(0.0, self.base.width() as f32), at.y.clamp(0.0, self.base.height() as f32)),
             None => {}
         }
@@ -1997,6 +2239,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
                 } else if !pen {
                     // Selected after drawing (not freehand).
                     self.selected = Some(id);
+                    self.start_balloon_text(id, true);
                 }
             }
             Some(Drag::Crop { from, to }) => {
@@ -2348,6 +2591,38 @@ mod tests {
         rig.drag(screen(330.0, 175.0), screen(230.0, 175.0));
         let Shape::Picture { a, b, .. } = rig.editor.doc.items()[0].shape else { panic!() };
         assert_eq!((a, b), (Pt::new(120.0, 120.0), Pt::new(230.0, 230.0)));
+    }
+
+    #[test]
+    fn speech_balloon_grows_takes_text_and_keeps_a_placed_tail() {
+        let mut rig = rig!(white());
+        rig.key(Key::O);
+        assert_eq!(rig.editor.tool, Tool::Balloon);
+        rig.drag(screen(50.0, 50.0), screen(80.0, 70.0));
+        // Under 50 x 30: grown to 200 x 100 from its top-left, and the text box is open.
+        let Shape::Balloon { a, b, .. } = rig.editor.doc.items()[0].shape.clone() else { panic!() };
+        assert_eq!(annotate::balloon_body(a, b), (Pt::new(50.0, 50.0), Pt::new(250.0, 150.0)));
+        assert!(rig.editor.text.as_ref().is_some_and(|t| t.balloon));
+        rig.frame(vec![egui::Event::Text("Hi".into())]);
+        rig.key(Key::Enter);
+        assert!(rig.editor.text.is_none());
+        let Shape::Balloon { text, .. } = &rig.editor.doc.items()[0].shape else { panic!() };
+        assert_eq!(text, "Hi");
+        let out = rig.export();
+        assert!(is_red(out.pixel(60, 100)), "the red fill");
+        assert!(is_red(out.pixel(150, 165)), "the tail below the body");
+        // Drag the tail tip (150, 180) away: it is placed and stays when the body moves.
+        rig.drag(screen(150.0, 180.0), screen(320.0, 260.0));
+        rig.drag(screen(100.0, 70.0), screen(110.0, 90.0));
+        let Shape::Balloon { a, tail, .. } = rig.editor.doc.items()[0].shape.clone() else { panic!() };
+        assert_eq!(a, Pt::new(60.0, 70.0));
+        assert_eq!(tail, Some(Pt::new(320.0, 260.0)));
+        // Auto size: the body fits the text, keeping its top-left.
+        let id = rig.editor.doc.items()[0].id;
+        rig.editor.doc.edit(id, |i| i.style.auto_size = true);
+        rig.editor.fit_balloon(id, "Hi", |_, _| (30.0, 40.0));
+        let Shape::Balloon { a, b, .. } = rig.editor.doc.items()[0].shape.clone() else { panic!() };
+        assert_eq!((a, b), (Pt::new(60.0, 70.0), Pt::new(60.0 + 59.0, 70.0 + 68.0)));
     }
 
     #[test]

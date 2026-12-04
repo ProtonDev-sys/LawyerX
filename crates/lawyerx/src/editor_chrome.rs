@@ -65,7 +65,7 @@ pub(super) const ITEMS: &[ItemInfo] = &[
     info(Item::Arrow, "Arrow", "image-editor.arrow", &[Key::A, Key::Num5], "A, NumPad5", false, Some(Tool::Arrow)),
     info(Item::Freehand, "Freehand", "image-editor.freehand", &[Key::F, Key::Num3], "F, NumPad3", false, Some(Tool::Pen)),
     info(Item::Text, "Text", "image-editor.text", &[Key::T, Key::Num6], "T, NumPad6", false, Some(Tool::Text)),
-    info(Item::SpeechBalloon, "Speech Balloon", "image-editor.speech-balloon", &[Key::O], "O", false, None),
+    info(Item::SpeechBalloon, "Speech Balloon", "image-editor.speech-balloon", &[Key::O], "O", false, Some(Tool::Balloon)),
     info(Item::Step, "Step", "image-editor.step", &[Key::N, Key::Num7], "N, NumPad7", false, Some(Tool::Step)),
     info(Item::Image, "Image", "image-editor.image", &[Key::I], "I", false, None),
     info(Item::Clone, "Clone", "image-editor.clone", &[Key::D], "D", false, Some(Tool::Clone)),
@@ -167,6 +167,8 @@ enum Opt {
     /// Magnify and Spotlight: "Toggle ellipse shape".
     EllipseShape,
     CursorType,
+    /// Speech balloon: "Auto size to text".
+    AutoSize,
 }
 
 impl Opt {
@@ -194,6 +196,7 @@ impl Opt {
             Opt::SpotBlur => "Blur amount",
             Opt::EllipseShape => "Toggle ellipse shape",
             Opt::CursorType => "Cursor type",
+            Opt::AutoSize => "Auto size to text",
         }
     }
 }
@@ -211,6 +214,7 @@ fn options_of(tool: Tool) -> Vec<(Opt, bool)> {
         Tool::Text => vec![(BorderColor, true), (TextColor, true), (Thickness, true), (Font, false), (Align, false), (FontSize, true), (Bold, true), (Italic, false), (Shadow, true)],
         Tool::Step => vec![(BorderColor, true), (FillColor, true), (TextColor, true), (Thickness, true), (FontSize, true), (Bold, true), (StepType, false), (StartNumber, false), (Tail, false), (Shadow, true)],
         Tool::Highlight => vec![(FillColor, true)],
+        Tool::Balloon => vec![(BorderColor, true), (FillColor, true), (TextColor, true), (Thickness, true), (CornerRadius, true), (Font, false), (Align, false), (FontSize, true), (Bold, true), (Italic, false), (Tail, true), (AutoSize, true), (Shadow, true)],
         Tool::Blur | Tool::Pixelate => vec![(Strength, false)],
         Tool::Magnify => vec![(Strength, true), (BorderColor, true), (Thickness, true), (BorderStyle, true), (EllipseShape, true)],
         Tool::Spotlight => vec![(Strength, true), (SpotBlur, true), (EllipseShape, true)],
@@ -331,7 +335,7 @@ impl Editor {
         let docked = bar.min.y <= full.min.y + 0.5;
         let radius = if docked { CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 } } else { CornerRadius::same(4) };
         // The tool options row, joined under the main row.
-        let opts = if self.text.is_some() || self.tool != Tool::Select { options_of(self.tool) } else { self.selected.and_then(|id| self.doc.get(id)).map(|i| options_of(tool_of(&i.shape))).unwrap_or_default() };
+        let opts = if self.text.as_ref().is_some_and(|t| t.balloon) { options_of(Tool::Balloon) } else if self.text.is_some() || self.tool != Tool::Select { options_of(self.tool) } else { self.selected.and_then(|id| self.doc.get(id)).map(|i| options_of(tool_of(&i.shape))).unwrap_or_default() };
         let painter = ui.painter().clone();
         let _ = ui.interact(bar, ui.scope_id().with("top-bar"), Sense::click());
         self.chrome.covers.push(bar);
@@ -395,7 +399,8 @@ impl Editor {
             let bw = if i.item == Item::File { 54.0 } else { btn };
             let r = ERect::from_min_size(pos2(x, y), vec2(bw, btn));
             let enabled = live(i);
-            let active = i.tool.is_some_and(|t| t == self.tool && self.text.is_none() || t == Tool::Text && self.text.is_some())
+            let typing = self.text.as_ref().map(|x| if x.balloon { Tool::Balloon } else { Tool::Text });
+            let active = i.tool.is_some_and(|t| t == self.tool && self.text.is_none() || Some(t) == typing)
                 || (i.item == Item::ImageEffects && self.chrome.effects_menu.is_some())
                 || (i.item == Item::File && self.chrome.file_menu.is_some());
             if r.max.x <= bar.max.x - pad + 0.5 && r.min.x >= items_from - 0.5 {
@@ -550,6 +555,8 @@ impl Editor {
                 Opt::FreehandArrow => self.style.freehand_arrow,
                 Opt::Shadow => self.style.shadow,
                 Opt::EllipseShape => self.style.ellipse,
+                Opt::Tail => self.style.tail,
+                Opt::AutoSize => self.style.auto_size,
                 _ => false,
             } && *on;
             if toggled {
@@ -630,6 +637,7 @@ impl Editor {
                 Opt::Rounded => crate::icons::modern(&painter, "image-effect.rounded-corner", r, 20.0, ink),
                 Opt::FreehandArrow => crate::icons::modern(&painter, "image-editor.arrow", r, 20.0, ink),
                 Opt::Tail => crate::icons::modern(&painter, "message-check", r, 20.0, ink),
+                Opt::AutoSize => crate::icons::modern(&painter, "shrink", r, 20.0, ink),
                 Opt::Shadow => crate::icons::modern(&painter, "theme", r, 20.0, ink),
                 Opt::BorderStyle => {
                     let a = pos2(content.min.x, r.center().y);
@@ -663,6 +671,12 @@ impl Editor {
                     Opt::FreehandArrow => self.apply_style(|s| s.freehand_arrow = !s.freehand_arrow),
                     Opt::Shadow => self.apply_style(|s| s.shadow = !s.shadow),
                     Opt::EllipseShape => self.apply_style(|s| s.ellipse = !s.ellipse),
+                    Opt::Tail => self.apply_style(|s| s.tail = !s.tail),
+                    // Turning it on fits a selected balloon at once.
+                    Opt::AutoSize => {
+                        self.apply_style(|s| s.auto_size = !s.auto_size);
+                        self.fit_selected_balloon(ui);
+                    }
                     Opt::Strength | Opt::SpotBlur => {}
                     _ => self.chrome.option_popup = if open { None } else { Some((*o, r)) },
                 }
@@ -892,6 +906,21 @@ impl Editor {
         } else if !close {
             self.emoji = Some(picker);
         }
+    }
+
+    /// Auto size switched on: the selected balloon fits its text now.
+    fn fit_selected_balloon(&mut self, ui: &egui::Ui) {
+        let Some(id) = self.selected else { return };
+        let text = match self.doc.get(id).map(|i| &i.shape) {
+            Some(Shape::Balloon { text, .. }) => text.clone(),
+            _ => return,
+        };
+        let text = self.text.as_ref().filter(|t| t.balloon && t.id == Some(id)).map(|t| t.buf.clone()).unwrap_or(text);
+        let painter = ui.painter().clone();
+        self.fit_balloon(id, &text, |st, text| {
+            let g = painter.layout_no_wrap(if text.is_empty() { " ".into() } else { text.to_string() }, text_font_of(st, 1.0), Color32::WHITE);
+            (if text.is_empty() { 0.0 } else { g.size().x }, g.size().y)
+        });
     }
 
     /// The cursor type the picker shows: a selected cursor's, else the remembered one.
@@ -1520,6 +1549,7 @@ pub(super) fn tool_of(shape: &Shape) -> Tool {
         Shape::SmartEraser { .. } => Tool::SmartEraser,
         Shape::Spotlight { .. } => Tool::Spotlight,
         Shape::Picture { kind: annotate::PictureKind::Clone, .. } => Tool::Clone,
+        Shape::Balloon { .. } => Tool::Balloon,
         Shape::Picture { kind: annotate::PictureKind::Cursor(_), .. } => Tool::Cursor,
         // Images and emoji are picked up with Select (they have no tool of their own).
         Shape::Picture { .. } => Tool::Select,

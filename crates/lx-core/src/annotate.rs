@@ -50,6 +50,9 @@ pub enum Shape {
     /// A picture stretched over its box: an inserted image, a clone of part of the image, a
     /// cursor or an emoji. `key` names its pixels in the document's picture store.
     Picture { a: Pt, b: Pt, key: u64, kind: PictureKind },
+    /// ShareX's Speech balloon: a rounded box with a tail and wrapped text. `tail` is the tip
+    /// once it has been dragged ("placed"); until then it follows the box.
+    Balloon { a: Pt, b: Pt, tail: Option<Pt>, text: String },
 }
 
 /// What a picture annotation is (ShareX's ImageAnnotation tool types).
@@ -173,6 +176,12 @@ pub struct Style {
     /// Smart eraser: where it was started (the colour sampled), kept through resizes.
     #[serde(default)]
     pub sample: Option<Pt>,
+    /// Speech balloon: the tail is drawn.
+    #[serde(default = "yes")]
+    pub tail: bool,
+    /// Speech balloon: the box fits the text.
+    #[serde(default)]
+    pub auto_size: bool,
 }
 
 fn white_text() -> [u8; 4] {
@@ -186,7 +195,7 @@ fn opaque() -> u8 {
 impl Default for Style {
     /// ShareX's rectangle defaults: border #F23C3C, thickness 4, corner radius 4.
     fn default() -> Self {
-        Self { rgb: [0xF2, 0x3C, 0x3C], width: 4.0, size: 48.0, fill: [0, 0, 0, 0], text: white_text(), alpha: 255, radius: 4.0, dash: Dash::Solid, arrow: ArrowHead::Classic, rounded: true, bold: true, italic: false, shadow: false, freehand_arrow: false, strength: 0.0, blur: 0.0, ellipse: false, sample: None }
+        Self { rgb: [0xF2, 0x3C, 0x3C], width: 4.0, size: 48.0, fill: [0, 0, 0, 0], text: white_text(), alpha: 255, radius: 4.0, dash: Dash::Solid, arrow: ArrowHead::Classic, rounded: true, bold: true, italic: false, shadow: false, freehand_arrow: false, strength: 0.0, blur: 0.0, ellipse: false, sample: None, tail: true, auto_size: false }
     }
 }
 
@@ -311,7 +320,7 @@ impl Shape {
     pub fn ends(&self) -> Option<(Pt, Pt)> {
         match self {
             Shape::Arrow { from, to } | Shape::Line { from, to } => Some((*from, *to)),
-            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } | Shape::Picture { a, b, .. } => Some((*a, *b)),
+            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } | Shape::Picture { a, b, .. } | Shape::Balloon { a, b, .. } => Some((*a, *b)),
             _ => None,
         }
     }
@@ -322,7 +331,7 @@ impl Shape {
                 *from = p;
                 *to = q;
             }
-            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } | Shape::Picture { a, b, .. } => {
+            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Highlight { a, b } | Shape::Blur { a, b } | Shape::Pixelate { a, b } | Shape::Redact { a, b } | Shape::Magnify { a, b } | Shape::SmartEraser { a, b } | Shape::Spotlight { a, b } | Shape::Picture { a, b, .. } | Shape::Balloon { a, b, .. } => {
                 *a = p;
                 *b = q;
             }
@@ -346,6 +355,11 @@ impl Shape {
             }
             Shape::Pen { points } => points.iter_mut().for_each(mv),
             Shape::Text { at, .. } | Shape::Step { at, .. } => mv(at),
+            // A placed tail stays where it points (SpeechBalloonAnnotation 342-416).
+            Shape::Balloon { a, b, .. } => {
+                mv(a);
+                mv(b);
+            }
         }
     }
 }
@@ -364,8 +378,168 @@ impl Shape {
             }
             Shape::Pen { points } => points.iter_mut().for_each(|p| *p = f(*p)),
             Shape::Text { at, .. } | Shape::Step { at, .. } => *at = f(*at),
+            Shape::Balloon { a, b, tail, .. } => {
+                *a = f(*a);
+                *b = f(*b);
+                if let Some(t) = tail {
+                    *t = f(*t);
+                }
+            }
         }
     }
+}
+
+/// A speech balloon's body: normalised, at least 20 x 20 from its top-left.
+pub fn balloon_body(a: Pt, b: Pt) -> Bounds {
+    let (mn, mx) = norm(a, b);
+    (mn, Pt::new(mx.x.max(mn.x + 20.0), mx.y.max(mn.y + 20.0)))
+}
+
+/// The tail tip: the placed one, else 30 below the middle of the bottom edge.
+pub fn balloon_tip(a: Pt, b: Pt, tail: Option<Pt>) -> Pt {
+    tail.unwrap_or_else(|| {
+        let (mn, mx) = norm(a, b);
+        Pt::new((mn.x + mx.x) / 2.0, mx.y + 30.0)
+    })
+}
+
+/// The tail triangle (base, tip, base), or None when the tip is inside the body
+/// (SpeechBalloonAnnotation.TryGetTailPolygon).
+pub fn balloon_tail(mn: Pt, mx: Pt, tip: Pt) -> Option<[Pt; 3]> {
+    let (w, h) = (mx.x - mn.x, mx.y - mn.y);
+    if w <= 0.0 || h <= 0.0 || (tip.x >= mn.x && tip.x <= mx.x && tip.y >= mn.y && tip.y <= mx.y) {
+        return None;
+    }
+    let c = Pt::new(mn.x + w / 2.0, mn.y + h / 2.0);
+    let (dx, dy) = (tip.x - c.x, tip.y - c.y);
+    let len = (dx * dx + dy * dy).sqrt();
+    if len <= 1e-4 {
+        return None;
+    }
+    let tw = (0.3 * (w + h) / 2.0).min(w.min(h));
+    if tw <= 1e-4 {
+        return None;
+    }
+    let (px, py) = (-dy / len * tw / 2.0, dx / len * tw / 2.0);
+    let b1 = segment_exit(mn, mx, Pt::new(c.x + px, c.y + py), tip)?;
+    let b2 = segment_exit(mn, mx, Pt::new(c.x - px, c.y - py), tip)?;
+    Some([b1, tip, b2])
+}
+
+/// Where the segment from `from` (inside the box) to `to` (outside) leaves the box.
+fn segment_exit(mn: Pt, mx: Pt, from: Pt, to: Pt) -> Option<Pt> {
+    let (dx, dy) = (to.x - from.x, to.y - from.y);
+    let mut t_exit = f32::MAX;
+    for (d, lo, hi, s) in [(dx, mn.x, mx.x, from.x), (dy, mn.y, mx.y, from.y)] {
+        if d.abs() > 1e-6 {
+            let t = if d > 0.0 { (hi - s) / d } else { (lo - s) / d };
+            if t >= 0.0 {
+                t_exit = t_exit.min(t);
+            }
+        }
+    }
+    (t_exit <= 1.0).then(|| Pt::new(from.x + dx * t_exit, from.y + dy * t_exit))
+}
+
+fn in_triangle(p: Pt, a: Pt, b: Pt, c: Pt) -> bool {
+    let s = |p1: Pt, p2: Pt, p3: Pt| (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y);
+    let (d1, d2, d3) = (s(p, a, b), s(p, b, c), s(p, c, a));
+    !((d1 < 0.0 || d2 < 0.0 || d3 < 0.0) && (d1 > 0.0 || d2 > 0.0 || d3 > 0.0))
+}
+
+/// A rounded rectangle as a closed polygon (clockwise on screen), arcs in 8 steps.
+pub fn rounded_rect_points(mn: Pt, mx: Pt, radius: f32) -> Vec<Pt> {
+    let r = radius.clamp(0.0, ((mx.x - mn.x).min(mx.y - mn.y) / 2.0).floor());
+    if r <= 0.0 {
+        return vec![mn, Pt::new(mx.x, mn.y), mx, Pt::new(mn.x, mx.y)];
+    }
+    let mut out = Vec::with_capacity(36);
+    // Corner centres and their start angles: top-right, bottom-right, bottom-left, top-left.
+    let corners = [(Pt::new(mx.x - r, mn.y + r), -90.0f32), (Pt::new(mx.x - r, mx.y - r), 0.0), (Pt::new(mn.x + r, mx.y - r), 90.0), (Pt::new(mn.x + r, mn.y + r), 180.0)];
+    for (c, start) in corners {
+        for k in 0..=8 {
+            let a = (start + 90.0 * k as f32 / 8.0).to_radians();
+            out.push(Pt::new(c.x + r * a.cos(), c.y + r * a.sin()));
+        }
+    }
+    out
+}
+
+/// A speech balloon's outline: the rounded body and the tail joined into one closed
+/// polygon, and a point inside it that sees every point of it (to fill it as a fan).
+pub fn balloon_outline(mn: Pt, mx: Pt, radius: f32, tail: Option<[Pt; 3]>) -> (Vec<Pt>, Pt) {
+    let body = rounded_rect_points(mn, mx, radius);
+    let centre = Pt::new((mn.x + mx.x) / 2.0, (mn.y + mx.y) / 2.0);
+    let Some([b1, tip, b2]) = tail else { return (body, centre) };
+    // Where tip -> base leaves through the body outline, walking from the tip.
+    let n = body.len();
+    // (edge, point, along the edge) of the first crossing.
+    let crossing = |from: Pt, to: Pt| -> Option<(usize, Pt, f32)> {
+        let mut best: Option<(usize, Pt, f32, f32)> = None;
+        for i in 0..n {
+            let (p, q) = (body[i], body[(i + 1) % n]);
+            if let Some((t, u, x)) = seg_intersect(from, to, p, q) {
+                if best.is_none_or(|b| t < b.2) {
+                    best = Some((i, x, t, u));
+                }
+            }
+        }
+        best.map(|(i, x, _, u)| (i, x, u))
+    };
+    // Each side runs past its base point into the body, so it always meets the outline.
+    let reach = |base: Pt| {
+        let (dx, dy) = (base.x - tip.x, base.y - tip.y);
+        let l = (dx * dx + dy * dy).sqrt().max(1e-3);
+        let k = radius.max(1.0) + 2.0;
+        Pt::new(base.x + dx / l * k, base.y + dy / l * k)
+    };
+    let (r1, r2) = (reach(b1), reach(b2));
+    let (Some((i1, x1, u1)), Some((i2, x2, u2))) = (crossing(tip, r1), crossing(tip, r2)) else { return (body, centre) };
+    // Inside both the body and the tail's wedge, so it sees the whole union.
+    let star = Pt::new((r1.x + r2.x + x1.x + x2.x) / 4.0, (r1.y + r2.y + x1.y + x2.y) / 4.0);
+    if i1 == i2 {
+        // Both sides leave through one edge: the whole body goes round from the later crossing
+        // to the earlier one, and nothing of the body is inside the tail.
+        let (start, end, from) = if u1 < u2 { (x2, x1, i2) } else { (x1, x2, i1) };
+        let mut outline = vec![tip, start];
+        outline.extend((1..=n).map(|k| body[(from + k) % n]));
+        outline.push(end);
+        return (outline, star);
+    }
+    // The body between the crossings, both ways round; the union keeps the longer way.
+    let walk = |from_edge: usize, to_edge: usize| -> Vec<Pt> {
+        let mut v = Vec::new();
+        let mut i = (from_edge + 1) % n;
+        loop {
+            v.push(body[i]);
+            if i == to_edge {
+                break;
+            }
+            i = (i + 1) % n;
+        }
+        v
+    };
+    let a = walk(i2, i1);
+    let b = walk(i1, i2);
+    let (outer, start, end) = if a.len() >= b.len() { (a, x2, x1) } else { (b, x1, x2) };
+    let mut outline = vec![tip, start];
+    outline.extend(outer);
+    outline.push(end);
+    (outline, star)
+}
+
+/// Where segments p1-p2 and q1-q2 cross: the parameters along p and q, and the point.
+fn seg_intersect(p1: Pt, p2: Pt, q1: Pt, q2: Pt) -> Option<(f32, f32, Pt)> {
+    let (rx, ry) = (p2.x - p1.x, p2.y - p1.y);
+    let (sx, sy) = (q2.x - q1.x, q2.y - q1.y);
+    let den = rx * sy - ry * sx;
+    if den.abs() < 1e-9 {
+        return None;
+    }
+    let (qx, qy) = (q1.x - p1.x, q1.y - p1.y);
+    let t = (qx * sy - qy * sx) / den;
+    let u = (qx * ry - qy * rx) / den;
+    ((0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u)).then(|| (t, u, Pt::new(p1.x + rx * t, p1.y + ry * t)))
 }
 
 /// ShareX's CursorType in its picker order: the setting name and the name shown.
@@ -545,6 +719,18 @@ impl Item {
                 let r = step_radius_for(self.style.size, step_label_size(*number, self.style.size)) + if self.style.alpha > 0 { half } else { 0.0 };
                 (Pt::new(at.x - r, at.y - r), Pt::new(at.x + r, at.y + r))
             }
+            // The body and the tail (the interaction bounds), grown by half the stroke.
+            Shape::Balloon { a, b, tail, .. } => {
+                let (mn, mx) = balloon_body(*a, *b);
+                let (mut mn, mut mx) = (mn, mx);
+                if let Some(t) = self.style.tail.then(|| balloon_tail(mn, mx, balloon_tip(*a, *b, *tail))).flatten() {
+                    for p in t {
+                        mn = Pt::new(mn.x.min(p.x), mn.y.min(p.y));
+                        mx = Pt::new(mx.x.max(p.x), mx.y.max(p.y));
+                    }
+                }
+                grow((mn, mx), half)
+            }
         }
     }
 
@@ -577,6 +763,17 @@ impl Item {
                 1 => p.dist(points[0]) <= half,
                 _ => points.windows(2).any(|w| seg_dist(p, w[0], w[1]) <= half),
             },
+            // Inside the body grown by 10, or within 10 of the tail.
+            Shape::Balloon { a, b, tail, .. } => {
+                let (mn, mx) = balloon_body(*a, *b);
+                if inside((mn, mx), 10.0_f32.max(tol)) {
+                    return true;
+                }
+                match self.style.tail.then(|| balloon_tail(mn, mx, balloon_tip(*a, *b, *tail))).flatten() {
+                    Some([b1, t, b2]) => in_triangle(p, b1, t, b2) || seg_dist(p, b1, t) <= 10.0_f32.max(tol) || seg_dist(p, t, b2) <= 10.0_f32.max(tol),
+                    None => false,
+                }
+            }
             Shape::Text { .. } | Shape::Step { .. } | Shape::Highlight { .. } | Shape::Blur { .. } | Shape::Pixelate { .. } | Shape::Redact { .. } | Shape::Magnify { .. } | Shape::SmartEraser { .. } | Shape::Spotlight { .. } | Shape::Picture { .. } => inside(self.bounds(text_size), tol),
         }
     }
@@ -967,6 +1164,48 @@ pub fn effect_strength(rect: Rect) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn area(poly: &[Pt]) -> f32 {
+        (0..poly.len()).map(|i| {
+            let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
+            p.x * q.y - q.x * p.y
+        }).sum::<f32>().abs() / 2.0
+    }
+
+    #[test]
+    fn balloon_tail_and_outline_as_sharex() {
+        let (a, b) = (Pt::new(100.0, 100.0), Pt::new(300.0, 200.0));
+        let tip = balloon_tip(a, b, None);
+        assert_eq!(tip, Pt::new(200.0, 230.0), "30 below the bottom middle");
+        let (mn, mx) = balloon_body(a, b);
+        let [b1, t, b2] = balloon_tail(mn, mx, tip).unwrap();
+        assert_eq!(t, tip);
+        // Tail width min(0.3 * 150, 100) = 45 at the centre, narrowing to the tip: 45 x 30/80
+        // where it leaves the bottom edge.
+        assert!((b1.y - 200.0).abs() < 1e-3 && (b2.y - 200.0).abs() < 1e-3);
+        assert!(((b1.x - b2.x).abs() - 16.875).abs() < 1e-3);
+        assert!(balloon_tail(mn, mx, Pt::new(150.0, 150.0)).is_none(), "a tip inside draws no tail");
+        let body = rounded_rect_points(mn, mx, 4.0);
+        let (outline, star) = balloon_outline(mn, mx, 4.0, Some([b1, t, b2]));
+        assert!(outline.contains(&tip));
+        // The union is the body plus the tail triangle below it (16.875 x 30 / 2).
+        assert!((area(&outline) - (area(&body) + 253.125)).abs() < 1.0, "{} vs {}", area(&outline), area(&body) + 253.125);
+        // The fan from the star point covers the outline exactly once.
+        let fan: f32 = (0..outline.len()).map(|i| area(&[star, outline[i], outline[(i + 1) % outline.len()]])).sum();
+        assert!((fan - area(&outline)).abs() < 1.0);
+        // A tail out of a corner, across two edges, with a big radius.
+        let corner = Pt::new(360.0, 260.0);
+        let tri = balloon_tail(mn, mx, corner).unwrap();
+        let (outline, star) = balloon_outline(mn, mx, 30.0, Some(tri));
+        let body = rounded_rect_points(mn, mx, 30.0);
+        assert!(area(&outline) > area(&body) + 100.0);
+        let fan: f32 = (0..outline.len()).map(|i| area(&[star, outline[i], outline[(i + 1) % outline.len()]])).sum();
+        assert!((fan - area(&outline)).abs() < 1.0, "{fan} vs {}", area(&outline));
+        let item = Item { id: 1, shape: Shape::Balloon { a, b, tail: None, text: String::new() }, style: Style::default() };
+        assert!(item.hit(Pt::new(200.0, 225.0), 0.0, None), "on the tail");
+        assert!(!item.hit(Pt::new(120.0, 228.0), 0.0, None));
+        assert_eq!(item.bounds(None).1.y, 232.0, "the tip, grown by half the stroke");
+    }
 
     #[test]
     fn bundled_cursor_files_decode() {

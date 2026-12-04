@@ -1350,6 +1350,23 @@ fn shots_custom_uploaders() {
 
 #[test]
 #[ignore]
+fn shots_editor_balloon() {
+    use crate::editor::Editor;
+    use lx_core::annotate::{Pt, Shape, Style};
+    let Some(mut rig) = Rig::new(1280.0, 720.0, true) else { return };
+    let mut ed = Editor::new(std::sync::Arc::new(fake_window(1000, 560, [0x30, 0x8C, 0xF2, 255])), "test".into(), true);
+    let red = Style { rgb: [0xFF, 0xFF, 0xFF], alpha: 0, fill: [0xF2, 0x3C, 0x3C, 0xFF], text: [0xFA, 0xFA, 0xFA, 0xFF], size: 28.0, ..Style::default() };
+    ed.doc.add(Shape::Balloon { a: Pt::new(80.0, 80.0), b: Pt::new(380.0, 200.0), tail: None, text: "Click here to start".into() }, red);
+    ed.doc.add(Shape::Balloon { a: Pt::new(500.0, 120.0), b: Pt::new(760.0, 240.0), tail: Some(Pt::new(880.0, 360.0)), text: "Bordered, with a placed tail".into() }, Style { rgb: [0x20, 0x20, 0x20], alpha: 255, width: 4.0, fill: [0xFF, 0xFF, 0xFF, 0xFF], text: [0x20, 0x20, 0x20, 0xFF], size: 24.0, radius: 20.0, ..Style::default() });
+    ed.doc.add(Shape::Balloon { a: Pt::new(120.0, 330.0), b: Pt::new(330.0, 430.0), tail: Some(Pt::new(40.0, 520.0)), text: String::new() }, Style { fill: [0x30, 0x8C, 0xF2, 0x99], alpha: 0, ..red });
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, gpu| ed.ui(ui, gpu));
+    }
+    rig.save("editor-balloon.png");
+}
+
+#[test]
+#[ignore]
 fn shots_editor_emoji() {
     use crate::editor::{EmojiPicker, Editor};
     let Some(mut rig) = Rig::new(1280.0, 720.0, true) else { return };
