@@ -20,6 +20,7 @@ mod appwin;
 mod bind;
 mod classicruler;
 mod borderless;
+mod backup;
 mod boxes;
 mod colorpicker;
 mod colors;

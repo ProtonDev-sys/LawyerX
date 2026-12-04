@@ -213,6 +213,14 @@ impl History {
         Self::setup(Connection::open(path)?)
     }
 
+    /// A consistent copy of the whole database at `path` (for a backup), made while it stays
+    /// open. An existing file there is replaced.
+    pub fn copy_to(&self, path: &Path) -> Result<(), HistoryError> {
+        let _ = std::fs::remove_file(path);
+        self.conn.execute("VACUUM INTO ?1", [path.to_string_lossy()])?;
+        Ok(())
+    }
+
     pub fn open_in_memory() -> Result<Self, HistoryError> {
         Self::setup(Connection::open_in_memory()?)
     }
@@ -668,6 +676,20 @@ mod tests {
         assert_eq!(used, 1, "bundled SQLite was built without FTS5");
         conn.execute_batch("CREATE VIRTUAL TABLE t USING fts5(x)")
             .unwrap();
+    }
+
+    #[test]
+    fn a_copy_of_an_open_history_opens_with_the_same_entries() {
+        let dir = TempDir::new();
+        let h = History::open(&dir.0.join("history.db")).unwrap();
+        h.insert(&entry(1, "a.exe", "first")).unwrap();
+        h.insert(&entry(2, "b.exe", "second")).unwrap();
+        let copy = dir.0.join("copy.db");
+        std::fs::write(&copy, b"old").unwrap();
+        h.copy_to(&copy).unwrap();
+        let c = History::open(&copy).unwrap();
+        assert_eq!(c.count(&Query::default()).unwrap(), 2);
+        assert_eq!(ids(&c, "second").len(), 1);
     }
 
     #[test]

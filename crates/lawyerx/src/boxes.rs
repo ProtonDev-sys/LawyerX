@@ -82,6 +82,8 @@ pub enum Then {
     Ask(u64),
     /// Write the picked colour to this settings field ("A, R, G, B").
     SetColor(ColorTarget, String),
+    /// Application settings > Reset settings...: Yes resets them.
+    ResetSettings,
 }
 
 /// Which settings a picked colour goes to.

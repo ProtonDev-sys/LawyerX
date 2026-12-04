@@ -82,6 +82,9 @@ pub struct SettingsUi {
     chosen: Option<(Id, usize)>,
     /// A colour swatch clicked this frame (see `PageUi::pick`), for the window to answer.
     pub pick: Option<(String, [u8; 4])>,
+    /// The status line above the page (ApplicationSettingsWindow's StatusMessage), and whether
+    /// work is going on (its spinner).
+    pub status: Option<(String, bool)>,
 }
 
 impl SettingsUi {
@@ -91,7 +94,7 @@ impl SettingsUi {
     }
 
     pub fn new(first: &'static str) -> Self {
-        Self { search: String::new(), selected: first, collapsed: Default::default(), combo: None, chosen: None, pick: None }
+        Self { search: String::new(), selected: first, collapsed: Default::default(), combo: None, chosen: None, pick: None, status: None }
     }
 
     /// Draws the window: navigation on the left, the selected page on the right.
@@ -207,8 +210,32 @@ impl SettingsUi {
             }
         }
 
-        // The page.
-        let area = Rect::from_min_max(pos2(nav_rect.max.x, full.min.y), full.max);
+        // The page, under the status line when there is one (margin 20,10,20,0; padding 12,8).
+        let mut area = Rect::from_min_max(pos2(nav_rect.max.x, full.min.y), full.max);
+        if let Some((text, busy)) = &self.status {
+            let font = theme::ui(sx::FONT);
+            let inner_w = area.width() - 40.0 - 24.0 - if *busy { 26.0 } else { 0.0 };
+            let galley = ui.painter().layout(text.clone(), font, sx.text, inner_w.max(40.0));
+            let b = Rect::from_min_size(pos2(area.min.x + 20.0, area.min.y + 10.0), vec2(area.width() - 40.0, galley.size().y.max(18.0) + 16.0));
+            let p = ui.painter();
+            p.rect_filled(b, CornerRadius::same(5), sx.control);
+            p.rect_stroke(b, CornerRadius::same(5), Stroke::new(1.0, sx.border), StrokeKind::Inside);
+            let mut x = b.min.x + 12.0;
+            if *busy {
+                let c = pos2(x + 9.0, b.center().y);
+                let t = ui.input(|i| i.time) as f32;
+                let start = t * 5.0;
+                let pts: Vec<_> = (0..=20).map(|i| {
+                    let a = start + i as f32 / 20.0 * 4.0;
+                    c + vec2(a.cos(), a.sin()) * 7.0
+                }).collect();
+                p.add(egui::Shape::line(pts, Stroke::new(2.0, sx.accent_icon)));
+                ui.ctx().request_repaint();
+                x += 26.0;
+            }
+            p.galley(pos2(x, b.min.y + 8.0), galley, sx.text);
+            area.min.y = b.max.y;
+        }
         let mut pchild = ui.new_child(egui::UiBuilder::new().max_rect(area));
         pchild.set_clip_rect(area);
         let selected = self.selected;
@@ -696,11 +723,12 @@ impl<'a> PageUi<'a> {
     }
 
     /// Greys out everything added inside unless `enabled` (BindEnabled).
-    pub fn enabled(&mut self, enabled: bool, add: impl FnOnce(&mut PageUi)) {
+    pub fn enabled<R>(&mut self, enabled: bool, add: impl FnOnce(&mut PageUi) -> R) -> R {
         let was = self.enabled;
         self.enabled = was && enabled;
-        add(self);
+        let r = add(self);
         self.enabled = was;
+        r
     }
 
     /// Room for something drawn by the caller with egui directly (lists, previews).

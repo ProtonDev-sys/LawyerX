@@ -70,6 +70,10 @@ pub enum Request {
     FindFreeHotkey(crate::app::Action),
     /// List a ShareX history (its History.db) in LawyerX's.
     ImportShareXHistory(std::path::PathBuf),
+    /// Application settings > Export / Import / Reset settings.
+    ExportBackup { settings: bool, history: bool },
+    ImportBackup,
+    ResetSettings,
     /// The main window's own title bar and edges (it has no system frame).
     Chrome(ChromeAction),
     /// Hide (true) or show a tool in the Tools grid, by its name.

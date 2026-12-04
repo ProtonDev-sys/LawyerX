@@ -73,6 +73,7 @@ pub enum UserEvent {
 }
 
 mod uploads;
+mod backups;
 use uploads::{AfterUpload, UrlStage, UrlStep};
 
 /// Command codes shared by the command line and the control channel.
@@ -5011,6 +5012,9 @@ impl App {
                     self.redraw_main();
                 }
                 R::ImportShareXHistory(db) => self.service(Job::ImportShareXHistory { db }),
+                R::ExportBackup { settings, history } => self.export_backup(settings, history),
+                R::ImportBackup => self.import_backup(),
+                R::ResetSettings => self.ask_reset_settings(),
                 R::WorkflowRemoved(i) => {
                     self.close_row_task_settings();
                     // Indices after the removed one moved down by one.
@@ -5224,6 +5228,8 @@ impl App {
                     self.redraw_main();
                 }
             }
+            Reply::BackedUp { path, error } => self.backed_up(path, error),
+            Reply::Restored { path, result } => self.restored(path, result),
             Reply::Imported { added, found, error } => {
                 let msg = match error {
                     Some(e) => format!("ShareX's history could not be read: {e}"),

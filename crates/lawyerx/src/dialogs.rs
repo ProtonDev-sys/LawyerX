@@ -399,6 +399,9 @@ impl Dialogs {
                         A::ImportShareX => Request::Cmd(crate::commands::Cmd::Dialog(Dialog::ImportShareX)),
                         A::EditQuickTaskMenu => Request::Cmd(crate::commands::Cmd::Dialog(Dialog::QuickTaskEditor)),
                         A::ImagePrintSettings => Request::Cmd(crate::commands::Cmd::Common(crate::boxes::Common::PrintSettings)),
+                        A::ExportBackup { settings, history } => Request::ExportBackup { settings, history },
+                        A::ImportBackup => Request::ImportBackup,
+                        A::ResetSettings => Request::ResetSettings,
                     });
                 }
             }

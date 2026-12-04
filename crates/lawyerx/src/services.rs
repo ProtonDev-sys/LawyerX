@@ -127,6 +127,11 @@ pub enum Job {
     Combine { ids: Vec<i64>, vertical: bool },
     /// List a ShareX history's captures in this one (the files stay where they are).
     ImportShareXHistory { db: PathBuf },
+    /// Application settings > Export: a backup with these settings and, if asked, the history.
+    Backup { path: PathBuf, settings: Option<Vec<u8>>, history: bool },
+    /// Application settings > Import: read a backup and put its history in place; the
+    /// settings go back to the app (`Reply::Restored`). ShareX's files go to `scratch`.
+    Restore { path: PathBuf, scratch: PathBuf },
     /// Upload bytes that are not a capture (text from the clipboard).
     UploadBytes { seq: u64, name: String, mime: &'static str, bytes: Vec<u8>, dest: Destination },
 }
@@ -166,6 +171,10 @@ pub enum Reply {
     Upload(crate::uploadwins::UpRequest),
     /// A ShareX history import finished: captures added, captures found, or why it failed.
     Imported { added: usize, found: usize, error: Option<String> },
+    /// A backup was written (or why not).
+    BackedUp { path: PathBuf, error: Option<String> },
+    /// A backup was read and its history put in place; its settings are for the app.
+    Restored { path: PathBuf, result: Result<crate::backup::Contents, String> },
 }
 
 #[derive(Clone)]
@@ -248,7 +257,7 @@ impl Services {
         std::thread::Builder::new()
             .name("lx-store".into())
             .spawn(move || {
-                let history = match History::open(&db_path) {
+                let mut history = match History::open(&db_path) {
                     Ok(h) => Some(h),
                     Err(e) => {
                         // History is a convenience; capture must keep working without it.
@@ -525,6 +534,67 @@ impl Services {
                                     let _ = h.delete(id);
                                 }
                             }
+                            reply(Reply::Changed);
+                        }
+                        Job::Backup { path, settings, history: with_history } => {
+                            let t = Instant::now();
+                            let result = (|| -> Result<(), String> {
+                                let db = if with_history {
+                                    let h = history.as_ref().ok_or("history is unavailable")?;
+                                    let tmp = std::env::temp_dir().join(format!("lx-backup-{}.db", std::process::id()));
+                                    h.copy_to(&tmp).map_err(|e| e.to_string())?;
+                                    let bytes = std::fs::read(&tmp).map_err(|e| e.to_string());
+                                    let _ = std::fs::remove_file(&tmp);
+                                    Some(bytes?)
+                                } else {
+                                    None
+                                };
+                                crate::backup::write(&path, settings, db).map_err(|e| e.to_string())
+                            })();
+                            log::info!("backup to {} in {:.0} ms: {result:?}", path.display(), t.elapsed().as_secs_f64() * 1000.0);
+                            reply(Reply::BackedUp { path, error: result.err() });
+                        }
+                        Job::Restore { path, scratch } => {
+                            let result = crate::backup::read(&path, &scratch).and_then(|mut c| {
+                                if let Some(bytes) = c.history.take() {
+                                    // Checked before the open history is let go: a file that is not a
+                                    // LawyerX history (or is from a newer one) changes nothing.
+                                    let tmp = db_path.with_extension("db.restore");
+                                    std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+                                    if let Err(e) = History::open(&tmp) {
+                                        let _ = std::fs::remove_file(&tmp);
+                                        return Err(format!("The backup's history cannot be read: {e}"));
+                                    }
+                                    for side in ["db.restore-wal", "db.restore-shm"] {
+                                        let _ = std::fs::remove_file(db_path.with_extension(side));
+                                    }
+                                    // The open history lets go of the file before it is replaced.
+                                    drop(history.take());
+                                    for side in ["db-wal", "db-shm"] {
+                                        let _ = std::fs::remove_file(db_path.with_extension(side));
+                                    }
+                                    let moved = std::fs::rename(&tmp, &db_path).map_err(|e| e.to_string());
+                                    history = History::open(&db_path).map_err(|e| log::error!("history unavailable after restore ({e})")).ok();
+                                    moved?;
+                                }
+                                // A ShareX backup's history is listed in this one, as Import from ShareX does.
+                                if let (Some(dir), Some(h)) = (c.sharex.as_ref(), history.as_ref()) {
+                                    let db = dir.join("History.db");
+                                    if db.exists() {
+                                        match lx_core::sharex::read_history(&db) {
+                                            Ok((items, _)) => {
+                                                let pairs: Vec<_> = items.into_iter().map(|i| (i.entry, i.url)).collect();
+                                                if let Err(e) = h.import(&pairs) {
+                                                    log::warn!("ShareX backup history not added: {e}");
+                                                }
+                                            }
+                                            Err(e) => log::warn!("ShareX backup history not read: {e}"),
+                                        }
+                                    }
+                                }
+                                Ok(c)
+                            });
+                            reply(Reply::Restored { path, result });
                             reply(Reply::Changed);
                         }
                         Job::Clear => {

@@ -35,6 +35,27 @@ pub enum AppRequest {
     EditQuickTaskMenu,
     /// Print > "Image print settings...".
     ImagePrintSettings,
+    /// Settings > Export...: a backup with the settings and/or the history.
+    ExportBackup { settings: bool, history: bool },
+    /// Settings > Import...
+    ImportBackup,
+    /// Settings > Reset settings... (asks first).
+    ResetSettings,
+}
+
+/// The Export and import card's state (ApplicationSettingsViewModel's ExportSettings,
+/// ExportHistory and IsBusy; not saved).
+#[derive(Clone, Copy, Debug)]
+pub struct BackupUi {
+    pub settings: bool,
+    pub history: bool,
+    pub busy: bool,
+}
+
+impl Default for BackupUi {
+    fn default() -> Self {
+        Self { settings: true, history: true, busy: false }
+    }
 }
 
 /// State read from Windows when the window opens (the Integration page).
@@ -48,6 +69,7 @@ pub struct AppWin {
     pub ui: SettingsUi,
     pub requests: Vec<AppRequest>,
     pub integration: Integration,
+    pub backup: BackupUi,
 }
 
 fn nav() -> Vec<NavItem> {
@@ -69,7 +91,7 @@ fn nav() -> Vec<NavItem> {
 
 impl AppWin {
     pub fn new() -> Self {
-        Self { ui: SettingsUi::new("general"), requests: Vec::new(), integration: Integration::default() }
+        Self { ui: SettingsUi::new("general"), requests: Vec::new(), integration: Integration::default(), backup: BackupUi::default() }
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, s: &mut Settings, dark: bool) {
@@ -82,6 +104,7 @@ impl AppWin {
         let mut integ = self.integration.clone();
         let mut out: Vec<AppRequest> = Vec::new();
         let items = nav();
+        let mut backup = self.backup;
         self.ui.show(ui, &sx, &items, |id, p| {
             let mut c = Ctx::new(&mut doc, false);
             match id {
@@ -93,11 +116,7 @@ impl AppWin {
                 "theme" => theme_page(p, &mut c),
                 "integration" => integration_page(p, &mut integ, &mut out),
                 "paths" => paths_page(p, &mut c, &screenshots, (&recordings, recordings_custom), &mut out),
-                "settings" => {
-                    if settings_page(p, &mut c) {
-                        out.push(AppRequest::ImportShareX);
-                    }
-                }
+                "settings" => settings_page(p, &mut c, &mut backup, &mut out),
                 "main-window" => main_window_page(p, &mut c),
                 "clipboard-formats" => clipboard_page(p, &mut c),
                 "upload" => upload_page(p, &mut c),
@@ -119,6 +138,7 @@ impl AppWin {
             out.push(AppRequest::SetExplorerMenu(integ.explorer_menu));
         }
         self.integration = integ;
+        self.backup = backup;
         if let Some((path, c)) = self.ui.pick.take() {
             out.push(AppRequest::PickColor(path, c));
         }
@@ -299,22 +319,30 @@ fn paths_page(p: &mut PageUi, c: &mut Ctx<AppDoc>, screenshots: &std::path::Path
     });
 }
 
-/// Returns true when "Import from ShareX..." was clicked.
-fn settings_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) -> bool {
-    let mut import = false;
+fn settings_page(p: &mut PageUi, c: &mut Ctx<AppDoc>, b: &mut BackupUi, out: &mut Vec<AppRequest>) {
     p.card("Export and import", |p| {
         p.hint("Do not share an exported backup. It can contain private information such as account details and upload history.");
         p.line(|p| {
-            p.check_soon("Settings", true);
-            p.check_soon("History", true);
+            p.check("Settings", &mut b.settings);
+            p.check("History", &mut b.history);
         });
+        let idle = !b.busy;
         p.line(|p| {
-            p.button_soon("Export...");
-            p.button_soon("Import...");
-            p.button_soon("Reset settings...");
+            // CanExport: not busy, and something to export.
+            if p.enabled(idle && (b.settings || b.history), |p| p.button("Export...")) {
+                out.push(AppRequest::ExportBackup { settings: b.settings, history: b.history });
+            }
+            if p.enabled(idle, |p| p.button("Import...")) {
+                out.push(AppRequest::ImportBackup);
+            }
+            if p.enabled(idle, |p| p.button("Reset settings...")) {
+                out.push(AppRequest::ResetSettings);
+            }
         });
         // LawyerX's own: bring a ShareX setup over (hotkeys, settings, uploaders, history).
-        import = p.button("Import from ShareX...");
+        if p.button("Import from ShareX...") {
+            out.push(AppRequest::ImportShareX);
+        }
     });
     p.card("Automatic cleanup", |p| {
         c.label_w = 190.0;
@@ -322,7 +350,6 @@ fn settings_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) -> bool {
         c.check(p, "Automatically cleanup old log files", "AutoCleanupLogFiles");
         c.number(p, "Number of files to keep:", "CleanupKeepFileCount", 1.0, 10000.0, 1.0, 0, None);
     });
-    import
 }
 
 fn main_window_page(p: &mut PageUi, c: &mut Ctx<AppDoc>) {
@@ -548,9 +575,7 @@ mod tests {
                 "theme" => theme_page(&mut p, &mut c),
                 "integration" => integration_page(&mut p, &mut integ, &mut out),
                 "paths" => paths_page(&mut p, &mut c, std::path::Path::new("C:\\x"), (std::path::Path::new("C:\\v"), false), &mut out),
-                "settings" => {
-                    settings_page(&mut p, &mut c);
-                }
+                "settings" => settings_page(&mut p, &mut c, &mut BackupUi::default(), &mut out),
                 "main-window" => main_window_page(&mut p, &mut c),
                 "clipboard-formats" => clipboard_page(&mut p, &mut c),
                 "upload" => upload_page(&mut p, &mut c),

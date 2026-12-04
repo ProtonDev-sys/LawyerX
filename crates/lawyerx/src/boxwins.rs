@@ -354,6 +354,10 @@ impl App {
             self.redraw_dialogs();
             return;
         }
+        if let (Then::ResetSettings, Answer::Button(crate::msgbox::Answer::Yes, _)) = (&then, &answer) {
+            self.reset_settings();
+            return;
+        }
         if let (Then::DeleteFile(f), Answer::Button(crate::msgbox::Answer::Yes, dont_remind)) = (then, answer) {
             // TaskHelpers.cs:719-735: "Don't remind me again" turns the question off.
             if dont_remind {
