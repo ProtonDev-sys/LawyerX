@@ -117,6 +117,11 @@ pub mod command {
     pub const PIN_FILE: u32 = 15;
     /// ShareX's `-ImageEffect "<file>.sxie"`: import an image effect package.
     pub const IMAGE_EFFECT: u32 = 16;
+    /// `lawyerx update`: check the update channel now and, if there is a newer build, install
+    /// it and restart without asking (the command is the asking). `update-dev`: the same with
+    /// the development build (Install dev build).
+    pub const UPDATE: u32 = 17;
+    pub const UPDATE_DEV: u32 = 18;
 
     pub fn takes_path(code: u32) -> bool {
         matches!(code, EDIT_FILE | UPLOAD_FILE | PIN_FILE | IMAGE_EFFECT)
@@ -141,6 +146,8 @@ pub mod command {
             "upload-file" | "upload" | "u" => UPLOAD_FILE,
             "pin-file" | "p" => PIN_FILE,
             "image-effect" | "imageeffect" | "ImageEffect" => IMAGE_EFFECT,
+            "update" => UPDATE,
+            "update-dev" => UPDATE_DEV,
             _ => return None,
         })
     }
@@ -3256,7 +3263,7 @@ impl App {
         self.clear_clipboard_for_upload();
         self.capture_seq += 1;
         let v = self.capture_view();
-        let name = crate::pipeline::name_with(&v.name_pattern, chrono::Local::now(), "", "", ext, &crate::settings::name_opts(&v));
+        let name = crate::pipeline::name_with(&v.name_pattern, crate::clock::Local::now(), "", "", ext, &crate::settings::name_opts(&v));
         // TextTaskSaveAsFile: the text is kept in the screenshots folder too.
         if self.settings.task_doc().bool("AdvancedSettings.TextTaskSaveAsFile") {
             let dir = v.screenshots_folder.clone().unwrap_or_else(|| self.settings.save_dir());
@@ -3983,7 +3990,7 @@ impl App {
                     let c = t.capture.as_ref()?;
                     let dir = std::env::temp_dir().join("LawyerX");
                     let _ = std::fs::create_dir_all(&dir);
-                    let path = dir.join(pipeline::file_name(chrono::Local::now()));
+                    let path = dir.join(pipeline::file_name(crate::clock::Local::now()));
                     let png = lx_core::encode::png_bytes(&c.bitmap, lx_core::encode::PngEffort::Fast).ok()?;
                     std::fs::write(&path, png).ok().map(|_| path)
                 });
@@ -6114,7 +6121,7 @@ Would you like to save the changes before closing the image editor?".into(),
             return None;
         }
         let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
-        let name = crate::pipeline::name_with(&v.name_pattern, chrono::Local::now(), "", "", &ext, &crate::settings::name_opts(&v));
+        let name = crate::pipeline::name_with(&v.name_pattern, crate::clock::Local::now(), "", "", &ext, &crate::settings::name_opts(&v));
         Some(if ext.is_empty() { name.trim_end_matches('.').to_string() } else { name })
     }
 
@@ -6364,6 +6371,8 @@ impl ApplicationHandler<UserEvent> for App {
                 command::WINDOW => self.run_action(el, Action::ActiveWindow),
                 command::CANCEL => self.finish_overlay(Outcome::Cancelled),
                 command::QUIT => el.exit(),
+                command::UPDATE => self.update_now(None),
+                command::UPDATE_DEV => self.update_now(Some(lx_core::update::Channel::Dev)),
                 command::EDIT => self.edit_last(el),
                 _ => {}
             },
@@ -6897,7 +6906,7 @@ impl App {
         let destinations: Vec<String> = self.settings.destinations.iter().map(|d| d.name.clone()).collect();
         let view = crate::tasksettings::TaskView::of(&doc);
         let pattern = if window && !view.name_pattern_window.trim().is_empty() { view.name_pattern_window.clone() } else { self.settings.format_of(&view).pattern };
-        let full = pipeline::name_from_pattern(&pattern, chrono::Local::now(), &capture.app, &capture.title, "x");
+        let full = pipeline::name_from_pattern(&pattern, crate::clock::Local::now(), &capture.app, &capture.title, "x");
         let name = full.strip_suffix(".x").unwrap_or(&full).to_string();
         let ui = crate::aftercapture::AfterWin::new(Some(capture.bitmap.clone()), false, flags, upload, destinations, self.settings.upload_to.as_deref(), name);
         self.after_seq += 1;
