@@ -17,6 +17,9 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// The background worker's job queue and its answers.
+type Worker = (Sender<Job>, Receiver<Result<Done, String>>);
+
 pub const SIZE: (f32, f32) = (1080.0, 720.0);
 pub const MIN_SIZE: (f32, f32) = (760.0, 520.0);
 pub const GUIDE_URL: &str = "https://getsharex.com/docs/background-remover";
@@ -128,7 +131,7 @@ pub struct BgRemoverWin {
     slider: f32,
     processing: bool,
     notice: Option<(String, &'static str, Instant)>,
-    worker: Option<(Sender<Job>, Receiver<Result<Done, String>>)>,
+    worker: Option<Worker>,
     popups: Popups,
     loaded: bool,
 }

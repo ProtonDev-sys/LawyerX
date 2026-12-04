@@ -93,6 +93,8 @@ pub enum Request {
     BgRemover(crate::bgremove::BgRequest),
     /// From the Scrolling capture window.
     Scroll(crate::scrollwin::ScrollRequest),
+    /// From the image effects windows (fxwin.rs).
+    Effects(crate::fxwin::FxRequest),
 }
 
 /// What the main window's title bar and edges ask of its window.
@@ -1103,6 +1105,7 @@ impl MainWin {
                 Err(e) => log::warn!("could not read {p}: {e}"),
             },
             TaskAction::DeleteFiles(files) => self.requests.push(Request::DeleteFiles(files)),
+            TaskAction::Effects(path) => self.requests.push(Request::Cmd(crate::commands::Cmd::Effects(crate::fxwin::FxCmd::ToolFile(std::path::PathBuf::from(path))))),
             TaskAction::Hide => {
                 self.hidden.extend(selected.iter().copied());
                 self.selected.clear();
@@ -1154,6 +1157,8 @@ enum TaskAction {
     CopyImage(i64),
     Edit(i64),
     Pin(i64),
+    /// Add image effects...: the image in the Image effects window (tool mode).
+    Effects(String),
     Hide,
     ClearList,
     SwitchView,
@@ -1291,7 +1296,7 @@ fn task_menu_entries(e: &Entry, sel: &[Entry], list_view: bool, has_items: bool)
     }
     if image {
         v.push(item("image-beautifier", "Beautify image...", "", None));
-        v.push(item("magic-wand", "Add image effects...", "", None));
+        v.push(item("magic-wand", "Add image effects...", "", exists.then(|| act(TaskAction::Effects(path.clone())))));
         v.push(item("pin", "Pin to screen", "Ctrl+P", Some(act(TaskAction::Pin(e.id)))));
     }
     v.push(item("trash", "Delete selected item", "Delete", Some(act(TaskAction::Hide))));
@@ -1367,7 +1372,7 @@ mod task_menu_tests {
         let (v, menu) = task_menu_entries(&e, std::slice::from_ref(&e), false, true);
         assert_eq!(labels(&v), [
             "Open >", "Copy >", "Upload selected file", "(Download selected URL)", "Edit image...", "(Edit in Photo editor...)", "(Edit in Pixel editor...)", "(Resize image...)",
-            "(Beautify image...)", "(Add image effects...)", "Pin to screen", "Delete selected item", "Delete selected file...", "(Analyze image...)",
+            "(Beautify image...)", "Add image effects...", "Pin to screen", "Delete selected item", "Delete selected file...", "(Analyze image...)",
             "Search with Google Lens...", "Search with Bing Visual Search...", "(Show QR code...)", "(OCR image...)", "-", "Clear thumbnail view", "Switch to list view",
         ]);
         let MenuEntry::Sub { entries: copy, .. } = &v[1] else { panic!() };

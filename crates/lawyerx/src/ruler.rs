@@ -581,11 +581,7 @@ impl Session {
                     (egui::PointerButton::Primary, true) => r.press_left(view.screen(pos)),
                     (egui::PointerButton::Primary, false) => r.release_left(view.screen(pos)),
                     (egui::PointerButton::Middle, true) => r.press_middle(view.screen(pos)),
-                    (egui::PointerButton::Secondary, false) => {
-                        if r.release_right(pos, &view) {
-                            out.push(RulerAction::Close);
-                        }
-                    }
+                    (egui::PointerButton::Secondary, false) if r.release_right(pos, &view) => out.push(RulerAction::Close),
                     _ => {}
                 },
                 egui::Event::MouseWheel { delta, .. } if delta.y != 0.0 => {

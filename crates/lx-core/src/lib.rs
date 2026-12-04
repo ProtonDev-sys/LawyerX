@@ -12,6 +12,7 @@ pub mod fastpng;
 pub mod qr;
 pub mod stitch;
 pub mod yuv;
+pub mod effects;
 pub mod encode;
 pub mod geom;
 pub mod gifanim;

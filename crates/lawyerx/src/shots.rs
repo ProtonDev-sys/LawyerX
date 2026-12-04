@@ -2250,3 +2250,111 @@ fn shots_start_screen_short() {
     }
     rig.save("start-screen-short.png");
 }
+
+/// Runs the image effects window until its preview has the full-size result.
+fn settle_effects(rig: &mut Rig, w: &mut crate::fxwin::FxMain) {
+    for _ in 0..400 {
+        rig.frame(vec![], |ui, gpu| w.show(ui, gpu, true));
+        if w.settled_for_test() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    rig.frame(vec![], |ui, gpu| w.show(ui, gpu, true));
+}
+
+/// A preset of several effects, for the image effects shots.
+fn neon_preset() -> lx_core::effects::Preset {
+    use lx_core::effects::{Effect, Kind, Preset, Val};
+    let mut glow = Effect::new(Kind::Glow, 2);
+    glow.set("Size", Val::Num(16.0));
+    glow.set("UseGradient", Val::Bool(true));
+    let mut corners = Effect::new(Kind::RoundedCorners, 0);
+    corners.set("CornerRadius", Val::Num(18.0));
+    let mut text = Effect::new(Kind::Text, 1);
+    text.set("Text", Val::Text("LawyerX".into()));
+    text.set("Placement", Val::Enum(512));
+    text.set("Offset", Val::Pair(0, 24));
+    text.set("UseGradient", Val::Bool(true));
+    text.set("Outline", Val::Bool(true));
+    text.set("OutlineColor", Val::Color(lx_core::effects::Color::argb(255, 20, 20, 20)));
+    let mut sat = Effect::new(Kind::Saturation, 0);
+    sat.set("Value", Val::Num(1.4));
+    sat.enabled = false;
+    Preset { name: "Neon".into(), effects: vec![corners, glow, text, sat], extra: Default::default() }
+}
+
+/// ShareX's Image effects window in tool mode: ShareX's default preset on a capture, the
+/// Text watermark's options, then the Add effect menu with its Filters list.
+#[test]
+#[ignore]
+fn shots_image_effects_window() {
+    use crate::fxwin::{FxMain, Mode};
+    let Some(mut rig) = Rig::new(1180.0, 760.0, true) else { return };
+    let src = std::sync::Arc::new(fake_window(1600, 1000, [0xE0, 0x90, 0x30, 255]));
+    let presets = vec![lx_core::effects::Preset::sharex_default(), neon_preset()];
+    let mut w = FxMain::new(Some(src), presets, 0, Mode::Tool, r"C:\Users\me\Pictures\LawyerX\Code_01.png".into(), true);
+    w.select_effect_for_test(1);
+    settle_effects(&mut rig, &mut w);
+    rig.save("image-effects.png");
+    // Add effect (the first of the six buttons under the list), then Filters.
+    for events in click(pos2(52.0, 661.0)) {
+        rig.frame(events, |ui, gpu| w.show(ui, gpu, true));
+    }
+    for events in hover(pos2(80.0, 790.0 - 100.0)) {
+        rig.frame(events, |ui, gpu| w.show(ui, gpu, true));
+    }
+    rig.save("image-effects-add.png");
+}
+
+/// The preset window (Task settings > Image effects configuration...): ShareX's sample image
+/// with a Neon preset, the Glow's options and its gradient editor.
+#[test]
+#[ignore]
+fn shots_image_effects_presets() {
+    use crate::fxwin::{FxMain, Mode};
+    let Some(mut rig) = Rig::new(1180.0, 760.0, true) else { return };
+    let mut w = FxMain::new(None, vec![neon_preset()], 0, Mode::Presets, String::new(), true);
+    w.select_effect_for_test(1);
+    settle_effects(&mut rig, &mut w);
+    rig.save("image-effects-presets.png");
+    w.open_gradient_for_test(4);
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, gpu| w.show(ui, gpu, true));
+    }
+    rig.save("image-effects-gradient.png");
+    // Editor mode (after capture): Continue and Cancel.
+    let src = std::sync::Arc::new(fake_window(1200, 700, [0x40, 0xB0, 0x60, 255]));
+    let mut e = FxMain::new(Some(src), vec![lx_core::effects::Preset::sharex_default()], 0, Mode::Editor, String::new(), true);
+    settle_effects(&mut rig, &mut e);
+    rig.save("image-effects-editor.png");
+}
+
+/// ShareX's Package image effect window, after a refused package.
+#[test]
+#[ignore]
+fn shots_image_effect_packager() {
+    let (w, h) = crate::fxpack::SIZE;
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut p = crate::fxpack::Packager::new("{}".into(), "Neon", std::path::PathBuf::from(r"C:\Users\me\Documents\LawyerX\ImageEffects"));
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| p.show(ui, true));
+    }
+    rig.save("image-effect-packager.png");
+    p.status = "A package already exists at this path. Enable overwrite to replace it.".into();
+    rig.frame(vec![], |ui, _| p.show(ui, true));
+    rig.save("image-effect-packager-status.png");
+}
+
+/// ShareX's image effects Confirmation window (Clear effects).
+#[test]
+#[ignore]
+fn shots_image_effects_confirmation() {
+    let (w, h) = crate::fxconfirm::SIZE;
+    let Some(mut rig) = Rig::new(w, h, true) else { return };
+    let mut c = crate::fxconfirm::Confirm::new("Clear all effects from the selected preset?");
+    for _ in 0..3 {
+        rig.frame(vec![], |ui, _| c.show(ui, true));
+    }
+    rig.save("image-effects-confirmation.png");
+}

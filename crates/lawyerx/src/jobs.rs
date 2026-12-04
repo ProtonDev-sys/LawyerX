@@ -193,6 +193,7 @@ impl Job {
             Job::VideoThumbnailer => Cmd::Dialog(Dialog::VideoThumbnailer),
             Job::VideoTrimmer => Cmd::Dialog(Dialog::VideoTrimmer),
             Job::AnimatedGifTrimmer => Cmd::Dialog(Dialog::GifTrimmer),
+            Job::ImageEffects => Cmd::Effects(crate::fxwin::FxCmd::Tool),
             Job::ExitShareX => Cmd::Exit,
             Job::ToggleTrayMenu => Cmd::ShowTrayMenu,
             Job::ToggleActionsToolbar => Cmd::ToggleActionsToolbar,

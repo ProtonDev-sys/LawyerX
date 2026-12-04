@@ -91,9 +91,11 @@ pub mod command {
     pub const EDIT_FILE: u32 = 13;
     pub const UPLOAD_FILE: u32 = 14;
     pub const PIN_FILE: u32 = 15;
+    /// ShareX's `-ImageEffect "<file>.sxie"`: import an image effect package.
+    pub const IMAGE_EFFECT: u32 = 16;
 
     pub fn takes_path(code: u32) -> bool {
-        matches!(code, EDIT_FILE | UPLOAD_FILE | PIN_FILE)
+        matches!(code, EDIT_FILE | UPLOAD_FILE | PIN_FILE | IMAGE_EFFECT)
     }
 
     pub fn parse(arg: &str) -> Option<u32> {
@@ -113,6 +115,7 @@ pub mod command {
             "edit-file" | "edit-image" | "e" => EDIT_FILE,
             "upload-file" | "upload" | "u" => UPLOAD_FILE,
             "pin-file" | "p" => PIN_FILE,
+            "image-effect" | "imageeffect" | "ImageEffect" => IMAGE_EFFECT,
             _ => return None,
         })
     }
@@ -305,6 +308,8 @@ pub struct App {
     services: Option<Services>,
     main: Option<MainWin>,
     dialogs: Dialogs,
+    /// ShareX's image effects: the after capture step's state (fxapp.rs).
+    fx: fxapp::FxState,
     /// Commands behind the tray menu's items, by the number in their id.
     tray_cmds: Vec<Cmd>,
     tray_icons: HashMap<&'static str, tray_icon::menu::Icon>,
@@ -428,6 +433,8 @@ pub struct App {
 mod recording;
 #[path = "apptools.rs"]
 mod apptools;
+#[path = "fxapp.rs"]
+mod fxapp;
 
 /// The tallest scrolling capture: the largest texture side Direct3D 11 guarantees.
 const MAX_STITCHED: u32 = 16_384;
@@ -596,6 +603,7 @@ impl App {
             services: None,
             main: None,
             dialogs: Dialogs::new(),
+            fx: Default::default(),
             tray_cmds: Vec::new(),
             tray_icons: HashMap::new(),
             pending_cmds: Vec::new(),
@@ -1302,6 +1310,7 @@ impl App {
             Action::LastRegion => match self.last_region {
                 Some(r) => {
                     self.direct_mask = self.last_regions.clone();
+                    self.fx.region_next = true;
                     self.capture_direct(Some(r))
                 }
                 // Nothing to repeat yet: ask for an area instead.
@@ -1322,6 +1331,7 @@ impl App {
         let t = Instant::now();
         // Only this capture is a window capture, whether or not it succeeds.
         let window = std::mem::take(&mut self.window_capture);
+        let fx_region = std::mem::take(&mut self.fx.region_next);
         let mask = std::mem::take(&mut self.direct_mask);
         let foreground = wins::foreground_window();
         let cursor = if self.capture_view().show_cursor && self.forced_tasks.is_none() { wins::cursor_shot() } else { None };
@@ -1361,6 +1371,7 @@ impl App {
                     title: foreground.as_ref().map(|w| w.title.clone()).unwrap_or_default(),
                 };
                 self.window_capture = window;
+                self.fx.region_next = fx_region;
                 self.deliver(capture, t);
             }
             Err(e) => log::error!("capture failed: {e}"),
@@ -1987,6 +1998,7 @@ impl App {
                 Purpose::Screenshot => {
                     self.last_region = Some(c.rect);
                     self.last_regions = completed;
+                    self.fx.region_next = true;
                     self.deliver(c, t)
                 }
                 Purpose::ColorPicker | Purpose::Ruler | Purpose::Transparent | Purpose::PickCustomRegion => {}
@@ -2072,6 +2084,7 @@ impl App {
             return;
         }
         self.capture_seq += 1;
+        let fx_key = self.fx_region_key(&capture);
         let seq = self.capture_seq;
         self.last_capture = Some(capture.clone());
         self.last_capture_at = Some(Instant::now());
@@ -2086,7 +2099,7 @@ impl App {
             format.pattern = view.name_pattern_window.clone();
         }
         // The name typed in the After capture window, taken as it is ('%' is not a pattern).
-        if let Some(n) = name {
+        if let Some(n) = &name {
             format.pattern = n.replace('%', "%%");
         }
         // A capture with a window title goes in the window sub folder, when one is set
@@ -2108,6 +2121,8 @@ impl App {
                 self.last_capture = Some(capture.clone());
             }
         }
+        // Add image effects (after Beautify, as ShareX); it may wait for the effects window.
+        let Some(capture) = self.fx_after_capture(capture, fx_key, row, &view, &tasks, name.as_deref().unwrap_or(""), window_capture, since) else { return };
         let mut generation = None;
         if tasks.copy_image {
             let t_clip = Instant::now();
@@ -2245,6 +2260,7 @@ impl App {
         for a in self.afters.values_mut() {
             a.row = None;
         }
+        self.fx_forget_rows();
     }
 
     /// The settings of the capture under way: its hotkey row's, or the defaults.
@@ -2278,6 +2294,7 @@ impl App {
             CaptureKind::LastRegion => match self.last_region {
                 Some(r) => {
                     self.direct_mask = self.last_regions.clone();
+                    self.fx.region_next = true;
                     self.capture_direct(Some(r))
                 }
                 None => self.begin_region(el, Purpose::Screenshot),
@@ -2348,6 +2365,8 @@ impl App {
             }
             Delayed::Live(rect, row) => {
                 self.active_workflow = row;
+                // A transparent region capture counts as a region capture.
+                self.fx.region_next = true;
                 self.capture_direct(Some(rect));
                 self.active_workflow = None;
             }
@@ -2479,6 +2498,7 @@ impl App {
             }
             Cmd::DebugLog => self.open_dialog(el, Dialog::DebugLog),
             Cmd::Upload(c) => self.upload_cmd(el, c),
+            Cmd::Effects(c) => self.effects_cmd(el, c),
             Cmd::ToggleHotkeys => {
                 let off = self.settings.app().hotkeys_enabled;
                 self.settings.app_mut().set("DisableHotkeys", off);
@@ -2705,6 +2725,12 @@ impl App {
             self.show_notice(el, format!("File not found: {}", path.display()));
             return;
         }
+        if code == command::IMAGE_EFFECT {
+            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sxie")) {
+                self.effects_cmd(el, crate::fxwin::FxCmd::Import(path));
+            }
+            return;
+        }
         if code == command::UPLOAD_FILE {
             // Another program can send this command; only images and videos are uploaded this way.
             if !matches!(crate::services::mime_for(&path), m if m.starts_with("image/") || m.starts_with("video/")) {
@@ -2829,6 +2855,12 @@ impl App {
                     let mut gpu = Gpu { painter, surface: &mut *surface };
                     dialogs.ui(d, ui, &mut gpu, settings, dark);
                 });
+                // The image effects window shows its last result's size and time.
+                if let Dialog::Effects(x) = d {
+                    if let Some(title) = self.dialogs.fx.title_change(x) {
+                        win.window.set_title(&title);
+                    }
+                }
                 // ShareX's "History (N items)" title follows the filter.
                 if d == Dialog::History {
                     let title = self.dialogs.historywin.title();
@@ -4325,6 +4357,7 @@ impl App {
                         self.redraw_main();
                     }
                 }
+                R::Effects(r) => self.effects_request(r),
                 R::CloseDialog(d) => {
                     if let Some(id) = self.dialog_window(d) {
                         self.close_window(id);
@@ -5087,6 +5120,9 @@ impl App {
             }
             if let WinKind::Dialog(d) = win.kind {
                 self.dialogs.closed(d);
+                if matches!(d, Dialog::Effects(_)) {
+                    self.effects_closed();
+                }
                 // Closing the Auto capture window stops the run and its count.
                 if d == Dialog::AutoCapture {
                     self.stop_auto_capture();
@@ -5449,6 +5485,8 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
+        // An open Image effects window keeps its presets.
+        self.fx_exit();
         // Tool options changed in an editor that is still open.
         if std::mem::take(&mut self.options_unsaved) {
             if let Err(e) = self.settings.save() {

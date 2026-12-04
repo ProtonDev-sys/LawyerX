@@ -45,6 +45,7 @@ pub fn title(d: Dialog) -> &'static str {
         Dialog::PinOptions(_) => "LawyerX - Pin to Screen options",
         Dialog::BackgroundRemover => "LawyerX - Background Remover",
         Dialog::ScrollingCapture => "LawyerX - Scrolling capture",
+        Dialog::Effects(x) => crate::fxwin::Fx::title(x),
     }
 }
 
@@ -67,6 +68,7 @@ pub fn min_size(d: Dialog) -> (f32, f32) {
         Dialog::ScrollingCapture => crate::scrollwin::MIN_SIZE,
         // Not resizable in ShareX.
         Dialog::PinToScreen => size(d),
+        Dialog::Effects(x) => x.min_size(),
         _ => {
             let (w, h) = size(d);
             (w * 0.75, h * 0.75)
@@ -97,6 +99,7 @@ pub fn size(d: Dialog) -> (f32, f32) {
         Dialog::PinOptions(_) => crate::pinopts::SIZE,
         Dialog::BackgroundRemover => crate::bgremove::SIZE,
         Dialog::ScrollingCapture => crate::scrollwin::SIZE,
+        Dialog::Effects(x) => x.size(),
     }
 }
 
@@ -160,6 +163,8 @@ pub struct Dialogs {
     /// ShareX's quick task menu editor and start screen.
     quick_editor: crate::quicktask::QuickTaskEditor,
     start_screen: crate::startscreen::StartScreen,
+    /// ShareX's image effects windows.
+    pub fx: crate::fxwin::Fx,
 }
 
 /// Search serials for History are offset so replies can be routed.
@@ -247,6 +252,7 @@ impl Dialogs {
             up: Default::default(),
             quick_editor: Default::default(),
             start_screen: Default::default(),
+            fx: Default::default(),
         }
     }
 
@@ -314,6 +320,7 @@ impl Dialogs {
                 self.up.custom = Default::default();
             }
             d if crate::videotools::owns(d) => self.video.closed(d),
+            Dialog::Effects(x) => self.fx.closed(x),
             Dialog::ImportShareX => {
                 self.sharex = None;
                 self.sharex_loaded = false;
@@ -360,6 +367,7 @@ impl Dialogs {
                             self.video.options_for(self.taskwin.row);
                             self.requests.push(Request::Cmd(crate::commands::Cmd::Dialog(Dialog::FFmpegOptions)));
                         }
+                        crate::taskwin::TaskRequest::ImageEffects => self.requests.push(Request::Cmd(crate::commands::Cmd::Effects(crate::fxwin::FxCmd::Presets(self.taskwin.row)))),
                     }
                 }
             }
@@ -493,6 +501,17 @@ impl Dialogs {
                     for r in std::mem::take(&mut w.requests) {
                         self.requests.push(Request::PinOptions(*p, r));
                     }
+                }
+            }
+            Dialog::Effects(x) => {
+                self.fx.ui(x, ui, gpu, dark);
+                for r in std::mem::take(&mut self.fx.requests) {
+                    use crate::fxwin::FxRequest as F;
+                    self.requests.push(match r {
+                        F::Open(d) | F::OpenChild(d) => Request::Cmd(crate::commands::Cmd::Effects(crate::fxwin::FxCmd::Child(d))),
+                        F::Close(d) => Request::CloseDialog(Dialog::Effects(d)),
+                        r => Request::Effects(r),
+                    });
                 }
             }
         }
