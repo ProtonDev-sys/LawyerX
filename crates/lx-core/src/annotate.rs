@@ -1044,6 +1044,48 @@ pub fn pixelate(base: &Bitmap, rect: Rect, block: u32) -> Bitmap {
     out
 }
 
+/// ShareX's Pixelate (PixelateAnnotation): the whole image shrunk to (W / n, H / n) with
+/// bilinear sampling, then grown back with nearest neighbour, so the cells start at the
+/// image's top-left and do not move with the box. The part in `rect`.
+pub fn pixelate_cells(base: &Bitmap, rect: Rect, n: u32) -> Bitmap {
+    let Some(rect) = rect.intersect(&base.bounds()) else { return Bitmap::new(0, 0) };
+    let (w, h) = (base.width(), base.height());
+    let n = n.max(1);
+    let (sw, sh) = ((w / n).max(1), (h / n).max(1));
+    let (fx, fy) = (w as f32 / sw as f32, h as f32 / sh as f32);
+    // One small-image pixel, sampled bilinearly at its centre.
+    let sample = |i: u32, j: u32| -> [u8; 4] {
+        let (u, v) = ((i as f32 + 0.5) * fx - 0.5, (j as f32 + 0.5) * fy - 0.5);
+        let (x0, y0) = (u.floor().clamp(0.0, (w - 1) as f32) as u32, v.floor().clamp(0.0, (h - 1) as f32) as u32);
+        let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+        let (tx, ty) = ((u - u.floor()).clamp(0.0, 1.0), (v - v.floor()).clamp(0.0, 1.0));
+        let (p00, p10, p01, p11) = (base.pixel(x0, y0), base.pixel(x1, y0), base.pixel(x0, y1), base.pixel(x1, y1));
+        std::array::from_fn(|c| {
+            let top = p00[c] as f32 * (1.0 - tx) + p10[c] as f32 * tx;
+            let bottom = p01[c] as f32 * (1.0 - tx) + p11[c] as f32 * tx;
+            (top * (1.0 - ty) + bottom * ty).round() as u8
+        })
+    };
+    let mut out = Bitmap::new(rect.w as u32, rect.h as u32);
+    let mut cache: std::collections::HashMap<(u32, u32), [u8; 4]> = std::collections::HashMap::new();
+    for y in 0..rect.h as u32 {
+        let j = (((rect.y as u32 + y) as u64 * sh as u64) / h as u64) as u32;
+        for x in 0..rect.w as u32 {
+            let i = (((rect.x as u32 + x) as u64 * sw as u64) / w as u64) as u32;
+            let px = *cache.entry((i, j)).or_insert_with(|| sample(i, j));
+            out.set_pixel(x, y, px);
+        }
+    }
+    out
+}
+
+/// A Gaussian blur of standard deviation `sigma` (ShareX's Blur strength), made from three
+/// box passes.
+pub fn blur_sigma(base: &Bitmap, rect: Rect, sigma: f32) -> Bitmap {
+    let r = (((4.0 * sigma * sigma + 1.0).sqrt() - 1.0) / 2.0).round().max(1.0) as u32;
+    blur(base, rect, r)
+}
+
 fn box_blur_pass(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize, horizontal: bool) {
     let (outer, inner) = if horizontal { (h, w) } else { (w, h) };
     let idx = |o: usize, i: usize| if horizontal { (o * w + i) * 4 } else { (i * w + o) * 4 };
@@ -1220,6 +1262,22 @@ mod tests {
         assert!(item.hit(Pt::new(200.0, 225.0), 0.0, None), "on the tail");
         assert!(!item.hit(Pt::new(120.0, 228.0), 0.0, None));
         assert_eq!(item.bounds(None).1.y, 232.0, "the tip, grown by half the stroke");
+    }
+
+    #[test]
+    fn pixelate_cells_start_at_the_image_corner() {
+        let mut b = Bitmap::filled(100, 60, [0, 0, 0, 255]);
+        for y in 0..60 {
+            for x in 0..100 {
+                b.set_pixel(x, y, [(x * 2) as u8, 0, 0, 255]);
+            }
+        }
+        // Cells of 20: columns 0-19, 20-39, ...; the box's own position does not shift them.
+        let p = pixelate_cells(&b, Rect::new(15, 10, 30, 20), 20);
+        assert_eq!(p.pixel(0, 0), p.pixel(4, 0), "15..19 are one cell");
+        assert_ne!(p.pixel(4, 0), p.pixel(5, 0), "20 starts the next");
+        assert_eq!(p.pixel(5, 0), p.pixel(24, 0));
+        assert_eq!((p.width(), p.height()), (30, 20));
     }
 
     #[test]

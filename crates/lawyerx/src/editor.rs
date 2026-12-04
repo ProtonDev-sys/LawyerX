@@ -143,7 +143,8 @@ pub(crate) struct Sizing {
     /// Edges being dragged (1 left, 2 top, 4 right, 8 bottom), the frame and the pointer at
     /// the press.
     pub drag: Option<(u8, Rect, Pos2)>,
-    pub saved_zoom: Option<f32>,
+    /// The view before the tool zoomed out: zoom, fit and pan.
+    pub saved_zoom: Option<(f32, bool, Vec2)>,
 }
 
 /// The emoji picker's state: the search text and the group shown.
@@ -350,6 +351,8 @@ pub struct Editor {
     /// The Canvas size tool, while open, and a toolbar click asking to apply it.
     pub(crate) sizing: Option<Sizing>,
     pending_sizing_apply: bool,
+    /// Enter applied the Canvas size tool: its repeats do nothing until it is let go.
+    swallow_enter: bool,
     /// The emoji picker, while open.
     pub(crate) emoji: Option<EmojiPicker>,
     /// The picker's tile previews by code (None: it could not be drawn), and those the last
@@ -428,11 +431,13 @@ fn effect_code(shape: &Shape) -> Option<u8> {
 fn effect_bitmap(base: &Bitmap, item: &Item) -> Option<(Rect, Bitmap)> {
     let (a, b) = item.shape.ends()?;
     let rect = annotate::pixel_rect(a, b, base.width(), base.height())?;
-    let strength = annotate::effect_strength(rect);
+    // The style's strength (ShareX: Blur 30, Pixelate 20); shapes from before it was kept
+    // take LawyerX's old one from the box size.
+    let strength = if item.style.strength >= 1.0 { item.style.strength } else { annotate::effect_strength(rect) as f32 };
     let bmp = match item.shape {
         Shape::Highlight { .. } => annotate::highlight(base, rect, item.style.rgb),
-        Shape::Blur { .. } => annotate::blur(base, rect, strength),
-        Shape::Pixelate { .. } => annotate::pixelate(base, rect, strength),
+        Shape::Blur { .. } => annotate::blur_sigma(base, rect, strength),
+        Shape::Pixelate { .. } => annotate::pixelate_cells(base, rect, strength as u32),
         Shape::Magnify { .. } => annotate::magnify(base, rect, item.style.strength.max(1.0)),
         // Sampled at the corner the box was drawn from.
         Shape::SmartEraser { a, .. } => annotate::smart_erase(base, rect, item.style.sample.unwrap_or(a)),
@@ -964,6 +969,7 @@ impl Editor {
             window_origin: None,
             sizing: None,
             pending_sizing_apply: false,
+            swallow_enter: false,
             emoji: None,
             emoji_previews: HashMap::new(),
             emoji_wanted: Vec::new(),
@@ -1119,7 +1125,8 @@ impl Editor {
             return;
         }
         let o = self.doc.output_rect();
-        self.set_canvas(Rect::new(o.x, o.y, o.w + right as i32, o.h + down as i32), [0, 0, 0, 0]);
+        // Only the cropped part is kept; the rest of the new canvas is transparent.
+        self.set_canvas(Rect::new(o.x, o.y, o.w + right as i32, o.h + down as i32), [0, 0, 0, 0], o);
         self.reset_view();
     }
 
@@ -1127,12 +1134,12 @@ impl Editor {
     /// pixels inside it are kept, the rest is `fill` (RGBA); annotations keep their place on
     /// the canvas; a crop is dropped. Undo goes back to the old canvas. The view is the
     /// caller's to reset.
-    fn set_canvas(&mut self, frame: Rect, fill: [u8; 4]) {
+    fn set_canvas(&mut self, frame: Rect, fill: [u8; 4], keep: Rect) {
         let (w, h) = (frame.w.max(1) as u32, frame.h.max(1) as u32);
         let a = fill[3] as u32;
         let pm = |c: u8| ((c as u32 * a + 127) / 255) as u8;
         let mut bitmap = Bitmap::filled(w, h, [pm(fill[2]), pm(fill[1]), pm(fill[0]), fill[3]]);
-        if let Some(keep) = frame.intersect(&self.base.bounds()) {
+        if let Some(keep) = frame.intersect(&self.base.bounds()).and_then(|f| f.intersect(&keep)) {
             let src = self.base.crop(keep);
             let (ox, oy) = ((keep.x - frame.x) as u32, (keep.y - frame.y) as u32);
             let row = src.width() as usize * 4;
@@ -1145,10 +1152,11 @@ impl Editor {
         let mut doc = Document::new(w, h);
         doc.copy_pictures_from(&self.doc);
         let (dx, dy) = (-(frame.x as f32), -(frame.y as f32));
+        let shift = |p: Pt| Pt::new(p.x + dx, p.y + dy);
         for item in self.doc.items() {
             let mut shape = item.shape.clone();
-            shape.map_points(|p| Pt::new(p.x + dx, p.y + dy));
-            doc.add(shape, item.style);
+            shape.map_points(shift);
+            doc.add(shape, Style { sample: item.style.sample.map(shift), ..item.style });
         }
         let old_doc = std::mem::replace(&mut self.doc, doc);
         let old_base = std::mem::replace(&mut self.base, Arc::new(bitmap));
@@ -1172,7 +1180,9 @@ impl Editor {
             }
             let mut shape = item.shape.clone();
             shape.map_points(map);
-            doc.add(shape, item.style);
+            // A smart eraser's sample point moves with it.
+            let style = Style { sample: item.style.sample.map(map), ..item.style };
+            doc.add(shape, style);
         }
         if let Some(c) = self.doc.crop() {
             let a = map(Pt::new(c.x as f32, c.y as f32));
@@ -1193,6 +1203,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
 
     /// Undo, reaching back past rotations and flips.
     fn undo(&mut self) {
+        self.close_sizing();
         if self.doc.can_undo() {
             self.doc.undo();
         } else if let Some((base, doc)) = self.before_transform.pop() {
@@ -1206,6 +1217,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
 
     /// Redo, including a rotate or flip that was undone.
     fn redo(&mut self) {
+        self.close_sizing();
         if self.doc.can_redo() {
             self.doc.redo();
         } else if let Some((base, doc)) = self.after_transform.pop() {
@@ -1234,6 +1246,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
         self.retired.extend(self.pictures.drain().flat_map(|(_, t)| t));
         // The Canvas size tool closes when the image changes under it.
         self.sizing = None;
+        self.pending_sizing_apply = false;
         self.selected = None;
         self.drag = None;
         self.findings.clear();
@@ -1297,7 +1310,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
             }
             if blur > 0 {
                 let all = Rect::new(0, 0, self.base.width() as i32, self.base.height() as i32);
-                if let Some(t) = gpu.upload(&annotate::blur(&self.base, all, blur), false) {
+                if let Some(t) = gpu.upload(&annotate::blur_sigma(&self.base, all, blur as f32), false) {
                     self.spot_blur = Some((blur, t));
                 }
             }
@@ -1315,7 +1328,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
             // Also the colour (highlight), the zoom (magnify) or the sampled corner (smart eraser).
             let extra = match &item.shape {
                 Shape::Highlight { .. } => item.style.rgb,
-                Shape::Magnify { .. } => [item.style.strength.clamp(0.0, 255.0) as u8, 0, 0],
+                Shape::Magnify { .. } | Shape::Blur { .. } | Shape::Pixelate { .. } => [item.style.strength.clamp(0.0, 255.0) as u8, 0, 0],
                 Shape::SmartEraser { a, .. } => {
                     let s = item.style.sample.unwrap_or(*a);
                     [(s.x.round() as i32 & 0xFF) as u8, (s.y.round() as i32 & 0xFF) as u8, ((s.x.round() as i32 >> 8) ^ (s.y.round() as i32 >> 8)) as u8]
@@ -1601,7 +1614,8 @@ Size: {w}x{h}"), "image-editor.cut-out");
 
         let resp = ui.interact(canvas, ui.scope_id().with("canvas"), Sense::click_and_drag());
         let hover = resp.hover_pos();
-        if resp.secondary_clicked() {
+        // (The Canvas size tool takes its own right click.)
+        if resp.secondary_clicked() && self.sizing.is_none() {
             if let Some(at) = resp.interact_pointer_pos() {
                 if let Some(drag) = self.drag.take() {
                     // A right press while drawing cancels the shape (and its undo step).
@@ -2353,7 +2367,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
         }
         let blur = self.doc.items().iter().filter(|i| matches!(i.shape, Shape::Spotlight { .. })).map(|i| i.style.blur.max(0.0).round() as u32).max().unwrap_or(0);
         let spot_blur = if blur > 0 {
-            let b = annotate::blur(&self.base, out, blur).crop(Rect::new(0, 0, out.w, out.h));
+            let b = annotate::blur_sigma(&self.base, out, blur as f32).crop(Rect::new(0, 0, out.w, out.h));
             painter.upload_bgra(&mut surface, b.width(), b.height(), b.bgra(), true).ok()
         } else {
             None
@@ -2684,8 +2698,13 @@ mod tests {
         rig.drag(screen(0.0, 150.0), screen(-20.0, 150.0));
         rig.drag(screen(200.0, 300.0), screen(200.0, 200.0));
         assert_eq!(rig.editor.sizing.as_ref().unwrap().frame, Rect::new(-20, 0, 470, 200));
-        rig.key(Key::Enter);
+        // Enter applies; its repeats while held do not go on to Continue.
+        let enter = |pressed, repeat| egui::Event::Key { key: Key::Enter, physical_key: None, pressed, repeat, modifiers: egui::Modifiers::NONE };
+        rig.frame(vec![enter(true, false)]);
+        rig.frame(vec![enter(true, true)]);
+        rig.frame(vec![enter(false, false)]);
         assert!(rig.editor.sizing.is_none());
+        assert!(rig.editor.requests.is_empty(), "{:?}", rig.editor.requests);
         assert_eq!((rig.editor.base.width(), rig.editor.base.height()), (470, 200));
         assert_eq!(rig.editor.doc.items()[0].shape, Shape::Rect { a: Pt::new(30.0, 10.0), b: Pt::new(60.0, 40.0) });
         let out = rig.export();
