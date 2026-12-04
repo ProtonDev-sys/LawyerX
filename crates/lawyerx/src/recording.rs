@@ -256,7 +256,8 @@ impl App {
             microphone: (t.microphone && !gif).then(|| Some(t.microphone_device.clone()).filter(|d| !d.is_empty())),
             microphone_gain: t.microphone_gain,
             camera: t.camera.clone(),
-            require_hardware: t.require_hardware,
+            // ShareX's GIF is not made by the H.264 encoder, so the requirement does not apply.
+            require_hardware: t.require_hardware && !gif,
             hdr_tone_mapping: t.hdr_tone_mapping,
             path: r.path.clone(),
         };

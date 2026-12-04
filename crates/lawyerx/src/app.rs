@@ -2481,6 +2481,12 @@ impl App {
         }
         // The row's own screenshot delay, or the default one, for screenshots.
         let delay = if kind.is_capture() || w.custom() { self.settings.view_for(Some(&w)).delay_s } else { 0.0 };
+        // ScreenshotDelayJustOnce (CaptureBase): with the default capture settings, the delay
+        // is used this once and set back to 0.
+        if delay > 0.0 && self.settings.app_doc().bool("ScreenshotDelayJustOnce") && (!w.custom() || self.settings.row_doc(&w).bool("UseDefaultCaptureSettings")) {
+            self.settings.task_mut().set("CaptureSettings.ScreenshotDelay", 0.0);
+            self.settings_changed();
+        }
         if delay > 0.0 {
             log::info!("hotkey {:?} captures in {delay} s", w.title());
             self.pending_delayed = Some((Delayed::Workflow(i), Instant::now() + Duration::from_secs_f32(delay)));
@@ -6025,9 +6031,6 @@ Would you like to save the changes before closing the image editor?".into(),
                         let capture = Capture { bitmap: Arc::new(bitmap), rect, app: String::new(), title: source };
                         if let Some(services) = &self.services {
                             services.send(Job::Add { seq: 0, capture, save_dir: None, clipboard_generation: None, remember: self.settings.app().history, index_text: self.settings.app().index_text, upload: None, format: self.settings.save_format(), actions: Vec::new(), save_as: Some((hwnd, self.settings.save_dir())) });
-                        }
-                        if let Some(ed) = self.editors.get_mut(&eid) {
-                            ed.mark_saved();
                         }
                     }
                 }

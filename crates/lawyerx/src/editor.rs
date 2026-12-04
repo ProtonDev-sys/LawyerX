@@ -1934,7 +1934,7 @@ Size: {w}x{h}"), "image-editor.cut-out");
         let resp = ui.interact(canvas, ui.scope_id().with("canvas"), Sense::click_and_drag());
         let hover = resp.hover_pos();
         // (The Canvas size tool takes its own right click.)
-        if resp.secondary_clicked() && self.sizing.is_none() {
+        if resp.secondary_clicked() && self.sizing.is_none() && self.pending_crop.is_none() {
             if let Some(at) = resp.interact_pointer_pos() {
                 // RightClickDeletesShape: a shape of the current tool under the pointer is
                 // deleted (as Delete, so it can be undone); elsewhere the menu opens.

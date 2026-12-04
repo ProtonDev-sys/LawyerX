@@ -43,9 +43,32 @@ pub fn claim_instance() -> bool {
     use windows::Win32::System::Threading::CreateMutexW;
     unsafe {
         match CreateMutexW(None, true, PCWSTR(names().1.as_ptr())) {
-            // The handle is deliberately never closed: the OS releases it at exit.
-            Ok(_) => GetLastError() != ERROR_ALREADY_EXISTS,
+            // The handle is kept until exit (or `release_instance`).
+            Ok(h) => {
+                let owned = GetLastError() != ERROR_ALREADY_EXISTS;
+                if owned {
+                    INSTANCE.store(h.0 as isize, std::sync::atomic::Ordering::SeqCst);
+                }
+                owned
+            }
             Err(_) => false,
+        }
+    }
+}
+
+static INSTANCE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Gives up the resident instance's claim before this process ends, so a copy started now
+/// (Restart as administrator) can take it.
+pub fn release_instance() {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::Threading::ReleaseMutex;
+    let h = INSTANCE.swap(0, std::sync::atomic::Ordering::SeqCst);
+    if h != 0 {
+        unsafe {
+            let h = HANDLE(h as *mut _);
+            let _ = ReleaseMutex(h);
+            let _ = CloseHandle(h);
         }
     }
 }

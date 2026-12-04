@@ -242,6 +242,8 @@ fn main() {
     drop(app);
     if app::RESTART_AS_ADMIN.load(std::sync::atomic::Ordering::SeqCst) {
         if let Ok(exe) = std::env::current_exe() {
+            // The new copy must be able to claim the resident instance.
+            lx_platform::os::ipc::release_instance();
             if !lx_platform::os::wins::run_as_admin(&exe, "-silent") {
                 log::warn!("restart as administrator: not started (refused, or the prompt was declined)");
             }

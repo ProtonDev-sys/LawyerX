@@ -16,6 +16,8 @@ pub struct FfRecorder {
     job: Job,
     /// Finished parts, oldest first.
     parts: Vec<PathBuf>,
+    /// Parts ffmpeg is still finishing after `q` (pause does not wait for them).
+    closing: Vec<std::thread::JoinHandle<()>>,
     run: Option<(Run, PathBuf, Instant)>,
     /// Recorded time before the current part.
     before: Duration,
@@ -44,7 +46,7 @@ impl FfRecorder {
         let two_pass = two_pass || fo::animated(&doc);
         job.lossless = two_pass;
         job.input = None;
-        let mut r = FfRecorder { exe, doc, job, parts: Vec::new(), run: None, before: Duration::ZERO, two_pass };
+        let mut r = FfRecorder { exe, doc, job, parts: Vec::new(), closing: Vec::new(), run: None, before: Duration::ZERO, two_pass };
         r.start_part()?;
         Ok(r)
     }
@@ -104,20 +106,30 @@ impl FfRecorder {
         }
     }
 
-    /// Ends the current part (`q`, then a kill if ffmpeg does not listen).
+    /// Ends the current part as ShareX does (`q`, then ffmpeg writes the file out), on its own
+    /// thread so a pause does not hold up the window. Only an ffmpeg that is still there after
+    /// two minutes is ended by force.
     fn end_part(&mut self) {
         if let Some((mut run, path, started)) = self.run.take() {
-            for _ in 0..3 {
-                run.stop();
-                if run.wait_for(Duration::from_secs(5)) || run.finished().is_some() {
-                    break;
-                }
-            }
             self.before += started.elapsed();
-            if path.exists() {
-                self.parts.push(path);
+            self.parts.push(path);
+            run.stop();
+            if let Ok(t) = std::thread::Builder::new().name("lx-ffmpeg-part".into()).spawn(move || {
+                if !run.wait_for(Duration::from_secs(120)) {
+                    log::warn!("ffmpeg did not finish the recording part: {}", ffmpeg::last_line(&run.output()).unwrap_or_default());
+                }
+            }) {
+                self.closing.push(t);
             }
         }
+    }
+
+    /// Waits for the parts ffmpeg is still writing; keeps those that were written.
+    fn settle(&mut self) {
+        for t in self.closing.drain(..) {
+            let _ = t.join();
+        }
+        self.parts.retain(|p| p.exists());
     }
 
     pub fn pause(&mut self) {
@@ -140,6 +152,9 @@ impl FfRecorder {
             run.wait();
             self.parts.push(path);
         }
+        for t in self.closing.drain(..) {
+            let _ = t.join();
+        }
         for p in &self.parts {
             let _ = std::fs::remove_file(p);
         }
@@ -148,9 +163,15 @@ impl FfRecorder {
     /// Stops, joins the parts and (two-pass) encodes with the options into `final_dir`
     /// named `final_stem`. Returns the file and how long the recording is.
     pub fn finish(mut self, final_path: impl Fn(&str) -> PathBuf) -> Result<(PathBuf, Duration), String> {
+        // ffmpeg's own words when it stopped early (a device it could not open, a bad command).
+        let failed = match self.state() {
+            State::Failed(why) => Some(why),
+            _ => None,
+        };
         self.end_part();
+        self.settle();
         let duration = self.before;
-        let Some(first) = self.parts.first().cloned() else { return Err("FFmpeg did not write a recording.".into()) };
+        let Some(first) = self.parts.first().cloned() else { return Err(failed.unwrap_or_else(|| "FFmpeg did not write a recording.".into())) };
         let recorded = if self.parts.len() > 1 {
             let temp = first.with_file_name(format!("{}-temp.{}", first.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), self.recorded_ext()));
             let list = PathBuf::from(format!("{}.txt", temp.display()));
@@ -257,12 +278,27 @@ mod tests {
             doc.set("CaptureSettings.FFmpegOptions.VideoCodec", codec);
             let (ok, _) = ffmpeg::run_to_end(&exe, &format!("-f lavfi -i testsrc=size=64x48:rate=10:duration=1 -c:v libx264 -qp 0 -y \"{}\"", first.display()), Duration::from_secs(30));
             assert!(ok);
-            let r = FfRecorder { exe: exe.clone(), doc, job: job(&dir.join("rec")), parts: vec![first.clone()], run: None, before: Duration::from_secs(1), two_pass: true };
+            let r = FfRecorder { exe: exe.clone(), doc, job: job(&dir.join("rec")), parts: vec![first.clone()], closing: Vec::new(), run: None, before: Duration::from_secs(1), two_pass: true };
             let (path, _) = r.finish(|e| dir.join(format!("final.{e}"))).unwrap();
             assert_eq!(path, dir.join(format!("final.{ext}")));
             assert!(std::fs::metadata(&path).unwrap().len() > 0);
             assert!(!first.exists() && !dir.join("rec-lossless.mp4").exists());
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ffmpegs_own_error_is_what_the_user_sees() {
+        let Some(exe) = ffmpeg::locate(&TaskDoc::default()) else { return };
+        let dir = std::env::temp_dir().join(format!("lx-ffrec3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut r = FfRecorder::start(doc_with(&exe, "-f lavfi -i no_such_source -y \"$output$\""), job(&dir.join("rec")), false).unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        while r.state() == State::Recording && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let e = r.finish(|ext| dir.join(format!("x.{ext}"))).unwrap_err();
+        assert!(!e.is_empty() && e != "FFmpeg did not write a recording.", "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
