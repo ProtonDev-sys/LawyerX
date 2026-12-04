@@ -135,6 +135,14 @@ pub const HONOURED: &[&str] = &[
     "ProxySettings.Username",
     "ProxySettings.Password",
     "ThumbnailClickAction",
+    "UseAlternativeClipboardCopyImage",
+    "DefaultClipboardCopyImageFillBackground",
+    "UseAlternativeClipboardGetImage",
+    // ShareX only applies it to Amazon S3 paths, an upload service LawyerX leaves out.
+    "URLEncodeIgnoreEmoji",
+    "HistoryCheckURL",
+    "ThemeOptions.AlwaysExpandScrollBars",
+    "RotateImageByExifOrientationData",
 ];
 
 pub fn honoured(path: &str) -> bool {

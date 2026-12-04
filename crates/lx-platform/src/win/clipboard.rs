@@ -37,6 +37,19 @@ static SETTLE_RETRY: Mutex<Option<(std::time::Instant, u32)>> = Mutex::new(None)
 static GENERATION: Mutex<u64> = Mutex::new(0);
 static OWNER: OnceLock<isize> = OnceLock::new();
 static PNG_FORMAT: OnceLock<u32> = OnceLock::new();
+/// ClipboardHelpers.CreateDib: the DIB keeps see-through pixels only with ShareX's
+/// alternative copy (without its white fill); by default it is opaque, on white.
+static DIB_KEEP_ALPHA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// UseAlternativeClipboardGetImage: read the "PNG" format first (it keeps transparency).
+static GET_PNG_FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Application settings > Clipboard: UseAlternativeClipboardCopyImage,
+/// DefaultClipboardCopyImageFillBackground and UseAlternativeClipboardGetImage.
+pub fn set_options(alternative_copy: bool, fill_background: bool, alternative_get: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    DIB_KEEP_ALPHA.store(alternative_copy && !fill_background, Relaxed);
+    GET_PNG_FIRST.store(alternative_get, Relaxed);
+}
 
 fn png_format() -> u32 {
     *PNG_FORMAT.get_or_init(|| unsafe { RegisterClipboardFormatW(w!("PNG")) })
@@ -201,12 +214,26 @@ pub(crate) fn build_dib(bitmap: &Bitmap) -> Option<HGLOBAL> {
             };
             std::ptr::copy_nonoverlapping(&bih as *const _ as *const u8, dst.as_mut_ptr(), header);
             let src = bitmap.bgra();
+            // All-zero alpha is the old DIB convention for "no alpha": nothing to fill then.
+            let keep_alpha = DIB_KEEP_ALPHA.load(std::sync::atomic::Ordering::Relaxed) || !src.chunks_exact(4).any(|p| p[3] != 0);
             // Rows flipped bottom-up. It runs on the interface thread right after a
             // capture, so a large image is copied by a few cores at once.
             let flip = |first: usize, out: &mut [u8]| {
                 for (k, row) in out.chunks_exact_mut(stride.max(1)).enumerate() {
                     let s = (h - 1 - (first + k)) * stride;
                     row.copy_from_slice(&src[s..s + stride]);
+                    if !keep_alpha {
+                        // FillBackground(White): over white, opaque.
+                        for p in row.chunks_exact_mut(4) {
+                            let a = p[3] as u32;
+                            if a != 255 {
+                                for c in &mut p[..3] {
+                                    *c = ((*c as u32 * a + 255 * (255 - a) + 127) / 255) as u8;
+                                }
+                                p[3] = 255;
+                            }
+                        }
+                    }
                 }
             };
             let parts = if stride * h < 4 << 20 { 1 } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(4) };
@@ -368,6 +395,24 @@ pub fn get_image() -> Option<Bitmap> {
         return None;
     }
     unsafe {
+        // GetImageAlternative2: the PNG first, when there is one.
+        if GET_PNG_FIRST.load(std::sync::atomic::Ordering::Relaxed) {
+            let png = GetClipboardData(png_format()).ok().and_then(|h| {
+                let h = HGLOBAL(h.0);
+                let p = GlobalLock(h) as *const u8;
+                if p.is_null() {
+                    return None;
+                }
+                let size = windows::Win32::System::Memory::GlobalSize(h);
+                let b = encode::decode_png(std::slice::from_raw_parts(p, size)).ok();
+                let _ = GlobalUnlock(h);
+                b
+            });
+            if png.is_some() {
+                let _ = CloseClipboard();
+                return png;
+            }
+        }
         let image = GetClipboardData(CF_DIB).ok().and_then(|h| {
             let h = HGLOBAL(h.0);
             let p = GlobalLock(h) as *const u8;
@@ -527,6 +572,27 @@ pub fn set_files(paths: &[std::path::PathBuf]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dib_is_on_white_unless_the_alternative_copy_keeps_alpha() {
+        let mut src = Bitmap::new(2, 1);
+        src.set_pixel(0, 0, [0, 0, 0, 128]);
+        src.set_pixel(1, 0, [10, 20, 30, 255]);
+        let read = |keep: bool| {
+            set_options(keep, false, false);
+            let h = build_dib(&src).unwrap();
+            unsafe {
+                let p = GlobalLock(h) as *const u8;
+                let v = std::slice::from_raw_parts(p.add(40), 8).to_vec();
+                let _ = GlobalUnlock(h);
+                let _ = GlobalFree(Some(h));
+                v
+            }
+        };
+        assert_eq!(read(false), [127, 127, 127, 255, 10, 20, 30, 255]);
+        assert_eq!(read(true), [0, 0, 0, 128, 10, 20, 30, 255]);
+        set_options(false, false, false);
+    }
 
     #[test]
     fn dibs_parse_in_every_layout_apps_use() {

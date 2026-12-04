@@ -250,6 +250,14 @@ pub fn install(ctx: &egui::Context, fonts: &Fonts, dark: bool) {
     apply_style(ctx, dark);
 }
 
+/// ThemeOptions.AlwaysExpandScrollBars: full-width scroll bars that do not hide.
+static FULL_SCROLL_BARS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True when it changed (the windows' styles are then applied again).
+pub fn set_full_scroll_bars(on: bool) -> bool {
+    FULL_SCROLL_BARS.swap(on, std::sync::atomic::Ordering::Relaxed) != on
+}
+
 pub fn apply_style(ctx: &egui::Context, dark: bool) {
     let p = Palette::of(dark);
     ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
@@ -268,8 +276,13 @@ pub fn apply_style(ctx: &egui::Context, dark: bool) {
         style.spacing.interact_size = egui::vec2(28.0, 28.0);
         style.spacing.window_margin = egui::Margin::same(12);
         style.spacing.menu_margin = egui::Margin::same(6);
-        style.spacing.scroll.bar_width = 8.0;
-        style.spacing.scroll.floating = true;
+        if FULL_SCROLL_BARS.load(std::sync::atomic::Ordering::Relaxed) {
+            style.spacing.scroll = egui::style::ScrollStyle::solid();
+            style.spacing.scroll.bar_width = 12.0;
+        } else {
+            style.spacing.scroll.bar_width = 8.0;
+            style.spacing.scroll.floating = true;
+        }
         style.interaction.selectable_labels = false;
         style.animation_time = 0.08;
 

@@ -762,6 +762,7 @@ impl App {
         crate::accent::apply(crate::accent::from_settings(self.settings.app_doc()));
         wins::set_browser_path(self.settings.app_doc().str("BrowserPath"));
         self.upload_limits();
+        theme::set_full_scroll_bars(self.settings.app_doc().bool("ThemeOptions.AlwaysExpandScrollBars"));
         self.settings.load_counter();
         self.update_watches();
         // CleanupManager.CleanupAsync.
@@ -2271,7 +2272,8 @@ impl App {
                 capture: capture.clone(),
                 save_dir: tasks.save.then(|| view.screenshots_folder.clone().unwrap_or_else(|| self.settings.save_dir())),
                 clipboard_generation: generation,
-                remember: self.settings.app().history,
+                // HistoryCheckURL: only tasks that get a link go to the history.
+                remember: self.settings.app().history && (upload.is_some() || !self.settings.app_doc().bool("HistoryCheckURL")),
                 index_text: self.settings.app().index_text,
                 upload: upload.clone(),
                 format: format.clone(),
@@ -2965,6 +2967,11 @@ impl App {
         self.settings.sync_counter();
         wins::set_browser_path(self.settings.app_doc().str("BrowserPath"));
         self.upload_limits();
+        if theme::set_full_scroll_bars(self.settings.app_doc().bool("ThemeOptions.AlwaysExpandScrollBars")) {
+            for w in self.wins.values() {
+                theme::apply_style(&w.egui, self.dark);
+            }
+        }
         let accent = crate::accent::apply(crate::accent::from_settings(self.settings.app_doc()));
         if let Some(t) = &self._tray {
             let white = self.settings.app_doc().bool("UseWhiteShareXIcon");
@@ -5784,6 +5791,8 @@ impl App {
     fn upload_limits(&self) {
         use std::sync::atomic::Ordering::Relaxed;
         let app = self.settings.app_doc();
+        os::image::set_rotate_by_exif(app.bool("RotateImageByExifOrientationData"));
+        os::clipboard::set_options(app.bool("UseAlternativeClipboardCopyImage"), app.bool("DefaultClipboardCopyImageFillBackground"), app.bool("UseAlternativeClipboardGetImage"));
         // ProxyInfo.GetWebProxy: none, the one given, or Windows' own.
         let (user, password) = (app.str("ProxySettings.Username"), app.str("ProxySettings.Password"));
         let proxy = match app.str("ProxySettings.ProxyMethod") {
